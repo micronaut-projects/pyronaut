@@ -1,7 +1,7 @@
 import requests
 
-from micronaut.context import ApplicationContext
 from micronaut.test.extensions.junit5.annotation import MicronautTest
+from pyronaut import inject
 from pyronaut.build import Dependency
 
 
@@ -15,13 +15,13 @@ Dependency(
 MicronautTest()
 
 
-def test_root(context: ApplicationContext):
+def test_root(context: inject.ApplicationContext):
     client = requests.with_context(context)
     response = client.get("/")
     assert response.json() == {"Hello": "World"}
 
 
-def test_read_item(context: ApplicationContext):
+def test_read_item(context: inject.ApplicationContext):
     client = requests.with_context(context)
     response = client.get("/items/5", params={"q": "somequery"})
     assert response.json() == {
@@ -30,7 +30,7 @@ def test_read_item(context: ApplicationContext):
     }
 
 
-def test_update_item(context: ApplicationContext):
+def test_update_item(context: inject.ApplicationContext):
     client = requests.with_context(context)
     response = client.put(
         "/items/5",
@@ -42,7 +42,7 @@ def test_update_item(context: ApplicationContext):
     }
 
 
-def test_item_validation(context: ApplicationContext):
+def test_item_validation(context: inject.ApplicationContext):
     client = requests.with_context(context)
     response = client.put(
         "/items/5",
