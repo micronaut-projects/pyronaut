@@ -157,9 +157,9 @@ pyronaut test main.py -- test_main.py
 ----
 
 `MicronautTest()` starts the application and an embedded server for the test module and stops them afterwards.
-Each test function declares a `context: inject.ApplicationContext` parameter, and Pyronaut passes in the running application,
+Each test function declares an `application_context: context.ApplicationContext` parameter, and Pyronaut passes in the running application,
 much like a pytest fixture. The application context is the running application: it holds its configuration and the
-objects it created. `requests.with_context(context)` returns a `requests`-compatible client whose relative URLs point at
+objects it created. `requests.with_context(application_context)` returns a `requests`-compatible client whose relative URLs point at
 the embedded server, backed by the Micronaut HTTP client. The test covers the root response, path and query binding, a
 valid request body, and a validation failure.
 
@@ -167,7 +167,7 @@ Functions whose names start with `test` become test methods automatically. You d
 decorator, or a `self` parameter. The development server does not need to run separately.
 
 NOTE: A single-file test like this one runs on JUnit 5, the test runner Micronaut uses on the JVM, rather than on pytest,
-because pytest needs files on disk and a project virtual environment. That is why `context` arrives as a parameter
+because pytest needs files on disk and a project virtual environment. That is why `application_context` arrives as a parameter
 instead of from a `@pytest.fixture`. Once the application lives in a project, the tests are ordinary pytest modules
 with fixtures; see <<fastApiProject,Step 8>>.
 
