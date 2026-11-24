@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import io.micronaut.pyronaut.directsource.DirectSourceDeclarations;
 import io.micronaut.testresources.buildtools.VersionInfo;
@@ -124,9 +124,9 @@ public final class DirectSourceDependencyResolver {
                 true
             );
         }
-        PyprojectModel.Pyronaut pyronaut = new PyprojectModel.Pyronaut(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
-            repositories, null, new PyprojectModel.Dependencies(runtime, List.of(), build, List.of()), null, null, null, null, null, null, null, null, null, null, false);
-        PyprojectModel model = new PyprojectModel(null, null, pyronaut);
+        ProjectModel.Settings pyronaut = new ProjectModel.Settings(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
+            repositories, null, new ProjectModel.Dependencies(runtime, List.of(), build, List.of()), null, null, null, null, null, null, null, null, null, null, false);
+        ProjectModel model = new ProjectModel(null, null, pyronaut);
         MavenClasspathResolver.ResolvedScopeDetails buildDetails =
             resolver.resolveScopeDetails(model, InstallScope.BUILD, localRepository, offline, bypassCache);
         MavenClasspathResolver.ResolvedScopeDetails runtimeDetails =
@@ -202,7 +202,7 @@ public final class DirectSourceDependencyResolver {
             return new DetailedResult(read(buildManifest), read(runtimeManifest), read(testManifest),
                 artifactsFromClasspath(read(buildManifest)), artifactsFromClasspath(read(runtimeManifest)), true);
         }
-        PyprojectModel model = model(build, runtime, test, boms, globalExclusions, artifactExclusions, repositories);
+        ProjectModel model = model(build, runtime, test, boms, globalExclusions, artifactExclusions, repositories);
         var buildDetails = resolver.resolveScopeDetails(model, InstallScope.BUILD, localRepository, offline, bypassCache);
         var runtimeDetails = resolver.resolveScopeDetails(model, InstallScope.RUNTIME, localRepository, offline, bypassCache);
         var testDetails = resolver.resolveScopeDetails(model, InstallScope.TEST, localRepository, offline, bypassCache);
@@ -301,11 +301,11 @@ public final class DirectSourceDependencyResolver {
             return cached;
         }
 
-        PyprojectModel baseModel = model(build, runtime, test, boms, exclusions, repositories, null);
+        ProjectModel baseModel = model(build, runtime, test, boms, exclusions, repositories, null);
         boolean required = false;
         MavenClasspathResolver.ResolvedScopeDetails serverDetails = null;
         if (effectiveTestResourcesEligibility && runtimeProperties != null && !runtimeProperties.isEmpty()) {
-            PyprojectModel enabledModel = model(build, runtime, test, boms, exclusions, repositories, enabledTestResources());
+            ProjectModel enabledModel = model(build, runtime, test, boms, exclusions, repositories, enabledTestResources());
             serverDetails = resolveScope(progress, InstallScope.TEST_RESOURCES_SERVER, listener ->
                 resolver.resolveTestResourcesProviderDetails(enabledModel, localRepository, false, false, listener));
             required = requiresTestResources(serverDetails.classpath(), runtimeProperties);
@@ -316,7 +316,7 @@ public final class DirectSourceDependencyResolver {
             }
         }
 
-        PyprojectModel launchModel = baseModel;
+        ProjectModel launchModel = baseModel;
         MavenClasspathResolver.ResolvedScopeDetails buildDetails = resolveScope(progress, InstallScope.BUILD, listener ->
             resolver.resolveScopeDetails(launchModel, InstallScope.BUILD, localRepository, false, false, listener));
         MavenClasspathResolver.ResolvedScopeDetails runtimeDetails = resolveScope(progress, InstallScope.RUNTIME, listener ->
@@ -396,20 +396,20 @@ public final class DirectSourceDependencyResolver {
         }
     }
 
-    private static PyprojectModel model(List<String> build,
+    private static ProjectModel model(List<String> build,
                                         List<String> runtime,
                                         List<String> test,
                                         List<String> boms,
                                         Map<String, List<String>> exclusions,
                                         List<String> repositories,
-                                        PyprojectModel.TestResources testResources) {
+                                        ProjectModel.TestResources testResources) {
         // Pin Micronaut Core to the tool's version, as for the inferred launch model.
-        PyprojectModel.Pyronaut pyronaut = new PyprojectModel.Pyronaut(
+        ProjectModel.Settings pyronaut = new ProjectModel.Settings(
             PyronautManagedVersions.micronautCoreVersion(),
             PyronautManagedVersions.micronautPlatformVersion(),
             repositories,
             null,
-            new PyprojectModel.Dependencies(runtime, List.of(), build, test, boms, List.of(), exclusions),
+            new ProjectModel.Dependencies(runtime, List.of(), build, test, boms, List.of(), exclusions),
             null,
             null,
             null,
@@ -422,11 +422,11 @@ public final class DirectSourceDependencyResolver {
             testResources,
             false
         );
-        return new PyprojectModel(null, null, pyronaut);
+        return new ProjectModel(null, null, pyronaut);
     }
 
-    private static PyprojectModel.TestResources enabledTestResources() {
-        return new PyprojectModel.TestResources(
+    private static ProjectModel.TestResources enabledTestResources() {
+        return new ProjectModel.TestResources(
             false,
             true,
             null,
@@ -636,15 +636,15 @@ public final class DirectSourceDependencyResolver {
         return parts.length >= 2 ? parts[0] + ":" + parts[1] : coordinate;
     }
 
-    private static PyprojectModel model(List<String> build, List<String> runtime, List<String> test,
+    private static ProjectModel model(List<String> build, List<String> runtime, List<String> test,
                                         List<String> boms, List<String> globalExclusions,
                                         Map<String, List<String>> exclusions, List<String> repositories) {
         // Pin Micronaut Core to the tool's version: the Platform BOM can lag
         // behind it, and the packaged Pyronaut runtime needs the newer Core.
-        PyprojectModel.Pyronaut pyronaut = new PyprojectModel.Pyronaut(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
-            repositories, null, new PyprojectModel.Dependencies(runtime, List.of(), build, test, boms, globalExclusions, exclusions),
+        ProjectModel.Settings pyronaut = new ProjectModel.Settings(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
+            repositories, null, new ProjectModel.Dependencies(runtime, List.of(), build, test, boms, globalExclusions, exclusions),
             null, null, null, null, null, null, null, null, null, null, false);
-        return new PyprojectModel(null, null, pyronaut);
+        return new ProjectModel(null, null, pyronaut);
     }
 
     private static void update(MessageDigest digest, String name, List<String> values) {

@@ -1,6 +1,6 @@
 package io.micronaut.pyronaut.run;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,7 +66,7 @@ class PyronautRunMainTest {
 
             AtomicReference<String> propertyDuringStart = new AtomicReference<>();
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                new ProjectModelReader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     propertyDuringStart.set(System.getProperty(property));
@@ -125,7 +125,7 @@ class PyronautRunMainTest {
             );
 
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                new ProjectModelReader(),
                 ignored -> { },
                 (ignored, applicationArgs) -> false
             );
@@ -192,7 +192,7 @@ class PyronautRunMainTest {
         AtomicReference<String> loggerConfigDuringStart = new AtomicReference<>();
         try {
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                new ProjectModelReader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     loggerConfigDuringStart.set(System.getProperty("logger.config"));
@@ -232,7 +232,7 @@ class PyronautRunMainTest {
         AtomicReference<String> loggerConfigDuringStart = new AtomicReference<>();
         try {
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                new ProjectModelReader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     loggerConfigDuringStart.set(System.getProperty("logger.config"));
@@ -349,7 +349,7 @@ class PyronautRunMainTest {
 
         AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            new ProjectModelReader(),
             classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
             (loadedClass, appArgs) -> false
         );
@@ -397,7 +397,7 @@ class PyronautRunMainTest {
 
         AtomicReference<Boolean> bannerEnabled = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            new ProjectModelReader(),
             classLoader -> { },
             (loadedClass, applicationArgs) -> {
                 bannerEnabled.set(applicationArgs.bannerEnabled());

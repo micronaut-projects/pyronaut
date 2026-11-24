@@ -18,12 +18,12 @@ package io.micronaut.pyronaut.config.model;
 /**
  * Exception thrown when {@code pyproject.toml} cannot be read or mapped.
  */
-public final class PyprojectModelException extends RuntimeException {
-    public PyprojectModelException(String message) {
+public final class ProjectModelException extends RuntimeException {
+    public ProjectModelException(String message) {
         super(message);
     }
 
-    public PyprojectModelException(String message, Throwable cause) {
+    public ProjectModelException(String message, Throwable cause) {
         super(message, cause);
     }
 }

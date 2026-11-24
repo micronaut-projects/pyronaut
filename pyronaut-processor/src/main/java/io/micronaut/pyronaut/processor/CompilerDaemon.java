@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.python.processing.PythonProcessingSession;
 import picocli.CommandLine;
@@ -192,7 +192,7 @@ final class CompilerDaemon {
             System.setOut(requestOut);
             System.setErr(requestErr);
             exitCode = new CommandLine(new PyronautProcessorMain(
-                new PyprojectModelReader(),
+                new ProjectModelReader(),
                 executor,
                 true
             )).execute(arguments);

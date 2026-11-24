@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -109,6 +109,6 @@ public final class ProjectDependencies {
      * @param lockFile         the name of the lock file in the project directory
      * @param lock             how the lock file takes part
      */
-    public record Request(PyprojectModel model, Path projectDirectory, Path localRepository, boolean offline, List<InstallScope> scopes, String lockFile, Lock lock) {
+    public record Request(ProjectModel model, Path projectDirectory, Path localRepository, boolean offline, List<InstallScope> scopes, String lockFile, Lock lock) {
     }
 }

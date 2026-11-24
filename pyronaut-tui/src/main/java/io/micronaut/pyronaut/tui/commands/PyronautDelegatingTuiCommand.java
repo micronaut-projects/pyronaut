@@ -20,8 +20,8 @@ import io.micronaut.python.cli.ui.PyronautTui;
 import io.micronaut.python.cli.ui.StreamsCapture;
 import io.micronaut.python.cli.ui.UiController;
 import io.micronaut.python.cli.ui.UiModel;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -171,7 +171,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private final AtomicReference<TestResourcesConnection> activeTestResourcesConnection = new AtomicReference<>();
     private final AtomicBoolean testResourcesRunningNotified = new AtomicBoolean(false);
     private final HttpClient insightsClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
 
     private UiController controller;
     private PyronautTui tui;
@@ -181,10 +181,10 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private Path currentLogFile;
 
     public PyronautDelegatingTuiCommand() {
-        this(new PyprojectModelReader());
+        this(new ProjectModelReader());
     }
 
-    PyronautDelegatingTuiCommand(PyprojectModelReader modelReader) {
+    PyronautDelegatingTuiCommand(ProjectModelReader modelReader) {
         this.modelReader = modelReader;
     }
 
@@ -732,11 +732,11 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             return ControlPanelSettings.disabled();
         }
         try {
-            PyprojectModel model = modelReader.readProjectDirectory(project);
-            if (model.pyronaut() == null || model.pyronaut().controlPanel() == null) {
+            ProjectModel model = modelReader.readProjectDirectory(project);
+            if (model.settings() == null || model.settings().controlPanel() == null) {
                 return ControlPanelSettings.disabled();
             }
-            PyprojectModel.ControlPanel controlPanel = model.pyronaut().controlPanel();
+            ProjectModel.ControlPanel controlPanel = model.settings().controlPanel();
             if (!Boolean.TRUE.equals(controlPanel.enabled())) {
                 return ControlPanelSettings.disabled();
             }

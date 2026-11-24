@@ -19,15 +19,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable model for {@code pyproject.toml}.
+ * Immutable model of a project, as its project file describes it: the {@code pyproject.toml} of a Python project,
+ * the {@code package.json} of a TypeScript project. {@link ProjectFile} says where a kind of file has what.
  *
  * @param project project table
  * @param buildSystem build-system table
- * @param pyronaut tool.pyronaut table
+ * @param settings the settings of the tool
  */
-public record PyprojectModel(Project project,
+public record ProjectModel(Project project,
                              BuildSystem buildSystem,
-                             Pyronaut pyronaut) {
+                             Settings settings) {
 
     /**
      * Project table.
@@ -52,7 +53,7 @@ public record PyprojectModel(Project project,
     }
 
     /**
-     * tool.pyronaut table.
+     * The settings of the tool: the {@code [tool.pyronaut]} table of a {@code pyproject.toml}.
      *
      * @param coreVersion Micronaut Core BOM version
      * @param platformVersion Micronaut Platform BOM version
@@ -71,7 +72,7 @@ public record PyprojectModel(Project project,
      * @param testResources test resources settings
      * @param controlPanelConfigured whether the control-panel section was explicitly configured
      */
-    public record Pyronaut(String coreVersion,
+    public record Settings(String coreVersion,
                            String platformVersion,
                            List<String> repositories,
                            Packaging packaging,
@@ -87,7 +88,7 @@ public record PyprojectModel(Project project,
                            Validation validation,
                            TestResources testResources,
                            boolean controlPanelConfigured) {
-        public Pyronaut {
+        public Settings {
             packaging = packaging == null ? new Packaging(null) : packaging;
             if (build != null && !packaging.format().legacyMode().equals(build.mode())) {
                 build = new Build(
@@ -121,7 +122,7 @@ public record PyprojectModel(Project project,
         */
         @Deprecated(forRemoval = true)
         @SuppressWarnings("checkstyle:ParameterNumber")
-        public Pyronaut(String coreVersion,
+        public Settings(String coreVersion,
                         String platformVersion,
                         List<String> repositories,
                         Dependencies dependencies,
@@ -424,8 +425,8 @@ public record PyprojectModel(Project project,
                        List<String> additionalResources,
                        List<String> additionalTestResources) {
             this(python, pythonTest, java, javaTest, resources, testResources, additionalResources, additionalTestResources,
-                (String) PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT.defaultValue(),
-                (String) PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT_TEST.defaultValue());
+                (String) ProjectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT.defaultValue(),
+                (String) ProjectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT_TEST.defaultValue());
         }
     }
 
@@ -526,7 +527,7 @@ public record PyprojectModel(Project project,
 
         /**
          * @return the legacy JVM/native build mode
-         * @deprecated Use {@link Pyronaut#packaging()} and {@link Packaging#format()}.
+         * @deprecated Use {@link Settings#packaging()} and {@link Packaging#format()}.
          */
         @Deprecated(forRemoval = true)
         @Override

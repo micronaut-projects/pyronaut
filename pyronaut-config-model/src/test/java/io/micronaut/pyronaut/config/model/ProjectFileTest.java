@@ -32,11 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ProjectFileTest {
 
-    private final PyprojectModelReader reader = new PyprojectModelReader(ProjectFile.PACKAGE_JSON);
+    private final ProjectModelReader reader = new ProjectModelReader(ProjectFile.PACKAGE_JSON);
 
     @Test
     void aPackageJsonHasTheSettingsInItsFieldAndInCamelCase() {
-        PyprojectModel model = reader.readTree(JsonNode.from(Map.of(
+        ProjectModel model = reader.readTree(JsonNode.from(Map.of(
             "name", "@acme/shop",
             "version", "1.2.3",
             "dependencies", Map.of("zod", "^4.1.0"),
@@ -59,7 +59,7 @@ class ProjectFileTest {
         assertEquals("@acme/shop", model.project().name());
         assertEquals("1.2.3", model.project().version());
         assertEquals(List.of(), model.buildSystem().requires());
-        PyprojectModel.Pyronaut settings = model.pyronaut();
+        ProjectModel.Settings settings = model.settings();
         assertEquals("5.3.0", settings.coreVersion());
         assertEquals("5.2.4", settings.platformVersion());
         assertEquals(List.of("mavenCentral"), settings.repositories());
@@ -79,19 +79,19 @@ class ProjectFileTest {
 
     @Test
     void whatAPackageJsonLeavesOutIsAsProjectsOfItsLanguageHaveIt() {
-        PyprojectModel.Pyronaut settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).pyronaut();
+        ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
 
         assertEquals("src", settings.sources().typescript());
         assertEquals("test", settings.sources().typescriptTest());
         assertEquals("resources", settings.sources().resources());
         assertEquals("test-resources", settings.sources().testResources());
-        assertEquals(PyprojectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
+        assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
         assertEquals(PyronautManagedVersions.micronautPlatformVersion(), settings.platformVersion());
         assertFalse(settings.controlPanelConfigured());
         // and a pyproject.toml as it had them
-        PyprojectModel.Pyronaut python = new PyprojectModelReader().readTree(JsonNode.from(Map.of())).pyronaut();
+        ProjectModel.Settings python = new ProjectModelReader().readTree(JsonNode.from(Map.of())).settings();
         assertEquals("config", python.sources().resources());
-        assertEquals(PyprojectModel.PackagingFormat.WHEEL_JVM, python.packaging().format());
+        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, python.packaging().format());
     }
 
     @Test
@@ -103,7 +103,7 @@ class ProjectFileTest {
         assertEquals("Invalid type for 'micronaut.dependencies': expected object",
             refused(Map.of("dependencies", List.of("io.micronaut:micronaut-management"))));
         assertEquals("Invalid value for 'micronaut.packaging.format': expected one of "
-                + PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(),
+                + ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(),
             refused(Map.of("packaging", Map.of("format", "zip"))));
         // a key Pyronaut had once is none here
         assertEquals("Unknown setting 'micronaut.build.mode'",
@@ -112,7 +112,7 @@ class ProjectFileTest {
             refused(Map.of("dependencies", Map.of("compile", List.of()))));
         // and a pyproject.toml names it as it did
         assertEquals("Invalid type for 'tool.pyronaut.dependencies.development-runtime': expected array",
-            assertThrows(PyprojectModelException.class, () -> new PyprojectModelReader().readTree(JsonNode.from(
+            assertThrows(ProjectModelException.class, () -> new ProjectModelReader().readTree(JsonNode.from(
                 Map.of("tool", Map.of("pyronaut", Map.of("dependencies", Map.of("development-runtime", "x"))))))).getMessage());
     }
 
@@ -139,13 +139,13 @@ class ProjectFileTest {
 
     @Test
     void aPyprojectHasNoSettingOfAnotherLanguageAndKeepsWhatItDoesNotKnow() {
-        PyprojectModel model = new PyprojectModelReader().readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of(
+        ProjectModel model = new ProjectModelReader().readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of(
             "sources", Map.of("typescript", "app", "python", "app"),
             "not-a-setting", true
         )))));
 
-        assertEquals("app", model.pyronaut().sources().python());
-        assertEquals("src", model.pyronaut().sources().typescript());
+        assertEquals("app", model.settings().sources().python());
+        assertEquals("src", model.settings().sources().typescript());
         assertNull(ProjectFile.PYPROJECT.path("tool.pyronaut.sources.typescript"));
         assertNull(ProjectFile.PACKAGE_JSON.path("tool.pyronaut.sources.python-test"));
         assertNull(ProjectFile.PACKAGE_JSON.path("build-system.requires"));
@@ -154,13 +154,13 @@ class ProjectFileTest {
         assertEquals("name", ProjectFile.PACKAGE_JSON.path("project.name"));
         assertEquals("micronaut", ProjectFile.PACKAGE_JSON.path("tool.pyronaut"));
         // a file nothing was written in before has one spelling of a key
-        assertEquals(List.of("micronaut.controlPanel.productionEnabled"), ProjectFile.PACKAGE_JSON.paths(PyprojectConfigSpec.PYRONAUT_CONTROL_PANEL_PRODUCTION_ENABLED));
-        assertEquals(List.of(), ProjectFile.PACKAGE_JSON.paths(PyprojectConfigSpec.PYRONAUT_SOURCES_PYTHON_TEST));
+        assertEquals(List.of("micronaut.controlPanel.productionEnabled"), ProjectFile.PACKAGE_JSON.paths(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_PRODUCTION_ENABLED));
+        assertEquals(List.of(), ProjectFile.PACKAGE_JSON.paths(ProjectConfigSpec.PYRONAUT_SOURCES_PYTHON_TEST));
     }
 
     @Test
     void theSchemaOfAPackageJsonDescribesTheFieldAndLeavesTheRestOfTheFileFree() {
-        PyprojectJsonSchemaGenerator generator = new PyprojectJsonSchemaGenerator();
+        ProjectJsonSchemaGenerator generator = new ProjectJsonSchemaGenerator();
         String schema = generator.generate(ProjectFile.PACKAGE_JSON);
 
         assertTrue(schema.contains("\"micronaut\""));
@@ -178,6 +178,6 @@ class ProjectFileTest {
     }
 
     private String refused(Map<String, Object> settings) {
-        return assertThrows(PyprojectModelException.class, () -> reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", settings)))).getMessage();
+        return assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", settings)))).getMessage();
     }
 }

@@ -4,9 +4,9 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class PyprojectJsonSchemaGeneratorTest {
+class ProjectJsonSchemaGeneratorTest {
 
-    private final PyprojectJsonSchemaGenerator generator = new PyprojectJsonSchemaGenerator();
+    private final ProjectJsonSchemaGenerator generator = new ProjectJsonSchemaGenerator();
 
     @Test
     void generatesStrictPyronautSchemaUsingKebabCaseKeys() {

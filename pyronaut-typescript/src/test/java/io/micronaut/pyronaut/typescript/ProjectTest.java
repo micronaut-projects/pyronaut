@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -73,7 +73,7 @@ class ProjectTest {
         assertEquals(List.of("vitest", "typescript"), project.npmDevelopment());
         assertEquals(directory.toAbsolutePath().normalize().resolve("app"), project.sources());
         assertEquals(directory.toAbsolutePath().normalize().resolve("spec"), project.tests());
-        PyprojectModel.Pyronaut configuration = project.model().pyronaut();
+        ProjectModel.Settings configuration = project.model().settings();
         assertEquals("5.3.0", configuration.coreVersion());
         assertEquals("5.2.4", configuration.platformVersion());
         assertEquals(List.of("mavenCentral"), configuration.repositories());

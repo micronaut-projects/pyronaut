@@ -17,9 +17,9 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectFile;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -46,7 +46,7 @@ import java.util.Map;
  * @param tests           the directory of the test files
  * @param model           the settings of the project
  */
-record Project(Path directory, String name, String version, List<String> npmDependencies, List<String> npmDevelopment, Path sources, Path tests, PyprojectModel model) {
+record Project(Path directory, String name, String version, List<String> npmDependencies, List<String> npmDevelopment, Path sources, Path tests, ProjectModel model) {
 
     static final String FILE_NAME = "package.json";
     static final String FIELD = "micronaut";
@@ -77,13 +77,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         if (!packageJson.containsKey(FIELD)) {
             throw new IllegalArgumentException(file + " has no \"" + FIELD + "\" field: it names the Micronaut platform and the Java dependencies of the project");
         }
-        PyprojectModel model;
+        ProjectModel model;
         try {
-            model = new PyprojectModelReader(ProjectFile.PACKAGE_JSON).readTree(JsonNode.from(packageJson));
-        } catch (PyprojectModelException e) {
+            model = new ProjectModelReader(ProjectFile.PACKAGE_JSON).readTree(JsonNode.from(packageJson));
+        } catch (ProjectModelException e) {
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
-        PyprojectModel.Sources directories = model.pyronaut().sources();
+        ProjectModel.Sources directories = model.settings().sources();
         return new Project(root, text(packageJson.get("name"), root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
             names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
             root.resolve(directories.typescript()), root.resolve(directories.typescriptTest()), model);
@@ -113,7 +113,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directory of the configuration and other resources of the application, where the project has one
      */
     Path resources() {
-        return directory.resolve(model.pyronaut().sources().resources());
+        return directory.resolve(model.settings().sources().resources());
     }
 
     /**

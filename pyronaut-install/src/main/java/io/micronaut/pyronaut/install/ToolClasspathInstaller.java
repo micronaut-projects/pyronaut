@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
@@ -76,14 +76,14 @@ final class ToolClasspathInstaller {
         this.cacheBase = cacheBase;
     }
 
-    Path install(PyprojectModel model,
+    Path install(ProjectModel model,
                  Path localRepository,
                  boolean offline,
                  boolean refresh) throws IOException {
         return install(model, localRepository, offline, refresh, null);
     }
 
-    Path install(PyprojectModel model,
+    Path install(ProjectModel model,
                  Path localRepository,
                  boolean offline,
                  boolean refresh,
@@ -130,7 +130,7 @@ final class ToolClasspathInstaller {
                              List<ToolDescriptor> descriptors,
                              String sdkVersion,
                              String descriptorHash,
-                             PyprojectModel model,
+                             ProjectModel model,
                              Path localRepository,
                              boolean offline,
                              boolean refresh,
@@ -138,7 +138,7 @@ final class ToolClasspathInstaller {
         List<Artifact> artifacts = mavenArtifacts(descriptors);
         List<Path> resolved = resolver.resolveToolArtifacts(model, artifacts, localRepository, offline, refresh, progressListener);
         if (resolved.size() != artifacts.size()) {
-            throw new PyprojectModelException("Incomplete Pyronaut tool runtime resolution");
+            throw new ProjectModelException("Incomplete Pyronaut tool runtime resolution");
         }
         Map<ArtifactKey, Path> resolvedByKey = new LinkedHashMap<>();
         for (int i = 0; i < artifacts.size(); i++) {
@@ -429,7 +429,7 @@ final class ToolClasspathInstaller {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable", e);
         } catch (IOException e) {
-            throw new PyprojectModelException("Unable to fingerprint Pyronaut tool descriptors", e);
+            throw new ProjectModelException("Unable to fingerprint Pyronaut tool descriptors", e);
         }
     }
 
@@ -577,20 +577,20 @@ final class ToolClasspathInstaller {
             : Path.of(configured).toAbsolutePath().normalize();
     }
 
-    static PyprojectModel defaultModel() {
+    static ProjectModel defaultModel() {
         return defaultModel(List.of());
     }
 
-    static PyprojectModel defaultModel(List<String> repositories) {
-        PyprojectModel.Pyronaut pyronaut = new PyprojectModel.Pyronaut(
+    static ProjectModel defaultModel(List<String> repositories) {
+        ProjectModel.Settings pyronaut = new ProjectModel.Settings(
             null,
             null,
             List.copyOf(repositories),
             null,
-            new PyprojectModel.Dependencies(List.of(), List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of()),
             null, null, null, null, null, null, null, null, null, null, false
         );
-        return new PyprojectModel(null, null, pyronaut);
+        return new ProjectModel(null, null, pyronaut);
     }
 
     private static String safePathSegment(String value) {

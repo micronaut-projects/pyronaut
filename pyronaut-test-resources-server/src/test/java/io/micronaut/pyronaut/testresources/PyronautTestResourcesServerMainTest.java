@@ -1,6 +1,6 @@
 package io.micronaut.pyronaut.testresources;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
@@ -34,7 +34,7 @@ class PyronautTestResourcesServerMainTest {
             """);
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
 
@@ -53,7 +53,7 @@ class PyronautTestResourcesServerMainTest {
         RecordingServerManager manager = new RecordingServerManager();
         manager.status = new PyronautTestResourcesServerMain.ServerStatus(false, -1, "");
 
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("status", "--project-dir", project.toString());
 
         assertEquals(0, exit);
@@ -63,7 +63,7 @@ class PyronautTestResourcesServerMainTest {
     void invalidActionReturnsUsageErrorAndListsValidActions() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         PrintStream originalErr = System.err;
@@ -86,7 +86,7 @@ class PyronautTestResourcesServerMainTest {
         Path project = prepareProject("");
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
 
@@ -102,7 +102,7 @@ class PyronautTestResourcesServerMainTest {
             """);
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
 
@@ -119,7 +119,7 @@ class PyronautTestResourcesServerMainTest {
             """);
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
 
         assertEquals(0, exit);
@@ -135,7 +135,7 @@ class PyronautTestResourcesServerMainTest {
             """);
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
 
@@ -209,7 +209,7 @@ class PyronautTestResourcesServerMainTest {
     void ownerTokenOptionIsAcceptedForOrchestratorCompatibility() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute(
             "start",
@@ -228,7 +228,7 @@ class PyronautTestResourcesServerMainTest {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
         PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(
-            new PyprojectModelReader(),
+            new ProjectModelReader(),
             manager,
             name -> "PYRONAUT_TEST_RESOURCES_DISABLED".equals(name) ? "true" : null
         );
@@ -258,7 +258,7 @@ class PyronautTestResourcesServerMainTest {
         );
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "wrong-token");
 
         assertEquals(0, exit);
@@ -270,7 +270,7 @@ class PyronautTestResourcesServerMainTest {
     void stopSkipsWhenOwnerTokenProvidedButNoSessionExists() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "owner-expected");
 
@@ -282,7 +282,7 @@ class PyronautTestResourcesServerMainTest {
     void stopWithoutOwnerTokenAllowsManualStopWithoutSessionFile() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString());
 
@@ -297,7 +297,7 @@ class PyronautTestResourcesServerMainTest {
         Files.createDirectories(sessionFile.getParent());
         Files.writeString(sessionFile, "{\"ownerToken\": \"owner-expected\", \"ownerCommand\": \"direct-source\"}\n");
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
 
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "owner-expected");
 
@@ -325,7 +325,7 @@ class PyronautTestResourcesServerMainTest {
         );
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "owner-expected");
 
         assertEquals(0, exit);
@@ -358,7 +358,7 @@ class PyronautTestResourcesServerMainTest {
         Files.writeString(propertiesFile, "server.uri=http\\://localhost\\:18080\n", java.nio.charset.StandardCharsets.UTF_8);
 
         RecordingServerManager manager = new RecordingServerManager();
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "owner-expected");
 
         assertEquals(0, exit);
@@ -393,7 +393,7 @@ class PyronautTestResourcesServerMainTest {
 
         RecordingServerManager manager = new RecordingServerManager();
         manager.stopError = new ConnectException("Connection refused");
-        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new ProjectModelReader(), manager);
         int exit = new CommandLine(command).execute("stop", "--project-dir", project.toString(), "--owner-token", "owner-expected");
 
         assertEquals(0, exit);

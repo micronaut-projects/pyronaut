@@ -27,7 +27,7 @@ import java.util.Map;
 /**
  * Generates a JSON schema for {@code pyproject.toml} with a strict {@code [tool.pyronaut]} subtree.
  */
-public final class PyprojectJsonSchemaGenerator {
+public final class ProjectJsonSchemaGenerator {
     public static final String SCHEMA_FILE_NAME = "pyronaut-pyproject.schema.json";
     public static final String PROJECT_SCHEMA_FILE_NAME = "pyronaut-project.schema.json";
 
@@ -55,19 +55,19 @@ public final class PyprojectJsonSchemaGenerator {
         root.put("title", title);
         root.put("description", description);
 
-        for (PyprojectConfigSpec.FieldSpec field : PyprojectConfigSpec.FIELDS) {
+        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
             // the path a setting is specified at first, and what is left of its other paths in this kind of file after it
             List<String> paths = file.paths(field);
             for (int i = 0; i < paths.size(); i++) {
                 insertField(root, paths.get(i), fieldSchema(file, field, i > 0));
             }
         }
-        for (PyprojectConfigSpec.SectionSpec section : PyprojectConfigSpec.STRICT_SECTIONS) {
+        for (ProjectConfigSpec.SectionSpec section : ProjectConfigSpec.STRICT_SECTIONS) {
             for (String path : file.paths(section)) {
                 markSection(root, path, section.strict());
             }
         }
-        for (PyprojectConfigSpec.FieldSpec field : PyprojectConfigSpec.FIELDS) {
+        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
             if (file.shorthand(field.canonicalPath()) && file.path(field.canonicalPath()) != null) {
                 // "platform": "5.2.4" for a section that has a version alone
                 String path = file.path(field.canonicalPath());
@@ -97,7 +97,7 @@ public final class PyprojectJsonSchemaGenerator {
         return schemaFile;
     }
 
-    private static Object fieldSchema(ProjectFile file, PyprojectConfigSpec.FieldSpec field, boolean alias) {
+    private static Object fieldSchema(ProjectFile file, ProjectConfigSpec.FieldSpec field, boolean alias) {
         LinkedHashMap<String, Object> schema = new LinkedHashMap<>();
         switch (field.type()) {
             case STRING -> schema.put("type", "string");

@@ -16,79 +16,79 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SuppressWarnings("removal")
-class PyprojectModelReaderTest {
+class ProjectModelReaderTest {
 
     @TempDir
     Path tempDir;
 
-    private final PyprojectModelReader reader = new PyprojectModelReader();
+    private final ProjectModelReader reader = new ProjectModelReader();
 
     @Test
     void parseCanonicalPyproject() throws URISyntaxException {
-        var fixture = PyprojectModelReaderTest.class.getResource("/fixtures/pyproject.toml");
+        var fixture = ProjectModelReaderTest.class.getResource("/fixtures/pyproject.toml");
         assertNotNull(fixture);
-        PyprojectModel model = reader.readFile(Path.of(fixture.toURI()));
+        ProjectModel model = reader.readFile(Path.of(fixture.toURI()));
 
         assertEquals("pyronaut-demo", model.project().name());
         assertEquals("1.0.0", model.project().version());
         assertEquals("setuptools.build_meta", model.buildSystem().buildBackend());
-        assertEquals(PyronautManagedVersions.micronautCoreVersion(), model.pyronaut().coreVersion());
-        assertEquals(PyronautManagedVersions.micronautPlatformVersion(), model.pyronaut().platformVersion());
-        assertEquals(2, model.pyronaut().repositories().size());
-        assertEquals(8, model.pyronaut().dependencies().runtime().size());
-        assertEquals(1, model.pyronaut().dependencies().developmentRuntime().size());
-        assertEquals("io.micronaut.controlpanel:micronaut-control-panel-management", model.pyronaut().dependencies().developmentRuntime().getFirst());
-        assertEquals(2, model.pyronaut().dependencies().build().size());
-        assertEquals(4, model.pyronaut().dependencies().test().size());
-        assertEquals(true, model.pyronaut().run().bannerEnabled());
-        assertEquals(Boolean.FALSE, model.pyronaut().controlPanel().enabled());
-        assertEquals("/control-panel", model.pyronaut().controlPanel().path());
-        assertEquals(Boolean.FALSE, model.pyronaut().controlPanel().productionEnabled());
-        assertEquals(PyprojectModel.PackagingFormat.WHEEL_JVM, model.pyronaut().packaging().format());
-        assertEquals("jvm", model.pyronaut().build().mode());
-        assertEquals(Boolean.TRUE, model.pyronaut().build().pythonBytecodeEnabled());
-        assertEquals("jvm", model.pyronaut().processor().mode());
-        assertEquals(Boolean.FALSE, model.pyronaut().processor().incremental());
-        assertEquals("conservative", model.pyronaut().processor().pythonIncrementalMode());
-        assertEquals(Boolean.FALSE, model.pyronaut().processor().daemon());
-        assertEquals("warn", model.pyronaut().processor().typeCheck().mode());
-        assertEquals("annotated", model.pyronaut().processor().staticCompilation().mode());
-        assertEquals("build/reports/static", model.pyronaut().processor().staticCompilation().report());
-        assertEquals(Boolean.TRUE, model.pyronaut().processor().staticCompilation().strict());
-        assertEquals("src", model.pyronaut().sources().python());
-        assertEquals("tests", model.pyronaut().sources().pythonTest());
-        assertEquals("src-java", model.pyronaut().sources().java());
-        assertEquals("test-java", model.pyronaut().sources().javaTest());
-        assertEquals("config", model.pyronaut().sources().resources());
-        assertEquals("tests-config", model.pyronaut().sources().testResources());
-        assertEquals(List.of(), model.pyronaut().sources().additionalResources());
-        assertEquals(List.of(), model.pyronaut().sources().additionalTestResources());
-        assertEquals("ee", model.pyronaut().toolchain().distribution());
-        assertEquals("jvm", model.pyronaut().toolchain().type());
-        assertEquals(Integer.valueOf(25), model.pyronaut().toolchain().javaVersion());
-        assertNotNull(model.pyronaut().ideStubs());
-        assertEquals(Boolean.TRUE, model.pyronaut().ideStubs().enabled());
-        assertEquals("vscode", model.pyronaut().ideStubs().ide());
-        assertEquals(List.of("io.micronaut", "jakarta"), model.pyronaut().ideStubs().packages());
-        assertEquals(List.of("*ModuleInfo"), model.pyronaut().ideStubs().excludePatterns());
-        assertEquals("__pyronaut__/ide-stubs", model.pyronaut().ideStubs().destinationDir());
-        assertNotNull(model.pyronaut().build().metadata());
-        assertEquals(List.of(), model.pyronaut().build().metadata().excludedModules());
-        assertNotNull(model.pyronaut().build().docker());
-        assertNotNull(model.pyronaut().validation());
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().enabled());
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().failOnNotPresent());
-        assertEquals("both", model.pyronaut().validation().format());
-        assertEquals(List.of("dev"), model.pyronaut().validation().run().environments());
-        assertEquals(List.of("test"), model.pyronaut().validation().test().environments());
-        assertEquals(List.of(), model.pyronaut().validation().production().environments());
-        assertNotNull(model.pyronaut().testResources());
-        assertEquals(false, model.pyronaut().testResources().configured());
-        assertEquals(Boolean.TRUE, model.pyronaut().testResources().enabled());
-        assertEquals(Boolean.TRUE, model.pyronaut().testResources().inferClasspath());
-        assertEquals(Integer.valueOf(60), model.pyronaut().testResources().clientTimeout());
-        assertEquals(Boolean.FALSE, model.pyronaut().testResources().sharedServer());
-        assertEquals("none", model.pyronaut().testResources().startupOptimization());
+        assertEquals(PyronautManagedVersions.micronautCoreVersion(), model.settings().coreVersion());
+        assertEquals(PyronautManagedVersions.micronautPlatformVersion(), model.settings().platformVersion());
+        assertEquals(2, model.settings().repositories().size());
+        assertEquals(8, model.settings().dependencies().runtime().size());
+        assertEquals(1, model.settings().dependencies().developmentRuntime().size());
+        assertEquals("io.micronaut.controlpanel:micronaut-control-panel-management", model.settings().dependencies().developmentRuntime().getFirst());
+        assertEquals(2, model.settings().dependencies().build().size());
+        assertEquals(4, model.settings().dependencies().test().size());
+        assertEquals(true, model.settings().run().bannerEnabled());
+        assertEquals(Boolean.FALSE, model.settings().controlPanel().enabled());
+        assertEquals("/control-panel", model.settings().controlPanel().path());
+        assertEquals(Boolean.FALSE, model.settings().controlPanel().productionEnabled());
+        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
+        assertEquals("jvm", model.settings().build().mode());
+        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
+        assertEquals("jvm", model.settings().processor().mode());
+        assertEquals(Boolean.FALSE, model.settings().processor().incremental());
+        assertEquals("conservative", model.settings().processor().pythonIncrementalMode());
+        assertEquals(Boolean.FALSE, model.settings().processor().daemon());
+        assertEquals("warn", model.settings().processor().typeCheck().mode());
+        assertEquals("annotated", model.settings().processor().staticCompilation().mode());
+        assertEquals("build/reports/static", model.settings().processor().staticCompilation().report());
+        assertEquals(Boolean.TRUE, model.settings().processor().staticCompilation().strict());
+        assertEquals("src", model.settings().sources().python());
+        assertEquals("tests", model.settings().sources().pythonTest());
+        assertEquals("src-java", model.settings().sources().java());
+        assertEquals("test-java", model.settings().sources().javaTest());
+        assertEquals("config", model.settings().sources().resources());
+        assertEquals("tests-config", model.settings().sources().testResources());
+        assertEquals(List.of(), model.settings().sources().additionalResources());
+        assertEquals(List.of(), model.settings().sources().additionalTestResources());
+        assertEquals("ee", model.settings().toolchain().distribution());
+        assertEquals("jvm", model.settings().toolchain().type());
+        assertEquals(Integer.valueOf(25), model.settings().toolchain().javaVersion());
+        assertNotNull(model.settings().ideStubs());
+        assertEquals(Boolean.TRUE, model.settings().ideStubs().enabled());
+        assertEquals("vscode", model.settings().ideStubs().ide());
+        assertEquals(List.of("io.micronaut", "jakarta"), model.settings().ideStubs().packages());
+        assertEquals(List.of("*ModuleInfo"), model.settings().ideStubs().excludePatterns());
+        assertEquals("__pyronaut__/ide-stubs", model.settings().ideStubs().destinationDir());
+        assertNotNull(model.settings().build().metadata());
+        assertEquals(List.of(), model.settings().build().metadata().excludedModules());
+        assertNotNull(model.settings().build().docker());
+        assertNotNull(model.settings().validation());
+        assertEquals(Boolean.TRUE, model.settings().validation().enabled());
+        assertEquals(Boolean.TRUE, model.settings().validation().failOnNotPresent());
+        assertEquals("both", model.settings().validation().format());
+        assertEquals(List.of("dev"), model.settings().validation().run().environments());
+        assertEquals(List.of("test"), model.settings().validation().test().environments());
+        assertEquals(List.of(), model.settings().validation().production().environments());
+        assertNotNull(model.settings().testResources());
+        assertEquals(false, model.settings().testResources().configured());
+        assertEquals(Boolean.TRUE, model.settings().testResources().enabled());
+        assertEquals(Boolean.TRUE, model.settings().testResources().inferClasspath());
+        assertEquals(Integer.valueOf(60), model.settings().testResources().clientTimeout());
+        assertEquals(Boolean.FALSE, model.settings().testResources().sharedServer());
+        assertEquals("none", model.settings().testResources().startupOptimization());
     }
 
     @Test
@@ -102,9 +102,9 @@ class PyprojectModelReaderTest {
             enabled = true
             """);
 
-        PyprojectModel model = reader.readFile(file);
+        ProjectModel model = reader.readFile(file);
 
-        assertEquals(Boolean.TRUE, model.pyronaut().build().pythonBytecodeEnabled());
+        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
     }
 
     @Test
@@ -115,9 +115,9 @@ class PyprojectModelReaderTest {
             name = "demo"
             """);
 
-        PyprojectModel model = reader.readFile(file);
+        ProjectModel model = reader.readFile(file);
 
-        assertEquals(Boolean.TRUE, model.pyronaut().build().pythonBytecodeEnabled());
+        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
     }
 
     @Test
@@ -125,15 +125,15 @@ class PyprojectModelReaderTest {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, "[project]\nname = \"demo\"\n");
 
-        PyprojectModel model = reader.readFile(file);
+        ProjectModel model = reader.readFile(file);
 
-        assertEquals(PyprojectModel.PackagingFormat.WHEEL_JVM, model.pyronaut().packaging().format());
-        assertEquals("jvm", model.pyronaut().build().mode());
+        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
+        assertEquals("jvm", model.settings().build().mode());
     }
 
     @Test
     void parsesEveryPackagingFormat() throws IOException {
-        for (PyprojectModel.PackagingFormat format : PyprojectModel.PackagingFormat.values()) {
+        for (ProjectModel.PackagingFormat format : ProjectModel.PackagingFormat.values()) {
             Path file = tempDir.resolve("pyproject.toml");
             Files.writeString(file, """
                 [project]
@@ -143,10 +143,10 @@ class PyprojectModelReaderTest {
                 format = "%s"
                 """.formatted(format.value()));
 
-            PyprojectModel model = reader.readFile(file);
+            ProjectModel model = reader.readFile(file);
 
-            assertEquals(format, model.pyronaut().packaging().format());
-            assertEquals(format.legacyMode(), model.pyronaut().build().mode());
+            assertEquals(format, model.settings().packaging().format());
+            assertEquals(format.legacyMode(), model.settings().build().mode());
         }
     }
 
@@ -154,8 +154,8 @@ class PyprojectModelReaderTest {
     void javaCompatibilityModelDerivesLegacyModeFromPackagingFormat() throws IOException {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, "[project]\nname = \"demo\"\n");
-        PyprojectModel.Pyronaut defaults = reader.readFile(file).pyronaut();
-        PyprojectModel.Build contradictoryBuild = new PyprojectModel.Build(
+        ProjectModel.Settings defaults = reader.readFile(file).settings();
+        ProjectModel.Build contradictoryBuild = new ProjectModel.Build(
             "jvm",
             defaults.build().pythonBytecodeEnabled(),
             defaults.build().nativeBase(),
@@ -163,22 +163,22 @@ class PyprojectModelReaderTest {
             defaults.build().docker()
         );
 
-        PyprojectModel.Pyronaut canonical = new PyprojectModel.Pyronaut(
+        ProjectModel.Settings canonical = new ProjectModel.Settings(
             defaults.coreVersion(), defaults.platformVersion(), defaults.repositories(),
-            new PyprojectModel.Packaging(PyprojectModel.PackagingFormat.DOCKER_NATIVE),
+            new ProjectModel.Packaging(ProjectModel.PackagingFormat.DOCKER_NATIVE),
             defaults.dependencies(), defaults.run(), defaults.controlPanel(), contradictoryBuild,
             defaults.processor(), defaults.test(), defaults.sources(), defaults.toolchain(), defaults.ideStubs(),
             defaults.validation(), defaults.testResources(), defaults.controlPanelConfigured()
         );
         assertEquals("native", canonical.build().mode());
 
-        PyprojectModel.Pyronaut compatibility = new PyprojectModel.Pyronaut(
+        ProjectModel.Settings compatibility = new ProjectModel.Settings(
             defaults.coreVersion(), defaults.platformVersion(), defaults.repositories(), defaults.dependencies(),
             defaults.run(), defaults.controlPanel(), contradictoryBuild, defaults.processor(), defaults.test(),
             defaults.sources(), defaults.toolchain(), defaults.ideStubs(), defaults.validation(),
             defaults.testResources(), defaults.controlPanelConfigured()
         );
-        assertEquals(PyprojectModel.PackagingFormat.WHEEL_JVM, compatibility.packaging().format());
+        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, compatibility.packaging().format());
         assertEquals("jvm", compatibility.build().mode());
     }
 
@@ -193,7 +193,7 @@ class PyprojectModelReaderTest {
             mode = "native"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
 
         assertEquals(
             "Unsupported configuration 'tool.pyronaut.build.mode'; use 'tool.pyronaut.packaging.format'",
@@ -213,7 +213,7 @@ class PyprojectModelReaderTest {
                 format = "%s"
                 """.formatted(value));
 
-            PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+            ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
 
             assertTrue(exception.getMessage().contains("fat-jar"), exception.getMessage());
         }
@@ -239,17 +239,17 @@ class PyprojectModelReaderTest {
             additional-test-resources = ["test-assets", "test-fixtures"]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("app", model.pyronaut().sources().python());
-        assertEquals("spec", model.pyronaut().sources().pythonTest());
-        assertEquals("java-src", model.pyronaut().sources().java());
-        assertEquals("java-test", model.pyronaut().sources().javaTest());
-        assertEquals("app-config", model.pyronaut().sources().resources());
-        assertEquals("test-config", model.pyronaut().sources().testResources());
-        assertEquals(List.of("assets", "views"), model.pyronaut().sources().additionalResources());
-        assertEquals(List.of("test-assets", "test-fixtures"), model.pyronaut().sources().additionalTestResources());
-        assertEquals(List.of("app-config", "assets", "views", "src/main/resources"), model.pyronaut().validation().run().resourcesDirs());
-        assertEquals(List.of("app-config", "assets", "views", "src/main/resources", "test-config", "test-assets", "test-fixtures"), model.pyronaut().validation().test().resourcesDirs());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("app", model.settings().sources().python());
+        assertEquals("spec", model.settings().sources().pythonTest());
+        assertEquals("java-src", model.settings().sources().java());
+        assertEquals("java-test", model.settings().sources().javaTest());
+        assertEquals("app-config", model.settings().sources().resources());
+        assertEquals("test-config", model.settings().sources().testResources());
+        assertEquals(List.of("assets", "views"), model.settings().sources().additionalResources());
+        assertEquals(List.of("test-assets", "test-fixtures"), model.settings().sources().additionalTestResources());
+        assertEquals(List.of("app-config", "assets", "views", "src/main/resources"), model.settings().validation().run().resourcesDirs());
+        assertEquals(List.of("app-config", "assets", "views", "src/main/resources", "test-config", "test-assets", "test-fixtures"), model.settings().validation().test().resourcesDirs());
     }
 
     @Test
@@ -265,8 +265,8 @@ class PyprojectModelReaderTest {
             banner-enabled = false
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(false, model.pyronaut().run().bannerEnabled());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(false, model.settings().run().bannerEnabled());
     }
 
     @Test
@@ -284,10 +284,10 @@ class PyprojectModelReaderTest {
             production-enabled = true
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(Boolean.FALSE, model.pyronaut().controlPanel().enabled());
-        assertEquals("/admin/control-panel", model.pyronaut().controlPanel().path());
-        assertEquals(Boolean.TRUE, model.pyronaut().controlPanel().productionEnabled());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(Boolean.FALSE, model.settings().controlPanel().enabled());
+        assertEquals("/admin/control-panel", model.settings().controlPanel().path());
+        assertEquals(Boolean.TRUE, model.settings().controlPanel().productionEnabled());
     }
 
     @Test
@@ -303,7 +303,7 @@ class PyprojectModelReaderTest {
             path = "control-panel"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals(
             "Invalid value for 'tool.pyronaut.control-panel.path': expected an absolute URL path starting with '/'",
             exception.getMessage()
@@ -315,7 +315,7 @@ class PyprojectModelReaderTest {
         Path file = tempDir.resolve("pyroject.toml");
         Files.writeString(file, "[project]\nname='x'\n");
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid config filename 'pyroject.toml'. Expected 'pyproject.toml'", exception.getMessage());
     }
 
@@ -323,7 +323,7 @@ class PyprojectModelReaderTest {
     void rejectMissingFile() {
         Path file = tempDir.resolve("pyproject.toml");
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Missing required file 'pyproject.toml' at: " + file, exception.getMessage());
     }
 
@@ -342,11 +342,11 @@ class PyprojectModelReaderTest {
             test = ["org.junit.jupiter:junit-jupiter-engine"]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(1, model.pyronaut().dependencies().runtime().size());
-        assertEquals("io.micronaut:micronaut-inject-python", model.pyronaut().dependencies().runtime().getFirst());
-        assertEquals(1, model.pyronaut().dependencies().build().size());
-        assertEquals("io.micronaut:micronaut-context-python", model.pyronaut().dependencies().build().getFirst());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(1, model.settings().dependencies().runtime().size());
+        assertEquals("io.micronaut:micronaut-inject-python", model.settings().dependencies().runtime().getFirst());
+        assertEquals(1, model.settings().dependencies().build().size());
+        assertEquals("io.micronaut:micronaut-context-python", model.settings().dependencies().build().getFirst());
     }
 
     @Test
@@ -361,7 +361,7 @@ class PyprojectModelReaderTest {
             [tool.pyronaut.dependencies.artifact-exclusions]
             "io.netty:netty-handler" = ["commons:commons-lang"]
             """);
-        PyprojectModel.Dependencies dependencies = reader.readFile(file).pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = reader.readFile(file).settings().dependencies();
         assertEquals(List.of("io.netty:netty-bom:4.2.17.Final"), dependencies.boms());
         assertEquals(List.of("commons:commons-lang"), dependencies.exclusions());
         assertEquals(List.of("commons:commons-lang"), dependencies.artifactExclusions().get("io.netty:netty-handler"));
@@ -372,7 +372,7 @@ class PyprojectModelReaderTest {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, "[project\nname = \"broken\"\n");
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertTrue(exception.getMessage().startsWith("Invalid TOML in "));
     }
 
@@ -387,7 +387,7 @@ class PyprojectModelReaderTest {
             repositories = "mavenCentral"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.repositories': expected array", exception.getMessage());
     }
 
@@ -401,8 +401,8 @@ class PyprojectModelReaderTest {
             [tool.pyronaut]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("jvm", model.pyronaut().build().mode());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("jvm", model.settings().build().mode());
     }
 
     @Test
@@ -418,7 +418,7 @@ class PyprojectModelReaderTest {
             mode = ["native"]
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals(
             "Unsupported configuration 'tool.pyronaut.build.mode'; use 'tool.pyronaut.packaging.format'",
             exception.getMessage()
@@ -438,7 +438,7 @@ class PyprojectModelReaderTest {
             mode = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals(
             "Unsupported configuration 'tool.pyronaut.build.mode'; use 'tool.pyronaut.packaging.format'",
             exception.getMessage()
@@ -455,15 +455,15 @@ class PyprojectModelReaderTest {
             [tool.pyronaut]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("jvm", model.pyronaut().processor().mode());
-        assertEquals(Boolean.FALSE, model.pyronaut().processor().incremental());
-        assertEquals("conservative", model.pyronaut().processor().pythonIncrementalMode());
-        assertEquals(Boolean.FALSE, model.pyronaut().processor().daemon());
-        assertEquals("off", model.pyronaut().processor().typeCheck().mode());
-        assertEquals("off", model.pyronaut().processor().staticCompilation().mode());
-        assertEquals("__pyronaut__/reports/static-compilation", model.pyronaut().processor().staticCompilation().report());
-        assertEquals(Boolean.FALSE, model.pyronaut().processor().staticCompilation().strict());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("jvm", model.settings().processor().mode());
+        assertEquals(Boolean.FALSE, model.settings().processor().incremental());
+        assertEquals("conservative", model.settings().processor().pythonIncrementalMode());
+        assertEquals(Boolean.FALSE, model.settings().processor().daemon());
+        assertEquals("off", model.settings().processor().typeCheck().mode());
+        assertEquals("off", model.settings().processor().staticCompilation().mode());
+        assertEquals("__pyronaut__/reports/static-compilation", model.settings().processor().staticCompilation().report());
+        assertEquals(Boolean.FALSE, model.settings().processor().staticCompilation().strict());
     }
 
     @Test
@@ -479,8 +479,8 @@ class PyprojectModelReaderTest {
             mode = "native"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("native", model.pyronaut().processor().mode());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("native", model.settings().processor().mode());
     }
 
     @Test
@@ -494,8 +494,8 @@ class PyprojectModelReaderTest {
             incremental = true
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(Boolean.TRUE, model.pyronaut().processor().incremental());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(Boolean.TRUE, model.settings().processor().incremental());
     }
 
     @Test
@@ -509,8 +509,8 @@ class PyprojectModelReaderTest {
             python-incremental-mode = "optimistic"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("optimistic", model.pyronaut().processor().pythonIncrementalMode());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("optimistic", model.settings().processor().pythonIncrementalMode());
     }
 
     @Test
@@ -524,8 +524,8 @@ class PyprojectModelReaderTest {
             daemon = true
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(Boolean.TRUE, model.pyronaut().processor().daemon());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(Boolean.TRUE, model.settings().processor().daemon());
     }
 
     @Test
@@ -539,8 +539,8 @@ class PyprojectModelReaderTest {
             python-incremental-mode = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException exception = assertThrows(
+            ProjectModelException.class,
             () -> reader.readFile(file)
         );
         assertEquals(
@@ -561,8 +561,8 @@ class PyprojectModelReaderTest {
             incremental = "yes"
             """);
 
-        PyprojectModelException exception = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException exception = assertThrows(
+            ProjectModelException.class,
             () -> reader.readFile(file)
         );
         assertEquals(
@@ -584,7 +584,7 @@ class PyprojectModelReaderTest {
             mode = ["native"]
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.processor.mode': expected string", exception.getMessage());
     }
 
@@ -601,7 +601,7 @@ class PyprojectModelReaderTest {
             mode = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid value for 'tool.pyronaut.processor.mode': expected one of [jvm, native]", exception.getMessage());
     }
 
@@ -615,9 +615,9 @@ class PyprojectModelReaderTest {
             [tool.pyronaut]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("jvm", model.pyronaut().test().mode());
-        assertEquals(PyprojectModel.TestEngine.BOTH, model.pyronaut().test().engine());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("jvm", model.settings().test().mode());
+        assertEquals(ProjectModel.TestEngine.BOTH, model.settings().test().engine());
     }
 
     @Test
@@ -631,8 +631,8 @@ class PyprojectModelReaderTest {
             engine = "junit"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(PyprojectModel.TestEngine.JUNIT, model.pyronaut().test().engine());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(ProjectModel.TestEngine.JUNIT, model.settings().test().engine());
     }
 
     @Test
@@ -648,8 +648,8 @@ class PyprojectModelReaderTest {
             mode = "native"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("native", model.pyronaut().test().mode());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("native", model.settings().test().mode());
     }
 
     @Test
@@ -674,13 +674,13 @@ class PyprojectModelReaderTest {
             download-url = "https://example.invalid/graalvm-dev.tar.gz"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("dev", model.pyronaut().toolchain().distribution());
-        assertEquals("native", model.pyronaut().toolchain().type());
-        assertEquals("25.1.0-dev+10.1", model.pyronaut().toolchain().version());
-        assertEquals(Integer.valueOf(25), model.pyronaut().toolchain().javaVersion());
-        assertEquals("jdk-25.1.0-dev-20260429_0111", model.pyronaut().toolchain().releaseTag());
-        assertEquals("https://example.invalid/graalvm-dev.tar.gz", model.pyronaut().toolchain().downloadUrl());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("dev", model.settings().toolchain().distribution());
+        assertEquals("native", model.settings().toolchain().type());
+        assertEquals("25.1.0-dev+10.1", model.settings().toolchain().version());
+        assertEquals(Integer.valueOf(25), model.settings().toolchain().javaVersion());
+        assertEquals("jdk-25.1.0-dev-20260429_0111", model.settings().toolchain().releaseTag());
+        assertEquals("https://example.invalid/graalvm-dev.tar.gz", model.settings().toolchain().downloadUrl());
     }
 
     @Test
@@ -703,12 +703,12 @@ class PyprojectModelReaderTest {
             downloadUrl = "https://example.invalid/graalvm-ee.tar.gz"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("ee", model.pyronaut().toolchain().distribution());
-        assertEquals("jvm", model.pyronaut().toolchain().type());
-        assertEquals(Integer.valueOf(25), model.pyronaut().toolchain().javaVersion());
-        assertEquals("jdk-25.1.0-dev-20260429_0111", model.pyronaut().toolchain().releaseTag());
-        assertEquals("https://example.invalid/graalvm-ee.tar.gz", model.pyronaut().toolchain().downloadUrl());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("ee", model.settings().toolchain().distribution());
+        assertEquals("jvm", model.settings().toolchain().type());
+        assertEquals(Integer.valueOf(25), model.settings().toolchain().javaVersion());
+        assertEquals("jdk-25.1.0-dev-20260429_0111", model.settings().toolchain().releaseTag());
+        assertEquals("https://example.invalid/graalvm-ee.tar.gz", model.settings().toolchain().downloadUrl());
     }
 
     @Test
@@ -722,7 +722,7 @@ class PyprojectModelReaderTest {
             type = "jit"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid value for 'tool.pyronaut.toolchain.type': expected one of [jvm, native]", exception.getMessage());
     }
 
@@ -739,7 +739,7 @@ class PyprojectModelReaderTest {
             mode = ["native"]
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.test.mode': expected string", exception.getMessage());
     }
 
@@ -756,7 +756,7 @@ class PyprojectModelReaderTest {
             mode = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid value for 'tool.pyronaut.test.mode': expected one of [jvm, native]", exception.getMessage());
     }
 
@@ -771,7 +771,7 @@ class PyprojectModelReaderTest {
             engine = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid value for 'tool.pyronaut.test.engine': expected one of [junit, pytest, both]", exception.getMessage());
     }
 
@@ -786,7 +786,7 @@ class PyprojectModelReaderTest {
                 [tool.pyronaut.test]
                 continuous = "%s"
                 """.formatted(mode));
-            assertEquals(mode, reader.readFile(file).pyronaut().test().continuous());
+            assertEquals(mode, reader.readFile(file).settings().test().continuous());
         }
     }
 
@@ -797,7 +797,7 @@ class PyprojectModelReaderTest {
             [project]
             name = "demo"
             """);
-        assertEquals("/tests/", reader.readFile(file).pyronaut().test().reportPathOrDefault());
+        assertEquals("/tests/", reader.readFile(file).settings().test().reportPathOrDefault());
 
         Files.writeString(file, """
             [project]
@@ -806,7 +806,7 @@ class PyprojectModelReaderTest {
             [tool.pyronaut.test]
             report-path = "/pyronaut/tests/"
             """);
-        assertEquals("/pyronaut/tests/", reader.readFile(file).pyronaut().test().reportPathOrDefault());
+        assertEquals("/pyronaut/tests/", reader.readFile(file).settings().test().reportPathOrDefault());
     }
 
     @Test
@@ -820,7 +820,7 @@ class PyprojectModelReaderTest {
             continuous = "reload"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid value for 'tool.pyronaut.test.continuous': expected one of [restart, process]", exception.getMessage());
     }
 
@@ -835,7 +835,7 @@ class PyprojectModelReaderTest {
             engine = ["junit"]
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.test.engine': expected string", exception.getMessage());
     }
 
@@ -858,12 +858,12 @@ class PyprojectModelReaderTest {
             excluded-modules = ["org.slf4j:slf4j-api", "ch.qos.logback:logback-classic"]
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("native", model.pyronaut().build().mode());
-        assertEquals(Boolean.FALSE, model.pyronaut().build().metadata().enabled());
-        assertEquals("0.9.0", model.pyronaut().build().metadata().version());
-        assertEquals("https://example.test/metadata.zip", model.pyronaut().build().metadata().repositoryUrl());
-        assertEquals(List.of("org.slf4j:slf4j-api", "ch.qos.logback:logback-classic"), model.pyronaut().build().metadata().excludedModules());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("native", model.settings().build().mode());
+        assertEquals(Boolean.FALSE, model.settings().build().metadata().enabled());
+        assertEquals("0.9.0", model.settings().build().metadata().version());
+        assertEquals("https://example.test/metadata.zip", model.settings().build().metadata().repositoryUrl());
+        assertEquals(List.of("org.slf4j:slf4j-api", "ch.qos.logback:logback-classic"), model.settings().build().metadata().excludedModules());
     }
 
     @Test
@@ -890,17 +890,17 @@ class PyprojectModelReaderTest {
             base-image = "registry.example.com/acme/pyronaut-runtime:1"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("build/pyronaut-base/pyronaut-run", model.pyronaut().build().nativeBase());
-        assertEquals("example/demo", model.pyronaut().build().docker().imageName());
-        assertEquals("docker/Dockerfile.jvm", model.pyronaut().build().docker().dockerfile());
-        assertEquals("docker/Dockerfile.native", model.pyronaut().build().docker().dockerfileNative());
-        assertEquals("container-registry.oracle.com/graalvm/jdk:25i4", model.pyronaut().build().docker().jvmBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4", model.pyronaut().build().docker().nativeBuilderImage());
-        assertEquals("gcr.io/distroless/base", model.pyronaut().build().docker().nativeBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8", model.pyronaut().build().docker().staticNativeBuilderImage());
-        assertEquals("scratch", model.pyronaut().build().docker().staticNativeBaseImage());
-        assertEquals("registry.example.com/acme/pyronaut-runtime:1", model.pyronaut().build().docker().baseImage());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("build/pyronaut-base/pyronaut-run", model.settings().build().nativeBase());
+        assertEquals("example/demo", model.settings().build().docker().imageName());
+        assertEquals("docker/Dockerfile.jvm", model.settings().build().docker().dockerfile());
+        assertEquals("docker/Dockerfile.native", model.settings().build().docker().dockerfileNative());
+        assertEquals("container-registry.oracle.com/graalvm/jdk:25i4", model.settings().build().docker().jvmBaseImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4", model.settings().build().docker().nativeBuilderImage());
+        assertEquals("gcr.io/distroless/base", model.settings().build().docker().nativeBaseImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8", model.settings().build().docker().staticNativeBuilderImage());
+        assertEquals("scratch", model.settings().build().docker().staticNativeBaseImage());
+        assertEquals("registry.example.com/acme/pyronaut-runtime:1", model.settings().build().docker().baseImage());
     }
 
     @Test
@@ -914,7 +914,7 @@ class PyprojectModelReaderTest {
             base-image = "default"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
 
         assertTrue(exception.getMessage().contains("base-image"), exception.getMessage());
     }
@@ -940,16 +940,16 @@ class PyprojectModelReaderTest {
             baseImage = "example/runtime"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(null, model.pyronaut().build().nativeBase());
-        assertEquals("example/demo", model.pyronaut().build().docker().imageName());
-        assertEquals("DockerfileNative", model.pyronaut().build().docker().dockerfileNative());
-        assertEquals("example/jvm", model.pyronaut().build().docker().jvmBaseImage());
-        assertEquals("example/builder", model.pyronaut().build().docker().nativeBuilderImage());
-        assertEquals("example/native", model.pyronaut().build().docker().nativeBaseImage());
-        assertEquals("example/static-builder", model.pyronaut().build().docker().staticNativeBuilderImage());
-        assertEquals("example/static-native", model.pyronaut().build().docker().staticNativeBaseImage());
-        assertEquals("example/runtime", model.pyronaut().build().docker().baseImage());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(null, model.settings().build().nativeBase());
+        assertEquals("example/demo", model.settings().build().docker().imageName());
+        assertEquals("DockerfileNative", model.settings().build().docker().dockerfileNative());
+        assertEquals("example/jvm", model.settings().build().docker().jvmBaseImage());
+        assertEquals("example/builder", model.settings().build().docker().nativeBuilderImage());
+        assertEquals("example/native", model.settings().build().docker().nativeBaseImage());
+        assertEquals("example/static-builder", model.settings().build().docker().staticNativeBuilderImage());
+        assertEquals("example/static-native", model.settings().build().docker().staticNativeBaseImage());
+        assertEquals("example/runtime", model.settings().build().docker().baseImage());
     }
 
     @Test
@@ -969,12 +969,12 @@ class PyprojectModelReaderTest {
             destination-dir = "__pyronaut__/custom-stubs"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(Boolean.FALSE, model.pyronaut().ideStubs().enabled());
-        assertEquals("pycharm", model.pyronaut().ideStubs().ide());
-        assertEquals(List.of("io.micronaut.http", "jakarta.inject"), model.pyronaut().ideStubs().packages());
-        assertEquals(List.of("*ModuleInfo", "io.micronaut.http.internal.*"), model.pyronaut().ideStubs().excludePatterns());
-        assertEquals("__pyronaut__/custom-stubs", model.pyronaut().ideStubs().destinationDir());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(Boolean.FALSE, model.settings().ideStubs().enabled());
+        assertEquals("pycharm", model.settings().ideStubs().ide());
+        assertEquals(List.of("io.micronaut.http", "jakarta.inject"), model.settings().ideStubs().packages());
+        assertEquals(List.of("*ModuleInfo", "io.micronaut.http.internal.*"), model.settings().ideStubs().excludePatterns());
+        assertEquals("__pyronaut__/custom-stubs", model.settings().ideStubs().destinationDir());
     }
 
     @Test
@@ -990,7 +990,7 @@ class PyprojectModelReaderTest {
             enabled = "yes"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.build.metadata.enabled': expected boolean", exception.getMessage());
     }
 
@@ -1025,17 +1025,17 @@ class PyprojectModelReaderTest {
             output-dir = "build/reports/run"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().enabled());
-        assertEquals(Boolean.FALSE, model.pyronaut().validation().failOnNotPresent());
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().validateDependencyInjection());
-        assertEquals("all-beans", model.pyronaut().validation().dependencyInjectionValidationStrategy());
-        assertEquals("json", model.pyronaut().validation().format());
-        assertEquals(List.of("micronaut.config.deprecated"), model.pyronaut().validation().suppressions());
-        assertEquals(List.of("missing.bean"), model.pyronaut().validation().suppressInjectErrors());
-        assertEquals(List.of("dev", "cloud"), model.pyronaut().validation().run().environments());
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().run().overrideClasspath());
-        assertEquals(List.of("/tmp/run-cp"), model.pyronaut().validation().run().classpath());
+        ProjectModel model = reader.readFile(file);
+        assertEquals(Boolean.TRUE, model.settings().validation().enabled());
+        assertEquals(Boolean.FALSE, model.settings().validation().failOnNotPresent());
+        assertEquals(Boolean.TRUE, model.settings().validation().validateDependencyInjection());
+        assertEquals("all-beans", model.settings().validation().dependencyInjectionValidationStrategy());
+        assertEquals("json", model.settings().validation().format());
+        assertEquals(List.of("micronaut.config.deprecated"), model.settings().validation().suppressions());
+        assertEquals(List.of("missing.bean"), model.settings().validation().suppressInjectErrors());
+        assertEquals(List.of("dev", "cloud"), model.settings().validation().run().environments());
+        assertEquals(Boolean.TRUE, model.settings().validation().run().overrideClasspath());
+        assertEquals(List.of("/tmp/run-cp"), model.settings().validation().run().classpath());
     }
 
     @Test
@@ -1051,7 +1051,7 @@ class PyprojectModelReaderTest {
             fail-on-not-present = "yes"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.validation.fail-on-not-present': expected boolean", exception.getMessage());
     }
 
@@ -1087,8 +1087,8 @@ class PyprojectModelReaderTest {
             "TEST_RESOURCES_MODE" = "standalone"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        ProjectModel model = reader.readFile(file);
+        ProjectModel.TestResources testResources = model.settings().testResources();
         assertEquals(true, testResources.configured());
         assertEquals(Boolean.TRUE, testResources.enabled());
         assertEquals("2.9.0", testResources.version());
@@ -1121,7 +1121,7 @@ class PyprojectModelReaderTest {
             client-timeout = "fast"
             """);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        ProjectModelException exception = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
         assertEquals("Invalid type for 'tool.pyronaut.test-resources.client-timeout': expected integer", exception.getMessage());
     }
 
@@ -1160,24 +1160,24 @@ class PyprojectModelReaderTest {
             "micronaut.server.host" = "127.0.0.1"
             """);
 
-        PyprojectModel model = reader.readFile(file);
-        assertEquals("https://example.test/metadata.zip", model.pyronaut().build().metadata().repositoryUrl());
-        assertEquals(List.of("org.slf4j:slf4j-api"), model.pyronaut().build().metadata().excludedModules());
-        assertEquals(Boolean.FALSE, model.pyronaut().validation().failOnNotPresent());
-        assertEquals(Boolean.TRUE, model.pyronaut().validation().validateDependencyInjection());
-        assertEquals("all-beans", model.pyronaut().validation().dependencyInjectionValidationStrategy());
-        assertEquals(Boolean.TRUE, model.pyronaut().testResources().configured());
-        assertEquals(Integer.valueOf(18081), model.pyronaut().testResources().explicitPort());
-        assertEquals(Boolean.FALSE, model.pyronaut().testResources().inferClasspath());
-        assertEquals(Integer.valueOf(90), model.pyronaut().testResources().clientTimeout());
-        assertEquals(Boolean.TRUE, model.pyronaut().testResources().sharedServer());
-        assertEquals("demo", model.pyronaut().testResources().sharedServerNamespace());
-        assertEquals("logs", model.pyronaut().testResources().logsDir());
-        assertEquals(Integer.valueOf(15), model.pyronaut().testResources().serverIdleTimeoutMinutes());
-        assertEquals(Boolean.TRUE, model.pyronaut().testResources().debugServer());
-        assertEquals("/opt/jdk/bin/java", model.pyronaut().testResources().javaExecutable());
-        assertEquals("leyden", model.pyronaut().testResources().startupOptimization());
-        assertEquals(List.of("--enable-preview"), model.pyronaut().testResources().leydenJvmArgs());
-        assertEquals(Map.of("micronaut.server.host", "127.0.0.1"), model.pyronaut().testResources().serverSystemProperties());
+        ProjectModel model = reader.readFile(file);
+        assertEquals("https://example.test/metadata.zip", model.settings().build().metadata().repositoryUrl());
+        assertEquals(List.of("org.slf4j:slf4j-api"), model.settings().build().metadata().excludedModules());
+        assertEquals(Boolean.FALSE, model.settings().validation().failOnNotPresent());
+        assertEquals(Boolean.TRUE, model.settings().validation().validateDependencyInjection());
+        assertEquals("all-beans", model.settings().validation().dependencyInjectionValidationStrategy());
+        assertEquals(Boolean.TRUE, model.settings().testResources().configured());
+        assertEquals(Integer.valueOf(18081), model.settings().testResources().explicitPort());
+        assertEquals(Boolean.FALSE, model.settings().testResources().inferClasspath());
+        assertEquals(Integer.valueOf(90), model.settings().testResources().clientTimeout());
+        assertEquals(Boolean.TRUE, model.settings().testResources().sharedServer());
+        assertEquals("demo", model.settings().testResources().sharedServerNamespace());
+        assertEquals("logs", model.settings().testResources().logsDir());
+        assertEquals(Integer.valueOf(15), model.settings().testResources().serverIdleTimeoutMinutes());
+        assertEquals(Boolean.TRUE, model.settings().testResources().debugServer());
+        assertEquals("/opt/jdk/bin/java", model.settings().testResources().javaExecutable());
+        assertEquals("leyden", model.settings().testResources().startupOptimization());
+        assertEquals(List.of("--enable-preview"), model.settings().testResources().leydenJvmArgs());
+        assertEquals(Map.of("micronaut.server.host", "127.0.0.1"), model.settings().testResources().serverSystemProperties());
     }
 }

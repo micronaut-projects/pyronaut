@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
@@ -93,8 +93,8 @@ class MavenRepositoryConfigurationTest {
         assertNotEquals(configuration.fingerprint(), MavenRepositoryConfiguration.load(secondSettings).fingerprint());
 
         Files.writeString(settings, "[maven]\nrepositories = []\n", StandardCharsets.UTF_8);
-        PyprojectModelException failure = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException failure = assertThrows(
+            ProjectModelException.class,
             () -> MavenRepositoryConfiguration.load(settings)
         );
         assertTrue(failure.getMessage().contains("repositories"), failure.getMessage());
@@ -120,8 +120,8 @@ class MavenRepositoryConfigurationTest {
             {"[maven]\n[[maven.mirrors]]\nid = \"pyronaut-lock\"\nurl = \"https://repo.example\"\nmirror-of = \"*\"\n", "reserved"}
         }) {
             Files.writeString(settings, invalid[0], StandardCharsets.UTF_8);
-            PyprojectModelException invalidFailure = assertThrows(
-                PyprojectModelException.class,
+            ProjectModelException invalidFailure = assertThrows(
+                ProjectModelException.class,
                 () -> MavenRepositoryConfiguration.load(settings)
             );
             assertTrue(invalidFailure.getMessage().toLowerCase().contains(invalid[1].toLowerCase()),
@@ -284,7 +284,7 @@ class MavenRepositoryConfigurationTest {
         try {
             Path local = tempDir.resolve("local");
             MavenClasspathResolver resolver = resolver(system);
-            PyprojectModel project = model(List.of("mavenCentral"), List.of("example:offline:1.0"));
+            ProjectModel project = model(List.of("mavenCentral"), List.of("example:offline:1.0"));
             resolver.resolveScopeDetails(project, InstallScope.RUNTIME, local, false);
             Path marker = local.resolve("example/offline/1.0/_remote.repositories");
             assertTrue(Files.readAllLines(marker).stream().anyMatch(line -> line.contains("internal")),
@@ -365,13 +365,13 @@ class MavenRepositoryConfigurationTest {
         );
     }
 
-    private static PyprojectModel model(List<String> repositories, List<String> runtime) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+    private static ProjectModel model(List<String> repositories, List<String> runtime) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
             null,
             null,
             repositories,
             null,
-            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
             null,
             null,
             null,

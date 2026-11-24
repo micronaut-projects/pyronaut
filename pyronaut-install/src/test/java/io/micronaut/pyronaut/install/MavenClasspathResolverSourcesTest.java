@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.resolution.ArtifactRequest;
 import org.eclipse.aether.resolution.ArtifactResult;
@@ -55,9 +55,9 @@ class MavenClasspathResolverSourcesTest {
                 """.formatted(artifactId));
         }
         Files.writeString(repository.resolve("example/available/1.0/available-1.0-sources.jar"), "sources");
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
             null, null, List.of(repository.toUri().toString()), null,
-            new PyprojectModel.Dependencies(List.of("example:available:1.0", "example:missing:1.0"),
+            new ProjectModel.Dependencies(List.of("example:available:1.0", "example:missing:1.0"),
                 List.of(), List.of(), List.of(), List.of(), List.of(), Map.of()),
             null, null, null, null, null, null, null, null, null, null, false));
         List<List<ArtifactRequest>> sourceBatches = new ArrayList<>();

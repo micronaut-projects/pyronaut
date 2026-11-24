@@ -23,7 +23,7 @@ import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.ResourceRoot;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
@@ -102,11 +102,11 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
     @Override
     public void start(Path root,
                       PyronautRunMain.ResolvedProjectLayout layout,
-                      PyprojectModel model,
+                      ProjectModel model,
                       List<String> appArgs,
                       Callable<Boolean> launcher) throws IOException {
         Path classes = layout.processedClassesRoot().toAbsolutePath().normalize();
-        PyprojectModel.Sources sources = model.pyronaut().sources();
+        ProjectModel.Sources sources = model.settings().sources();
         Path python = DevReloadFiles.resolve(root, sources.python());
         Path java = DevReloadFiles.resolve(root, sources.java());
         Set<Path> additionalResources = new LinkedHashSet<>();

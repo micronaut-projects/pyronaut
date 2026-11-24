@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
@@ -179,14 +179,14 @@ class MavenResolutionPolicyTest {
 
         for (String value : List.of("-1", "1.0", "\"four\"")) {
             Files.writeString(settings, "[maven]\nretry-count = " + value + "\n", StandardCharsets.UTF_8);
-            assertThrows(PyprojectModelException.class, () -> MavenRepositoryConfiguration.load(settings));
+            assertThrows(ProjectModelException.class, () -> MavenRepositoryConfiguration.load(settings));
         }
         for (String invalid : List.of(
             "[maven.version-overrides]\n\"org.example:bad/module\" = \"1.0\"\n",
             "[maven.version-overrides]\n\"org.example:bad\" = \" 1.0\"\n",
             "[maven.version-overrides]\n\"org.example:bad\" = \"1/0\"\n")) {
             Files.writeString(settings, invalid, StandardCharsets.UTF_8);
-            assertThrows(PyprojectModelException.class, () -> MavenRepositoryConfiguration.load(settings));
+            assertThrows(ProjectModelException.class, () -> MavenRepositoryConfiguration.load(settings));
         }
     }
 
@@ -229,10 +229,10 @@ class MavenResolutionPolicyTest {
             """.formatted(group, artifact, version, body), StandardCharsets.UTF_8);
     }
 
-    private static PyprojectModel model(Path repository, String coordinate, String coreVersion, String platformVersion) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+    private static ProjectModel model(Path repository, String coordinate, String coreVersion, String platformVersion) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
             coreVersion, platformVersion, List.of(repository.toUri().toString()), null,
-            new PyprojectModel.Dependencies(List.of(coordinate), List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(List.of(coordinate), List.of(), List.of(), List.of()),
             null, null, null, null, null, null, null, null, null, null, false
         ));
     }

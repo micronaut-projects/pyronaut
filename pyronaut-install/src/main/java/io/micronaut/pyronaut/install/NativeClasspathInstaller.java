@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 
@@ -42,7 +42,7 @@ final class NativeClasspathInstaller {
         this.resolver = resolver;
     }
 
-    void install(PyprojectModel model,
+    void install(ProjectModel model,
                  Path descriptorDirectory,
                  Path localRepository,
                  boolean offline,

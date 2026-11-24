@@ -23,7 +23,7 @@ import java.util.Map;
  * The kind of file a project is described in: what the file is called, where it has the name and the version of the
  * project, where the settings of the tool, and how it writes their keys.
  *
- * <p>The settings are specified once, in {@link PyprojectConfigSpec}, at the paths they have in a
+ * <p>The settings are specified once, in {@link ProjectConfigSpec}, at the paths they have in a
  * {@code pyproject.toml}: {@code tool.pyronaut.dependencies.development-runtime}. A file of another kind has the same
  * setting at the path {@link #path(String)} gives, which is the one its reader looks at, its errors name and its
  * schema describes: {@code micronaut.dependencies.developmentRuntime} in a {@code package.json}. A setting that is
@@ -35,13 +35,13 @@ public final class ProjectFile {
      * The {@code pyproject.toml} of a Python project.
      */
     public static final ProjectFile PYPROJECT = new ProjectFile("pyproject.toml", "project", "tool.pyronaut", Keys.KEBAB,
-        false, PyprojectConfigSpec.TYPESCRIPT, List.of(), Map.of());
+        false, ProjectConfigSpec.TYPESCRIPT, List.of(), Map.of());
 
     /**
      * The {@code project.toml} beside the build of a Java project that has Python sources.
      */
     public static final ProjectFile PROJECT_TOML = new ProjectFile("project.toml", "project", "tool.pyronaut", Keys.KEBAB,
-        false, PyprojectConfigSpec.TYPESCRIPT, List.of(), Map.of());
+        false, ProjectConfigSpec.TYPESCRIPT, List.of(), Map.of());
 
     /**
      * The {@code package.json} of a TypeScript project: the name and the version are the package's, and the settings
@@ -49,7 +49,7 @@ public final class ProjectFile {
      * not know is refused there, since nothing else reads the field.
      */
     public static final ProjectFile PACKAGE_JSON = new ProjectFile("package.json", "", "micronaut", Keys.CAMEL,
-        true, concat(PyprojectConfigSpec.PYTHON, List.of("project.dynamic", "build-system")),
+        true, concat(ProjectConfigSpec.PYTHON, List.of("project.dynamic", "build-system")),
         List.of("tool.pyronaut.core.version", "tool.pyronaut.platform.version"),
         Map.of(
             "tool.pyronaut.sources.resources", "resources",
@@ -172,7 +172,7 @@ public final class ProjectFile {
      * @return the paths this file may have it at, the one it is specified at first and the older spellings a file
      *     that is not strict still reads after it, and none where this file has no such setting
      */
-    public List<String> paths(PyprojectConfigSpec.FieldSpec field) {
+    public List<String> paths(ProjectConfigSpec.FieldSpec field) {
         return paths(field.canonicalPath(), field.allPaths());
     }
 
@@ -182,7 +182,7 @@ public final class ProjectFile {
      * @param section a section of settings
      * @return the paths this file may have it at, and none where this file has no such section
      */
-    public List<String> paths(PyprojectConfigSpec.SectionSpec section) {
+    public List<String> paths(ProjectConfigSpec.SectionSpec section) {
         return paths(section.canonicalPath(), section.allPaths());
     }
 
@@ -214,7 +214,7 @@ public final class ProjectFile {
      * @return what it is where this file does not give it, which may differ by the layout projects of the file's
      *     language have
      */
-    public Object defaultValue(PyprojectConfigSpec.FieldSpec field) {
+    public Object defaultValue(ProjectConfigSpec.FieldSpec field) {
         Object here = defaults.get(field.canonicalPath());
         return here != null ? here : field.defaultValue();
     }
