@@ -12,8 +12,9 @@ dependencies {
     implementation(project(":micronaut-pyronaut-jar-build"))
     // the tree the reader of the project model takes
     implementation(mn.micronaut.json.core)
-    // beside the launcher of development mode in test mode: what reports the runs to an editor
-    runtimeOnly(project(":micronaut-pyronaut-dev-reports"))
+    // what writes the manifest of development mode and reads the marker of a relaunch, and beside the launcher
+    // in a JVM of its own, the launcher itself and what reports the test runs to an editor
+    implementation(project(":micronaut-pyronaut-dev-launch"))
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)

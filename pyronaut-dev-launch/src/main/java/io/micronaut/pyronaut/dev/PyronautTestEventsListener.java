@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -63,14 +65,22 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * for the test identifiers of the events.
      */
     public static final String TESTS_ROOT_PROPERTY = "pyronaut.dev.test.tests-root";
+    /**
+     * The system property that names a properties file with the source file of a test class, relative to the
+     * project, by the name of the class: for the tests of a guest language that JUnit runs as classes written for
+     * their files, as it runs a test file of TypeScript. Such a test is identified by its file and the name it shows.
+     */
+    public static final String SOURCES_PROPERTY = "pyronaut.dev.test.sources";
 
     private static final Logger LOG = LoggerFactory.getLogger(PyronautTestEventsListener.class);
     private static final String PYTEST_TEST_SEGMENT = "[test:";
+    private static final String DYNAMIC_TEST_SEGMENT = "[dynamic-test:";
 
     private final Path file;
     private final Path projectDir;
     private final String testsRoot;
     private final Supplier<String> runIds;
+    private final Map<String, String> sources;
     private String runId = "";
     private long sequence;
 
@@ -81,10 +91,16 @@ public final class PyronautTestEventsListener implements TestReportListener {
         this(path(System.getProperty(EVENTS_PROPERTY)),
             path(System.getProperty(PROJECT_DIR_PROPERTY)),
             System.getProperty(TESTS_ROOT_PROPERTY, ""),
-            () -> UUID.randomUUID().toString());
+            () -> UUID.randomUUID().toString(),
+            sources(path(System.getProperty(SOURCES_PROPERTY))));
     }
 
     PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds) {
+        this(file, projectDir, testsRoot, runIds, Map.of());
+    }
+
+    PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds, Map<String, String> sources) {
+        this.sources = sources;
         this.file = file;
         this.projectDir = projectDir == null ? null : projectDir.toAbsolutePath().normalize();
         this.testsRoot = testsRoot.isEmpty() || testsRoot.endsWith("/") ? testsRoot : testsRoot + "/";
@@ -161,7 +177,30 @@ public final class PyronautTestEventsListener implements TestReportListener {
             String name = uniqueId.substring(segment + PYTEST_TEST_SEGMENT.length(), end < 0 ? uniqueId.length() : end);
             return pytestFile(className) + "::" + name;
         }
+        String source = sources.get(className);
+        if (source != null) {
+            // What JUnit calls a test it was handed while the file ran is its position among the others, which says
+            // nothing to whoever reads the file: the name it shows is the one the file gives it
+            return source + "::" + (uniqueId.contains(DYNAMIC_TEST_SEGMENT) ? test.displayName() : test.name());
+        }
         return className + "::" + test.name();
+    }
+
+    // The source file of each test class, from the properties file a launcher wrote; none where it wrote none
+    private static Map<String, String> sources(Path file) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return Map.of();
+        }
+        Properties read = new Properties();
+        try (InputStream in = Files.newInputStream(file)) {
+            read.load(in);
+        } catch (IOException e) {
+            LOG.debug("Cannot read the sources of the test classes from {}: {}", file, e.getMessage());
+            return Map.of();
+        }
+        Map<String, String> sources = new LinkedHashMap<>();
+        read.stringPropertyNames().forEach(name -> sources.put(name, read.getProperty(name)));
+        return sources;
     }
 
     private String pytestFile(String className) {

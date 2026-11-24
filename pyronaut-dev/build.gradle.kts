@@ -79,7 +79,7 @@ dependencies {
     // each generation's classes defined at runtime (-H:+RuntimeClassLoading)
     implementation("io.micronaut:micronaut-dev:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
     // the events of the test runs, which every language reports alike
-    implementation(project(":micronaut-pyronaut-dev-reports"))
+    implementation(project(":micronaut-pyronaut-dev-launch"))
     implementation("io.micronaut:micronaut-dev-livereload:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
     // the live HTML report of test mode, which pyronaut test -t runs in process in the image too
     implementation("io.micronaut:micronaut-dev-test-report:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")

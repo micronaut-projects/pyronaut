@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,6 +79,20 @@ class PyronautTestEventsListenerTest {
             "api/test_app.py", "test_get", "test_get");
         assertEquals("tests/api/test_app.py::TestApi::test_get", listener.testId(relative));
         assertEquals("tests/test_app.py::test_hello", listener.testId(PYTEST));
+    }
+
+    @Test
+    void aTestOfAFileThatJUnitRunsAsAClassIsNamedByItsFileAndTheNameItShows() {
+        // a test file of TypeScript is a class of JUnit whose tests are handed over as the file runs
+        PyronautTestEventsListener listener = new PyronautTestEventsListener(null, Path.of("/work/shop"), "", () -> "run",
+            Map.of("shop.books_test", "test/shop/books.test.ts"));
+        TestId handed = new TestId("[engine:junit-jupiter]/[class:shop.books_test]/[test-factory:tests()]/[dynamic-container:#1]/[dynamic-test:#2]",
+            "shop.books_test", "tests()[1][2]", "lists every book");
+        assertEquals("test/shop/books.test.ts::lists every book", listener.testId(handed));
+        // a method of such a class keeps its name, and a class the launcher named no file for is named as before
+        TestId method = new TestId("[engine:junit-jupiter]/[class:shop.books_test]/[method:setup()]", "shop.books_test", "setup()", "setup()");
+        assertEquals("test/shop/books.test.ts::setup()", listener.testId(method));
+        assertEquals("com.example.AppTest::hello()", listener.testId(JUNIT));
     }
 
     private static void run(PyronautTestEventsListener listener, String runId) {

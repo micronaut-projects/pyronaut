@@ -25,21 +25,20 @@ import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.ResourceRoot;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
+import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
+import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -74,14 +73,14 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
      * {@code __pyronaut__/micronaut-dev}: the CLI relaunches a process that exited with that status only when it
      * finds the file, so that an application that exits with the same status itself is not started again.
      */
-    static final String RELAUNCH_MARKER = "relaunch";
+    static final String RELAUNCH_MARKER = RelaunchMarker.FILE_NAME;
 
     private static final String MAIN_CLASS = "pyronaut_application.PyronautMain";
     private static final String MAIN_PASS = "main";
 
     private ClassLoader parent;
     private Path generations;
-    private Path relaunchMarker;
+    private Path devDirectory;
     private Callable<Boolean> launcher;
 
     /**
@@ -134,8 +133,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
-        this.relaunchMarker = devDir.resolve(RELAUNCH_MARKER);
-        Files.deleteIfExists(relaunchMarker);
+        this.devDirectory = devDir;
+        RelaunchMarker.clear(devDir);
         List<Path> buildDependencies;
         List<String> options;
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
@@ -173,40 +172,20 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<Path> compileClasspath,
                               List<Path> processorPath,
                               List<String> options) throws IOException {
-        DevReloadFiles.writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
-        DevReloadFiles.writeLines(devDir.resolve("processor.argfile"), processorPath.stream().map(Path::toString).toList());
-        DevReloadFiles.writeLines(devDir.resolve("options.argfile"), options);
-        Properties properties = new Properties();
-        properties.setProperty("micronaut.dev.main-class", MAIN_CLASS);
-        properties.setProperty("micronaut.dev.project-dir", root.toString());
-        properties.setProperty("micronaut.dev.strategy", strategy(NativeImageUtils.inImageRuntimeCode()));
-        properties.setProperty("micronaut.dev.reloadable", classes.toString());
-        properties.setProperty("micronaut.dev.compile-classpath", "@compile.argfile");
-        properties.setProperty("micronaut.dev.processor-path", "@processor.argfile");
-        if (Files.isDirectory(python)) {
-            properties.setProperty("micronaut.dev.sources.python", python.toString());
-            properties.setProperty("micronaut.dev.compile.python.output", classes.toString());
-            properties.setProperty("micronaut.dev.compile.python.options", "@options.argfile");
-        }
-        if (Files.isDirectory(java)) {
+        // the shape of the manifest is the one every guest language writes: what is Python's is the names
+        DevLaunchManifest manifest = DevLaunchManifest.in(devDir, root)
+            .set("main-class", MAIN_CLASS)
+            .set("strategy", strategy(NativeImageUtils.inImageRuntimeCode()))
+            .reloadable(List.of(classes))
+            .classpath("compile-classpath", "compile.argfile", compileClasspath)
+            .classpath("processor-path", "processor.argfile", processorPath);
+        String optionsFile = manifest.argumentFile("options.argfile", options);
+        return manifest.sources("python", python, classes, optionsFile)
             // compiled with the Python sources, into the same output
-            properties.setProperty("micronaut.dev.sources.java", java.toString());
-            properties.setProperty("micronaut.dev.compile.java.output", classes.toString());
-            properties.setProperty("micronaut.dev.compile.java.options", "@options.argfile");
-        }
-        List<String> configRoots = config.stream().filter(Files::isDirectory).map(Path::toString).toList();
-        if (!configRoots.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.config", String.join(",", configRoots));
-        }
-        List<String> other = additional.stream().filter(Files::isDirectory).map(Path::toString).toList();
-        if (!other.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.other", String.join(",", other));
-        }
-        Path manifest = devDir.resolve("dev.properties");
-        try (OutputStream out = Files.newOutputStream(manifest)) {
-            properties.store(out, "Written by pyronaut dev for the micronaut-dev runtime");
-        }
-        return manifest;
+            .sources("java", java, classes, optionsFile)
+            .roots("resources.config", config)
+            .roots("resources.other", additional)
+            .write("dev.properties", "Written by pyronaut dev for the micronaut-dev runtime");
     }
 
     /**
@@ -259,11 +238,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
      */
     @Override
     protected void relaunch(DevRuntime runtime) {
-        try {
-            Files.writeString(relaunchMarker, "generation budget of " + runtime.manifest().maxGenerations() + " spent\n", StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("Cannot mark the relaunch in " + relaunchMarker + ": " + e.getMessage());
-        }
+        RelaunchMarker.mark(devDirectory, "generation budget of " + runtime.manifest().maxGenerations() + " spent");
         super.relaunch(runtime);
     }
 

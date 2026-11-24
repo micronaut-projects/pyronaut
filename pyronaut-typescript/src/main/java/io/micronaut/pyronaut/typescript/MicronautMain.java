@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
+import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
 import io.micronaut.pyronaut.install.InstallScope;
 import io.micronaut.pyronaut.install.ProjectDependencies;
@@ -55,12 +57,10 @@ public final class MicronautMain {
     private static final String LOCK_FILE = "micronaut.lock";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
-    private static final String DEV_LAUNCHER = "io.micronaut.dev.MicronautDevMain";
-    // the status the launcher ends with when its budget of generations is spent: MicronautDevMain.RELAUNCH
-    private static final int RELAUNCH = 3;
+    private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
     private static final int RESTART = -2;
-    private static final String REPORTS_JAR = "micronaut-pyronaut-dev-reports";
+    private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
@@ -286,15 +286,15 @@ public final class MicronautMain {
         return 0;
     }
 
-    // The jar of the listener that reports the test runs to an editor, among the jars this command is installed
-    // with: beside a native executable, or on the class path of the JVM that runs it
-    private static Path reportsLibrary() throws IOException {
+    // The jar of what the launchers of every language share, the launcher that is started and the listener that
+    // reports the test runs to an editor, among the jars this command is installed with: beside a native executable, or on the class path of the JVM that runs it
+    private static Path launchLibrary() throws IOException {
         Path libraries = null;
         if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
             libraries = packagerLibraries();
         } else {
             for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
-                if (Path.of(entry).getFileName() != null && Path.of(entry).getFileName().toString().startsWith(REPORTS_JAR)) {
+                if (Path.of(entry).getFileName() != null && Path.of(entry).getFileName().toString().startsWith(LAUNCH_JAR)) {
                     return Path.of(entry).toAbsolutePath();
                 }
             }
@@ -303,7 +303,7 @@ public final class MicronautMain {
             return null;
         }
         try (Stream<Path> files = Files.list(libraries)) {
-            return files.filter(file -> file.getFileName().toString().startsWith(REPORTS_JAR)).findFirst().orElse(null);
+            return files.filter(file -> file.getFileName().toString().startsWith(LAUNCH_JAR)).findFirst().orElse(null);
         }
     }
 
@@ -340,8 +340,9 @@ public final class MicronautMain {
         return execute(command);
     }
 
-    // Development mode: the launcher of micronaut-dev is told of the project by a manifest, and from there on
-    // watches the sources, compiles what changed and patches or restarts the application by itself
+    // Development mode: the launcher is told of the project by a manifest, and from there on watches the sources,
+    // compiles what changed and patches or restarts the application by itself. The manifest is written, and the
+    // launcher started, as Pyronaut does for a Python project: by what the two share.
     private int dev() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
@@ -350,24 +351,15 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
-        Path manifest = project.state().resolve("dev.properties");
-        StringBuilder entries = manifest("dev", project.classpathFile("runtime"));
-        entries.append("micronaut.dev.main-class=").append(Project.MAIN_CLASS).append('\n');
-        // the launcher keeps its generations below build/ unless it is told where: the project of a build tool
-        entries.append("micronaut.dev.generations=").append(escaped(project.state().resolve("dev").resolve("generations"))).append('\n');
-        Files.writeString(manifest, entries);
+        Path directory = project.state().resolve("dev");
+        Path manifest = manifest(directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(classpath("development-runtime"));
-        List<String> command = java(classpath);
-        command.add(DEV_LAUNCHER);
-        command.add("--manifest");
-        command.add(manifest.toString());
-        command.addAll(options.applicationArguments());
         // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(command);
+        return develop(directory, launcher(classpath, List.of(), manifest));
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -384,78 +376,105 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
-        Path manifest = project.state().resolve("test.properties");
-        StringBuilder entries = manifest("dev", project.classpathFile("test"));
-        entries.append("micronaut.dev.mode=test\n");
-        entries.append("micronaut.dev.main-class=").append(Project.MAIN_CLASS).append('\n');
-        entries.append("micronaut.dev.test.sources.typescript=").append(escaped(project.tests())).append('\n');
-        entries.append("micronaut.dev.test.compile.typescript.output=").append(escaped(project.classes("dev-test"))).append('\n');
-        // the options of the test sources are their own: the compiler and the npm packages are the application's
-        entries.append("micronaut.dev.test.compile.typescript.options=").append(compilerOptions()).append('\n');
-        entries.append("micronaut.dev.test.compile.typescript.at-start=true\n");
-        entries.append("micronaut.dev.test.runner=junit-platform\n");
-        entries.append("micronaut.dev.test.selection=all\n");
-        entries.append("micronaut.dev.test.reports=").append(escaped(project.state().resolve("reports").resolve("tests"))).append('\n');
-        entries.append("micronaut.dev.test.html-report=").append(escaped(project.state().resolve("reports").resolve("tests-html"))).append('\n');
-        entries.append("micronaut.dev.generations=").append(escaped(project.state().resolve("test").resolve("generations"))).append('\n');
+        Path directory = project.state().resolve("test");
+        Path reports = project.state().resolve("reports").resolve("tests");
+        DevLaunchManifest described = manifest(directory, "test");
+        described.testMode()
+            // the options of the test sources are their own: the compiler and the npm packages are the application's
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("options.argfile", compilerOptions()))
+            .set("test.compile.typescript.at-start", "true")
+            .set("test.runner", "junit-platform")
+            .set("test.selection", "all")
+            .set("test.reports", reports.toString())
+            .set("test.html-report", project.state().resolve("reports").resolve("tests-html").toString());
         if (!options.watch()) {
-            entries.append("micronaut.dev.test.once=true\n");
+            described.set("test.once", "true");
         }
-        Files.writeString(manifest, entries);
+        Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("test"))) {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(classpath("test"));
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
-        // registers with the development runtime, which serves any language. Its jar comes with this command.
-        Path events = project.state().resolve("reports").resolve("tests").resolve("events.ndjson");
-        Path reports = reportsLibrary();
-        if (reports != null) {
-            classpath.add(reports);
-        }
-        List<String> command = java(classpath);
-        if (reports != null) {
-            command.add("-Dpyronaut.dev.test.events=" + events);
-            command.add("-Dpyronaut.dev.test.project-dir=" + project.directory());
-            command.add("-Dpyronaut.dev.test.tests-root=" + project.directory().relativize(project.tests()).toString().replace(File.separatorChar, '/'));
-        }
-        command.add(DEV_LAUNCHER);
-        command.add("--manifest");
-        command.add(manifest.toString());
-        command.addAll(options.applicationArguments());
-        return develop(command);
+        // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
+        Path sources = directory.resolve("test-sources.properties");
+        Files.write(sources, testSources());
+        List<String> properties = List.of(
+            "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
+            "-Dpyronaut.dev.test.project-dir=" + project.directory(),
+            "-Dpyronaut.dev.test.sources=" + sources);
+        return develop(directory, launcher(classpath, properties, manifest));
     }
 
     // What the launcher is told of the project in either mode
-    private StringBuilder manifest(String kind, Path compileClasspath) {
-        StringBuilder entries = new StringBuilder();
-        entries.append("micronaut.dev.project-dir=").append(escaped(project.directory())).append('\n');
-        List<String> reloadable = new ArrayList<>();
-        reloadable.add(escaped(project.classes(kind)));
-        if (kind.equals("dev") && Files.isDirectory(project.resources())) {
-            reloadable.add(escaped(project.resources()));
-            entries.append("micronaut.dev.resources.config=").append(escaped(project.resources())).append('\n');
+    private DevLaunchManifest manifest(Path directory, String scope) throws IOException {
+        DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        List<Path> reloadable = new ArrayList<>();
+        reloadable.add(project.classes("dev"));
+        if (Files.isDirectory(project.resources())) {
+            reloadable.add(project.resources());
         }
-        entries.append("micronaut.dev.reloadable=").append(String.join(",", reloadable)).append('\n');
-        entries.append("micronaut.dev.compile-classpath=@").append(escaped(compileClasspath)).append('\n');
-        entries.append("micronaut.dev.sources.typescript=").append(escaped(project.sources())).append('\n');
-        entries.append("micronaut.dev.compile.typescript.output=").append(escaped(project.classes(kind))).append('\n');
-        entries.append("micronaut.dev.compile.typescript.options=").append(compilerOptions()).append('\n');
-        // nothing compiled before the launcher starts: it brings what the last session left up to date itself
-        entries.append("micronaut.dev.compile.typescript.at-start=true\n");
-        return entries;
+        return manifest.reloadable(reloadable)
+            .classpath("compile-classpath", "compile.argfile", classpath(scope))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions()))
+            // nothing compiled before the launcher starts: it brings what the last session left up to date itself
+            .set("compile.typescript.at-start", "true")
+            .roots("resources.config", List.of(project.resources()));
     }
 
     // The arguments of the compile tool that development mode passes on: the compiler and the npm packages
-    private String compilerOptions() {
-        String options = "--tsc," + escaped(project.tsc());
-        return Files.isDirectory(project.nodeModules()) ? options + ",--node-modules," + escaped(project.nodeModules()) : options;
+    private List<String> compilerOptions() {
+        List<String> arguments = new ArrayList<>(List.of("--tsc", project.tsc().toString()));
+        if (Files.isDirectory(project.nodeModules())) {
+            arguments.addAll(List.of("--node-modules", project.nodeModules().toString()));
+        }
+        return arguments;
     }
 
-    // A path as a value of a properties file
-    private static String escaped(Path path) {
-        return path.toString().replace("\\", "\\\\");
+    // The source file of the class the build writes for each test file, as lines of a properties file: the class is
+    // named after the file, in the package its directory is
+    private List<String> testSources() throws IOException {
+        List<String> lines = new ArrayList<>();
+        if (!Files.isDirectory(project.tests())) {
+            return lines;
+        }
+        try (Stream<Path> files = Files.walk(project.tests())) {
+            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                String name = file.getFileName().toString();
+                if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
+                    continue;
+                }
+                Path directory = project.tests().relativize(file).getParent();
+                StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
+                String base = name.substring(0, name.length() - ".ts".length());
+                for (int i = 0; i < base.length(); i++) {
+                    char c = base.charAt(i);
+                    type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
+                }
+                lines.add(type + "=" + project.directory().relativize(file).toString().replace(File.separatorChar, '/'));
+            }
+        }
+        return lines;
+    }
+
+    // The command line of the launcher: the one of the development runtime that marks a relaunch, which comes
+    // with this command and is put first on the class path
+    private List<String> launcher(List<Path> classpath, List<String> properties, Path manifest) throws IOException {
+        Path library = launchLibrary();
+        if (library == null) {
+            throw new IllegalStateException("The launcher of development mode is not installed with the command: no " + LAUNCH_JAR + " jar beside it");
+        }
+        List<Path> launched = new ArrayList<>();
+        launched.add(library);
+        launched.addAll(classpath);
+        List<String> command = java(launched);
+        command.addAll(properties);
+        command.add(GUEST_LAUNCHER);
+        command.add("--manifest");
+        command.add(manifest.toString());
+        command.addAll(options.applicationArguments());
+        return command;
     }
 
     private int clean() throws IOException {
@@ -570,7 +589,7 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(List<String> command) throws IOException, InterruptedException {
+    private int develop(Path directory, List<String> command) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
@@ -600,7 +619,7 @@ public final class MicronautMain {
             if (changed) {
                 return RESTART;
             }
-            if (process.exitValue() != RELAUNCH) {
+            if (!RelaunchMarker.taken(directory, process.exitValue())) {
                 return process.exitValue();
             }
         }
