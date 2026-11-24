@@ -20,13 +20,18 @@ import io.micronaut.pyronaut.config.model.PyronautHome;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -135,8 +140,18 @@ public final class JavaToolchain {
                 + ", and --offline downloads none");
         }
         String url = downloadUrl != null && !downloadUrl.isBlank() ? downloadUrl : defaultDownload();
-        messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
-        Jdk downloaded = download(URI.create(url));
+        Files.createDirectories(sdks);
+        Jdk downloaded;
+        // One download at a time: a second command that starts meanwhile, as the steps of a build do, waits for
+        // the first and finds the JDK it installed
+        try (FileChannel channel = FileChannel.open(sdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE); FileLock lock = channel.lock()) {
+            Optional<Jdk> installed = find(javaVersion);
+            if (installed.isPresent()) {
+                return installed.get();
+            }
+            messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
+            downloaded = download(URI.create(url));
+        }
         if (!downloaded.serves(javaVersion)) {
             throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
         }
@@ -209,7 +224,11 @@ public final class JavaToolchain {
             }
             Path kept = sdks.resolve(top.getFileName().toString());
             if (!Files.exists(kept)) {
-                Files.move(top, kept, StandardCopyOption.ATOMIC_MOVE);
+                try {
+                    Files.move(top, kept, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(top, kept);
+                }
             }
             Jdk jdk = Jdk.read(kept);
             if (jdk == null) {
@@ -240,7 +259,7 @@ public final class JavaToolchain {
         }
     }
 
-    private static void deleteRecursively(Path directory) {
+    private void deleteRecursively(Path directory) {
         if (!Files.exists(directory)) {
             return;
         }
@@ -248,8 +267,10 @@ public final class JavaToolchain {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(file);
             }
-        } catch (IOException e) {
-            // what is left is a directory whose name starts with a dot, which no JDK is looked for in
+        } catch (IOException | UncheckedIOException e) {
+            // What is left is a directory whose name starts with a dot, which no JDK is looked for in. Said, and
+            // not thrown: this runs as a download ends, and what the download failed with is what the user needs
+            messages.accept("Could not remove " + directory + ": " + e.getMessage());
         }
     }
 
