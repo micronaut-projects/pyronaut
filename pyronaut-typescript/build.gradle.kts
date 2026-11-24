@@ -8,7 +8,8 @@ plugins {
 // it resolves as dependencies of the project and starts in a JVM of their own.
 dependencies {
     implementation(project(":micronaut-pyronaut-config-model"))
-    implementation(project(":micronaut-pyronaut-install"))
+    // the resolver and the lock of Pyronaut, without its installer and so without Python
+    implementation(project(":micronaut-pyronaut-resolve"))
     implementation(project(":micronaut-pyronaut-jar-build"))
     // finds the JDK the tools and the application run with, or downloads one
     implementation(project(":micronaut-pyronaut-toolchain"))
@@ -30,19 +31,4 @@ tasks {
     startScripts {
         applicationName = "micronaut"
     }
-}
-
-// The installer of Pyronaut depends on what compiles and runs Python, GraalPy with it, for the sources it reads
-// directly. The command of a TypeScript project resolves and packages, and runs none of that: left out, the
-// distribution is a tenth of the size.
-configurations.runtimeClasspath {
-    exclude(group = "org.graalvm.python")
-    exclude(group = "org.graalvm.polyglot")
-    exclude(group = "org.graalvm.truffle")
-    exclude(group = "org.graalvm.regex")
-    exclude(group = "org.graalvm.shadowed")
-    exclude(group = "org.graalvm.tools")
-    exclude(group = "org.graalvm.sdk")
-    exclude(group = "io.micronaut", module = "micronaut-inject-python")
-    exclude(group = "io.micronaut", module = "micronaut-context-python")
 }

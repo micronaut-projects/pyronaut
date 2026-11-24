@@ -60,6 +60,7 @@ include("pyronaut-requests")
 include("pyronaut-typescript")
 include("pyronaut-dev-launch")
 include("pyronaut-toolchain")
+include("pyronaut-resolve")
 include("test-serialization")
 include("functional-test")
 project(":functional-test").name = "functional-test"
