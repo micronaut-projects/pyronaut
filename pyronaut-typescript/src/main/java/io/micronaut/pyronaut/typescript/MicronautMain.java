@@ -130,6 +130,14 @@ public final class MicronautMain {
         } catch (IOException e) {
             System.err.println("micronaut: " + e);
             return 10;
+        } catch (RuntimeException e) {
+            // what the resolver and the model say of a project is said in their message: a dependency that no
+            // repository has, a key the configuration does not know
+            System.err.println("micronaut: " + (e.getMessage() == null ? e : e.getMessage()));
+            if (System.getenv("MICRONAUT_TRACE") != null) {
+                e.printStackTrace();
+            }
+            return 4;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 130;
