@@ -24,14 +24,35 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Reader that validates and maps {@code pyproject.toml} into {@link PyprojectModel}.
+ * Reader that validates and maps {@code pyproject.toml} into {@link PyprojectModel}, and the project file of another
+ * kind into the same model: the settings are the same, at the paths that kind of file has them.
  */
 public final class PyprojectModelReader {
     public static final String FILE_NAME = "pyproject.toml";
+
+    private final ProjectFile kind;
+
+    /**
+     * A reader of {@code pyproject.toml}.
+     */
+    public PyprojectModelReader() {
+        this(ProjectFile.PYPROJECT);
+    }
+
+    /**
+     * A reader of the project file of another kind.
+     *
+     * @param kind the kind of file the trees handed to {@link #readTree(JsonNode)} were read from
+     */
+    public PyprojectModelReader(ProjectFile kind) {
+        this.kind = kind;
+    }
 
     public PyprojectModel readProjectDirectory(Path projectDirectory) {
         return readFile(projectDirectory.resolve(FILE_NAME));
@@ -52,17 +73,21 @@ public final class PyprojectModelReader {
         if (!"project.toml".equals(file.getFileName().toString())) {
             throw new PyprojectModelException("Invalid config filename '" + file.getFileName() + "'. Expected 'project.toml'");
         }
-        return read(file, "project.toml");
+        return new PyprojectModelReader(ProjectFile.PROJECT_TOML).read(file, "project.toml");
     }
 
     /**
-     * Maps a tree that has the tables of a {@code pyproject.toml}, whatever it was read from: the project file of
-     * another language holds the same configuration in its own format and under its own name.
+     * Maps the tree of a project file of the kind this reader was made for, whatever parsed it: a
+     * {@code package.json} has the settings a {@code pyproject.toml} has, in its own format, under its own name and
+     * with its own spelling of the keys, and an error names a setting as that file has it.
      *
-     * @param tree the tree, with {@code project} and {@code tool.pyronaut} at its top
+     * @param tree the whole file
      * @return the project model
      */
     public PyprojectModel readTree(JsonNode tree) {
+        if (kind.strict()) {
+            refuseUnknown(tree);
+        }
         return map(tree);
     }
 
@@ -93,7 +118,7 @@ public final class PyprojectModelReader {
         }
     }
 
-    private static PyprojectModel map(JsonNode parsed) {
+    private PyprojectModel map(JsonNode parsed) {
         PyprojectModel.Project project = new PyprojectModel.Project(
             readString(parsed, PyprojectConfigSpec.PROJECT_NAME),
             readString(parsed, PyprojectConfigSpec.PROJECT_VERSION),
@@ -149,17 +174,17 @@ public final class PyprojectModelReader {
             resolveIdeStubs(parsed),
             resolveValidation(parsed, sources),
             resolveTestResources(parsed),
-            contains(parsed, "tool.pyronaut.control-panel") || contains(parsed, "tool.pyronaut.controlPanel")
+            contains(parsed, kind.path("tool.pyronaut.control-panel")) || contains(parsed, kind.path("tool.pyronaut.controlPanel"))
         );
 
         return new PyprojectModel(project, buildSystem, pyronaut);
     }
 
-    private static PyprojectModel.ControlPanel resolveControlPanel(JsonNode parsed) {
+    private PyprojectModel.ControlPanel resolveControlPanel(JsonNode parsed) {
         String path = readString(parsed, PyprojectConfigSpec.PYRONAUT_CONTROL_PANEL_PATH);
         if (path == null || path.isBlank() || !path.startsWith("/")) {
             throw new PyprojectModelException(
-                "Invalid value for '" + PyprojectConfigSpec.PYRONAUT_CONTROL_PANEL_PATH.canonicalPath()
+                "Invalid value for '" + name(PyprojectConfigSpec.PYRONAUT_CONTROL_PANEL_PATH.canonicalPath())
                     + "': expected an absolute URL path starting with '/'"
             );
         }
@@ -170,8 +195,8 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static String readString(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        for (String path : field.allPaths()) {
+    private String readString(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
             if (value == null) {
                 continue;
@@ -181,13 +206,21 @@ public final class PyprojectModelReader {
             }
             return value.getStringValue();
         }
-        if (field.defaultValue() instanceof String defaultValue) {
+        if (kind.shorthand(field.canonicalPath())) {
+            // "platform": "5.2.4" for a section that has a version alone
+            String section = kind.path(field.canonicalPath());
+            JsonNode value = node(parsed, section.substring(0, section.lastIndexOf('.')));
+            if (value != null && value.isString()) {
+                return value.getStringValue();
+            }
+        }
+        if (kind.defaultValue(field) instanceof String defaultValue) {
             return defaultValue;
         }
         return null;
     }
 
-    private static PyprojectModel.Sources resolveSources(JsonNode parsed) {
+    private PyprojectModel.Sources resolveSources(JsonNode parsed) {
         return new PyprojectModel.Sources(
             readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_PYTHON),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_PYTHON_TEST),
@@ -196,12 +229,14 @@ public final class PyprojectModelReader {
             readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_RESOURCES),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES),
             readStringList(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_RESOURCES),
-            readStringList(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES)
+            readStringList(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES),
+            readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT),
+            readString(parsed, PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT_TEST)
         );
     }
 
-    private static List<String> readStringList(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        for (String path : field.allPaths()) {
+    private List<String> readStringList(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        for (String path : kind.paths(field)) {
             JsonNode array = node(parsed, path);
             if (array == null) {
                 continue;
@@ -213,13 +248,13 @@ public final class PyprojectModelReader {
             for (int i = 0; i < array.size(); i++) {
                 JsonNode value = array.get(i);
                 if (value == null || !value.isString()) {
-                    throw new PyprojectModelException("Invalid type for '" + field.canonicalPath() + "[" + i + "]': expected string");
+                    throw new PyprojectModelException("Invalid type for '" + name(field.canonicalPath()) + "[" + i + "]': expected string");
                 }
                 values.add(value.getStringValue());
             }
             return List.copyOf(values);
         }
-        if (field.defaultValue() instanceof List<?> defaultValues) {
+        if (kind.defaultValue(field) instanceof List<?> defaultValues) {
             @SuppressWarnings("unchecked")
             List<String> strings = (List<String>) defaultValues;
             return strings;
@@ -227,29 +262,29 @@ public final class PyprojectModelReader {
         return List.of();
     }
 
-    private static PyprojectModelException invalidType(String key, String expected) {
-        return new PyprojectModelException("Invalid type for '" + key + "': expected " + expected);
+    private PyprojectModelException invalidType(String key, String expected) {
+        return new PyprojectModelException("Invalid type for '" + name(key) + "': expected " + expected);
     }
 
-    private static PyprojectModel.Packaging resolvePackaging(JsonNode parsed) {
-        if (contains(parsed, "tool.pyronaut.build.base-image")) {
+    private PyprojectModel.Packaging resolvePackaging(JsonNode parsed) {
+        if (contains(parsed, kind.path("tool.pyronaut.build.base-image"))) {
             throw new PyprojectModelException(
-                "Unsupported configuration 'tool.pyronaut.build.base-image'; use 'tool.pyronaut.build.native-base'"
+                "Unsupported configuration '" + name("tool.pyronaut.build.base-image") + "'; use '" + name("tool.pyronaut.build.native-base") + "'"
             );
         }
-        if (contains(parsed, "tool.pyronaut.build.mode")) {
+        if (contains(parsed, kind.path("tool.pyronaut.build.mode"))) {
             throw new PyprojectModelException(
-                "Unsupported configuration 'tool.pyronaut.build.mode'; use 'tool.pyronaut.packaging.format'"
+                "Unsupported configuration '" + name("tool.pyronaut.build.mode") + "'; use '" + name("tool.pyronaut.packaging.format") + "'"
             );
         }
         String value = readString(parsed, PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT);
         if (value == null) {
-            value = (String) PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.defaultValue();
+            value = (String) kind.defaultValue(PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT);
         } else {
             value = value.trim();
             if (!PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues().contains(value)) {
                 throw new PyprojectModelException(
-                    "Invalid value for '" + PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath()
+                    "Invalid value for '" + name(PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath())
                         + "': expected one of " + PyprojectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues()
                 );
             }
@@ -257,7 +292,7 @@ public final class PyprojectModelReader {
         return new PyprojectModel.Packaging(PyprojectModel.PackagingFormat.fromValue(value));
     }
 
-    private static PyprojectModel.Metadata resolveBuildMetadata(JsonNode parsed) {
+    private PyprojectModel.Metadata resolveBuildMetadata(JsonNode parsed) {
         Boolean enabled = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_METADATA_ENABLED);
         String version = readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_METADATA_VERSION);
         String repositoryUrl = readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_METADATA_REPOSITORY_URL);
@@ -265,7 +300,7 @@ public final class PyprojectModelReader {
         return new PyprojectModel.Metadata(enabled, version, repositoryUrl, excludedModules);
     }
 
-    private static String resolveProcessorMode(JsonNode parsed) {
+    private String resolveProcessorMode(JsonNode parsed) {
         String mode = readString(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_MODE);
         if (mode == null || mode.isBlank()) {
             return (String) PyprojectConfigSpec.PYRONAUT_PROCESSOR_MODE.defaultValue();
@@ -275,12 +310,12 @@ public final class PyprojectModelReader {
             return normalized;
         }
         throw new PyprojectModelException(
-            "Invalid value for '" + PyprojectConfigSpec.PYRONAUT_PROCESSOR_MODE.canonicalPath()
+            "Invalid value for '" + name(PyprojectConfigSpec.PYRONAUT_PROCESSOR_MODE.canonicalPath())
                 + "': expected one of " + PyprojectConfigSpec.PYRONAUT_PROCESSOR_MODE.enumValues()
         );
     }
 
-    private static String resolveTestMode(JsonNode parsed) {
+    private String resolveTestMode(JsonNode parsed) {
         String mode = readString(parsed, PyprojectConfigSpec.PYRONAUT_TEST_MODE);
         if (mode == null || mode.isBlank()) {
             return (String) PyprojectConfigSpec.PYRONAUT_TEST_MODE.defaultValue();
@@ -290,12 +325,12 @@ public final class PyprojectModelReader {
             return normalized;
         }
         throw new PyprojectModelException(
-            "Invalid value for '" + PyprojectConfigSpec.PYRONAUT_TEST_MODE.canonicalPath()
+            "Invalid value for '" + name(PyprojectConfigSpec.PYRONAUT_TEST_MODE.canonicalPath())
                 + "': expected one of " + PyprojectConfigSpec.PYRONAUT_TEST_MODE.enumValues()
         );
     }
 
-    private static PyprojectModel.TestEngine resolveTestEngine(JsonNode parsed) {
+    private PyprojectModel.TestEngine resolveTestEngine(JsonNode parsed) {
         String engine = readString(parsed, PyprojectConfigSpec.PYRONAUT_TEST_ENGINE);
         if (engine == null || engine.isBlank()) {
             engine = (String) PyprojectConfigSpec.PYRONAUT_TEST_ENGINE.defaultValue();
@@ -305,13 +340,13 @@ public final class PyprojectModelReader {
             return PyprojectModel.TestEngine.valueOf(normalized);
         } catch (IllegalArgumentException e) {
             throw new PyprojectModelException(
-                "Invalid value for '" + PyprojectConfigSpec.PYRONAUT_TEST_ENGINE.canonicalPath()
+                "Invalid value for '" + name(PyprojectConfigSpec.PYRONAUT_TEST_ENGINE.canonicalPath())
                     + "': expected one of " + PyprojectConfigSpec.PYRONAUT_TEST_ENGINE.enumValues()
             );
         }
     }
 
-    private static PyprojectModel.Toolchain resolveToolchain(JsonNode parsed) {
+    private PyprojectModel.Toolchain resolveToolchain(JsonNode parsed) {
         return new PyprojectModel.Toolchain(
             readEnum(parsed, PyprojectConfigSpec.PYRONAUT_TOOLCHAIN_DISTRIBUTION),
             readEnum(parsed, PyprojectConfigSpec.PYRONAUT_TOOLCHAIN_TYPE),
@@ -322,7 +357,7 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static PyprojectModel.StaticCompilation resolveStaticCompilation(JsonNode parsed) {
+    private PyprojectModel.StaticCompilation resolveStaticCompilation(JsonNode parsed) {
         String report = readString(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT);
         Boolean strict = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT);
         return new PyprojectModel.StaticCompilation(
@@ -332,7 +367,7 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static PyprojectModel.Docker resolveBuildDocker(JsonNode parsed) {
+    private PyprojectModel.Docker resolveBuildDocker(JsonNode parsed) {
         return new PyprojectModel.Docker(
             readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_DOCKER_IMAGE_NAME),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_DOCKER_DOCKERFILE),
@@ -346,7 +381,7 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static PyprojectModel.IdeStubs resolveIdeStubs(JsonNode parsed) {
+    private PyprojectModel.IdeStubs resolveIdeStubs(JsonNode parsed) {
         return new PyprojectModel.IdeStubs(
             readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_IDE_STUBS_ENABLED),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_IDE_STUBS_IDE),
@@ -356,7 +391,7 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static PyprojectModel.Validation resolveValidation(JsonNode parsed, PyprojectModel.Sources sources) {
+    private PyprojectModel.Validation resolveValidation(JsonNode parsed, PyprojectModel.Sources sources) {
         Boolean enabled = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_VALIDATION_ENABLED);
         Boolean failOnNotPresent = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_VALIDATION_FAIL_ON_NOT_PRESENT);
         Boolean deduceEnvironments = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_VALIDATION_DEDUCE_ENVIRONMENTS);
@@ -425,7 +460,7 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static List<String> defaultMainValidationResourceDirs(PyprojectModel.Sources sources) {
+    private List<String> defaultMainValidationResourceDirs(PyprojectModel.Sources sources) {
         List<String> resourcesDirs = new ArrayList<>(2 + sources.additionalResources().size());
         resourcesDirs.add(sources.resources());
         resourcesDirs.addAll(sources.additionalResources());
@@ -433,7 +468,7 @@ public final class PyprojectModelReader {
         return List.copyOf(resourcesDirs);
     }
 
-    private static List<String> defaultTestValidationResourceDirs(PyprojectModel.Sources sources) {
+    private List<String> defaultTestValidationResourceDirs(PyprojectModel.Sources sources) {
         List<String> resourcesDirs = new ArrayList<>(3 + sources.additionalResources().size() + sources.additionalTestResources().size());
         resourcesDirs.add(sources.resources());
         resourcesDirs.addAll(sources.additionalResources());
@@ -443,7 +478,7 @@ public final class PyprojectModelReader {
         return List.copyOf(resourcesDirs);
     }
 
-    private static PyprojectModel.ValidationScenario resolveValidationScenario(
+    private PyprojectModel.ValidationScenario resolveValidationScenario(
         JsonNode parsed,
         PyprojectConfigSpec.FieldSpec enabledField,
         PyprojectConfigSpec.FieldSpec environmentsField,
@@ -482,8 +517,8 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static Boolean readBoolean(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        for (String path : field.allPaths()) {
+    private Boolean readBoolean(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
             if (value == null) {
                 continue;
@@ -493,23 +528,23 @@ public final class PyprojectModelReader {
             }
             return value.getBooleanValue();
         }
-        return (Boolean) field.defaultValue();
+        return (Boolean) kind.defaultValue(field);
     }
 
-    private static String readEnum(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+    private String readEnum(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
         String raw = readString(parsed, field);
         if (raw == null || raw.isBlank()) {
-            return (String) field.defaultValue();
+            return (String) kind.defaultValue(field);
         }
         String normalized = raw.trim();
         if (!field.enumValues().contains(normalized)) {
-            throw new PyprojectModelException("Invalid value for '" + field.canonicalPath() + "': expected one of " + field.enumValues());
+            throw new PyprojectModelException("Invalid value for '" + name(field.canonicalPath()) + "': expected one of " + field.enumValues());
         }
         return normalized;
     }
 
-    private static Integer readInteger(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        for (String path : field.allPaths()) {
+    private Integer readInteger(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
             if (value == null) {
                 continue;
@@ -523,29 +558,29 @@ public final class PyprojectModelReader {
                 : BigInteger.valueOf(raw.longValue());
             if (integer.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0
                 || integer.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) < 0) {
-                throw new PyprojectModelException("Invalid value for '" + field.canonicalPath() + "': integer out of range");
+                throw new PyprojectModelException("Invalid value for '" + name(field.canonicalPath()) + "': integer out of range");
             }
             return integer.intValue();
         }
-        if (field.defaultValue() instanceof Integer defaultValue) {
+        if (kind.defaultValue(field) instanceof Integer defaultValue) {
             return defaultValue;
         }
         return null;
     }
 
-    private static Map<String, String> readStringMap(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        for (String path : field.allPaths()) {
+    private Map<String, String> readStringMap(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        for (String path : kind.paths(field)) {
             JsonNode table = node(parsed, path);
             if (table == null) {
                 continue;
             }
             if (!table.isObject()) {
-                throw invalidType(field.canonicalPath(), "table");
+                throw invalidType(field.canonicalPath(), kind.table());
             }
             var out = new java.util.LinkedHashMap<String, String>(table.size());
             for (Map.Entry<String, JsonNode> entry : table.entries()) {
                 if (!entry.getValue().isString()) {
-                    throw new PyprojectModelException("Invalid type for '" + field.canonicalPath() + "." + entry.getKey() + "': expected string");
+                    throw new PyprojectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string");
                 }
                 out.put(entry.getKey(), entry.getValue().getStringValue());
             }
@@ -554,24 +589,24 @@ public final class PyprojectModelReader {
         return Map.of();
     }
 
-    private static Map<String, List<String>> readStringArrayMap(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
-        JsonNode table = node(parsed, field.canonicalPath());
+    private Map<String, List<String>> readStringArrayMap(JsonNode parsed, PyprojectConfigSpec.FieldSpec field) {
+        JsonNode table = node(parsed, kind.path(field.canonicalPath()));
         if (table == null) {
             return Map.of();
         }
         if (!table.isObject()) {
-            throw invalidType(field.canonicalPath(), "table");
+            throw invalidType(field.canonicalPath(), kind.table());
         }
         var out = new java.util.LinkedHashMap<String, List<String>>();
         for (Map.Entry<String, JsonNode> entry : table.entries()) {
             JsonNode array = entry.getValue();
             if (!array.isArray()) {
-                throw new PyprojectModelException("Invalid type for '" + field.canonicalPath() + "." + entry.getKey() + "': expected array");
+                throw new PyprojectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected array");
             }
             var values = new ArrayList<String>();
             for (JsonNode value : array.values()) {
                 if (!value.isString()) {
-                    throw new PyprojectModelException("Invalid type for '" + field.canonicalPath() + "." + entry.getKey() + "': expected string array");
+                    throw new PyprojectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string array");
                 }
                 values.add(value.getStringValue());
             }
@@ -580,7 +615,7 @@ public final class PyprojectModelReader {
         return Map.copyOf(out);
     }
 
-    private static PyprojectModel.TestResources resolveTestResources(JsonNode parsed) {
+    private PyprojectModel.TestResources resolveTestResources(JsonNode parsed) {
         boolean configured = hasSection(parsed, PyprojectConfigSpec.PYRONAUT_TEST_RESOURCES_SECTION);
         Boolean enabled = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED);
         String version = readString(parsed, PyprojectConfigSpec.PYRONAUT_TEST_RESOURCES_VERSION);
@@ -620,12 +655,12 @@ public final class PyprojectModelReader {
         );
     }
 
-    private static boolean hasSection(JsonNode parsed, PyprojectConfigSpec.SectionSpec section) {
-        for (String path : section.allPaths()) {
+    private boolean hasSection(JsonNode parsed, PyprojectConfigSpec.SectionSpec section) {
+        for (String path : kind.paths(section)) {
             JsonNode value = node(parsed, path);
             if (value != null) {
                 if (!value.isObject()) {
-                    throw invalidType(section.canonicalPath(), "table");
+                    throw invalidType(section.canonicalPath(), kind.table());
                 }
                 return true;
             }
@@ -633,11 +668,15 @@ public final class PyprojectModelReader {
         return false;
     }
 
-    private static boolean contains(JsonNode parsed, String path) {
+    private boolean contains(JsonNode parsed, String path) {
         return node(parsed, path) != null;
     }
 
-    private static JsonNode node(JsonNode parsed, String path) {
+    private JsonNode node(JsonNode parsed, String path) {
+        if (path == null) {
+            // no setting of this kind of file
+            return null;
+        }
         JsonNode current = parsed;
         for (String segment : path.split("\\.")) {
             if (current == null || !current.isObject()) {
@@ -646,5 +685,71 @@ public final class PyprojectModelReader {
             current = current.get(segment);
         }
         return current;
+    }
+
+    // A setting as this kind of file has it, for a message
+    private String name(String specified) {
+        return kind.located(specified);
+    }
+
+    // A key of the settings that no setting has is an error where nothing else reads them
+    private void refuseUnknown(JsonNode tree) {
+        JsonNode settings = node(tree, kind.settings());
+        if (settings == null) {
+            return;
+        }
+        if (!settings.isObject()) {
+            throw new PyprojectModelException("Invalid type for '" + kind.settings() + "': expected " + kind.table());
+        }
+        Set<String> fields = new HashSet<>();
+        Set<String> sections = new HashSet<>();
+        Set<String> shorthands = new HashSet<>();
+        for (PyprojectConfigSpec.FieldSpec field : PyprojectConfigSpec.FIELDS) {
+            for (String path : kind.paths(field)) {
+                fields.add(path);
+                for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
+                    sections.add(path.substring(0, dot));
+                }
+                if (kind.shorthand(field.canonicalPath())) {
+                    shorthands.add(path.substring(0, path.lastIndexOf('.')));
+                }
+            }
+        }
+        refuseUnknown(settings, kind.settings(), fields, sections, shorthands);
+    }
+
+    private void refuseUnknown(JsonNode table, String path, Set<String> fields, Set<String> sections, Set<String> shorthands) {
+        for (Map.Entry<String, JsonNode> entry : table.entries()) {
+            String at = path + "." + entry.getKey();
+            if (fields.contains(at)) {
+                continue;
+            }
+            JsonNode value = entry.getValue();
+            if (!sections.contains(at)) {
+                throw new PyprojectModelException("Unknown setting '" + at + "'" + known(path, entry.getKey(), fields, sections));
+            }
+            if (value.isObject()) {
+                refuseUnknown(value, at, fields, sections, shorthands);
+            } else if (!(value.isString() && shorthands.contains(at))) {
+                throw new PyprojectModelException("Invalid type for '" + at + "': expected " + (shorthands.contains(at) ? "string or " : "") + kind.table());
+            }
+        }
+    }
+
+    // What a key that is not known may have been meant as
+    private String known(String path, String key, Set<String> fields, Set<String> sections) {
+        String respelled = path + "." + ProjectFile.Keys.CAMEL.of(key.replace('_', '-'));
+        if (fields.contains(respelled) || sections.contains(respelled)) {
+            return ": it is written '" + respelled + "'";
+        }
+        for (PyprojectConfigSpec.FieldSpec field : PyprojectConfigSpec.FIELDS) {
+            if (kind.path(field.canonicalPath()) == null) {
+                String elsewhere = kind.located(field.canonicalPath());
+                if (elsewhere.equals(path + "." + key) || elsewhere.startsWith(path + "." + key + ".")) {
+                    return ": it is a setting of the projects of another language";
+                }
+            }
+        }
+        return "";
     }
 }

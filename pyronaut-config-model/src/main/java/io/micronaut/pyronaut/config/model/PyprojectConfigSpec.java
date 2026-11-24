@@ -318,6 +318,20 @@ public final class PyprojectConfigSpec {
         List.of(),
         List.of("tool.pyronaut.sources.pythonTest")
     );
+    public static final FieldSpec PYRONAUT_SOURCES_TYPESCRIPT = string(
+        "tool.pyronaut.sources.typescript",
+        "TypeScript application sources directory.",
+        "src",
+        List.of(),
+        List.of()
+    );
+    public static final FieldSpec PYRONAUT_SOURCES_TYPESCRIPT_TEST = string(
+        "tool.pyronaut.sources.typescript-test",
+        "TypeScript test sources directory.",
+        "test",
+        List.of(),
+        List.of()
+    );
     public static final FieldSpec PYRONAUT_SOURCES_JAVA = string(
         "tool.pyronaut.sources.java",
         "Java application sources directory.",
@@ -1001,7 +1015,30 @@ public final class PyprojectConfigSpec {
         PYRONAUT_TEST_RESOURCES_LEYDEN_JVM_ARGS,
         PYRONAUT_DEV_RESTART_EXCLUDES,
         PYRONAUT_PYTHON_MANAGE_DEPENDENCIES,
-        PYRONAUT_DEV_RELOAD
+        PYRONAUT_DEV_RELOAD,
+        PYRONAUT_SOURCES_TYPESCRIPT,
+        PYRONAUT_SOURCES_TYPESCRIPT_TEST
+    );
+
+    /**
+     * The settings and sections of Python projects alone, which the project file of another language has not.
+     */
+    public static final List<String> PYTHON = List.of(
+        "tool.pyronaut.sources.python",
+        "tool.pyronaut.sources.python-test",
+        "tool.pyronaut.python",
+        "tool.pyronaut.ide-stubs",
+        "tool.pyronaut.processor",
+        "tool.pyronaut.build.python-bytecode",
+        "tool.pyronaut.test.engine"
+    );
+
+    /**
+     * The settings of TypeScript projects alone.
+     */
+    public static final List<String> TYPESCRIPT = List.of(
+        "tool.pyronaut.sources.typescript",
+        "tool.pyronaut.sources.typescript-test"
     );
 
     public static final List<SectionSpec> STRICT_SECTIONS = List.of(

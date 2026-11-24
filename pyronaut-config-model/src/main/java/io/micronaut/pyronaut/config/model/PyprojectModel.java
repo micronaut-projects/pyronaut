@@ -388,6 +388,8 @@ public record PyprojectModel(Project project,
      * @param testResources test resources directory
      * @param additionalResources additional application resources directories
      * @param additionalTestResources additional test resources directories
+     * @param typescript TypeScript application sources directory
+     * @param typescriptTest TypeScript test sources directory
      */
     public record Sources(String python,
                           String pythonTest,
@@ -396,7 +398,9 @@ public record PyprojectModel(Project project,
                           String resources,
                           String testResources,
                           List<String> additionalResources,
-                          List<String> additionalTestResources) {
+                          List<String> additionalTestResources,
+                          String typescript,
+                          String typescriptTest) {
         public Sources {
             additionalResources = additionalResources == null ? List.of() : List.copyOf(additionalResources);
             additionalTestResources = additionalTestResources == null ? List.of() : List.copyOf(additionalTestResources);
@@ -409,6 +413,19 @@ public record PyprojectModel(Project project,
                        String resources,
                        String testResources) {
             this(python, pythonTest, java, javaTest, resources, testResources, List.of(), List.of());
+        }
+
+        public Sources(String python,
+                       String pythonTest,
+                       String java,
+                       String javaTest,
+                       String resources,
+                       String testResources,
+                       List<String> additionalResources,
+                       List<String> additionalTestResources) {
+            this(python, pythonTest, java, javaTest, resources, testResources, additionalResources, additionalTestResources,
+                (String) PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT.defaultValue(),
+                (String) PyprojectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT_TEST.defaultValue());
         }
     }
 

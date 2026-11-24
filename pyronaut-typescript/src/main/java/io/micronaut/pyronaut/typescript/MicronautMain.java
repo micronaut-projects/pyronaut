@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.ProjectFile;
+import io.micronaut.pyronaut.config.model.PyprojectJsonSchemaGenerator;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
@@ -236,6 +238,13 @@ public final class MicronautMain {
         Path generated = project.work("main").resolve("tsconfig.editor.json");
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
             Files.writeString(file, "{\n  \"extends\": \"./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/') + "\"\n}\n");
+        }
+        // and the schema of the "micronaut" field, for an editor that is pointed at it
+        Path schema = project.state().resolve("schemas").resolve("package.schema.json");
+        String described = new PyprojectJsonSchemaGenerator().generate(ProjectFile.PACKAGE_JSON);
+        if (!Files.isRegularFile(schema) || !Files.readString(schema).equals(described)) {
+            Files.createDirectories(schema.getParent());
+            Files.writeString(schema, described);
         }
     }
 
