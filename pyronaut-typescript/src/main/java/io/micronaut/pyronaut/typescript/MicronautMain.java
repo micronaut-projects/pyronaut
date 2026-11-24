@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
@@ -22,6 +23,8 @@ import io.micronaut.pyronaut.install.InstallScope;
 import io.micronaut.pyronaut.install.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.toolchain.JavaToolchain;
+import io.micronaut.pyronaut.toolchain.Jdk;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -84,6 +87,7 @@ public final class MicronautMain {
 
     private final Project project;
     private final Options options;
+    private Jdk jdk;
 
     private MicronautMain(Project project, Options options) {
         this.project = project;
@@ -532,7 +536,7 @@ public final class MicronautMain {
         // The tool warns of every file of a package that asks for a module of Node.js the run time lacks. Of a
         // package the project depends on that is worth saying; of Vitest, which the command adds for the tests and
         // whose files for Node.js are never loaded, it is forty lines about nothing the project can change.
-        Process process = new ProcessBuilder(command).directory(project.directory().toFile()).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        Process process = process(command).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
@@ -570,6 +574,24 @@ public final class MicronautMain {
         return Files.readAllLines(file).stream().filter(line -> !line.isBlank()).map(Path::of).toList();
     }
 
+    // The JDK the tools and the application run with: the GraalVM of JAVA_HOME, or one that was downloaded before,
+    // by this command or by Pyronaut, or one that is downloaded now. The command itself needs none to get here.
+    private Jdk jdk() throws IOException {
+        if (jdk == null) {
+            PyprojectModel.Toolchain named = project.model().pyronaut().toolchain();
+            jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
+                .require(JavaToolchain.JAVA_VERSION, named == null ? null : named.downloadUrl(), options.offline());
+        }
+        return jdk;
+    }
+
+    // A process of the project, which is told of the JDK as a tool it starts in turn would look for it
+    private ProcessBuilder process(List<String> command) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(command).directory(project.directory().toFile());
+        builder.environment().put("JAVA_HOME", jdk().home().toString());
+        return builder;
+    }
+
     // The start of a command line of the JVM with a class path, which is written to an argument file
     private List<String> java(List<Path> classpath) throws IOException {
         Path arguments = Files.createTempFile(Files.createDirectories(project.state().resolve("tmp")), "java", ".args");
@@ -577,9 +599,7 @@ public final class MicronautMain {
         String joined = String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList());
         Files.writeString(arguments, "-cp\n\"" + joined.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n");
         List<String> command = new ArrayList<>();
-        String home = System.getenv("JAVA_HOME");
-        String executable = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "java.exe" : "java";
-        command.add(home == null || home.isBlank() ? executable : Path.of(home, "bin", executable).toString());
+        command.add(jdk().java().toString());
         command.add("--enable-native-access=ALL-UNNAMED");
         command.add("--sun-misc-unsafe-memory-access=allow");
         command.add("@" + arguments);
@@ -596,7 +616,7 @@ public final class MicronautMain {
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
-            Process process = new ProcessBuilder(command).directory(project.directory().toFile()).inheritIO().start();
+            Process process = process(command).inheritIO().start();
             Thread ending = new Thread(process::destroy, "micronaut-child");
             Runtime.getRuntime().addShutdownHook(ending);
             boolean changed = false;
@@ -629,7 +649,7 @@ public final class MicronautMain {
         if (System.getenv("MICRONAUT_TRACE") != null) {
             System.err.println("[micronaut] " + String.join(" ", command));
         }
-        Process process = new ProcessBuilder(command).directory(project.directory().toFile()).inheritIO().start();
+        Process process = process(command).inheritIO().start();
         // the child ends with the command: a signal that ends one ends the other
         Thread ending = new Thread(process::destroy, "micronaut-child");
         Runtime.getRuntime().addShutdownHook(ending);

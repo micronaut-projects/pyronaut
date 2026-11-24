@@ -10,6 +10,8 @@ dependencies {
     implementation(project(":micronaut-pyronaut-config-model"))
     implementation(project(":micronaut-pyronaut-install"))
     implementation(project(":micronaut-pyronaut-jar-build"))
+    // finds the JDK the tools and the application run with, or downloads one
+    implementation(project(":micronaut-pyronaut-toolchain"))
     // the tree the reader of the project model takes
     implementation(mn.micronaut.json.core)
     // what writes the manifest of development mode and reads the marker of a relaunch, and beside the launcher
