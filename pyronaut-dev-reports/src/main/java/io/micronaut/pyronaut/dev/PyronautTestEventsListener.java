@@ -45,10 +45,24 @@ import java.util.function.Supplier;
  * the project directory, {@code tests/test_app.py::test_hello}; another test by its class and method,
  * {@code com.example.AppTest::hello}.
  *
- * <p>Registered as a service of the development runtime; it writes nothing unless {@link PyronautTestReload} named
+ * <p>Registered as a service of the development runtime; it writes nothing unless the launcher named
  * the file.</p>
  */
 public final class PyronautTestEventsListener implements TestReportListener {
+
+    /**
+     * The system property that names where the events of the runs are written. Without it nothing is written.
+     */
+    public static final String EVENTS_PROPERTY = "pyronaut.dev.test.events";
+    /**
+     * The system property that names the project directory, for the test identifiers of the events.
+     */
+    public static final String PROJECT_DIR_PROPERTY = "pyronaut.dev.test.project-dir";
+    /**
+     * The system property that names the directory of the tests of the guest language, relative to the project,
+     * for the test identifiers of the events.
+     */
+    public static final String TESTS_ROOT_PROPERTY = "pyronaut.dev.test.tests-root";
 
     private static final Logger LOG = LoggerFactory.getLogger(PyronautTestEventsListener.class);
     private static final String PYTEST_TEST_SEGMENT = "[test:";
@@ -64,9 +78,9 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * Created by the service loader.
      */
     public PyronautTestEventsListener() {
-        this(path(System.getProperty(PyronautTestReload.EVENTS_PROPERTY)),
-            path(System.getProperty(PyronautTestReload.PROJECT_DIR_PROPERTY)),
-            System.getProperty(PyronautTestReload.TESTS_ROOT_PROPERTY, ""),
+        this(path(System.getProperty(EVENTS_PROPERTY)),
+            path(System.getProperty(PROJECT_DIR_PROPERTY)),
+            System.getProperty(TESTS_ROOT_PROPERTY, ""),
             () -> UUID.randomUUID().toString());
     }
 

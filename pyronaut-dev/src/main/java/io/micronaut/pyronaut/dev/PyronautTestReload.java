@@ -63,15 +63,15 @@ public final class PyronautTestReload extends MicronautDevMain {
     /**
      * Where the {@link PyronautTestEventsListener} writes the events of the runs.
      */
-    static final String EVENTS_PROPERTY = "pyronaut.dev.test.events";
+    static final String EVENTS_PROPERTY = PyronautTestEventsListener.EVENTS_PROPERTY;
     /**
      * The project directory, for the test identifiers of the events.
      */
-    static final String PROJECT_DIR_PROPERTY = "pyronaut.dev.test.project-dir";
+    static final String PROJECT_DIR_PROPERTY = PyronautTestEventsListener.PROJECT_DIR_PROPERTY;
     /**
      * The Python tests directory, relative to the project, for the test identifiers of the events.
      */
-    static final String TESTS_ROOT_PROPERTY = "pyronaut.dev.test.tests-root";
+    static final String TESTS_ROOT_PROPERTY = PyronautTestEventsListener.TESTS_ROOT_PROPERTY;
     /**
      * The Python source the GraalPy context of a run evaluates after the generated launcher.
      */

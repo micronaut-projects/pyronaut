@@ -56,6 +56,11 @@ public final class MicronautMain {
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String DEV_LAUNCHER = "io.micronaut.dev.MicronautDevMain";
+    // the status the launcher ends with when its budget of generations is spent: MicronautDevMain.RELAUNCH
+    private static final int RELAUNCH = 3;
+    // not a status of a process: the project file changed under a running launcher
+    private static final int RESTART = -2;
+    private static final String REPORTS_JAR = "micronaut-pyronaut-dev-reports";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
@@ -115,8 +120,21 @@ public final class MicronautMain {
                 case "sync" -> main.sync(true);
                 case "build" -> main.build();
                 case "run" -> main.runApplication();
-                case "dev" -> main.dev();
-                case "test" -> main.test();
+                case "dev" -> {
+                    int ended = main.dev();
+                    while (ended == RESTART) {
+                        // the project file changed: read again, resolved again, and a process with the new class path
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev();
+                    }
+                    yield ended;
+                }
+                case "test" -> {
+                    int ended = main.test();
+                    while (ended == RESTART) {
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test();
+                    }
+                    yield ended;
+                }
                 case "clean" -> main.clean();
                 default -> {
                     System.err.println("Unknown command: " + options.command());
@@ -268,6 +286,27 @@ public final class MicronautMain {
         return 0;
     }
 
+    // The jar of the listener that reports the test runs to an editor, among the jars this command is installed
+    // with: beside a native executable, or on the class path of the JVM that runs it
+    private static Path reportsLibrary() throws IOException {
+        Path libraries = null;
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+            libraries = packagerLibraries();
+        } else {
+            for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
+                if (Path.of(entry).getFileName() != null && Path.of(entry).getFileName().toString().startsWith(REPORTS_JAR)) {
+                    return Path.of(entry).toAbsolutePath();
+                }
+            }
+        }
+        if (libraries == null) {
+            return null;
+        }
+        try (Stream<Path> files = Files.list(libraries)) {
+            return files.filter(file -> file.getFileName().toString().startsWith(REPORTS_JAR)).findFirst().orElse(null);
+        }
+    }
+
     // Where the jars of the packager are, where this command is a native executable: lib beside its bin
     private static Path packagerLibraries() {
         if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
@@ -327,7 +366,8 @@ public final class MicronautMain {
         command.add("--manifest");
         command.add(manifest.toString());
         command.addAll(options.applicationArguments());
-        return execute(command);
+        // RESTART where the project file changed: whoever called resolves again and starts a new process
+        return develop(command);
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -367,12 +407,24 @@ public final class MicronautMain {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(classpath("test"));
+        // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
+        // registers with the development runtime, which serves any language. Its jar comes with this command.
+        Path events = project.state().resolve("reports").resolve("tests").resolve("events.ndjson");
+        Path reports = reportsLibrary();
+        if (reports != null) {
+            classpath.add(reports);
+        }
         List<String> command = java(classpath);
+        if (reports != null) {
+            command.add("-Dpyronaut.dev.test.events=" + events);
+            command.add("-Dpyronaut.dev.test.project-dir=" + project.directory());
+            command.add("-Dpyronaut.dev.test.tests-root=" + project.directory().relativize(project.tests()).toString().replace(File.separatorChar, '/'));
+        }
         command.add(DEV_LAUNCHER);
         command.add("--manifest");
         command.add(manifest.toString());
         command.addAll(options.applicationArguments());
-        return execute(command);
+        return develop(command);
     }
 
     // What the launcher is told of the project in either mode
@@ -513,6 +565,45 @@ public final class MicronautMain {
         command.add("--sun-misc-unsafe-memory-access=allow");
         command.add("@" + arguments);
         return command;
+    }
+
+    // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
+    // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
+    // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
+    private int develop(List<String> command) throws IOException, InterruptedException {
+        Path projectFile = project.directory().resolve(Project.FILE_NAME);
+        while (true) {
+            long written = Files.getLastModifiedTime(projectFile).toMillis();
+            if (System.getenv("MICRONAUT_TRACE") != null) {
+                System.err.println("[micronaut] " + String.join(" ", command));
+            }
+            Process process = new ProcessBuilder(command).directory(project.directory().toFile()).inheritIO().start();
+            Thread ending = new Thread(process::destroy, "micronaut-child");
+            Runtime.getRuntime().addShutdownHook(ending);
+            boolean changed = false;
+            try {
+                while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written) {
+                        changed = true;
+                        System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                        process.destroy();
+                        process.waitFor();
+                    }
+                }
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(ending);
+                } catch (IllegalStateException e) {
+                    // the JVM is shutting down, and the hook runs
+                }
+            }
+            if (changed) {
+                return RESTART;
+            }
+            if (process.exitValue() != RELAUNCH) {
+                return process.exitValue();
+            }
+        }
     }
 
     private int execute(List<String> command) throws IOException, InterruptedException {

@@ -81,7 +81,7 @@ class PyronautTestEventsListenerTest {
     }
 
     private static void run(PyronautTestEventsListener listener, String runId) {
-        listener.runStarted(new TestRunStarted(runId, PyronautTestRunner.ID, TestSelection.all(), Instant.now()));
+        listener.runStarted(new TestRunStarted(runId, "pyronaut", TestSelection.all(), Instant.now()));
         listener.testStarted(PYTEST);
         listener.output(PYTEST, TestOutput.STDOUT, "hello \"world\"\n");
         listener.testFinished(PYTEST, new TestOutcome(TestStatus.FAILED, Duration.ofMillis(5),
