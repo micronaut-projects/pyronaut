@@ -57,6 +57,7 @@ include("pyronaut-bom")
 include("pyronaut-logging")
 include("pyronaut-logback")
 include("pyronaut-requests")
+include("pyronaut-typescript")
 include("test-serialization")
 include("functional-test")
 project(":functional-test").name = "functional-test"
