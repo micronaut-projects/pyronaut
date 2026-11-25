@@ -129,4 +129,37 @@ class ProjectTest {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--nope"}));
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--project-dir"}));
     }
+    @Test
+    void theTestsHaveTheDevelopmentDependenciesTheyImport() throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "dependencies": { "zod": "^4.1.0" },
+              "devDependencies": {
+                "vitest": "^5.1.0", "typescript": "7.1.0", "prettier": "^3.0.0", "test-kit": "1.0.0",
+                "@acme/fixtures": "2.0.0", "@acme/unused": "2.0.0", "lazy-kit": "1.0.0"
+              },
+              "micronaut": { "platform": "5.2.4", "sources": { "typescriptTest": "spec" } }
+            }
+            """);
+        Files.createDirectories(directory.resolve("spec/shop"));
+        Files.createDirectories(directory.resolve("src"));
+        Files.writeString(directory.resolve("spec/shop/books.test.ts"), """
+            import { expect, it } from "vitest";
+            import { quoted } from 'test-kit';
+            import books from "@acme/fixtures/books";
+            import { Shelf } from "./books";
+            import { readFileSync } from "node:fs";
+            it("loads a helper when it is needed", async () => {
+                const lazy = await import("lazy-kit/async");
+            });
+            """);
+        Files.writeString(directory.resolve("spec/notes.txt"), "import x from \"prettier\";\n");
+
+        Project project = Project.load(directory);
+
+        // what the application needs, then of the development dependencies those a test imports, by their names
+        assertEquals(List.of("zod", "vitest", "test-kit", "@acme/fixtures", "lazy-kit"), project.testPackages());
+        assertEquals(List.of("zod"), project.npmDependencies());
+    }
 }

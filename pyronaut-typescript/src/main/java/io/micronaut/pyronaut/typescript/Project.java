@@ -24,9 +24,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * A TypeScript project: its {@code package.json}, and where its sources and outputs are.
@@ -52,6 +57,9 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
+    // a name something is imported by: from "name", import "name" and import("name")
+    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\1");
+    private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
 
     /**
      * @param directory the directory of a project
@@ -98,6 +106,53 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             named.keySet().forEach(name -> names.add(String.valueOf(name)));
         }
         return List.copyOf(names);
+    }
+
+    /**
+     * The npm packages the tests need when they run: those the application needs, and of the development
+     * dependencies the ones a source or a test file imports. The other development dependencies are tools, the
+     * compiler and this command among them, which nothing loads into the application.
+     *
+     * @return the names of the packages, those of the application first
+     * @throws IOException if a source cannot be read
+     */
+    List<String> testPackages() throws IOException {
+        Set<String> packages = new LinkedHashSet<>(npmDependencies);
+        Set<String> imported = new LinkedHashSet<>();
+        for (Path root : new LinkedHashSet<>(List.of(sources, tests))) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).filter(file -> SOURCE.matcher(file.getFileName().toString()).matches()).toList()) {
+                    Matcher matcher = IMPORTED.matcher(Files.readString(file));
+                    while (matcher.find()) {
+                        String name = packageOf(matcher.group(2));
+                        if (name != null) {
+                            imported.add(name);
+                        }
+                    }
+                }
+            }
+        }
+        for (String name : npmDevelopment) {
+            if (imported.contains(name)) {
+                packages.add(name);
+            }
+        }
+        return List.copyOf(packages);
+    }
+
+    // The package a name is imported from, where it is one: not a file of the project, and not a module of the run time
+    private static String packageOf(String imported) {
+        if (imported.startsWith(".") || imported.startsWith("/") || imported.contains(":")) {
+            return null;
+        }
+        String[] parts = imported.split("/");
+        if (imported.startsWith("@")) {
+            return parts.length < 2 ? null : parts[0] + "/" + parts[1];
+        }
+        return parts[0];
     }
 
     Path state() {

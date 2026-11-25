@@ -168,7 +168,7 @@ public final class MicronautMain {
     }
 
     // Resolves the scopes of the project, unless the last resolution was of the same package.json, lock and
-    // repository. The class path of each scope is kept as a file with a path on each line.
+    // repository and the artifacts it listed are still the files they were. The class path of each scope is kept as a file with a path on each line.
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
         Path lock = project.directory().resolve(LOCK_FILE);
@@ -190,10 +190,13 @@ public final class MicronautMain {
         }
         List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        String inputs = digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
-        boolean resolved = !options.update() && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)
-            && scopes.stream().allMatch(scope -> Files.isRegularFile(project.classpathFile(scope.cliValue())));
+        List<Path> lists = scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList();
+        // With --locked nothing is taken as resolved before: every artifact is checked against the lock each time,
+        // which is what the option promises. Otherwise what was resolved stands while the class paths list the
+        // files they listed: an artifact that was deleted from the local repository, or replaced there, is
+        // resolved again, and checked against the lock where there is one.
+        boolean resolved = !options.update() && !options.locked() && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
+            && Files.readString(stamp).equals(digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         if (!resolved) {
             ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
                 : Files.isRegularFile(lock) ? ProjectDependencies.Lock.VERIFY : ProjectDependencies.Lock.RECORD;
@@ -204,8 +207,7 @@ public final class MicronautMain {
                 Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            Files.writeString(stamp, digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-                + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT));
+            Files.writeString(stamp, digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (declarations) {
@@ -215,6 +217,39 @@ public final class MicronautMain {
             return compiled;
         }
         return 0;
+    }
+
+    // What a resolution was made from: the project file, the lock, the repository and how it was asked for
+    private String inputs(Path lock, Path localRepository) throws IOException {
+        return Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
+            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT;
+    }
+
+    /**
+     * @param lists the files that list the class path of a scope each, a path on each line
+     * @return what tells the artifacts they list from others at the same paths: the size and the time of each, and
+     *     that it is missing where it is
+     * @throws IOException if a list cannot be read
+     */
+    static String artifacts(List<Path> lists) throws IOException {
+        StringBuilder artifacts = new StringBuilder();
+        Set<String> told = new LinkedHashSet<>();
+        for (Path list : lists) {
+            for (String line : Files.readAllLines(list)) {
+                if (line.isBlank() || !told.add(line)) {
+                    continue;
+                }
+                artifacts.append(line).append(' ');
+                try {
+                    Path artifact = Path.of(line);
+                    artifacts.append(Files.size(artifact)).append(' ').append(Files.getLastModifiedTime(artifact).toMillis());
+                } catch (IOException | RuntimeException e) {
+                    artifacts.append("missing");
+                }
+                artifacts.append('\n');
+            }
+        }
+        return artifacts.toString();
     }
 
     // The local Maven repository: the option, or else what a script of package.json can be given without one, the
@@ -253,7 +288,7 @@ public final class MicronautMain {
             status = compile("main", project.sources(), classpath("runtime"));
         }
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
@@ -339,7 +374,7 @@ public final class MicronautMain {
             status = compile("main", project.sources(), classpath("runtime"));
         }
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
@@ -358,7 +393,7 @@ public final class MicronautMain {
     private int dev() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
@@ -380,11 +415,13 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
-        Set<String> packages = new LinkedHashSet<>(project.npmDependencies());
+        // what the application needs, and the development dependencies a test imports
+        List<String> needed = project.testPackages();
+        Set<String> packages = new LinkedHashSet<>(needed);
         if (Files.isDirectory(project.nodeModules().resolve("vitest"))) {
             packages.add("vitest");
         }
-        status = npmModules("test", List.copyOf(packages));
+        status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals("vitest")).toList());
         if (status != 0) {
             return status;
         }
@@ -515,7 +552,7 @@ public final class MicronautMain {
     }
 
     // Writes the modules of npm packages where the run time loads them from
-    private int npmModules(String kind, List<String> packages) throws IOException, InterruptedException {
+    private int npmModules(String kind, List<String> packages, List<String> told) throws IOException, InterruptedException {
         Path output = project.npmModules(kind);
         if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
             deleteRecursively(output);
@@ -542,13 +579,13 @@ public final class MicronautMain {
         command.add(output.toString());
         command.addAll(packages);
         // The tool warns of every file of a package that asks for a module of Node.js the run time lacks. Of a
-        // package the project depends on that is worth saying; of Vitest, which the command adds for the tests and
+        // package the project names that is worth saying; of Vitest, which the command adds for the tests and
         // whose files for Node.js are never loaded, it is forty lines about nothing the project can change.
         Process process = process(command).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
-                if (!line.startsWith("warning: ") || project.npmDependencies().stream().anyMatch(line.substring("warning: ".length())::startsWith)) {
+                if (!line.startsWith("warning: ") || told.stream().anyMatch(line.substring("warning: ".length())::startsWith)) {
                     System.err.println(line);
                 }
             }
