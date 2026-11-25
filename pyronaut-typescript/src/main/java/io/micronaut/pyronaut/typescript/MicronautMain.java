@@ -43,6 +43,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -69,8 +70,8 @@ public final class MicronautMain {
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
-          sync    Resolves the Java dependencies, writes micronaut.lock where there is none, and the
-                  declarations of the Java API with the tsconfig.json an editor reads
+          sync    Resolves the Java dependencies, brings micronaut.lock up to date with them, and writes
+                  the declarations of the Java API with the tsconfig.json an editor reads
           build   Compiles the sources and writes dist/<name>-<version>.jar
           run     Compiles the sources and runs the application
           dev     Runs the application in development mode: an edit is compiled and served
@@ -81,8 +82,9 @@ public final class MicronautMain {
           --local-repository <dir>   The local Maven repository: MICRONAUT_LOCAL_REPOSITORY, or else
                                      ~/.m2/repository
           --offline                  Resolves from the local Maven repository alone
-          --update                   Resolves again and writes micronaut.lock anew
-          --locked                   Fails if an artifact is not in micronaut.lock
+          --update                   Resolves again and writes micronaut.lock anew, whatever it lists
+          --locked                   Fails if an artifact is not in micronaut.lock, and leaves the file
+                                     as it is
           --timings                  Says how long each step took
         """;
 
@@ -172,9 +174,6 @@ public final class MicronautMain {
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
         Path lock = project.directory().resolve(LOCK_FILE);
-        if (options.update()) {
-            Files.deleteIfExists(lock);
-        }
         Path localRepository = localRepository();
         // The resolver adds the snapshot repository of Sonatype, and Maven's local repository as a repository, for a
         // snapshot of Micronaut Core. A project of this command resolves from the repositories it names and no
@@ -198,12 +197,18 @@ public final class MicronautMain {
         boolean resolved = !options.update() && !options.locked() && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
             && Files.readString(stamp).equals(digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         if (!resolved) {
+            // The lock is of what the project resolves: an edit of the dependencies adds to it and takes out of
+            // it, so that the next run checks what this one resolved. With --locked nothing is written, and an
+            // artifact that is not listed fails the run.
             ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                : Files.isRegularFile(lock) ? ProjectDependencies.Lock.VERIFY : ProjectDependencies.Lock.RECORD;
-            Map<InstallScope, List<Path>> classpaths = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
-                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode));
+                : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+            boolean locked = Files.isRegularFile(lock);
+            ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
+                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
+                    "Micronaut", "micronaut sync", "micronaut sync --update"));
+            lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println("[micronaut] " + change));
             Files.createDirectories(stamp.getParent());
-            for (Map.Entry<InstallScope, List<Path>> scope : classpaths.entrySet()) {
+            for (Map.Entry<InstallScope, List<Path>> scope : dependencies.classpaths().entrySet()) {
                 Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
             }
             // the lock may have been written just now: the stamp is of what the next run will read
@@ -217,6 +222,35 @@ public final class MicronautMain {
             return compiled;
         }
         return 0;
+    }
+
+    /**
+     * @param dependencies what was resolved
+     * @param locked       whether there was a lock file that the resolution checked
+     * @return what to tell of the lock file, if the resolution wrote it
+     */
+    static Optional<String> lockChanged(ProjectDependencies.Resolved dependencies, boolean locked) {
+        if (dependencies.lockUnchanged()) {
+            return Optional.empty();
+        }
+        if (!locked) {
+            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), "artifact"));
+        }
+        List<String> changes = new ArrayList<>();
+        if (!dependencies.added().isEmpty()) {
+            changes.add(counted(dependencies.added().size(), "artifact") + " added");
+        }
+        if (!dependencies.removed().isEmpty()) {
+            changes.add(counted(dependencies.removed().size(), "artifact") + " removed");
+        }
+        if (!dependencies.republished().isEmpty()) {
+            changes.add(counted(dependencies.republished().size(), "snapshot") + " published again");
+        }
+        return Optional.of(LOCK_FILE + " updated: " + String.join(", ", changes));
+    }
+
+    private static String counted(int count, String what) {
+        return count + " " + what + (count == 1 ? "" : "s");
     }
 
     // What a resolution was made from: the project file, the lock, the repository and how it was asked for
@@ -785,6 +819,9 @@ public final class MicronautMain {
             }
             if (command == null) {
                 throw new IllegalArgumentException("No command");
+            }
+            if (update && locked) {
+                throw new IllegalArgumentException("--update writes micronaut.lock anew and --locked leaves it as it is: name one of them");
             }
             return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, List.copyOf(applicationArguments));
         }

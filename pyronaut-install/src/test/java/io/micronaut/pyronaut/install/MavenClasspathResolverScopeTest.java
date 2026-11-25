@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +56,30 @@ class MavenClasspathResolverScopeTest {
         } else {
             assertFalse(developmentRuntime.stream().anyMatch(c -> c.startsWith(RUNTIME_OSX)),
                 "a macOS-specific module has no business on another operating system: " + developmentRuntime);
+        }
+    }
+
+    @Test
+    void aLockIsGivenWhatTheDevelopmentRuntimeHasOnAnyPlatform() {
+        String name = System.getProperty("os.name");
+        try {
+            for (String platform : List.of("Linux", "Mac OS X", "Windows 11")) {
+                System.setProperty("os.name", platform);
+                boolean mac = platform.startsWith("Mac");
+                assertEquals(mac, MavenClasspathResolver.samePlatforms(InstallScope.DEVELOPMENT_RUNTIME), platform);
+                assertTrue(MavenClasspathResolver.samePlatforms(InstallScope.RUNTIME), platform);
+                assertTrue(MavenClasspathResolver.samePlatforms(InstallScope.TEST), platform);
+                assertTrue(MavenClasspathResolver.samePlatforms(InstallScope.BUILD), platform);
+                // what a machine of the platform runs on
+                assertEquals(mac, coordinates(InstallScope.DEVELOPMENT_RUNTIME).contains(RUNTIME_OSX + ":5.2.5"), platform);
+                // and what its lock lists, which is what the lock of a Mac does
+                assertTrue(new MavenClasspathResolver().everyPlatform().coordinatesForScope(model(), InstallScope.DEVELOPMENT_RUNTIME, Map.of(RUNTIME_OSX, "5.2.5"))
+                    .contains(RUNTIME_OSX + ":5.2.5"), platform);
+                assertFalse(new MavenClasspathResolver().everyPlatform().coordinatesForScope(model(), InstallScope.RUNTIME, Map.of(RUNTIME_OSX, "5.2.5"))
+                    .contains(RUNTIME_OSX + ":5.2.5"), platform);
+            }
+        } finally {
+            System.setProperty("os.name", name);
         }
     }
 
