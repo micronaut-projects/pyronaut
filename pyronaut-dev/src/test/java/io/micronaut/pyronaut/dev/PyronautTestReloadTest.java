@@ -7,8 +7,8 @@ import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.DevMode;
 import io.micronaut.dev.manifest.TestSettings;
 import io.micronaut.pyronaut.config.model.ProjectModel;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,7 +48,7 @@ class PyronautTestReloadTest {
         for (String directory : List.of("src", "tests", "config", "tests-config", "__pyronaut__/classes")) {
             Files.createDirectories(project.resolve(directory));
         }
-        ProjectModel model = new ProjectModelReader().readFile(project.resolve("pyproject.toml"));
+        ProjectModel model = PythonProject.reader().readFile(project.resolve("pyproject.toml"));
         return PyronautTestReload.Layout.of(project.toAbsolutePath().normalize(), model);
     }
 

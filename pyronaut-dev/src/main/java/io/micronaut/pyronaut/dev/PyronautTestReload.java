@@ -22,9 +22,9 @@ import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
@@ -127,7 +127,7 @@ public final class PyronautTestReload extends MicronautDevMain {
         try {
             arguments = Arguments.parse(args);
             root = arguments.projectDir().toAbsolutePath().normalize();
-            model = new ProjectModelReader().readFile(root.resolve(ProjectModelReader.FILE_NAME));
+            model = PythonProject.reader().readFile(root.resolve(PythonProject.FILE_NAME));
         } catch (IllegalArgumentException | ProjectModelException e) {
             System.err.println(e.getMessage());
             return PRECONDITION_FAILED;

@@ -1,6 +1,6 @@
 package io.micronaut.pyronaut.nativebuild;
 
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -51,7 +51,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "ch.qos.logback", "logback-classic", "1.4.9", Set.of("1.4.9"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -93,7 +93,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "io.netty", "netty-buffer", "5.0.0.Alpha2", Set.of("5.0.0.Alpha2"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -126,7 +126,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -160,7 +160,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         assertEquals(0, new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image"));
         String classpath = executed.getFirst().get(executed.getFirst().indexOf("-cp") + 1);
         assertTrue(classpath.contains(javaRuntime.toAbsolutePath().toString()));
@@ -187,7 +187,7 @@ class PyronautNativeBuildMainTest {
         String classpath = System.getProperty("java.class.path");
         try {
             System.setProperty("java.class.path", classpath + java.io.File.pathSeparator + "/");
-            PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+            PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
             assertEquals(0, new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image"));
         } finally {
             System.setProperty("java.class.path", classpath);
@@ -220,7 +220,7 @@ class PyronautNativeBuildMainTest {
         int exit;
         try {
             System.setProperty("java.class.path", classpath + java.io.File.pathSeparator + applicationJar);
-            PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+            PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
             exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
         } finally {
             System.setProperty("java.class.path", classpath);
@@ -281,7 +281,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         assertEquals(0, new CommandLine(command).execute(
             "--project-dir", project.toString(),
             "--user-package", "example.app",
@@ -327,7 +327,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute(
             "--project-dir", project.toString(),
             "--native-image-executable", "/tmp/native-image",
@@ -365,7 +365,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         assertEquals(0, new CommandLine(command).execute(
             "--project-dir", project.toString(),
             "--default-native-base"
@@ -391,7 +391,7 @@ class PyronautNativeBuildMainTest {
         };
 
         PyronautNativeBuildMain command = new PyronautNativeBuildMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             invoker,
             (sourceUri, extractedRoot) -> { throw new IOException("metadata must not be downloaded"); }
         );
@@ -426,7 +426,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--main-class=example.Main");
 
         assertEquals(8, exit);
@@ -463,7 +463,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -503,7 +503,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute(
             "--project-dir", project.toString(),
             "--native-image-executable", "/tmp/native-image",
@@ -560,7 +560,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -610,7 +610,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -644,7 +644,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("should not download when disabled");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(0, exit);
@@ -669,7 +669,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("download failed");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(8, exit);
@@ -697,7 +697,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute(
             "--project-dir",
             project.toString(),
@@ -734,7 +734,7 @@ class PyronautNativeBuildMainTest {
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute(
             "--project-dir",
             project.toString(),
@@ -768,7 +768,7 @@ class PyronautNativeBuildMainTest {
             throw new IOException("metadata must not be downloaded");
         };
 
-        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new ProjectModelReader(), invoker, downloader);
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(PythonProject.reader(), invoker, downloader);
         int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
 
         assertEquals(8, exit);

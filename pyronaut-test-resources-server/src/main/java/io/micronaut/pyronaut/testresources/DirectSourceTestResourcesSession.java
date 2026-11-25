@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.testresources;
 
 import io.micronaut.core.annotation.Internal;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
@@ -172,7 +172,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         if (!Files.isRegularFile(pyproject)) {
             return DEFAULT_CLIENT_TIMEOUT_SECONDS;
         }
-        Integer configured = new ProjectModelReader()
+        Integer configured = PythonProject.reader()
             .readFile(pyproject)
             .settings()
             .testResources()

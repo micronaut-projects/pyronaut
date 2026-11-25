@@ -22,6 +22,7 @@ import io.micronaut.python.cli.ui.UiController;
 import io.micronaut.python.cli.ui.UiModel;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -181,7 +182,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private Path currentLogFile;
 
     public PyronautDelegatingTuiCommand() {
-        this(new ProjectModelReader());
+        this(PythonProject.reader());
     }
 
     PyronautDelegatingTuiCommand(ProjectModelReader modelReader) {

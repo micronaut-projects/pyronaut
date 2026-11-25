@@ -26,6 +26,7 @@ import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.test.pytest.PytestTestEngine;
@@ -174,7 +175,7 @@ public final class PyronautTestMain implements Callable<Integer> {
     private final ProjectModelReader modelReader;
 
     public PyronautTestMain() {
-        this(new ProjectModelReader(), (classLoader, applicationMain) ->
+        this(PythonProject.reader(), (classLoader, applicationMain) ->
             GraalPyContextFactory.bootstrapReusableContext(classLoader, Map.of(), applicationMain)
         );
     }
@@ -197,10 +198,10 @@ public final class PyronautTestMain implements Callable<Integer> {
                 ExternalProjectLayout external = ExternalProjectLayout.read(root);
                 layout = resolveExternalProjectLayout(root, classesDir, testClassesDir, external);
                 Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
+                model = Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
                 resolvedTestsDir = root.resolve(testsDir).normalize();
             } else {
-                model = modelReader.readFile(root.resolve(ProjectModelReader.FILE_NAME));
+                model = modelReader.readFile(root.resolve(PythonProject.FILE_NAME));
                 Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.settings().sources().resources(), "--config-dir");
                 Path resolvedTestResourcesDir = root.resolve(model.settings().sources().testResources()).normalize();
                 resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, PythonSettings.of(model).testSources(), "--tests-dir");

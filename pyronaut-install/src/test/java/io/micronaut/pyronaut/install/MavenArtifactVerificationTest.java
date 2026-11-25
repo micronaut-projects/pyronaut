@@ -18,7 +18,7 @@ package io.micronaut.pyronaut.install;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.eclipse.aether.artifact.Artifact;
@@ -247,7 +247,7 @@ final class MavenArtifactVerificationTest {
             [tool.pyronaut.test-resources]
             enabled = false
             """.formatted(MODULE));
-        PyronautInstallMain command = new PyronautInstallMain(new ProjectModelReader(), resolver(),
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver(),
             new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver(),
             (model, repository, offline, refresh, listener) -> null);
         command.projectDir = project;

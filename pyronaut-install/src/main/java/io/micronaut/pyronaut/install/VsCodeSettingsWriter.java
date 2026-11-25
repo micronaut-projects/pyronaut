@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.JsonMapper;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -62,7 +62,7 @@ final class VsCodeSettingsWriter implements EditorSettingsWriter {
             ));
             return new SettingsResult(SettingsStatus.SKIPPED_USER_CONFIG, warnings);
         }
-        Path pyprojectFile = projectDir.resolve(ProjectModelReader.FILE_NAME);
+        Path pyprojectFile = projectDir.resolve(PythonProject.FILE_NAME);
         if (Files.exists(pyprojectFile)) {
             String pyproject = Files.readString(pyprojectFile, StandardCharsets.UTF_8);
             if (pyproject.contains(TOOL_PYRIGHT_MARKER)) {

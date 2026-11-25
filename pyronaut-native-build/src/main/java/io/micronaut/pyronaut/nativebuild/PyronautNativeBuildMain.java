@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.nativebuild;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -161,7 +162,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     private PhaseReporter.Phase nativeImagePhase;
 
     public PyronautNativeBuildMain() {
-        this(new ProjectModelReader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
+        this(PythonProject.reader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
     }
 
     PyronautNativeBuildMain(

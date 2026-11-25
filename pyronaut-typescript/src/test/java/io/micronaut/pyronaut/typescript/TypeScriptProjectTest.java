@@ -22,8 +22,6 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
-import io.micronaut.pyronaut.config.model.python.PythonProject;
-import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -96,10 +94,6 @@ class TypeScriptProjectTest {
         assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
         assertEquals(PyronautManagedVersions.micronautPlatformVersion(), settings.platformVersion());
         assertFalse(settings.controlPanelConfigured());
-        // and a pyproject.toml as it had them
-        ProjectModel.Settings python = new ProjectModelReader().readTree(JsonNode.from(Map.of())).settings();
-        assertEquals("config", python.sources().resources());
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, python.packaging().format());
     }
 
     @Test
@@ -118,10 +112,6 @@ class TypeScriptProjectTest {
             refused(Map.of("build", Map.of("mode", "native"))));
         assertEquals("Unknown setting 'micronaut.dependencies.compile'",
             refused(Map.of("dependencies", Map.of("compile", List.of()))));
-        // and a pyproject.toml names it as it did
-        assertEquals("Invalid type for 'tool.pyronaut.dependencies.development-runtime': expected array",
-            assertThrows(ProjectModelException.class, () -> new ProjectModelReader().readTree(JsonNode.from(
-                Map.of("tool", Map.of("pyronaut", Map.of("dependencies", Map.of("development-runtime", "x"))))))).getMessage());
     }
 
     @Test
@@ -132,9 +122,10 @@ class TypeScriptProjectTest {
             refused(Map.of("dependencies", Map.of("development-runtime", List.of()))));
         assertEquals("Unknown setting 'micronaut.test-resources': it is written 'micronaut.testResources'",
             refused(Map.of("test-resources", Map.of("enabled", true))));
-        assertEquals("Unknown setting 'micronaut.sources.python': it is a setting of the projects of another language",
+        // a setting of Python is a key like any other here: nothing of Python is on the class path of the command
+        assertEquals("Unknown setting 'micronaut.sources.python'",
             refused(Map.of("sources", Map.of("python", "src"))));
-        assertEquals("Unknown setting 'micronaut.ideStubs': it is a setting of the projects of another language",
+        assertEquals("Unknown setting 'micronaut.ideStubs'",
             refused(Map.of("ideStubs", Map.of("enabled", true))));
         // a version in place of its section, where the section has nothing else
         assertEquals("Invalid type for 'micronaut.testResources': expected object",
@@ -146,34 +137,21 @@ class TypeScriptProjectTest {
     }
 
     @Test
-    void aPyprojectHasNoSettingOfAnotherLanguageAndKeepsWhatItDoesNotKnow() {
-        ProjectModel model = new ProjectModelReader().readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of(
-            "sources", Map.of("typescript", "app", "python", "app"),
-            "not-a-setting", true
-        )))));
-
-        assertEquals("app", PythonSettings.of(model).sources());
-        // the settings of a language are those of the projects of that language alone
-        assertThrows(IllegalStateException.class, () -> model.settings().language(TypeScriptProject.Settings.class));
-        ProjectModel typescript = reader.readTree(JsonNode.from(Map.of("micronaut", Map.of())));
-        assertThrows(IllegalStateException.class, () -> PythonSettings.of(typescript));
-        assertFalse(PythonProject.PYPROJECT.has(TypeScriptProject.SOURCES));
-        assertFalse(TypeScriptProject.PACKAGE_JSON.has(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
+    void aPackageJsonHasTheSettingsWhereItsLanguagePutThem() {
+        assertTrue(TypeScriptProject.PACKAGE_JSON.has(TypeScriptProject.SOURCES));
+        // what a pyproject.toml has beside the settings is nothing of this file
         assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.BUILD_SYSTEM_REQUIRES));
-        assertTrue(PythonProject.PYPROJECT.has(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
-        assertEquals(List.of("tool.pyronaut.sources.python-test", "tool.pyronaut.sources.pythonTest"), PythonProject.PYPROJECT.paths(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
         assertEquals("micronaut.build.docker.nativeBaseImage", TypeScriptProject.PACKAGE_JSON.path("tool.pyronaut.build.docker.native-base-image"));
         assertEquals("name", TypeScriptProject.PACKAGE_JSON.path("project.name"));
         assertEquals("micronaut", TypeScriptProject.PACKAGE_JSON.path("tool.pyronaut"));
         // a file nothing was written in before has one spelling of a key
         assertEquals(List.of("micronaut.controlPanel.productionEnabled"), TypeScriptProject.PACKAGE_JSON.paths(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_PRODUCTION_ENABLED));
-        assertEquals(List.of(), TypeScriptProject.PACKAGE_JSON.paths(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
+        assertEquals(List.of("micronaut.sources.typescriptTest"), TypeScriptProject.PACKAGE_JSON.paths(TypeScriptProject.TEST_SOURCES));
     }
 
     @Test
     void theSchemaOfAPackageJsonDescribesTheFieldAndLeavesTheRestOfTheFileFree() {
-        ProjectJsonSchemaGenerator generator = new ProjectJsonSchemaGenerator();
-        String schema = generator.generate(TypeScriptProject.PACKAGE_JSON);
+        String schema = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
 
         assertTrue(schema.contains("\"micronaut\""));
         assertTrue(schema.contains("\"developmentRuntime\""));
@@ -185,9 +163,6 @@ class TypeScriptProjectTest {
         for (String absent : List.of("\"tool\"", "\"pyronaut\"", "development-runtime", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "Deprecated alias", "pytest", "wheel")) {
             assertFalse(schema.contains(absent), absent);
         }
-        // and the schema of a pyproject.toml has nothing of TypeScript
-        assertFalse(generator.generate().contains("typescript"));
-        assertFalse(generator.generateProject().contains("typescript"));
     }
 
     private String refused(Map<String, Object> settings) {

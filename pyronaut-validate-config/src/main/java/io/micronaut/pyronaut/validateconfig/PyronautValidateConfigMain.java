@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.LiveRegion;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
@@ -121,7 +122,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     private final ConfigurationValidatorExecutor validatorExecutor;
 
     public PyronautValidateConfigMain() {
-        this(new ProjectModelReader(), new MicronautConfigurationValidatorExecutor());
+        this(PythonProject.reader(), new MicronautConfigurationValidatorExecutor());
     }
 
     PyronautValidateConfigMain(ProjectModelReader modelReader,
@@ -158,7 +159,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             String normalizedScenario = normalizeScenario(scenario);
             ProjectModel model = ExternalProjectLayout.isExternal(root)
                 ? (Files.isRegularFile(root.resolve("project.toml"))
-                    ? modelReader.readProjectToml(root.resolve("project.toml")) : null)
+                    ? PythonProject.readProjectToml(root.resolve("project.toml")) : null)
                 : modelReader.readProjectDirectory(root);
             ValidationSettings settings = ExternalProjectLayout.isExternal(root)
                 ? resolveExternalSettings(root, normalizedScenario, model) : resolveSettings(root, model, normalizedScenario);

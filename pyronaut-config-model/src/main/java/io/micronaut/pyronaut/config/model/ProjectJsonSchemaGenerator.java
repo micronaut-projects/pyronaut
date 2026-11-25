@@ -15,32 +15,15 @@
  */
 package io.micronaut.pyronaut.config.model;
 
-import io.micronaut.pyronaut.config.model.python.PythonProject;
-
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Generates a JSON schema for {@code pyproject.toml} with a strict {@code [tool.pyronaut]} subtree.
+ * Generates the JSON schema of a kind of project file, with a strict subtree for the settings of the tool.
  */
 public final class ProjectJsonSchemaGenerator {
-    public static final String SCHEMA_FILE_NAME = "pyronaut-pyproject.schema.json";
-    public static final String PROJECT_SCHEMA_FILE_NAME = "pyronaut-project.schema.json";
-
-    public String generate() {
-        return generate(PythonProject.PYPROJECT, "Pyronaut pyproject.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in pyproject.toml.");
-    }
-
-    public String generateProject() {
-        return generate(PythonProject.PROJECT_TOML, "Pyronaut project.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in project.toml.");
-    }
-
     /**
      * The schema of a kind of project file.
      *
@@ -51,7 +34,15 @@ public final class ProjectJsonSchemaGenerator {
         return generate(file, "Micronaut " + file.name() + " schema", "Schema for the Micronaut settings under '" + file.settings() + "' in " + file.name() + ".");
     }
 
-    private String generate(ProjectFile file, String title, String description) {
+    /**
+     * The schema of a kind of project file, under a title of its own.
+     *
+     * @param file a kind of project file
+     * @param title the title of the schema
+     * @param description what the schema says it describes
+     * @return the schema
+     */
+    public String generate(ProjectFile file, String title, String description) {
         ObjectSchema root = objectSchema(true);
         root.put("$schema", "http://json-schema.org/draft-07/schema#");
         root.put("title", title);
@@ -86,18 +77,6 @@ public final class ProjectJsonSchemaGenerator {
         ensureObject(root, file.settings());
 
         return JsonWriter.write(root.values);
-    }
-
-    public Path write(Path schemaFile) throws IOException {
-        Files.createDirectories(schemaFile.getParent());
-        Files.writeString(schemaFile, generate(), StandardCharsets.UTF_8);
-        return schemaFile;
-    }
-
-    public Path writeProject(Path schemaFile) throws IOException {
-        Files.createDirectories(schemaFile.getParent());
-        Files.writeString(schemaFile, generateProject(), StandardCharsets.UTF_8);
-        return schemaFile;
     }
 
     private static Object fieldSchema(ProjectFile file, ProjectConfigSpec.FieldSpec field, boolean alias) {

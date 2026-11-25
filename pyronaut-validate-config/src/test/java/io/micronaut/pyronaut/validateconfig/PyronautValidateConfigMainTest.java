@@ -75,7 +75,7 @@ class PyronautValidateConfigMainTest {
     void validateConfigPrintsOnlyPassedMessageWhenValidationSucceeds() throws Exception {
         Path project = prepareProject();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 Path reportDir = settings.outputDir();
                 Files.createDirectories(reportDir);
@@ -108,7 +108,7 @@ class PyronautValidateConfigMainTest {
         Path project = prepareProject();
         AtomicInteger runs = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 runs.incrementAndGet();
                 Path reportDir = settings.outputDir();
@@ -182,7 +182,7 @@ class PyronautValidateConfigMainTest {
     void validateConfigReturnsValidationErrorWhenDiErrorsPresentAndEnabled() throws Exception {
         Path project = prepareProject();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> new PyronautValidateConfigMain.ValidationExecutionResult(true)
         );
         int exit = new CommandLine(command).execute(
@@ -333,7 +333,7 @@ class PyronautValidateConfigMainTest {
         Path project = prepareProject();
         AtomicInteger calls = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 calls.incrementAndGet();
                 Path reportDir = settings.outputDir();
@@ -357,7 +357,7 @@ class PyronautValidateConfigMainTest {
         Path project = prepareProject();
         AtomicInteger calls = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 calls.incrementAndGet();
                 Path reportDir = settings.outputDir();
@@ -383,7 +383,7 @@ class PyronautValidateConfigMainTest {
         Path project = prepareProject();
         AtomicInteger calls = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 calls.incrementAndGet();
                 Path reportDir = settings.outputDir();
@@ -416,7 +416,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<String>> effectiveSuppressions = new AtomicReference<>(List.of());
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 effectiveSuppressions.set(settings.suppressions());
                 Path reportDir = settings.outputDir();
@@ -456,7 +456,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<String>> productionClasspath = new AtomicReference<>(List.of());
         PyronautValidateConfigMain productionCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 productionClasspath.set(settings.classpathElements());
                 Path reportDir = settings.outputDir();
@@ -469,7 +469,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<String>> testClasspath = new AtomicReference<>(List.of());
         PyronautValidateConfigMain testCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 testClasspath.set(settings.classpathElements());
                 Path reportDir = settings.outputDir();
@@ -506,7 +506,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<String>> runClasspath = new AtomicReference<>(List.of());
         PyronautValidateConfigMain runCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 runClasspath.set(settings.classpathElements());
                 Path reportDir = settings.outputDir();
@@ -519,7 +519,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<String>> productionClasspath = new AtomicReference<>(List.of());
         PyronautValidateConfigMain productionCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 productionClasspath.set(settings.classpathElements());
                 Path reportDir = settings.outputDir();
@@ -559,7 +559,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicInteger calls = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 calls.incrementAndGet();
                 return new PyronautValidateConfigMain.ValidationExecutionResult(false);
@@ -593,7 +593,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicInteger calls = new AtomicInteger();
         PyronautValidateConfigMain command = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 calls.incrementAndGet();
                 Path reportDir = settings.outputDir();
@@ -618,7 +618,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<Path>> runResources = new AtomicReference<>(List.of());
         PyronautValidateConfigMain runCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 runResources.set(settings.resourcesDirs());
                 Path reportDir = settings.outputDir();
@@ -631,7 +631,7 @@ class PyronautValidateConfigMainTest {
 
         AtomicReference<List<Path>> testResources = new AtomicReference<>(List.of());
         PyronautValidateConfigMain testCommand = new PyronautValidateConfigMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             settings -> {
                 testResources.set(settings.resourcesDirs());
                 Path reportDir = settings.outputDir();

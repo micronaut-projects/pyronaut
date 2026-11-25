@@ -1,7 +1,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ProjectModelException;
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -409,7 +409,7 @@ final class DependencyLockTest {
 
     private int install(Path project, CommandCustomizer customizer) throws Exception {
         PyronautInstallMain command = new PyronautInstallMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             new MavenClasspathResolver(),
             new PyprojectEditorSupport(),
             new PythonEditorSupport(),

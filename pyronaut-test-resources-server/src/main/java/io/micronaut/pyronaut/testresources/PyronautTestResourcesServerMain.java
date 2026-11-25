@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.testresources.buildtools.ServerFactory;
 import io.micronaut.testresources.buildtools.ServerSettings;
@@ -69,7 +70,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private final Function<String, String> envReader;
 
     public PyronautTestResourcesServerMain() {
-        this(new ProjectModelReader(), new DefaultServerManager(), System::getenv);
+        this(PythonProject.reader(), new DefaultServerManager(), System::getenv);
     }
 
     PyronautTestResourcesServerMain(ProjectModelReader modelReader, ServerManager serverManager) {

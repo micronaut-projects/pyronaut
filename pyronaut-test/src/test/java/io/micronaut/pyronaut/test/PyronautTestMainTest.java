@@ -1,9 +1,9 @@
 package io.micronaut.pyronaut.test;
 
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -32,7 +32,7 @@ class PyronautTestMainTest {
     Path tempDir;
 
     private PyronautTestMain newCommand() {
-        return new PyronautTestMain(new ProjectModelReader(), (classLoader, applicationMain) -> { });
+        return new PyronautTestMain(PythonProject.reader(), (classLoader, applicationMain) -> { });
     }
 
     @Test
@@ -131,7 +131,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -154,7 +154,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -184,7 +184,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -209,7 +209,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -233,7 +233,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -259,7 +259,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> loggerConfigDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new ProjectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> loggerConfigDuringBootstrap.set(System.getProperty(loggerConfig))
             );
             command.projectDir = project;

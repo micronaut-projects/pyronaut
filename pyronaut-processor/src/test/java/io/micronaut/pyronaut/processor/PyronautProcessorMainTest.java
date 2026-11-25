@@ -1,7 +1,7 @@
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.python.compiler.PythonIncrementalMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -67,7 +67,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -142,7 +142,7 @@ class PyronautProcessorMainTest {
         prepareCachedProject(project);
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
         CapturingExecutor defaultExecutor = new CapturingExecutor();
-        PyronautProcessorMain defaults = new PyronautProcessorMain(new ProjectModelReader(), defaultExecutor);
+        PyronautProcessorMain defaults = new PyronautProcessorMain(PythonProject.reader(), defaultExecutor);
         defaults.projectDir = project;
         defaults.pass = "main";
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), defaults.call());
@@ -160,7 +160,7 @@ class PyronautProcessorMainTest {
         );
         Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
         CapturingExecutor configuredExecutor = new CapturingExecutor();
-        PyronautProcessorMain configured = new PyronautProcessorMain(new ProjectModelReader(), configuredExecutor);
+        PyronautProcessorMain configured = new PyronautProcessorMain(PythonProject.reader(), configuredExecutor);
         configured.projectDir = project;
         configured.pass = "all";
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), configured.call());
@@ -178,7 +178,7 @@ class PyronautProcessorMainTest {
 
         Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
         CapturingExecutor overriddenExecutor = new CapturingExecutor();
-        PyronautProcessorMain overridden = new PyronautProcessorMain(new ProjectModelReader(), overriddenExecutor);
+        PyronautProcessorMain overridden = new PyronautProcessorMain(PythonProject.reader(), overriddenExecutor);
         int exitCode = new CommandLine(overridden).execute(
             "--project-dir", project.toString(),
             "--pass", "main",
@@ -195,7 +195,7 @@ class PyronautProcessorMainTest {
 
         Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
         CapturingExecutor bareExecutor = new CapturingExecutor();
-        PyronautProcessorMain bare = new PyronautProcessorMain(new ProjectModelReader(), bareExecutor);
+        PyronautProcessorMain bare = new PyronautProcessorMain(PythonProject.reader(), bareExecutor);
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), new CommandLine(bare).execute(
             "--project-dir", project.toString(), "--pass", "main", "--progress", "off", "--type-check", "--no-compile-static"
         ));
@@ -203,7 +203,7 @@ class PyronautProcessorMainTest {
         assertTrue(bareOptions.contains("-Amicronaut.python.typecheck=warn"), bareOptions.toString());
         assertTrue(bareOptions.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.compile.static")), bareOptions.toString());
 
-        PyronautProcessorMain contradictory = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain contradictory = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         assertEquals(PyronautProcessorExitCode.USAGE_ERROR.code(), new CommandLine(contradictory).execute(
             "--project-dir", project.toString(), "--pass", "main", "--progress", "off", "--type-check=error", "--no-type-check"
         ));
@@ -267,7 +267,7 @@ class PyronautProcessorMainTest {
 
         CapturingExecutor configuredExecutor = new CapturingExecutor();
         PyronautProcessorMain configured = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             configuredExecutor
         );
         configured.projectDir = project;
@@ -283,7 +283,7 @@ class PyronautProcessorMainTest {
         Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
         CapturingExecutor overriddenExecutor = new CapturingExecutor();
         PyronautProcessorMain overridden = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             overriddenExecutor
         );
         int exitCode = new CommandLine(overridden).execute(
@@ -302,7 +302,7 @@ class PyronautProcessorMainTest {
         );
         CapturingExecutor enabledExecutor = new CapturingExecutor();
         PyronautProcessorMain enabled = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             enabledExecutor
         );
         exitCode = new CommandLine(enabled).execute(
@@ -326,7 +326,7 @@ class PyronautProcessorMainTest {
         );
         CapturingExecutor executor = new CapturingExecutor();
         PyronautProcessorMain command = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             executor
         );
 
@@ -353,7 +353,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__/resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -373,7 +373,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-runtime-dependencies"), List.of("/tmp/runtime-a.jar"), StandardCharsets.UTF_8);
         Files.write(project.resolve("__pyronaut__").resolve("resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), request -> {
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), request -> {
             try {
                 Path outputFile = request.targetDir()
                     .resolve("META-INF/GRAALPY-VFS/micronaut-application/src/sample_test.py");
@@ -404,7 +404,7 @@ class PyronautProcessorMainTest {
         Files.createDirectories(project.resolve("__pyronaut__"));
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.PRECONDITION_FAILED.code(), command.call());
@@ -420,7 +420,7 @@ class PyronautProcessorMainTest {
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.annotationProcessorPath = List.of(Path.of("/tmp/processor-override.jar"));
         command.classpath = List.of(Path.of("/tmp/runtime-override.jar"));
@@ -454,7 +454,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-runtime-dependencies"), List.of("/tmp/runtime-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.pass = "main";
 
@@ -481,7 +481,7 @@ class PyronautProcessorMainTest {
                 throw new UncheckedIOException(e);
             }
         };
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -517,7 +517,7 @@ class PyronautProcessorMainTest {
                 }
             }
         };
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.targetDir = Path.of("out/classes");
         command.pass = "main";
@@ -536,7 +536,7 @@ class PyronautProcessorMainTest {
     void processingAnExternalBuildTakesNoLock() throws Exception {
         Path project = externalProject("external-unlocked");
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -558,7 +558,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.pass = "test";
 
@@ -574,7 +574,7 @@ class PyronautProcessorMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
         command.pass = "everything";
 
@@ -589,7 +589,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-build-dependencies"), List.of("/tmp/build-a.jar"), StandardCharsets.UTF_8);
         Files.write(project.resolve("__pyronaut__").resolve("resolved-runtime-dependencies"), List.of("/tmp/runtime-a.jar"), StandardCharsets.UTF_8);
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.PRECONDITION_FAILED.code(), command.call());
@@ -607,7 +607,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -624,7 +624,7 @@ class PyronautProcessorMainTest {
         Path project = tempDir.resolve("project-missing-pyproject");
         Files.createDirectories(project);
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
@@ -649,7 +649,7 @@ class PyronautProcessorMainTest {
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
         PyronautProcessorMain command = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             new FailingExecutor(new RuntimeException("boom"))
         );
         command.projectDir = project;
@@ -680,7 +680,7 @@ class PyronautProcessorMainTest {
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
         PyronautProcessorMain command = new PyronautProcessorMain(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             new FailingExecutor(new RuntimeException("boom"))
         );
         command.projectDir = project;
@@ -711,7 +711,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -730,7 +730,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -753,7 +753,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -777,7 +777,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -811,7 +811,7 @@ class PyronautProcessorMainTest {
         Files.writeString(staleOutput, "stale", StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -827,7 +827,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -852,7 +852,7 @@ class PyronautProcessorMainTest {
         setupProjectWithSourcesAndCaches(project);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
         command.progress = "off";
 
@@ -901,7 +901,7 @@ class PyronautProcessorMainTest {
         Files.write(project.resolve("__pyronaut__").resolve("resolved-test-dependencies"), List.of("/tmp/test-a.jar"), StandardCharsets.UTF_8);
 
         CapturingExecutor executor = new CapturingExecutor();
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -914,7 +914,7 @@ class PyronautProcessorMainTest {
         Path project = externalProject("external-java-only");
         CapturingExecutor executor = new CapturingExecutor();
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), executor);
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor);
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -941,7 +941,7 @@ class PyronautProcessorMainTest {
         Files.createDirectories(python.getParent());
         Files.writeString(python, "VALUE = 1\n", StandardCharsets.UTF_8);
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -955,7 +955,7 @@ class PyronautProcessorMainTest {
         Files.createDirectories(python.getParent());
         Files.writeString(python, "def test_app():\n    pass\n", StandardCharsets.UTF_8);
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
@@ -970,7 +970,7 @@ class PyronautProcessorMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
 
-        PyronautProcessorMain command = new PyronautProcessorMain(new ProjectModelReader(), new CapturingExecutor());
+        PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), new CapturingExecutor());
         command.projectDir = project;
         command.progress = "loud";
 

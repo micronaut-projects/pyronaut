@@ -1,6 +1,10 @@
-package io.micronaut.pyronaut.config.model;
+package io.micronaut.pyronaut.config.model.python;
 
-import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -17,16 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SuppressWarnings("removal")
-class ProjectModelReaderTest {
+class PyprojectReaderTest {
 
     @TempDir
     Path tempDir;
 
-    private final ProjectModelReader reader = new ProjectModelReader();
+    private final ProjectModelReader reader = PythonProject.reader();
 
     @Test
     void parseCanonicalPyproject() throws URISyntaxException {
-        var fixture = ProjectModelReaderTest.class.getResource("/fixtures/pyproject.toml");
+        var fixture = PyprojectReaderTest.class.getResource("/fixtures/pyproject.toml");
         assertNotNull(fixture);
         ProjectModel model = reader.readFile(Path.of(fixture.toURI()));
 

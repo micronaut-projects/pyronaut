@@ -20,6 +20,7 @@ import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import picocli.CommandLine;
@@ -121,7 +122,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     private Function<String, String> envReader = System::getenv;
 
     public PyronautInstallMain() {
-        this(new ProjectModelReader(), new MavenClasspathResolver(), new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver());
+        this(PythonProject.reader(), new MavenClasspathResolver(), new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver());
     }
 
     PyronautInstallMain(ProjectModelReader modelReader, MavenClasspathResolver resolver) {
@@ -167,7 +168,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
             initializeJavaHomeIfMissing(() -> System.getenv("JAVA_HOME"));
             Path root = projectDir.toAbsolutePath().normalize();
-            Path pyproject = root.resolve(ProjectModelReader.FILE_NAME);
+            Path pyproject = root.resolve(PythonProject.FILE_NAME);
             DependencyLock lock = openLock(root);
             DependencyLock.activate(lock);
             try {
@@ -656,7 +657,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     private int renderDependencyTrees(Path root,
                                       List<InstallScope> scopes,
                                       InstallProgressReporter progressReporter) throws IOException {
-        Path pyproject = root.resolve(ProjectModelReader.FILE_NAME);
+        Path pyproject = root.resolve(PythonProject.FILE_NAME);
         ProjectModel model = modelReader.readFile(pyproject);
         Path localRepo = resolveLocalRepository(root);
         DependencyTreeRenderer renderer = DependencyTreeRenderer.create(color);

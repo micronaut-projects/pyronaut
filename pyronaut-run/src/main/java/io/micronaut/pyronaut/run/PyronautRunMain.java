@@ -25,6 +25,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
@@ -109,7 +110,7 @@ public class PyronautRunMain implements Callable<Integer> {
 
     public PyronautRunMain() {
         this(
-            new ProjectModelReader(),
+            PythonProject.reader(),
             classLoader -> { },
             PyronautRunMain::startMicronautApplication,
             loadRunConfigurer()
@@ -173,9 +174,9 @@ public class PyronautRunMain implements Callable<Integer> {
                 ExternalProjectLayout external = ExternalProjectLayout.read(root);
                 layout = resolveExternalProjectLayout(root, external);
                 Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
+                model = Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
             } else {
-                Path projectFile = root.resolve(ProjectModelReader.FILE_NAME);
+                Path projectFile = root.resolve(PythonProject.FILE_NAME);
                 if (Files.isRegularFile(projectFile)) {
                     model = modelReader.readFile(projectFile);
                     Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.settings().sources().resources(), "--config-dir");

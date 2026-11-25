@@ -23,6 +23,7 @@ import io.micronaut.pyronaut.config.terminal.TerminalInfo;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
@@ -178,7 +179,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     private final boolean daemonRequest;
 
     public PyronautProcessorMain() {
-        this(new ProjectModelReader(), new PyronautCompilerExecutor.Default(), false);
+        this(PythonProject.reader(), new PyronautCompilerExecutor.Default(), false);
     }
 
     PyronautProcessorMain(ProjectModelReader modelReader, PyronautCompilerExecutor compilerExecutor) {
@@ -269,7 +270,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         try {
             ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
                 ? ExternalProjectLayout.read(root) : null;
-            ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(ProjectModelReader.FILE_NAME)) : readExternalConfiguration(root, modelReader);
+            ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PythonProject.FILE_NAME)) : readExternalConfiguration(root, modelReader);
             boolean daemonEnabled = daemon != null
                 ? daemon
                 : model != null && Boolean.TRUE.equals(PythonSettings.of(model).processor().daemon());
@@ -766,7 +767,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
 
     private static ProjectModel readExternalConfiguration(Path root, ProjectModelReader reader) {
         Path projectToml = root.resolve("project.toml");
-        return Files.isRegularFile(projectToml) ? reader.readProjectToml(projectToml) : null;
+        return Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
     }
 
     private static List<Path> externalProcessorSupportClasspath() {

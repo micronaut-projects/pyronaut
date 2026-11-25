@@ -20,8 +20,11 @@ import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.SectionSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.ValueType;
 import io.micronaut.pyronaut.config.model.ProjectFile;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
@@ -162,9 +165,14 @@ public final class PythonProject {
     );
 
     /**
+     * What the file of a Python project is called.
+     */
+    public static final String FILE_NAME = "pyproject.toml";
+
+    /**
      * The {@code pyproject.toml} of a Python project.
      */
-    public static final ProjectFile PYPROJECT = file("pyproject.toml");
+    public static final ProjectFile PYPROJECT = file(FILE_NAME);
 
     /**
      * The {@code project.toml} beside the build of a Java project that has Python sources.
@@ -172,6 +180,25 @@ public final class PythonProject {
     public static final ProjectFile PROJECT_TOML = file("project.toml");
 
     private PythonProject() {
+    }
+
+    /**
+     * A reader of {@code pyproject.toml}.
+     *
+     * @return what reads the file of a Python project into the project model
+     */
+    public static ProjectModelReader reader() {
+        return new ProjectModelReader(PYPROJECT);
+    }
+
+    /**
+     * Reads the settings of an external Java project that has Python sources from its {@code project.toml}.
+     *
+     * @param file the project.toml file
+     * @return the project model
+     */
+    public static ProjectModel readProjectToml(Path file) {
+        return new ProjectModelReader(PROJECT_TOML).readFile(file);
     }
 
     // Both files are laid out as a pyproject.toml is, and list the settings in the order Pyronaut documents them in

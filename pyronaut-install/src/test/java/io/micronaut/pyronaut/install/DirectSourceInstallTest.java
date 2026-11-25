@@ -194,7 +194,7 @@ final class DirectSourceInstallTest {
 
         List<Path> toolRepositories = new java.util.ArrayList<>();
         PyronautInstallMain command = new PyronautInstallMain(
-            new io.micronaut.pyronaut.config.model.ProjectModelReader(),
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
             new MavenClasspathResolver(),
             new PyprojectEditorSupport(),
             new PythonEditorSupport(),

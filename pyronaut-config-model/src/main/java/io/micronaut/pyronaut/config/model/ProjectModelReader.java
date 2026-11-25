@@ -16,7 +16,6 @@
 package io.micronaut.pyronaut.config.model;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
 
@@ -31,50 +30,43 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Reader that validates and maps a project file into {@link ProjectModel}: a {@code pyproject.toml}, or the file of
- * another kind, which has the same settings at the paths {@link ProjectFile} gives.
+ * Reader that validates and maps a project file into {@link ProjectModel}: the file of the kind it is made for,
+ * which has the settings at the paths {@link ProjectFile} gives. The language of the project brings that kind.
  */
 public final class ProjectModelReader {
-    public static final String FILE_NAME = "pyproject.toml";
 
     private final ProjectFile kind;
 
     /**
-     * A reader of {@code pyproject.toml}.
-     */
-    public ProjectModelReader() {
-        this(PythonProject.PYPROJECT);
-    }
-
-    /**
-     * A reader of the project file of another kind.
+     * A reader of the project file of a kind.
      *
-     * @param kind the kind of file the trees handed to {@link #readTree(JsonNode)} were read from
+     * @param kind the kind of file that is read
      */
     public ProjectModelReader(ProjectFile kind) {
         this.kind = kind;
     }
 
+    /**
+     * Reads the project file of a directory, where the file is written in TOML.
+     *
+     * @param projectDirectory the directory of a project
+     * @return the project model
+     */
     public ProjectModel readProjectDirectory(Path projectDirectory) {
-        return readFile(projectDirectory.resolve(FILE_NAME));
-    }
-
-    public ProjectModel readFile(Path file) {
-        validateFileName(file);
-        return read(file, "pyproject.toml");
+        return readFile(projectDirectory.resolve(kind.name()));
     }
 
     /**
-     * Reads the shared Pyronaut configuration from an external Java project's project.toml.
+     * Reads a project file that is written in TOML.
      *
-     * @param file project.toml file
-     * @return parsed project model
+     * @param file a file that is named as files of this kind are
+     * @return the project model
      */
-    public ProjectModel readProjectToml(Path file) {
-        if (!"project.toml".equals(file.getFileName().toString())) {
-            throw new ProjectModelException("Invalid config filename '" + file.getFileName() + "'. Expected 'project.toml'");
+    public ProjectModel readFile(Path file) {
+        if (!kind.name().equals(file.getFileName().toString())) {
+            throw new ProjectModelException("Invalid config filename '" + file.getFileName() + "'. Expected '" + kind.name() + "'");
         }
-        return new ProjectModelReader(PythonProject.PROJECT_TOML).read(file, "project.toml");
+        return read(file, kind.name());
     }
 
     /**
@@ -110,13 +102,7 @@ public final class ProjectModelReader {
         } catch (IOException e) {
             throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
         }
-        return map(parsed);
-    }
-
-    private static void validateFileName(Path file) {
-        if (!FILE_NAME.equals(file.getFileName().toString())) {
-            throw new ProjectModelException("Invalid config filename '" + file.getFileName() + "'. Expected 'pyproject.toml'");
-        }
+        return readTree(parsed);
     }
 
     private ProjectModel map(JsonNode parsed) {

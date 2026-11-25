@@ -1,16 +1,17 @@
-package io.micronaut.pyronaut.config.model;
+package io.micronaut.pyronaut.config.model.python;
 
+import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class ProjectJsonSchemaGeneratorTest {
+class PyprojectSchemaTest {
 
     private final ProjectJsonSchemaGenerator generator = new ProjectJsonSchemaGenerator();
 
     @Test
     void generatesStrictPyronautSchemaUsingKebabCaseKeys() {
-        String schema = generator.generate();
+        String schema = PyprojectSchema.generate(generator);
 
         assertTrue(schema.contains("\"$schema\": \"http://json-schema.org/draft-07/schema#\""));
         assertTrue(schema.contains("\"test-resources\""));
@@ -62,7 +63,7 @@ class ProjectJsonSchemaGeneratorTest {
 
     @Test
     void includesPythonEnvironmentSection() {
-        String schema = generator.generate();
+        String schema = PyprojectSchema.generate(generator);
 
         assertTrue(schema.contains("\"python\""));
         assertTrue(schema.contains("\"manage-dependencies\""));
@@ -70,7 +71,7 @@ class ProjectJsonSchemaGeneratorTest {
 
     @Test
     void includesHiddenDeprecatedAliasPropertiesForCompatibility() {
-        String schema = generator.generate();
+        String schema = PyprojectSchema.generate(generator);
 
         assertTrue(schema.contains("\"testResources\""));
         assertTrue(schema.contains("\"ideStubs\""));
@@ -91,7 +92,7 @@ class ProjectJsonSchemaGeneratorTest {
 
     @Test
     void generatesProjectSchemaDescription() {
-        String schema = generator.generateProject();
+        String schema = PyprojectSchema.generateProject(generator);
         assertTrue(schema.contains("Pyronaut project.toml schema"));
         assertTrue(schema.contains("project.toml"));
         assertTrue(schema.contains("\"incremental\""));

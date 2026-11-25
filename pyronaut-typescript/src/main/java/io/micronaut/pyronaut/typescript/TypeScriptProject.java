@@ -19,7 +19,6 @@ import io.micronaut.pyronaut.config.model.ProjectConfigSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.ValueType;
 import io.micronaut.pyronaut.config.model.ProjectFile;
-import io.micronaut.pyronaut.config.model.python.PythonProject;
 
 import java.util.List;
 
@@ -53,8 +52,6 @@ final class TypeScriptProject {
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES)))
-        // a key copied from the documentation of Pyronaut is told to be a setting of Python
-        .beside(PythonProject.PYPROJECT)
         .build();
 
     private TypeScriptProject() {
