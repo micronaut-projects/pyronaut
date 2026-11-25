@@ -29,6 +29,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,9 +57,7 @@ class TypeScriptProjectTest {
                     "artifactExclusions", Map.of("io.micronaut:micronaut-http", List.of("org.slf4j:slf4j-api"))
                 ),
                 "sources", Map.of("typescript", "app", "typescriptTest", "spec", "additionalResources", List.of("more")),
-                "controlPanel", Map.of("enabled", false),
-                "testResources", Map.of("enabled", true, "clientTimeout", 30),
-                "toolchain", Map.of("javaVersion", 25, "downloadUrl", "https://example.com/jdk.tar.gz")
+                "controlPanel", Map.of("enabled", false)
             )
         )));
 
@@ -78,10 +77,34 @@ class TypeScriptProjectTest {
         assertEquals(List.of("more"), settings.sources().additionalResources());
         assertFalse(settings.controlPanel().enabled());
         assertTrue(settings.controlPanelConfigured());
-        assertTrue(settings.testResources().configured());
-        assertEquals(30, settings.testResources().clientTimeout());
-        assertEquals(25, settings.toolchain().javaVersion());
-        assertEquals("https://example.com/jdk.tar.gz", settings.toolchain().downloadUrl());
+    }
+
+    @Test
+    void aPackageJsonHasTheSettingsTheCommandReadsAndNoOther() {
+        // what the shared model has for what the command does not do yet is refused, and is not in the schema
+        for (String section : List.of("toolchain", "testResources", "validation", "build", "test", "run", "dev")) {
+            assertEquals("Unknown setting 'micronaut." + section + "': a project that is described in package.json does not have it",
+                refused(Map.of(section, Map.of())));
+        }
+        assertEquals("Unknown setting 'micronaut.sources.java': a project that is described in package.json does not have it",
+            refused(Map.of("sources", Map.of("java", "src/main/java"))));
+        assertEquals("Unknown setting 'micronaut.toolchain': a project that is described in package.json does not have it",
+            refused(Map.of("toolchain", Map.of("downloadUrl", "https://example.com/jdk.tar.gz"))));
+        assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+        assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));
+        assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES));
+        assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_ENABLED));
+        String schema = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
+        for (String absent : List.of("downloadUrl", "clientTimeout", "validation", "docker", "restartExcludes", "bannerEnabled", "javaTest")) {
+            assertFalse(schema.contains(absent), absent);
+        }
+        assertTrue(schema.contains("additionalTestResources"));
+        // and what is read of them is what a project has that names none of them: no test resources, whose
+        // client the application would otherwise be given
+        ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
+        assertFalse(settings.testResources().enabled());
+        assertFalse(settings.testResources().configured());
+        assertNull(settings.toolchain().downloadUrl());
     }
 
     @Test
@@ -100,16 +123,16 @@ class TypeScriptProjectTest {
     void anErrorNamesTheSettingAsTheFileHasIt() {
         assertEquals("Invalid type for 'micronaut.dependencies.developmentRuntime': expected array",
             refused(Map.of("dependencies", Map.of("developmentRuntime", "io.micronaut:micronaut-management"))));
-        assertEquals("Invalid type for 'micronaut.testResources.serverEnvironment': expected object",
-            refused(Map.of("testResources", Map.of("serverEnvironment", "A=b"))));
+        assertEquals("Invalid type for 'micronaut.dependencies.artifactExclusions': expected object",
+            refused(Map.of("dependencies", Map.of("artifactExclusions", "io.micronaut:micronaut-http"))));
         assertEquals("Invalid type for 'micronaut.dependencies': expected object",
             refused(Map.of("dependencies", List.of("io.micronaut:micronaut-management"))));
         // the formats a file may give are those its language is packaged in
         assertEquals("Invalid value for 'micronaut.packaging.format': expected one of [fat-jar]",
             refused(Map.of("packaging", Map.of("format", "wheel-jvm"))));
         // a key Pyronaut had once is none here
-        assertEquals("Unknown setting 'micronaut.build.mode'",
-            refused(Map.of("build", Map.of("mode", "native"))));
+        assertEquals("Unknown setting 'micronaut.packaging.mode'",
+            refused(Map.of("packaging", Map.of("mode", "native"))));
         assertEquals("Unknown setting 'micronaut.dependencies.compile'",
             refused(Map.of("dependencies", Map.of("compile", List.of()))));
     }
@@ -120,20 +143,20 @@ class TypeScriptProjectTest {
             refused(Map.of("depndencies", Map.of())));
         assertEquals("Unknown setting 'micronaut.dependencies.development-runtime': it is written 'micronaut.dependencies.developmentRuntime'",
             refused(Map.of("dependencies", Map.of("development-runtime", List.of()))));
-        assertEquals("Unknown setting 'micronaut.test-resources': it is written 'micronaut.testResources'",
-            refused(Map.of("test-resources", Map.of("enabled", true))));
+        assertEquals("Unknown setting 'micronaut.control-panel': it is written 'micronaut.controlPanel'",
+            refused(Map.of("control-panel", Map.of("enabled", true))));
         // a setting of Python is a key like any other here: nothing of Python is on the class path of the command
         assertEquals("Unknown setting 'micronaut.sources.python'",
             refused(Map.of("sources", Map.of("python", "src"))));
         assertEquals("Unknown setting 'micronaut.ideStubs'",
             refused(Map.of("ideStubs", Map.of("enabled", true))));
         // a version in place of its section, where the section has nothing else
-        assertEquals("Invalid type for 'micronaut.testResources': expected object",
-            refused(Map.of("testResources", "3.0.1")));
+        assertEquals("Invalid type for 'micronaut.controlPanel': expected object",
+            refused(Map.of("controlPanel", "on")));
         // the keys of a setting that is a map are the user's
         assertEquals("Invalid type for 'micronaut.platform': expected string or object",
             refused(Map.of("platform", 5)));
-        reader.readTree(JsonNode.from(Map.of("micronaut", Map.of("testResources", Map.of("serverEnvironment", Map.of("any-KEY_at.all", "x"))))));
+        reader.readTree(JsonNode.from(Map.of("micronaut", Map.of("dependencies", Map.of("artifactExclusions", Map.of("any-KEY_at.all:x", List.of("a:b")))))));
     }
 
     @Test

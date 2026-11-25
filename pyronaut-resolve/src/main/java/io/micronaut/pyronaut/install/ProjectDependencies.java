@@ -45,6 +45,27 @@ public final class ProjectDependencies {
     }
 
     /**
+     * What a resolution depends on that no project file says: the settings of Maven the user of the machine has,
+     * with what they trust, and the platform, by which the scopes differ. A front end that keeps what was resolved
+     * keeps it for as long as this is what it was.
+     *
+     * @return what tells those from others
+     */
+    public static String environment() {
+        return MavenRepositoryConfiguration.load().fingerprint() + "\n" + System.getProperty("os.name", "") + "\n" + System.getProperty("os.arch", "")
+            + "\n" + System.getProperty("pyronaut.sonatype.snapshots.enabled", "") + "\n" + String.valueOf(System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS"))
+            + "\n" + String.valueOf(System.getenv("PYRONAUT_TEST_RESOURCES_DISABLED"));
+    }
+
+    /**
+     * @return whether the settings of the user have every artifact verified against what they trust: nothing that
+     *     was resolved before is then taken for resolved, since the verification is part of a resolution
+     */
+    public static boolean verifies() {
+        return MavenArtifactVerification.requiresResolution();
+    }
+
+    /**
      * Resolves scopes of a project.
      *
      * @param request what to resolve, and where
@@ -63,7 +84,7 @@ public final class ProjectDependencies {
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (InstallScope scope : request.scopes()) {
                     // a resolver for each scope, as the installer has: none of its state is shared
-                    MavenClasspathResolver resolver = new MavenClasspathResolver().language(language);
+                    MavenClasspathResolver resolver = new MavenClasspathResolver().language(language).withoutEditorArtifacts();
                     resolving.put(scope, executor.submit(() -> resolver.resolveScopeDetails(request.model(), scope, request.localRepository(),
                         request.offline(), false, null, root).classpath()));
                     // The lock is one file for the machines of every platform. A scope that has more on another
@@ -71,7 +92,7 @@ public final class ProjectDependencies {
                     // what this machine resolves would not have what the other needs, and each would write the
                     // file anew after the other. A lock that is only read is checked for what this machine resolves.
                     if (request.lock() != Lock.LOCKED && !MavenClasspathResolver.samePlatforms(scope)) {
-                        MavenClasspathResolver every = new MavenClasspathResolver().language(language).everyPlatform();
+                        MavenClasspathResolver every = new MavenClasspathResolver().language(language).withoutEditorArtifacts().everyPlatform();
                         elsewhere.put(scope, executor.submit(() -> every.resolveScopeDetails(request.model(), scope, request.localRepository(),
                             request.offline(), false, null, root).classpath()));
                     }

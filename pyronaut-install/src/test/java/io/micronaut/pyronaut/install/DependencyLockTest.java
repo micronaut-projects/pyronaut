@@ -604,6 +604,27 @@ final class DependencyLockTest {
     }
 
     @Test
+    void aLockThatListsAPathTwiceIsRefused() throws IOException {
+        DependencyLock.Entry first = entry("org/a/a/1.0/a-1.0.jar", "a");
+        DependencyLock.Entry second = new DependencyLock.Entry(first.coordinates(), first.path(), first.repository(), first.url(), "b".repeat(64));
+        Path lockFile = tempDir.resolve("micronaut.lock");
+        Files.writeString(lockFile, DependencyLock.render(List.of(first)) + DependencyLock.render(List.of(second)).lines().skip(3).collect(java.util.stream.Collectors.joining("\n", "\n", "\n")));
+        // as a merge leaves the file: the second entry would be the one an artifact is checked against
+        assertEquals(2, DependencyLock.read(lockFile).size());
+        for (boolean locked : List.of(true, false)) {
+            String refused = assertThrows(IllegalArgumentException.class, () -> DependencyLock.keep(lockFile, MICRONAUT, locked, false)).getMessage();
+            assertTrue(refused.contains("artifact path org/a/a/1.0/a-1.0.jar is listed twice"), refused);
+        }
+        assertThrows(IllegalArgumentException.class, () -> DependencyLock.open(lockFile, false, false, null));
+        // written anew, it lists what is resolved
+        DependencyLock.keep(lockFile, MICRONAUT, false, true).write();
+        assertEquals(List.of(), DependencyLock.read(lockFile));
+        try (java.util.stream.Stream<Path> files = Files.list(tempDir)) {
+            assertFalse(files.anyMatch(file -> file.getFileName().toString().endsWith(".tmp")));
+        }
+    }
+
+    @Test
     void aLockThatIsRequiredNamesTheToolThatKeepsIt() throws IOException {
         Path lockFile = tempDir.resolve("micronaut.lock");
         String missing = assertThrows(IllegalArgumentException.class, () -> DependencyLock.keep(lockFile, MICRONAUT, true, false)).getMessage();

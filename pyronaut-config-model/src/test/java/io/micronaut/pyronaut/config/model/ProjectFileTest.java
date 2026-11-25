@@ -192,6 +192,50 @@ class ProjectFileTest {
     }
 
     @Test
+    void aLanguageLeavesOutTheSettingsNothingReadsForItsProjects() {
+        ProjectFile few = ProjectFile.named("few.json")
+            .project("")
+            .settings("app", ProjectFile.Keys.CAMEL)
+            .strict()
+            .fields(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA, SCRIPTS)
+            .without("tool.pyronaut.toolchain", "tool.pyronaut.test", "tool.pyronaut.sources.java-test")
+            .defaults(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED, Boolean.FALSE)
+            .build();
+        assertFalse(few.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+        assertFalse(few.has(ProjectConfigSpec.PYRONAUT_TEST_VERBOSE));
+        assertFalse(few.has(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA_TEST));
+        assertEquals(List.of(), few.paths(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+        // a section whose name another starts with stays, and so does what stands beside a setting that is left out
+        assertTrue(few.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));
+        assertTrue(few.has(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA));
+        assertTrue(few.has(SCRIPTS));
+        assertFalse(few.fields().contains(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+        assertFalse(few.sections().stream().anyMatch(section -> section.canonicalPath().startsWith("tool.pyronaut.toolchain")));
+
+        ProjectModelReader read = new ProjectModelReader(few);
+        for (Map<String, Object> given : List.<Map<String, Object>>of(Map.of("toolchain", Map.of("downloadUrl", "https://example.com/jdk")), Map.of("toolchain", Map.of()), Map.of("test", Map.of("verbose", true)))) {
+            String key = given.keySet().iterator().next();
+            assertEquals("Unknown setting 'app." + key + "': a project that is described in few.json does not have it",
+                assertThrows(ProjectModelException.class, () -> read.readTree(JsonNode.from(Map.of("app", given)))).getMessage());
+        }
+        assertEquals("Unknown setting 'app.sources.javaTest': a project that is described in few.json does not have it",
+            assertThrows(ProjectModelException.class, () -> read.readTree(JsonNode.from(Map.of("app", Map.of("sources", Map.of("javaTest", "t")))))).getMessage());
+        assertEquals("Unknown setting 'app.nonsense'",
+            assertThrows(ProjectModelException.class, () -> read.readTree(JsonNode.from(Map.of("app", Map.of("nonsense", 1))))).getMessage());
+        // what reads the model finds what a file that names none of them has, and the default the language gave
+        ProjectModel.Settings settings = read.readTree(JsonNode.from(Map.of("app", Map.of("sources", Map.of("java", "j"))))).settings();
+        assertNull(settings.toolchain().downloadUrl());
+        assertEquals("j", settings.sources().java());
+        assertFalse(settings.testResources().enabled());
+        String schema = new ProjectJsonSchemaGenerator().generate(few, "Few", "The settings of few.");
+        assertFalse(schema.contains("downloadUrl"));
+        assertFalse(schema.contains("javaTest"));
+        assertTrue(schema.contains("testResources"));
+        // and the file of every other language has them as it had
+        assertTrue(MACROS_TOML.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+    }
+
+    @Test
     void aLanguageBringsThePackagingFormatsOnlyItsProjectsHave() {
         // what every language has is a jar and the images: a wheel is of one language, which this model does not know
         assertEquals(List.of("fat-jar", "docker-jvm", "docker-native", "docker-crema"), MACROS_TOML.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));

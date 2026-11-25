@@ -135,6 +135,8 @@ final class MavenClasspathResolver {
     private GuestLanguage language = GuestLanguage.PYTHON;
     // whether a scope is given what it has on any platform, and not only what it has on this one
     private boolean everyPlatform;
+    // whether the sources of the artifacts are resolved beside them, for an editor that shows them
+    private boolean editorArtifacts = true;
 
     MavenClasspathResolver() {
         this(newRepositorySystem(), new ProxyConfigurationLoader(), System::getenv, MavenClasspathResolver::resolvePyronautVersion);
@@ -192,6 +194,17 @@ final class MavenClasspathResolver {
      */
     MavenClasspathResolver everyPlatform() {
         this.everyPlatform = true;
+        return this;
+    }
+
+    /**
+     * Leaves the sources of the artifacts where they are: nothing of what this resolver is asked for shows them.
+     * Each is a download of its own otherwise, for every scope.
+     *
+     * @return this resolver
+     */
+    MavenClasspathResolver withoutEditorArtifacts() {
+        this.editorArtifacts = false;
         return this;
     }
 
@@ -476,8 +489,11 @@ final class MavenClasspathResolver {
             CollectResult collected = repositorySystem.collectDependencies(session, collectRequest);
             // Collection can materialize managed/BOM edges during its first pass;
             // repeat once so those newly materialized artifacts are included before
-            // the fixed progress denominator is used by resolution.
-            collected = repositorySystem.collectDependencies(session, collectRequest);
+            // the fixed progress denominator is used by resolution. Where no progress is shown there is no
+            // denominator to fix, and the graph is collected once.
+            if (progressListener != null) {
+                collected = repositorySystem.collectDependencies(session, collectRequest);
+            }
             if (progressListener != null) progressListener.begin();
             if (progressListener != null && model.settings() != null && requiresPyronautManagedDependencies(model)) {
                 String toolVersion = normalizedVersion(pyronautVersionProvider.get());
@@ -557,7 +573,7 @@ final class MavenClasspathResolver {
                 .filter(Objects::nonNull)
                 .toList();
             editorBinaries.forEach(configuration.verification()::verifyArtifact);
-            List<ResolvedEditorArtifact> editorArtifacts = resolveEditorArtifacts(editorBinaries, repositories, session);
+            List<ResolvedEditorArtifact> editorArtifacts = this.editorArtifacts ? resolveEditorArtifacts(editorBinaries, repositories, session) : List.of();
             validateProductionControlPanelSecurity(model, scope, result);
             lock.check();
             configuration.verification().check();

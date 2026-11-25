@@ -15,15 +15,23 @@
  */
 package io.micronaut.pyronaut.toolchain;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -106,6 +114,72 @@ class JavaToolchainTest {
     private JavaToolchain toolchain(Path sdks, Path javaHome, List<String> said) {
         Map<String, String> environment = javaHome == null ? Map.of() : Map.of("JAVA_HOME", javaHome.toString());
         return new JavaToolchain(environment::get, sdks, said::add);
+    }
+
+    @Test
+    void aJdkIsDownloadedOverHttpsOrFromThisMachineAndIsTheArchiveItsChecksumIsOf() throws Exception {
+        jdk("packed/graalvm-jdk-25.0.9", "25.0.9", "25.4.9");
+        Path archive = directory.resolve("graalvm.tar.gz");
+        assertEquals(0, new ProcessBuilder("tar", "-czf", archive.toString(), "-C", directory.resolve("packed").toString(), "graalvm-jdk-25.0.9").inheritIO().start().waitFor());
+        byte[] bytes = Files.readAllBytes(archive);
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jdk/", exchange -> {
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(bytes);
+            }
+        });
+        server.start();
+        Path sdks = directory.resolve("sdks");
+        List<String> said = new ArrayList<>();
+        JavaToolchain toolchain = new JavaToolchain(name -> null, sdks, said::add);
+        try {
+            // what ends the address is no name of a file here: it may be nothing
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/jdk/";
+            // an archive that is not the one the checksum is of is not unpacked, and nothing of it is kept
+            IOException refused = assertThrows(IOException.class, () -> toolchain.require(25, url, "0".repeat(64), false));
+            assertTrue(refused.getMessage().contains("is not the archive that was asked for"), refused.getMessage());
+            assertTrue(refused.getMessage().contains(checksum), refused.getMessage());
+            assertTrue(toolchain.find(25).isEmpty());
+            try (Stream<Path> kept = Files.list(sdks)) {
+                assertEquals(List.of(".lock"), kept.map(file -> file.getFileName().toString()).toList());
+            }
+            Jdk jdk = toolchain.require(25, url, checksum.toUpperCase(Locale.ROOT), false);
+            assertEquals("25.0.9", jdk.javaVersion());
+            assertEquals(sdks.resolve("graalvm-jdk-25.0.9").toAbsolutePath().normalize(), jdk.home());
+            // and where no checksum is given, the one the archive has is said
+            Path others = directory.resolve("others");
+            new JavaToolchain(name -> null, others, said::add).require(25, url, null, false);
+            assertTrue(said.stream().anyMatch(line -> line.contains(checksum) && line.contains("not checked")), said.toString());
+        } finally {
+            server.stop(0);
+        }
+        // from another machine a JDK comes over HTTPS: what is downloaded is run
+        for (String address : List.of("http://example.com/jdk.tar.gz", "ftp://example.com/jdk.tar.gz", "file:///tmp/jdk.tar.gz", "jdk.tar.gz")) {
+            String message = assertThrows(IllegalStateException.class, () -> toolchain.require(26, address, null, false)).getMessage();
+            assertTrue(message.contains("over HTTPS"), message);
+        }
+        assertTrue(assertThrows(IllegalStateException.class, () -> toolchain.require(26, "https://example.com/jdk.tar.gz", "abc", false)).getMessage().contains("Not a SHA-256 checksum"));
+    }
+
+    @Test
+    void theProxyOfTheEnvironmentIsTheOneADownloadGoesThrough() {
+        Path sdks = directory.resolve("sdks");
+        JavaToolchain named = new JavaToolchain(Map.of("HTTPS_PROXY", "http://proxy.example:3128", "NO_PROXY", "localhost, .internal.example,*.lab.example")::get, sdks, line -> { });
+        URI download = URI.create("https://downloads.example.com/jdk.tar.gz");
+        InetSocketAddress proxy = (InetSocketAddress) named.proxy(download).orElseThrow().select(download).get(0).address();
+        assertEquals("proxy.example", proxy.getHostString());
+        assertEquals(3128, proxy.getPort());
+        assertTrue(named.proxy(URI.create("https://mirror.internal.example/jdk.tar.gz")).isEmpty());
+        assertTrue(named.proxy(URI.create("https://a.lab.example/jdk.tar.gz")).isEmpty());
+        assertTrue(named.proxy(URI.create("https://localhost/jdk.tar.gz")).isEmpty());
+        // a proxy for HTTPS is none for HTTP
+        assertTrue(named.proxy(URI.create("http://localhost.example/jdk.tar.gz")).isEmpty());
+        // as tools write it too: in small letters, and without a scheme
+        JavaToolchain small = new JavaToolchain(Map.of("https_proxy", "proxy.example:8080")::get, sdks, line -> { });
+        assertEquals(8080, ((InetSocketAddress) small.proxy(download).orElseThrow().select(download).get(0).address()).getPort());
+        assertTrue(new JavaToolchain(Map.<String, String>of()::get, sdks, line -> { }).proxy(download).isEmpty());
     }
 
     private Path jdk(String path, String javaVersion, String graalVmVersion) throws IOException {

@@ -194,7 +194,7 @@ final class DependencyLock {
             // Several installer invocations (SDK setup and the project) record
             // into one lock file, so the entries already written are kept.
             if (Files.isRegularFile(normalized)) {
-                read(normalized).forEach(entry -> lock.recorded.put(entry.path(), entry));
+                lock.recorded.putAll(byPath(normalized, read(normalized)));
             }
             return lock;
         }
@@ -206,8 +206,7 @@ final class DependencyLock {
             }
             return OFF;
         }
-        Map<String, Entry> entries = new ConcurrentHashMap<>();
-        read(normalized).forEach(entry -> entries.put(entry.path(), entry));
+        Map<String, Entry> entries = byPath(normalized, read(normalized));
         Path lockRepository = null;
         if (repository != null) {
             lockRepository = repository.toAbsolutePath().normalize();
@@ -244,8 +243,7 @@ final class DependencyLock {
             }
             return new DependencyLock(normalized, Mode.UPDATE, Map.of(), null, tool);
         }
-        Map<String, Entry> entries = new ConcurrentHashMap<>();
-        read(normalized, Files.readAllBytes(normalized), tool).forEach(entry -> entries.put(entry.path(), entry));
+        Map<String, Entry> entries = byPath(normalized, read(normalized, Files.readAllBytes(normalized), tool));
         return new DependencyLock(normalized, locked ? Mode.LOCKED : Mode.UPDATE, Map.copyOf(entries), null, tool);
     }
 
@@ -458,11 +456,16 @@ final class DependencyLock {
         }
         Files.createDirectories(file.getParent());
         Path temporary = file.resolveSibling(file.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
-        Files.writeString(temporary, render(recorded.values(), tool), StandardCharsets.UTF_8);
         try {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(temporary, render(recorded.values(), tool), StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            // what a write that failed left beside the lock
+            Files.deleteIfExists(temporary);
         }
     }
 
@@ -484,6 +487,18 @@ final class DependencyLock {
                 .append(entry.url().isEmpty() ? "" : "url = " + quote(entry.url()) + "\n")
                 .append("sha256 = ").append(quote(entry.sha256())).append('\n'));
         return toml.toString();
+    }
+
+    // The entries of a lock by their paths. A path that is listed twice is refused: the last of them would be the
+    // one that is checked, and a second entry is how a merge leaves a file.
+    private static Map<String, Entry> byPath(Path file, List<Entry> entries) {
+        Map<String, Entry> listed = new ConcurrentHashMap<>();
+        for (Entry entry : entries) {
+            if (listed.putIfAbsent(entry.path(), entry) != null) {
+                throw new IllegalArgumentException("Invalid " + file + ": artifact path " + entry.path() + " is listed twice");
+            }
+        }
+        return listed;
     }
 
     static List<Entry> read(Path file) throws IOException {

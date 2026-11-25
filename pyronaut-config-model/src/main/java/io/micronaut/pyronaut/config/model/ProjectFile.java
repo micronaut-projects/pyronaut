@@ -55,6 +55,7 @@ public final class ProjectFile {
     private final boolean strict;
     private final List<FieldSpec> fields;
     private final List<SectionSpec> sections;
+    private final List<FieldSpec> left;
     private final Set<String> specified;
     private final Set<String> shorthand;
     private final Map<String, Object> defaults;
@@ -69,8 +70,11 @@ public final class ProjectFile {
         this.settings = builder.settings;
         this.keys = builder.keys;
         this.strict = builder.strict;
-        this.fields = placed(ProjectConfigSpec.FIELDS, builder.fields, FieldSpec::canonicalPath);
-        this.sections = placed(ProjectConfigSpec.STRICT_SECTIONS, builder.sections, SectionSpec::canonicalPath);
+        List<FieldSpec> every = placed(ProjectConfigSpec.FIELDS, builder.fields, FieldSpec::canonicalPath);
+        this.fields = every.stream().filter(field -> !builder.leftOut(field.canonicalPath())).toList();
+        this.left = every.stream().filter(field -> builder.leftOut(field.canonicalPath())).toList();
+        this.sections = placed(ProjectConfigSpec.STRICT_SECTIONS, builder.sections, SectionSpec::canonicalPath).stream()
+            .filter(section -> !builder.leftOut(section.canonicalPath())).toList();
         Set<String> paths = new HashSet<>();
         fields.forEach(field -> paths.add(field.canonicalPath()));
         sections.forEach(section -> paths.add(section.canonicalPath()));
@@ -301,6 +305,23 @@ public final class ProjectFile {
     }
 
     /**
+     * Whether a key this file does not know is a setting every project has that the projects of this file do not:
+     * one the language {@link Builder#without(String...) left out}.
+     *
+     * @param path the path of the key in this file
+     * @return whether a setting that was left out is there
+     */
+    boolean leftOut(String path) {
+        for (FieldSpec field : left) {
+            String here = path(field.canonicalPath());
+            if (here.equals(path) || here.startsWith(path + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Whether a key this file does not know is a setting of the file of another language.
      *
      * @param path the path of the key in this file
@@ -420,6 +441,7 @@ public final class ProjectFile {
         private final Map<String, Object> defaults = new HashMap<>();
         private final Map<String, List<String>> accepted = new HashMap<>();
         private final Map<String, List<ProjectModel.PackagingFormat>> formats = new LinkedHashMap<>();
+        private final List<String> without = new ArrayList<>();
         private Function<Values, ?> language = values -> null;
         private final List<ProjectFile> others = new ArrayList<>();
 
@@ -526,6 +548,23 @@ public final class ProjectFile {
             }
             accepted.put(field.canonicalPath(), List.of(values));
             return this;
+        }
+
+        /**
+         * Leaves out settings every project has that nothing reads for the projects of the language: the file may
+         * not give them, its schema has none of them, and where the file is read strictly one of them is refused
+         * as a setting the projects of the file do not have. What reads the model finds the default of each.
+         *
+         * @param paths the paths the specification has the settings or their sections at
+         * @return this
+         */
+        public Builder without(String... paths) {
+            without.addAll(List.of(paths));
+            return this;
+        }
+
+        private boolean leftOut(String path) {
+            return without.stream().anyMatch(left -> path.equals(left) || path.startsWith(left + "."));
         }
 
         /**

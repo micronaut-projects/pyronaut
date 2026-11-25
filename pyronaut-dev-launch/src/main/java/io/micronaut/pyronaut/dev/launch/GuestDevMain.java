@@ -46,11 +46,14 @@ public class GuestDevMain extends MicronautDevMain {
      * @throws Exception if the launch fails
      */
     public static void main(String[] args) throws Exception {
+        // as the launcher of the development runtime reads its arguments: the last manifest that is named, in
+        // either spelling, so that the directory that is marked for a relaunch is the one of the manifest it runs
         Path manifest = null;
-        for (int i = 0; i + 1 < args.length; i++) {
-            if (MANIFEST_OPTION.equals(args[i])) {
-                manifest = Path.of(args[i + 1]);
-                break;
+        for (int i = 0; i < args.length; i++) {
+            if (MANIFEST_OPTION.equals(args[i]) && i + 1 < args.length) {
+                manifest = Path.of(args[++i]);
+            } else if (args[i].startsWith(MANIFEST_OPTION + "=")) {
+                manifest = Path.of(args[i].substring(MANIFEST_OPTION.length() + 1));
             }
         }
         if (manifest == null) {

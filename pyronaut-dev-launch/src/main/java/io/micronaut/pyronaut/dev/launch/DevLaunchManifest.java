@@ -113,7 +113,7 @@ public final class DevLaunchManifest {
      * @return this manifest
      */
     public DevLaunchManifest reloadable(List<Path> directories) {
-        return set("reloadable", String.join(",", directories.stream().map(Path::toString).toList()));
+        return classpath("reloadable", "reloadable.argfile", directories);
     }
 
     /**
@@ -168,7 +168,8 @@ public final class DevLaunchManifest {
             }
         }
         if (!existing.isEmpty()) {
-            set(key, String.join(",", existing));
+            // a line each in a file of their own: the launcher splits a value at commas, which a path may have
+            set(key, argumentFile(key + ".argfile", existing));
         }
         return this;
     }

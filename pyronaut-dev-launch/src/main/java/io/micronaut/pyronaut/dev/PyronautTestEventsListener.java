@@ -80,7 +80,9 @@ public final class PyronautTestEventsListener implements TestReportListener {
     private final Path projectDir;
     private final String testsRoot;
     private final Supplier<String> runIds;
-    private final Map<String, String> sources;
+    private Map<String, String> sources;
+    // the file the sources of the test classes are read from, which a launcher writes anew when a test file is added
+    private final Path sourcesFile;
     private String runId = "";
     private long sequence;
 
@@ -92,7 +94,8 @@ public final class PyronautTestEventsListener implements TestReportListener {
             path(System.getProperty(PROJECT_DIR_PROPERTY)),
             System.getProperty(TESTS_ROOT_PROPERTY, ""),
             () -> UUID.randomUUID().toString(),
-            sources(path(System.getProperty(SOURCES_PROPERTY))));
+            sources(path(System.getProperty(SOURCES_PROPERTY))),
+            path(System.getProperty(SOURCES_PROPERTY)));
     }
 
     PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds) {
@@ -100,7 +103,12 @@ public final class PyronautTestEventsListener implements TestReportListener {
     }
 
     PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds, Map<String, String> sources) {
+        this(file, projectDir, testsRoot, runIds, sources, null);
+    }
+
+    PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds, Map<String, String> sources, Path sourcesFile) {
         this.sources = sources;
+        this.sourcesFile = sourcesFile;
         this.file = file;
         this.projectDir = projectDir == null ? null : projectDir.toAbsolutePath().normalize();
         this.testsRoot = testsRoot.isEmpty() || testsRoot.endsWith("/") ? testsRoot : testsRoot + "/";
@@ -178,6 +186,11 @@ public final class PyronautTestEventsListener implements TestReportListener {
             return pytestFile(className) + "::" + name;
         }
         String source = sources.get(className);
+        if (source == null && sourcesFile != null) {
+            // a class of a test file that was added since the file was read
+            sources = sources(sourcesFile);
+            source = sources.get(className);
+        }
         if (source != null) {
             // What JUnit calls a test it was handed while the file ran is its position among the others, which says
             // nothing to whoever reads the file: the name it shows is the one the file gives it

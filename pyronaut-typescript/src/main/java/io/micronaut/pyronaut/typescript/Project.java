@@ -23,7 +23,9 @@ import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +59,10 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
-    // a name something is imported by: from "name", import "name" and import("name")
-    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*)([\"'])([^\"'\\n]+)\\1");
+    // a name something is imported by: from "name", import "name", import("name") and require("name")
+    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
+    // an import or an export of types, which loads nothing when the application runs
+    private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
     private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
 
     /**
@@ -91,7 +95,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
         TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
-        return new Project(root, text(packageJson.get("name"), root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
+        return new Project(root, text(packageJson.get("name"), root.getFileName() == null ? "application" : root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
             names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
             root.resolve(typescript.sources()), root.resolve(typescript.testSources()), model);
     }
@@ -125,13 +129,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             }
             try (Stream<Path> files = Files.walk(root)) {
                 for (Path file : files.filter(Files::isRegularFile).filter(file -> SOURCE.matcher(file.getFileName().toString()).matches()).toList()) {
-                    Matcher matcher = IMPORTED.matcher(Files.readString(file));
-                    while (matcher.find()) {
-                        String name = packageOf(matcher.group(2));
-                        if (name != null) {
-                            imported.add(name);
-                        }
-                    }
+                    imported.addAll(imports(Files.readString(file)));
                 }
             }
         }
@@ -141,6 +139,136 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             }
         }
         return List.copyOf(packages);
+    }
+
+    /**
+     * @param source the text of a source file
+     * @return the packages it loads when it runs: what a comment names is nothing it imports, and neither is an
+     *     import of types
+     */
+    static Set<String> imports(String source) {
+        Set<String> imported = new LinkedHashSet<>();
+        Matcher matcher = IMPORTED.matcher(TYPES_ONLY.matcher(uncommented(source)).replaceAll(" "));
+        while (matcher.find()) {
+            String name = packageOf(matcher.group(2));
+            if (name != null) {
+                imported.add(name);
+            }
+        }
+        return imported;
+    }
+
+    // The text of a source without its comments. A string is kept whole, so that what looks like a comment in it
+    // ends nothing: a URL, for one.
+    private static String uncommented(String source) {
+        StringBuilder text = new StringBuilder(source.length());
+        int length = source.length();
+        int at = 0;
+        while (at < length) {
+            char c = source.charAt(at);
+            char next = at + 1 < length ? source.charAt(at + 1) : 0;
+            if (c == '"' || c == '\'' || c == '`') {
+                int end = at + 1;
+                while (end < length && source.charAt(end) != c && (c == '`' || source.charAt(end) != '\n')) {
+                    end += source.charAt(end) == '\\' ? 2 : 1;
+                }
+                end = Math.min(end + 1, length);
+                text.append(source, at, end);
+                at = end;
+            } else if (c == '/' && next == '/') {
+                while (at < length && source.charAt(at) != '\n') {
+                    at++;
+                }
+            } else if (c == '/' && next == '*') {
+                int end = source.indexOf("*/", at + 2);
+                at = end < 0 ? length : end + 2;
+                text.append(' ');
+            } else {
+                text.append(c);
+                at++;
+            }
+        }
+        return text.toString();
+    }
+
+    /**
+     * @param names the names of npm packages
+     * @return those packages and what is installed for them: what each depends on, and so on
+     * @throws IOException if the description of a package cannot be read
+     */
+    Set<String> installedFor(List<String> names) throws IOException {
+        Set<String> reached = new LinkedHashSet<>();
+        Deque<String> next = new ArrayDeque<>(names);
+        while (!next.isEmpty()) {
+            String name = next.poll();
+            Path description = nodeModules().resolve(name).resolve(FILE_NAME);
+            if (!reached.add(name) || !Files.isRegularFile(description)) {
+                continue;
+            }
+            try {
+                if (Json.parse(Files.readString(description)) instanceof Map<?, ?> described) {
+                    for (String kind : List.of("dependencies", "optionalDependencies", "peerDependencies")) {
+                        next.addAll(names(described.get(kind)));
+                    }
+                }
+            } catch (IllegalArgumentException e) {
+                // a description that is no JSON names nothing
+            }
+        }
+        return reached;
+    }
+
+    /**
+     * @return the name of the jar of the application: the name of the package and its version, of which nothing is
+     *     kept that would name another directory than the one the jar is written into
+     */
+    String jarName() {
+        return fileName(name.startsWith("@") ? name.substring(1) : name) + "-" + fileName(version) + ".jar";
+    }
+
+    private static String fileName(String text) {
+        String named = text.replaceAll("[^A-Za-z0-9._+-]", "-");
+        return named.chars().allMatch(c -> c == '.') ? "-" : named;
+    }
+
+    /**
+     * @return what a command that runs has to be started again for when it changes: the dependencies and the
+     *     settings, and not the scripts of the file or how it is laid out
+     */
+    String described() {
+        return String.join("\n", name, version, npmDependencies.toString(), npmDevelopment.toString(), sources.toString(), tests.toString(), String.valueOf(model));
+    }
+
+    /**
+     * @return the directories of resources of the application that exist: its own, and those the project adds
+     */
+    List<Path> resourceRoots() {
+        return roots(model.settings().sources().resources(), model.settings().sources().additionalResources());
+    }
+
+    /**
+     * @return the directories of resources of the tests that exist
+     */
+    List<Path> testResourceRoots() {
+        return roots(model.settings().sources().testResources(), model.settings().sources().additionalTestResources());
+    }
+
+    private List<Path> roots(String first, List<String> others) {
+        List<Path> roots = new ArrayList<>();
+        List<String> named = new ArrayList<>();
+        if (first != null && !first.isBlank()) {
+            named.add(first);
+        }
+        if (others != null) {
+            named.addAll(others);
+        }
+        for (String name : named) {
+            Path root = directory.resolve(name).normalize();
+            if (Files.isDirectory(root) && !roots.contains(root)) {
+                roots.add(root);
+            }
+        }
+        return roots;
     }
 
     // The package a name is imported from, where it is one: not a file of the project, and not a module of the run time

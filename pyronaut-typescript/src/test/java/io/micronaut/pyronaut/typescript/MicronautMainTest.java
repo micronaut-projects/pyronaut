@@ -61,6 +61,44 @@ class MicronautMainTest {
     }
 
     @Test
+    void aWarningIsOfThePackageItNamesFirst() {
+        assertEquals("zod", MicronautMain.warned("warning: zod: /node_modules/zod/index.js imports modules of Node.js the run time does not have (fs)"));
+        assertEquals("@acme/kit", MicronautMain.warned("warning: @acme/kit: /node_modules/@acme/kit/a.js imports modules"));
+        // a package whose name another starts with is another package
+        assertNotEquals(MicronautMain.warned("warning: zod-core: x"), MicronautMain.warned("warning: zod: x"));
+        assertEquals("no package", MicronautMain.warned("warning: no package"));
+    }
+
+    @Test
+    void theSourcesOfTheTestsAreWrittenAsAPropertiesFileIsRead() throws IOException {
+        String key = "shop.b\u00fccher_test";
+        String value = "test/shop/b\u00fccher: one = two.test.ts";
+        Path file = directory.resolve("sources.properties");
+        Files.writeString(file, MicronautMain.property(key, true) + "=" + MicronautMain.property(value, false) + "\n"
+            + MicronautMain.property("a b:c=d#e!f", true) + "=" + MicronautMain.property(" led by a space \\ and a backslash", false) + "\n", java.nio.charset.StandardCharsets.ISO_8859_1);
+        java.util.Properties read = new java.util.Properties();
+        try (java.io.InputStream in = Files.newInputStream(file)) {
+            read.load(in);
+        }
+        assertEquals(value, read.getProperty(key));
+        assertEquals(" led by a space \\ and a backslash", read.getProperty("a b:c=d#e!f"));
+        assertEquals(2, read.size());
+    }
+
+    @Test
+    void aFileIsWrittenWholeAndTheCommandIsToldFromAnotherBuildOfIt() throws IOException {
+        Path file = directory.resolve("state/resolved/runtime.classpath");
+        MicronautMain.write(file, "one\n");
+        MicronautMain.write(file, "two\n");
+        assertEquals("two\n", Files.readString(file));
+        try (java.util.stream.Stream<Path> left = Files.list(file.getParent())) {
+            assertEquals(List.of(file), left.toList());
+        }
+        assertTrue(MicronautMain.installed().lines().count() > 0);
+        assertEquals(MicronautMain.installed(), MicronautMain.installed());
+    }
+
+    @Test
     void theArtifactsOfAResolutionAreToldByTheirSizeAndTime() throws IOException {
         Path first = Files.writeString(directory.resolve("first.jar"), "one");
         Path second = Files.writeString(directory.resolve("second.jar"), "two");
