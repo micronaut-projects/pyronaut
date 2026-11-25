@@ -125,58 +125,34 @@ public record ProjectModel(Project project,
      */
     public record Packaging(PackagingFormat format) {
         public Packaging {
-            format = format == null ? PackagingFormat.WHEEL_JVM : format;
+            // the format of a model that was not read from a file, which has the default its language gives
+            format = format == null ? PackagingFormat.FAT_JAR : format;
         }
     }
 
     /**
-     * Supported production packaging formats.
+     * A production packaging format. The formats the projects of every language can have are the constants here.
+     * A language declares the formats only its projects have, as Python does its wheels, and names them in the
+     * {@link ProjectFile} of its projects, which says what formats a file may give: {@link ProjectFile#formats()}.
+     *
+     * @param value      the value a project file gives
+     * @param legacyMode the legacy JVM/native build mode represented by this format
      */
-    public enum PackagingFormat {
-        FAT_JAR("fat-jar", "jvm"),
-        WHEEL_JVM("wheel-jvm", "jvm"),
-        WHEEL_NATIVE("wheel-native", "native"),
-        WHEEL_CREMA("wheel-crema", "native"),
-        DOCKER_JVM("docker-jvm", "jvm"),
-        DOCKER_NATIVE("docker-native", "native"),
-        DOCKER_CREMA("docker-crema", "native");
-
-        private final String value;
-        private final String legacyMode;
-
-        PackagingFormat(String value, String legacyMode) {
-            this.value = value;
-            this.legacyMode = legacyMode;
-        }
+    public record PackagingFormat(String value, String legacyMode) {
+        public static final PackagingFormat FAT_JAR = new PackagingFormat("fat-jar", "jvm");
+        public static final PackagingFormat DOCKER_JVM = new PackagingFormat("docker-jvm", "jvm");
+        public static final PackagingFormat DOCKER_NATIVE = new PackagingFormat("docker-native", "native");
+        public static final PackagingFormat DOCKER_CREMA = new PackagingFormat("docker-crema", "native");
 
         /**
-         * @return the {@code pyproject.toml} value
+         * The formats the projects of every language can have, in the order they are listed.
          */
-        public String value() {
-            return value;
-        }
+        public static final List<PackagingFormat> SHARED = List.of(FAT_JAR, DOCKER_JVM, DOCKER_NATIVE, DOCKER_CREMA);
 
-        /**
-         * @return the legacy JVM/native build mode represented by this format
-         */
-        public String legacyMode() {
-            return legacyMode;
-        }
-
-        /**
-         * Resolves a configuration value.
-         *
-         * @param value configuration value
-         * @return resolved format
-         * @throws IllegalArgumentException when the value is unsupported
-         */
-        public static PackagingFormat fromValue(String value) {
-            for (PackagingFormat format : values()) {
-                if (format.value.equals(value)) {
-                    return format;
-                }
+        public PackagingFormat {
+            if (value == null || value.isBlank() || legacyMode == null) {
+                throw new IllegalArgumentException("A packaging format has a value and a build mode");
             }
-            throw new IllegalArgumentException("Unsupported packaging format: " + value);
         }
     }
 

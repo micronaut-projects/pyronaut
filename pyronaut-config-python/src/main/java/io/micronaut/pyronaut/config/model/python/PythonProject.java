@@ -165,6 +165,21 @@ public final class PythonProject {
     );
 
     /**
+     * A wheel that runs on the JVM: what a Python project is packaged as where its file names no format.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_JVM = new ProjectModel.PackagingFormat("wheel-jvm", "jvm");
+
+    /**
+     * A wheel with a native executable.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_NATIVE = new ProjectModel.PackagingFormat("wheel-native", "native");
+
+    /**
+     * A wheel that runs on a reusable native runtime.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_CREMA = new ProjectModel.PackagingFormat("wheel-crema", "native");
+
+    /**
      * What the file of a Python project is called.
      */
     public static final String FILE_NAME = "pyproject.toml";
@@ -204,6 +219,8 @@ public final class PythonProject {
     // Both files are laid out as a pyproject.toml is, and list the settings in the order Pyronaut documents them in
     private static ProjectFile file(String name) {
         return ProjectFile.named(name)
+            .formats(ProjectModel.PackagingFormat.DOCKER_JVM, WHEEL_JVM, WHEEL_NATIVE, WHEEL_CREMA)
+            .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, WHEEL_JVM.value())
             .fields(ProjectConfigSpec.PYRONAUT_CORE_VERSION,
                 ProjectConfigSpec.PROJECT_DYNAMIC,
                 ProjectConfigSpec.BUILD_SYSTEM_REQUIRES,

@@ -31,6 +31,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -188,6 +189,48 @@ class ProjectFileTest {
         assertEquals(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(), MACROS_TOML.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
         // only to values the setting has
         assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("x.json").accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "zip"));
+    }
+
+    @Test
+    void aLanguageBringsThePackagingFormatsOnlyItsProjectsHave() {
+        // what every language has is a jar and the images: a wheel is of one language, which this model does not know
+        assertEquals(List.of("fat-jar", "docker-jvm", "docker-native", "docker-crema"), MACROS_TOML.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertEquals(ProjectModel.PackagingFormat.SHARED, MACROS_TOML.formats());
+        assertEquals("fat-jar", MACROS_TOML.defaultValue(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertEquals(ProjectModel.PackagingFormat.FAT_JAR, new ProjectModel.Packaging(null).format());
+
+        ProjectModel.PackagingFormat archive = new ProjectModel.PackagingFormat("macro-archive", "jvm");
+        ProjectModel.PackagingFormat image = new ProjectModel.PackagingFormat("macro-image", "native");
+        ProjectFile.Builder described = ProjectFile.named("archives.toml")
+            .formats(ProjectModel.PackagingFormat.DOCKER_JVM, archive)
+            .formats(null, image)
+            .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "macro-archive");
+        ProjectFile archives = described.build();
+        assertEquals(List.of("fat-jar", "macro-archive", "docker-jvm", "docker-native", "docker-crema", "macro-image"),
+            archives.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertSame(archive, archives.format("macro-archive"));
+        assertThrows(IllegalArgumentException.class, () -> archives.format("wheel-jvm"));
+        assertThrows(IllegalArgumentException.class, () -> MACROS_TOML.format("macro-archive"));
+
+        // a file that names none has the format its language gives, and one that names its language's has that
+        ProjectModelReader read = new ProjectModelReader(archives);
+        ProjectModel.Settings unnamed = read.readTree(JsonNode.from(Map.of("project", Map.of("name", "a")))).settings();
+        assertSame(archive, unnamed.packaging().format());
+        ProjectModel.Settings named = read.readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of("packaging", Map.of("format", "macro-image")))))).settings();
+        assertSame(image, named.packaging().format());
+        assertEquals("native", named.build().mode());
+        // and the file of another language does not take it
+        assertEquals("Invalid value for 'tool.pyronaut.packaging.format': expected one of [fat-jar, docker-jvm, docker-native, docker-crema]",
+            assertThrows(ProjectModelException.class, () -> new ProjectModelReader(MACROS_TOML).readTree(
+                JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of("packaging", Map.of("format", "macro-image"))))))).getMessage());
+
+        // a language limits the formats to ones it added too, and its default is one its file may give
+        assertEquals(List.of("fat-jar", "macro-archive"), ProjectFile.named("few.toml").formats(null, archive)
+            .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "macro-archive").build().values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("none.toml").defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "wheel-jvm").build());
+        assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("limited.toml").accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "docker-jvm").build());
+        assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("nowhere.toml").formats(archive, image).build());
+        assertThrows(IllegalArgumentException.class, () -> new ProjectModel.PackagingFormat(" ", "jvm"));
     }
 
     @Test
