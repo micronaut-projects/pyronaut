@@ -25,6 +25,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.test.pytest.PytestTestEngine;
@@ -202,7 +203,7 @@ public final class PyronautTestMain implements Callable<Integer> {
                 model = modelReader.readFile(root.resolve(ProjectModelReader.FILE_NAME));
                 Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.settings().sources().resources(), "--config-dir");
                 Path resolvedTestResourcesDir = root.resolve(model.settings().sources().testResources()).normalize();
-                resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, model.settings().sources().pythonTest(), "--tests-dir");
+                resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, PythonSettings.of(model).testSources(), "--tests-dir");
                 layout = resolveProjectLayout(root, classesDir, testClassesDir, resolvedConfigDir, resolvedTestResourcesDir,
                     resolveConfiguredPaths(root, model.settings().sources().additionalResources()),
                     resolveConfiguredPaths(root, model.settings().sources().additionalTestResources()));
@@ -214,11 +215,11 @@ public final class PyronautTestMain implements Callable<Integer> {
             System.err.println("Test execution failed: " + e.getMessage());
             return 7;
         }
-        ProjectModel.TestEngine testEngine = model == null
-            ? ProjectModel.TestEngine.BOTH
-            : model.settings().test().engine();
-        boolean junitEnabled = testEngine != ProjectModel.TestEngine.PYTEST;
-        boolean pytestEnabled = testEngine != ProjectModel.TestEngine.JUNIT;
+        PythonSettings.TestEngine testEngine = model == null
+            ? PythonSettings.TestEngine.BOTH
+            : PythonSettings.of(model).testEngine();
+        boolean junitEnabled = testEngine != PythonSettings.TestEngine.PYTEST;
+        boolean pytestEnabled = testEngine != PythonSettings.TestEngine.JUNIT;
 
         // Application logs, GraalPy diagnostics and pytest's own terminal output
         // are captured into the test reports unless the user asked to stream
@@ -501,7 +502,7 @@ public final class PyronautTestMain implements Callable<Integer> {
         }
     }
 
-    static List<String> engineIds(ProjectModel.TestEngine engine) {
+    static List<String> engineIds(PythonSettings.TestEngine engine) {
         return switch (engine) {
             case JUNIT -> List.of("junit-jupiter");
             case PYTEST -> List.of(PytestTestEngine.ENGINE_ID);

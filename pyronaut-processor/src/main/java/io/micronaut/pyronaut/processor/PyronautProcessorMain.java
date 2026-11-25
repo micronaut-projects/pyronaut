@@ -22,6 +22,7 @@ import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.terminal.TerminalInfo;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
@@ -198,9 +199,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
      */
     ProcessorOptions.ProcessorSettings resolveSettings(Path root, ExternalProjectLayout externalLayout, ProjectModel model) {
         requireNoContradictingFlags();
-        ProjectModel.Processor processor = model == null ? null : model.settings().processor();
-        ProjectModel.TypeCheck configuredTypeCheck = processor == null || processor.typeCheck() == null ? ProjectModel.TypeCheck.DEFAULT : processor.typeCheck();
-        ProjectModel.StaticCompilation configuredStatic = processor == null || processor.staticCompilation() == null ? ProjectModel.StaticCompilation.DEFAULT : processor.staticCompilation();
+        PythonSettings.Processor processor = model == null ? null : PythonSettings.of(model).processor();
+        PythonSettings.TypeCheck configuredTypeCheck = processor == null || processor.typeCheck() == null ? PythonSettings.TypeCheck.DEFAULT : processor.typeCheck();
+        PythonSettings.StaticCompilation configuredStatic = processor == null || processor.staticCompilation() == null ? PythonSettings.StaticCompilation.DEFAULT : processor.staticCompilation();
         String typeCheckMode = selectMode(noTypeCheck, typeCheck, configuredTypeCheck.mode());
         if (!List.of("off", "warn", "error").contains(typeCheckMode)) {
             throw new IllegalArgumentException("Unknown --type-check mode [" + typeCheckMode + "]; expected off, warn or error");
@@ -236,11 +237,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         return flag != null ? flag : configured;
     }
 
-    private Path staticCompilationReport(Path root, ExternalProjectLayout externalLayout, ProjectModel.StaticCompilation configuredStatic) {
+    private Path staticCompilationReport(Path root, ExternalProjectLayout externalLayout, PythonSettings.StaticCompilation configuredStatic) {
         if (compileStaticReport != null && !compileStaticReport.isBlank()) {
             return root.resolve(compileStaticReport);
         }
-        if (externalLayout != null && ProjectModel.StaticCompilation.DEFAULT.report().equals(configuredStatic.report())) {
+        if (externalLayout != null && PythonSettings.StaticCompilation.DEFAULT.report().equals(configuredStatic.report())) {
             // a Maven or Gradle project keeps the report with its other outputs, like the incremental cache
             return ExternalProjectLayout.outputDirectory(root).resolve("reports/static-compilation");
         }
@@ -271,7 +272,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(ProjectModelReader.FILE_NAME)) : readExternalConfiguration(root, modelReader);
             boolean daemonEnabled = daemon != null
                 ? daemon
-                : model != null && Boolean.TRUE.equals(model.settings().processor().daemon());
+                : model != null && Boolean.TRUE.equals(PythonSettings.of(model).processor().daemon());
             CommandLine.ParseResult parseResult = commandSpec == null
                 ? null
                 : commandSpec.commandLine().getParseResult();
@@ -326,7 +327,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             effectiveProcessorPath = filterNativeProvidedArtifacts(effectiveProcessorPath);
 
             Path resolvedMainPythonSrc = externalLayout == null
-                ? resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, model.settings().sources().python(), "--python-src")
+                ? resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, PythonSettings.of(model).sources(), "--python-src")
                 : ExternalProjectLayout.outputDirectory(root).resolve("external-python");
             if (externalLayout != null) {
                 prepareExternalMergedSourceRoot(root, "external-python");
@@ -347,7 +348,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 : ExternalProjectLayout.outputDirectory(root).resolve("classes");
 
             Path resolvedTestPythonSrc = externalLayout == null
-                ? resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, model.settings().sources().pythonTest(), "--test-python-src")
+                ? resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, PythonSettings.of(model).testSources(), "--test-python-src")
                 : ExternalProjectLayout.outputDirectory(root).resolve("external-test-python");
             if (externalLayout != null) {
                 prepareExternalMergedSourceRoot(root, "external-test-python");
@@ -373,13 +374,13 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 ? root.resolve(DEFAULT_PYRONAUT_DIR)
                 : ExternalProjectLayout.outputDirectory(root)).normalize();
             boolean compilePythonBytecode = model != null
-                && Boolean.TRUE.equals(model.settings().build().pythonBytecodeEnabled());
+                && Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled());
             boolean incrementalCompilation = !noCache && (incremental != null
                 ? incremental
-                : model != null && Boolean.TRUE.equals(model.settings().processor().incremental()));
+                : model != null && Boolean.TRUE.equals(PythonSettings.of(model).processor().incremental()));
             String configuredPythonIncrementalMode = model == null
                 ? "conservative"
-                : model.settings().processor().pythonIncrementalMode();
+                : PythonSettings.of(model).processor().pythonIncrementalMode();
             PythonIncrementalMode pythonIncrementalMode = PythonIncrementalMode.valueOf(
                 configuredPythonIncrementalMode.toUpperCase(Locale.ROOT)
             );

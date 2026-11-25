@@ -225,9 +225,8 @@ final class MavenClasspathResolver {
             null,
             null,
             null,
-            null,
-            null,
-            false
+            false,
+            null
         );
         return resolveScope(new ProjectModel(null, null, pyronaut), InstallScope.DEVELOPMENT_RUNTIME, localRepositoryPath, offline);
     }

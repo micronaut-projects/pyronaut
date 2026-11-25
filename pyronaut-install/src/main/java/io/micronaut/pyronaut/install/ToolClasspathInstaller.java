@@ -588,7 +588,7 @@ final class ToolClasspathInstaller {
             List.copyOf(repositories),
             null,
             new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of()),
-            null, null, null, null, null, null, null, null, null, null, false
+            null, null, null, null, null, null, null, null, false, null
         );
         return new ProjectModel(null, null, pyronaut);
     }

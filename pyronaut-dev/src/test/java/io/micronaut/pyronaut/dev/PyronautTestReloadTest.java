@@ -8,6 +8,7 @@ import io.micronaut.dev.manifest.DevMode;
 import io.micronaut.dev.manifest.TestSettings;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -254,8 +255,8 @@ class PyronautTestReloadTest {
     @Test
     void theEnginesTheProjectSelects() {
         // the engines of the test command, not any other on the classpath
-        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestReload.engines(ProjectModel.TestEngine.BOTH));
-        assertEquals(List.of("junit-jupiter"), PyronautTestReload.engines(ProjectModel.TestEngine.JUNIT));
-        assertEquals(List.of("pyronaut-pytest"), PyronautTestReload.engines(ProjectModel.TestEngine.PYTEST));
+        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestReload.engines(PythonSettings.TestEngine.BOTH));
+        assertEquals(List.of("junit-jupiter"), PyronautTestReload.engines(PythonSettings.TestEngine.JUNIT));
+        assertEquals(List.of("pyronaut-pytest"), PyronautTestReload.engines(PythonSettings.TestEngine.PYTEST));
     }
 }

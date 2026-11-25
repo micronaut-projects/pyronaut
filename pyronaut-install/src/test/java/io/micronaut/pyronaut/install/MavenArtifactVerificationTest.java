@@ -336,6 +336,6 @@ final class MavenArtifactVerificationTest {
     private static ProjectModel model() {
         return new ProjectModel(null, null, new ProjectModel.Settings(null, null, List.of(), null,
             new ProjectModel.Dependencies(List.of(MODULE + ":1.0"), List.of(), List.of(), List.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 }

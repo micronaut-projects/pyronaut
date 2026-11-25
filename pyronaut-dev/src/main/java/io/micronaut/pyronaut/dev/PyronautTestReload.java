@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
@@ -146,7 +147,7 @@ public final class PyronautTestReload extends MicronautDevMain {
         System.setProperty(PYTHON_SOURCES_PROPERTY, layout.python().toString());
         System.setProperty(TESTS_ROOT_PROPERTY, relative(root, layout.pythonTests()));
         System.setProperty(APPLICATION_MAIN_PROPERTY, PyronautTestMain.applicationMain(layout.pythonTests()));
-        System.setProperty(ENGINES_PROPERTY, String.join(",", engines(model.settings().test().engine())));
+        System.setProperty(ENGINES_PROPERTY, String.join(",", engines(PythonSettings.of(model).testEngine())));
         int status = new PyronautTestReload().runForStatus(new String[] {MANIFEST_OPTION, manifest.toString()});
         if (status == RELAUNCH) {
             // the generation budget is spent: the marker tells the CLI that the runtime, not a test, asks for a new process
@@ -327,7 +328,7 @@ public final class PyronautTestReload extends MicronautDevMain {
         return List.copyOf(patterns);
     }
 
-    static List<String> engines(ProjectModel.TestEngine engine) {
+    static List<String> engines(PythonSettings.TestEngine engine) {
         return switch (engine) {
             case JUNIT -> List.of("junit-jupiter");
             case PYTEST -> List.of("pyronaut-pytest");
@@ -372,6 +373,7 @@ public final class PyronautTestReload extends MicronautDevMain {
 
         static Layout of(Path root, ProjectModel model) {
             ProjectModel.Sources sources = model.settings().sources();
+            PythonSettings python = PythonSettings.of(model);
             Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
             List<Path> additional = new ArrayList<>();
             for (String resource : sources.additionalResources()) {
@@ -385,16 +387,16 @@ public final class PyronautTestReload extends MicronautDevMain {
             return new Layout(root,
                 pyronautDir.resolve(CLASSES_DIR),
                 pyronautDir.resolve(TEST_CLASSES_DIR),
-                DevReloadFiles.resolve(root, sources.python()),
+                DevReloadFiles.resolve(root, python.sources()),
                 DevReloadFiles.resolve(root, sources.java()),
-                DevReloadFiles.resolve(root, sources.pythonTest()),
+                DevReloadFiles.resolve(root, python.testSources()),
                 DevReloadFiles.resolve(root, sources.javaTest()),
                 List.of(DevReloadFiles.resolve(root, sources.resources())),
                 List.copyOf(additional),
                 List.copyOf(testResources),
                 pyronautDir.resolve(REPORTS_DIR),
                 model.settings().test().reportPathOrDefault(),
-                Boolean.TRUE.equals(model.settings().build().pythonBytecodeEnabled()));
+                Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled()));
         }
     }
 

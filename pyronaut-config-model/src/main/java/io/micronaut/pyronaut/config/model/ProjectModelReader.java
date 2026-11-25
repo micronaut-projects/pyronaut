@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.config.model;
 
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
 
@@ -42,7 +43,7 @@ public final class ProjectModelReader {
      * A reader of {@code pyproject.toml}.
      */
     public ProjectModelReader() {
-        this(ProjectFile.PYPROJECT);
+        this(PythonProject.PYPROJECT);
     }
 
     /**
@@ -73,7 +74,7 @@ public final class ProjectModelReader {
         if (!"project.toml".equals(file.getFileName().toString())) {
             throw new ProjectModelException("Invalid config filename '" + file.getFileName() + "'. Expected 'project.toml'");
         }
-        return new ProjectModelReader(ProjectFile.PROJECT_TOML).read(file, "project.toml");
+        return new ProjectModelReader(PythonProject.PROJECT_TOML).read(file, "project.toml");
     }
 
     /**
@@ -154,27 +155,18 @@ public final class ProjectModelReader {
             resolveControlPanel(parsed),
             new ProjectModel.Build(
                 packaging.format().legacyMode(),
-                readBoolean(parsed, ProjectConfigSpec.PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED),
                 readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_NATIVE_BASE),
                 resolveBuildMetadata(parsed),
                 resolveBuildDocker(parsed)
             ),
-            new ProjectModel.Processor(
-                resolveProcessorMode(parsed),
-                readBoolean(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_INCREMENTAL),
-                readEnum(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_PYTHON_INCREMENTAL_MODE),
-                readBoolean(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_DAEMON),
-                new ProjectModel.TypeCheck(readEnum(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_TYPE_CHECK_MODE)),
-                resolveStaticCompilation(parsed)
-            ),
-            new ProjectModel.Test(resolveTestMode(parsed), resolveTestEngine(parsed), readBoolean(parsed, ProjectConfigSpec.PYRONAUT_TEST_VERBOSE),
+            new ProjectModel.Test(resolveTestMode(parsed), readBoolean(parsed, ProjectConfigSpec.PYRONAUT_TEST_VERBOSE),
                 readEnum(parsed, ProjectConfigSpec.PYRONAUT_TEST_CONTINUOUS), readString(parsed, ProjectConfigSpec.PYRONAUT_TEST_REPORT_PATH)),
             sources,
             resolveToolchain(parsed),
-            resolveIdeStubs(parsed),
             resolveValidation(parsed, sources),
             resolveTestResources(parsed),
-            contains(parsed, kind.path("tool.pyronaut.control-panel")) || contains(parsed, kind.path("tool.pyronaut.controlPanel"))
+            contains(parsed, kind.path("tool.pyronaut.control-panel")) || contains(parsed, kind.path("tool.pyronaut.controlPanel")),
+            kind.language(new FileValues(parsed))
         );
 
         return new ProjectModel(project, buildSystem, pyronaut);
@@ -206,7 +198,7 @@ public final class ProjectModelReader {
             }
             return value.getStringValue();
         }
-        if (kind.shorthand(field.canonicalPath())) {
+        if (kind.shorthand(field)) {
             // "platform": "5.2.4" for a section that has a version alone
             String section = kind.path(field.canonicalPath());
             JsonNode value = node(parsed, section.substring(0, section.lastIndexOf('.')));
@@ -222,16 +214,12 @@ public final class ProjectModelReader {
 
     private ProjectModel.Sources resolveSources(JsonNode parsed) {
         return new ProjectModel.Sources(
-            readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_PYTHON),
-            readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_PYTHON_TEST),
             readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_JAVA),
             readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_JAVA_TEST),
             readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_RESOURCES),
             readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES),
             readStringList(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_RESOURCES),
-            readStringList(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES),
-            readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT),
-            readString(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_TYPESCRIPT_TEST)
+            readStringList(parsed, ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES)
         );
     }
 
@@ -282,10 +270,10 @@ public final class ProjectModelReader {
             value = (String) kind.defaultValue(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT);
         } else {
             value = value.trim();
-            if (!ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues().contains(value)) {
+            if (!kind.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT).contains(value)) {
                 throw new ProjectModelException(
                     "Invalid value for '" + name(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath())
-                        + "': expected one of " + ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues()
+                        + "': expected one of " + kind.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT)
                 );
             }
         }
@@ -298,21 +286,6 @@ public final class ProjectModelReader {
         String repositoryUrl = readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_METADATA_REPOSITORY_URL);
         List<String> excludedModules = readStringList(parsed, ProjectConfigSpec.PYRONAUT_BUILD_METADATA_EXCLUDED_MODULES);
         return new ProjectModel.Metadata(enabled, version, repositoryUrl, excludedModules);
-    }
-
-    private String resolveProcessorMode(JsonNode parsed) {
-        String mode = readString(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_MODE);
-        if (mode == null || mode.isBlank()) {
-            return (String) ProjectConfigSpec.PYRONAUT_PROCESSOR_MODE.defaultValue();
-        }
-        String normalized = mode.trim().toLowerCase();
-        if (ProjectConfigSpec.PYRONAUT_PROCESSOR_MODE.enumValues().contains(normalized)) {
-            return normalized;
-        }
-        throw new ProjectModelException(
-            "Invalid value for '" + name(ProjectConfigSpec.PYRONAUT_PROCESSOR_MODE.canonicalPath())
-                + "': expected one of " + ProjectConfigSpec.PYRONAUT_PROCESSOR_MODE.enumValues()
-        );
     }
 
     private String resolveTestMode(JsonNode parsed) {
@@ -330,22 +303,6 @@ public final class ProjectModelReader {
         );
     }
 
-    private ProjectModel.TestEngine resolveTestEngine(JsonNode parsed) {
-        String engine = readString(parsed, ProjectConfigSpec.PYRONAUT_TEST_ENGINE);
-        if (engine == null || engine.isBlank()) {
-            engine = (String) ProjectConfigSpec.PYRONAUT_TEST_ENGINE.defaultValue();
-        }
-        String normalized = engine.trim().toUpperCase(java.util.Locale.ROOT);
-        try {
-            return ProjectModel.TestEngine.valueOf(normalized);
-        } catch (IllegalArgumentException e) {
-            throw new ProjectModelException(
-                "Invalid value for '" + name(ProjectConfigSpec.PYRONAUT_TEST_ENGINE.canonicalPath())
-                    + "': expected one of " + ProjectConfigSpec.PYRONAUT_TEST_ENGINE.enumValues()
-            );
-        }
-    }
-
     private ProjectModel.Toolchain resolveToolchain(JsonNode parsed) {
         return new ProjectModel.Toolchain(
             readEnum(parsed, ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DISTRIBUTION),
@@ -354,16 +311,6 @@ public final class ProjectModelReader {
             readInteger(parsed, ProjectConfigSpec.PYRONAUT_TOOLCHAIN_JAVA_VERSION),
             readString(parsed, ProjectConfigSpec.PYRONAUT_TOOLCHAIN_RELEASE_TAG),
             readString(parsed, ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL)
-        );
-    }
-
-    private ProjectModel.StaticCompilation resolveStaticCompilation(JsonNode parsed) {
-        String report = readString(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT);
-        Boolean strict = readBoolean(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT);
-        return new ProjectModel.StaticCompilation(
-            readEnum(parsed, ProjectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_MODE),
-            report == null || report.isBlank() ? (String) ProjectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT.defaultValue() : report,
-            strict == null ? (Boolean) ProjectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT.defaultValue() : strict
         );
     }
 
@@ -378,16 +325,6 @@ public final class ProjectModelReader {
             readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BUILDER_IMAGE),
             readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BASE_IMAGE),
             readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_DOCKER_BASE_IMAGE)
-        );
-    }
-
-    private ProjectModel.IdeStubs resolveIdeStubs(JsonNode parsed) {
-        return new ProjectModel.IdeStubs(
-            readBoolean(parsed, ProjectConfigSpec.PYRONAUT_IDE_STUBS_ENABLED),
-            readString(parsed, ProjectConfigSpec.PYRONAUT_IDE_STUBS_IDE),
-            readStringList(parsed, ProjectConfigSpec.PYRONAUT_IDE_STUBS_PACKAGES),
-            readStringList(parsed, ProjectConfigSpec.PYRONAUT_IDE_STUBS_EXCLUDE_PATTERNS),
-            readString(parsed, ProjectConfigSpec.PYRONAUT_IDE_STUBS_DESTINATION_DIR)
         );
     }
 
@@ -537,8 +474,8 @@ public final class ProjectModelReader {
             return (String) kind.defaultValue(field);
         }
         String normalized = raw.trim();
-        if (!field.enumValues().contains(normalized)) {
-            throw new ProjectModelException("Invalid value for '" + name(field.canonicalPath()) + "': expected one of " + field.enumValues());
+        if (!kind.values(field).contains(normalized)) {
+            throw new ProjectModelException("Invalid value for '" + name(field.canonicalPath()) + "': expected one of " + kind.values(field));
         }
         return normalized;
     }
@@ -673,10 +610,6 @@ public final class ProjectModelReader {
     }
 
     private JsonNode node(JsonNode parsed, String path) {
-        if (path == null) {
-            // no setting of this kind of file
-            return null;
-        }
         JsonNode current = parsed;
         for (String segment : path.split("\\.")) {
             if (current == null || !current.isObject()) {
@@ -689,7 +622,7 @@ public final class ProjectModelReader {
 
     // A setting as this kind of file has it, for a message
     private String name(String specified) {
-        return kind.located(specified);
+        return kind.path(specified);
     }
 
     // A key of the settings that no setting has is an error where nothing else reads them
@@ -704,13 +637,13 @@ public final class ProjectModelReader {
         Set<String> fields = new HashSet<>();
         Set<String> sections = new HashSet<>();
         Set<String> shorthands = new HashSet<>();
-        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
+        for (ProjectConfigSpec.FieldSpec field : kind.fields()) {
             for (String path : kind.paths(field)) {
                 fields.add(path);
                 for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
                     sections.add(path.substring(0, dot));
                 }
-                if (kind.shorthand(field.canonicalPath())) {
+                if (kind.shorthand(field)) {
                     shorthands.add(path.substring(0, path.lastIndexOf('.')));
                 }
             }
@@ -742,14 +675,40 @@ public final class ProjectModelReader {
         if (fields.contains(respelled) || sections.contains(respelled)) {
             return ": it is written '" + respelled + "'";
         }
-        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
-            if (kind.path(field.canonicalPath()) == null) {
-                String elsewhere = kind.located(field.canonicalPath());
-                if (elsewhere.equals(path + "." + key) || elsewhere.startsWith(path + "." + key + ".")) {
-                    return ": it is a setting of the projects of another language";
-                }
-            }
+        return kind.elsewhere(path + "." + key) ? ": it is a setting of the projects of another language" : "";
+    }
+
+    // The settings of a file, as its language reads them
+    private final class FileValues implements ProjectFile.Values {
+        private final JsonNode parsed;
+
+        FileValues(JsonNode parsed) {
+            this.parsed = parsed;
         }
-        return "";
+
+        @Override
+        public String string(ProjectConfigSpec.FieldSpec field) {
+            return readString(parsed, field);
+        }
+
+        @Override
+        public Boolean bool(ProjectConfigSpec.FieldSpec field) {
+            return readBoolean(parsed, field);
+        }
+
+        @Override
+        public List<String> strings(ProjectConfigSpec.FieldSpec field) {
+            return readStringList(parsed, field);
+        }
+
+        @Override
+        public String choice(ProjectConfigSpec.FieldSpec field) {
+            return readEnum(parsed, field);
+        }
+
+        @Override
+        public String name(ProjectConfigSpec.FieldSpec field) {
+            return ProjectModelReader.this.name(field.canonicalPath());
+        }
     }
 }

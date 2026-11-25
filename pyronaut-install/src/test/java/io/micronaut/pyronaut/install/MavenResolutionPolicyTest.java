@@ -233,7 +233,7 @@ class MavenResolutionPolicyTest {
         return new ProjectModel(null, null, new ProjectModel.Settings(
             coreVersion, platformVersion, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of(coordinate), List.of(), List.of(), List.of()),
-            null, null, null, null, null, null, null, null, null, null, false
+            null, null, null, null, null, null, null, null, false, null
         ));
     }
 }

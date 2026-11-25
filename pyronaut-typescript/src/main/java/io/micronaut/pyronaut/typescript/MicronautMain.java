@@ -15,7 +15,6 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.ProjectFile;
 import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
@@ -241,7 +240,7 @@ public final class MicronautMain {
         }
         // and the schema of the "micronaut" field, for an editor that is pointed at it
         Path schema = project.state().resolve("schemas").resolve("package.schema.json");
-        String described = new ProjectJsonSchemaGenerator().generate(ProjectFile.PACKAGE_JSON);
+        String described = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
         if (!Files.isRegularFile(schema) || !Files.readString(schema).equals(described)) {
             Files.createDirectories(schema.getParent());
             Files.writeString(schema, described);

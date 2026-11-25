@@ -3,6 +3,7 @@ package io.micronaut.pyronaut.test;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -169,9 +170,9 @@ class PyronautTestMainTest {
 
     @Test
     void selectsConfiguredTestEngines() {
-        assertEquals(List.of("junit-jupiter"), PyronautTestMain.engineIds(ProjectModel.TestEngine.JUNIT));
-        assertEquals(List.of("pyronaut-pytest"), PyronautTestMain.engineIds(ProjectModel.TestEngine.PYTEST));
-        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestMain.engineIds(ProjectModel.TestEngine.BOTH));
+        assertEquals(List.of("junit-jupiter"), PyronautTestMain.engineIds(PythonSettings.TestEngine.JUNIT));
+        assertEquals(List.of("pyronaut-pytest"), PyronautTestMain.engineIds(PythonSettings.TestEngine.PYTEST));
+        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestMain.engineIds(PythonSettings.TestEngine.BOTH));
     }
 
     @Test

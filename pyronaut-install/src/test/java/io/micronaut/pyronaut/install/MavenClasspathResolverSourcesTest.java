@@ -59,7 +59,7 @@ class MavenClasspathResolverSourcesTest {
             null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("example:available:1.0", "example:missing:1.0"),
                 List.of(), List.of(), List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
         List<List<ArtifactRequest>> sourceBatches = new ArrayList<>();
         RepositorySystem delegate = new RepositorySystemSupplier() {
             @Override

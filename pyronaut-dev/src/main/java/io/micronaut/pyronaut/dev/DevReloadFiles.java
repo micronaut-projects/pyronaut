@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.dev;
 
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
 
 import java.io.File;
@@ -75,7 +76,7 @@ final class DevReloadFiles {
      */
     static List<String> withPythonBytecode(List<String> options, ProjectModel model) {
         // as pyronaut process decides it
-        return withPythonBytecode(options, Boolean.TRUE.equals(model.settings().build().pythonBytecodeEnabled()));
+        return withPythonBytecode(options, Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled()));
     }
 
     /**

@@ -49,10 +49,10 @@ class TestResourcesServerCoordinateTest {
             true, Boolean.TRUE, "2.9.0", null, inferClasspath, List.of(), null, null, null, null,
             null, Map.of(), Map.of(), null, null, null, List.of());
         return new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(),
+            null, null, List.of(), null,
             new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, testResources, false));
+            null, null, null, null, null, null, null, testResources, false, null));
     }
 
     private static ProjectModel modelWithAdditionalModules(List<String> additionalModules) {
@@ -60,10 +60,10 @@ class TestResourcesServerCoordinateTest {
             true, Boolean.TRUE, "2.9.0", null, false, additionalModules, null, null, null, null,
             null, Map.of(), Map.of(), null, null, null, List.of());
         return new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(),
+            null, null, List.of(), null,
             new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, testResources, false));
+            null, null, null, null, null, null, null, testResources, false, null));
     }
 
     private static List<String> additionalModuleCoordinates(List<String> additionalModules,

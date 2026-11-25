@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import picocli.CommandLine;
@@ -450,7 +451,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         }
         emitEditorSupportBestEffort(
             progressReporter,
-            () -> pythonEditorSupport.ensureWrittenFromManifests(root, cacheDir, model.settings().ideStubs())
+            () -> pythonEditorSupport.ensureWrittenFromManifests(root, cacheDir, PythonSettings.of(model).ideStubs())
         );
         installToolClasspaths(root, model, progressReporter);
     }
@@ -547,7 +548,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
             () -> pythonEditorSupport.ensureWrittenFromResolvedArtifacts(
                 root,
                 cacheDir,
-                model.settings().ideStubs(),
+                PythonSettings.of(model).ideStubs(),
                 resolved.editorArtifacts().getOrDefault(InstallScope.RUNTIME, List.of()),
                 resolved.editorArtifacts().getOrDefault(InstallScope.TEST, List.of())
             )

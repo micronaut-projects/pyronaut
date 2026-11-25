@@ -125,7 +125,7 @@ public final class DirectSourceDependencyResolver {
             );
         }
         ProjectModel.Settings pyronaut = new ProjectModel.Settings(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
-            repositories, null, new ProjectModel.Dependencies(runtime, List.of(), build, List.of()), null, null, null, null, null, null, null, null, null, null, false);
+            repositories, null, new ProjectModel.Dependencies(runtime, List.of(), build, List.of()), null, null, null, null, null, null, null, null, false, null);
         ProjectModel model = new ProjectModel(null, null, pyronaut);
         MavenClasspathResolver.ResolvedScopeDetails buildDetails =
             resolver.resolveScopeDetails(model, InstallScope.BUILD, localRepository, offline, bypassCache);
@@ -417,10 +417,9 @@ public final class DirectSourceDependencyResolver {
             null,
             null,
             null,
-            null,
-            null,
             testResources,
-            false
+            false,
+            null
         );
         return new ProjectModel(null, null, pyronaut);
     }
@@ -643,7 +642,7 @@ public final class DirectSourceDependencyResolver {
         // behind it, and the packaged Pyronaut runtime needs the newer Core.
         ProjectModel.Settings pyronaut = new ProjectModel.Settings(PyronautManagedVersions.micronautCoreVersion(), PyronautManagedVersions.micronautPlatformVersion(),
             repositories, null, new ProjectModel.Dependencies(runtime, List.of(), build, test, boms, globalExclusions, exclusions),
-            null, null, null, null, null, null, null, null, null, null, false);
+            null, null, null, null, null, null, null, null, false, null);
         return new ProjectModel(null, null, pyronaut);
     }
 

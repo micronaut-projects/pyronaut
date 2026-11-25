@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.config.model;
 
+import io.micronaut.pyronaut.config.model.python.PythonProject;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -32,11 +34,11 @@ public final class ProjectJsonSchemaGenerator {
     public static final String PROJECT_SCHEMA_FILE_NAME = "pyronaut-project.schema.json";
 
     public String generate() {
-        return generate(ProjectFile.PYPROJECT, "Pyronaut pyproject.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in pyproject.toml.");
+        return generate(PythonProject.PYPROJECT, "Pyronaut pyproject.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in pyproject.toml.");
     }
 
     public String generateProject() {
-        return generate(ProjectFile.PROJECT_TOML, "Pyronaut project.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in project.toml.");
+        return generate(PythonProject.PROJECT_TOML, "Pyronaut project.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in project.toml.");
     }
 
     /**
@@ -55,30 +57,31 @@ public final class ProjectJsonSchemaGenerator {
         root.put("title", title);
         root.put("description", description);
 
-        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
+        for (ProjectConfigSpec.FieldSpec field : file.fields()) {
             // the path a setting is specified at first, and what is left of its other paths in this kind of file after it
             List<String> paths = file.paths(field);
             for (int i = 0; i < paths.size(); i++) {
                 insertField(root, paths.get(i), fieldSchema(file, field, i > 0));
             }
         }
-        for (ProjectConfigSpec.SectionSpec section : ProjectConfigSpec.STRICT_SECTIONS) {
+        for (ProjectConfigSpec.SectionSpec section : file.sections()) {
             for (String path : file.paths(section)) {
                 markSection(root, path, section.strict());
             }
         }
-        for (ProjectConfigSpec.FieldSpec field : ProjectConfigSpec.FIELDS) {
-            if (file.shorthand(field.canonicalPath()) && file.path(field.canonicalPath()) != null) {
+        for (ProjectConfigSpec.FieldSpec field : file.fields()) {
+            if (file.shorthand(field)) {
                 // "platform": "5.2.4" for a section that has a version alone
                 String path = file.path(field.canonicalPath());
                 ensureObject(root, path.substring(0, path.lastIndexOf('.'))).put("type", List.of("object", "string"));
             }
         }
-        for (String table : List.of("project", "build-system")) {
-            String path = file.path(table);
-            if (path != null && !path.isEmpty()) {
-                ensureObject(root, path);
-            }
+        if (!file.path("project").isEmpty()) {
+            ensureObject(root, file.path("project"));
+        }
+        if (file.has(ProjectConfigSpec.BUILD_SYSTEM_REQUIRES)) {
+            // the table of a pyproject.toml that names what builds the project
+            ensureObject(root, file.path("build-system"));
         }
         ensureObject(root, file.settings());
 
@@ -120,12 +123,12 @@ public final class ProjectJsonSchemaGenerator {
         if (field.description() != null && !field.description().isBlank()) {
             String description = field.description();
             if (alias) {
-                description = description + " Deprecated alias for '" + leafName(file.located(field.canonicalPath())) + "'.";
+                description = description + " Deprecated alias for '" + leafName(file.path(field.canonicalPath())) + "'.";
             }
             schema.put("description", description);
         }
         if (!field.enumValues().isEmpty()) {
-            schema.put("enum", field.enumValues());
+            schema.put("enum", file.values(field));
         }
         if (file.defaultValue(field) != null) {
             schema.put("default", file.defaultValue(field));

@@ -380,9 +380,8 @@ class MavenRepositoryConfigurationTest {
             null,
             null,
             null,
-            null,
-            null,
-            false
+            false,
+            null
         ));
     }
 

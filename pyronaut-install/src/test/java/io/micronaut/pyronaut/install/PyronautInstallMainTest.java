@@ -1872,10 +1872,10 @@ class PyronautInstallMainTest {
             List.of(new DependencyCoordinate("com.example", "transitive", "1.0.0")));
         writeArtifact(repository, "com.example", "transitive", "1.0.0");
         ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("com.example:root"), List.of(), List.of(), List.of(),
                 List.of("com.example:example-bom:1.0.0"), List.of("com.example:transitive"), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model, InstallScope.RUNTIME, tempDir.resolve("m2-custom-bom"), false);
         assertTrue(result.classpath().stream().anyMatch(path -> path.getFileName().toString().contains("root-1.0.0")));
@@ -1961,10 +1961,10 @@ class PyronautInstallMainTest {
         Path repository = tempDir.resolve("repo-invalid-bom-coordinates");
         Files.createDirectories(repository);
         ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("com.example:root:2.3.4"), List.of(), List.of(), List.of(),
                 List.of("com.example:invalid-bom:.."), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
         ProjectModelException failure = assertThrows(ProjectModelException.class, () ->
             new MavenClasspathResolver().resolveScopeDetails(model, InstallScope.RUNTIME,
                 tempDir.resolve("m2-invalid-bom-coordinates"), false));
@@ -1988,10 +1988,10 @@ class PyronautInstallMainTest {
 
     private static ProjectModel bomManagementModel(Path repository, String dependency, String... bomNames) {
         return new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of(dependency), List.of(dependency), List.of(dependency), List.of(dependency),
                 Stream.of(bomNames).map(name -> "com.example:" + name + ":1.0.0").toList(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static boolean hasJar(MavenClasspathResolver.ResolvedScopeDetails result, String filename) {
@@ -2036,10 +2036,10 @@ class PyronautInstallMainTest {
 
     private static ProjectModel binaryOnlyRootModel(Path repository) {
         return new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("com.example:root:1.0.0"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static void writeBinaryOnlyLocalArtifact(Path localRepository,
@@ -2065,10 +2065,10 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "com.example", "engine", "1.0.0");
 
         ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("com.example:aggregator:pom:1.0.0"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
 
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model, InstallScope.RUNTIME, tempDir.resolve("m2-pom-type"), false);
@@ -2087,10 +2087,10 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "com.example", "root", "1.0.0");
 
         ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(repository.toUri().toString()),
+            null, null, List.of(repository.toUri().toString()), null,
             new ProjectModel.Dependencies(List.of("a:b:c:d:e:f"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
 
         ProjectModelException failure = assertThrows(ProjectModelException.class, () ->
             new MavenClasspathResolver().resolveScopeDetails(

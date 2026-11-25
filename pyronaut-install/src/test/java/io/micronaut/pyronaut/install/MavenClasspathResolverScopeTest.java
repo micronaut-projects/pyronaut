@@ -31,10 +31,10 @@ class MavenClasspathResolverScopeTest {
 
     private static ProjectModel model() {
         return new ProjectModel(null, null, new ProjectModel.Settings(
-            null, null, List.of(),
+            null, null, List.of(), null,
             new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static List<String> coordinates(InstallScope scope) {

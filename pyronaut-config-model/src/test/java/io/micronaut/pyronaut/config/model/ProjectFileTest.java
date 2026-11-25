@@ -16,6 +16,10 @@
 package io.micronaut.pyronaut.config.model;
 
 import io.micronaut.json.tree.JsonNode;
+import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
+import io.micronaut.pyronaut.config.model.ProjectConfigSpec.ValueType;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -28,156 +32,125 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The settings of a project are read from the file of its language, at the paths that file has them.
+ * A language brings the file its projects are described in and the settings they have beside those every project
+ * has: here a language of the test, which this module knows nothing of.
  */
 class ProjectFileTest {
 
-    private final ProjectModelReader reader = new ProjectModelReader(ProjectFile.PACKAGE_JSON);
+    private static final FieldSpec SCRIPTS = new FieldSpec(
+        "tool.pyronaut.sources.scripts", ValueType.STRING, "Scripts directory.", "scripts", List.of(), List.of());
+    private static final FieldSpec DIALECT = new FieldSpec(
+        "tool.pyronaut.scripts.dialect", ValueType.STRING, "Dialect of the scripts.", "plain", List.of("plain", "strict"), List.of());
+
+    // described in a project.json that has the name itself and the settings under "app", in camel case
+    private static final ProjectFile FILE = ProjectFile.named("project.json")
+        .project("")
+        .settings("app", ProjectFile.Keys.CAMEL)
+        .strict()
+        .fields(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA, SCRIPTS)
+        .fields(null, DIALECT)
+        .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
+        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "docker-jvm")
+        .language(values -> new Scripts(values.string(SCRIPTS), values.choice(DIALECT)))
+        .beside(PythonProject.PYPROJECT)
+        .build();
+
+    private final ProjectModelReader reader = new ProjectModelReader(FILE);
+
+    private record Scripts(String sources, String dialect) {
+    }
 
     @Test
-    void aPackageJsonHasTheSettingsInItsFieldAndInCamelCase() {
+    void aLanguageReadsItsSettingsIntoAnObjectOfItsOwn() {
         ProjectModel model = reader.readTree(JsonNode.from(Map.of(
-            "name", "@acme/shop",
-            "version", "1.2.3",
-            "dependencies", Map.of("zod", "^4.1.0"),
-            "micronaut", Map.of(
-                "core", Map.of("version", "5.3.0"),
-                "platform", "5.2.4",
-                "repositories", List.of("mavenCentral"),
-                "dependencies", Map.of(
-                    "runtime", List.of("io.micronaut:micronaut-http-server-netty"),
-                    "developmentRuntime", List.of("io.micronaut:micronaut-management"),
-                    "artifactExclusions", Map.of("io.micronaut:micronaut-http", List.of("org.slf4j:slf4j-api"))
-                ),
-                "sources", Map.of("typescript", "app", "typescriptTest", "spec", "additionalResources", List.of("more")),
-                "controlPanel", Map.of("enabled", false),
-                "testResources", Map.of("enabled", true, "clientTimeout", 30),
-                "toolchain", Map.of("javaVersion", 25, "downloadUrl", "https://example.com/jdk.tar.gz")
+            "name", "shop",
+            "app", Map.of(
+                "sources", Map.of("scripts", "lib", "javaTest", "java-tests"),
+                "scripts", Map.of("dialect", "strict"),
+                "dependencies", Map.of("developmentRuntime", List.of("io.micronaut:micronaut-management"))
             )
         )));
 
-        assertEquals("@acme/shop", model.project().name());
-        assertEquals("1.2.3", model.project().version());
-        assertEquals(List.of(), model.buildSystem().requires());
-        ProjectModel.Settings settings = model.settings();
-        assertEquals("5.3.0", settings.coreVersion());
-        assertEquals("5.2.4", settings.platformVersion());
-        assertEquals(List.of("mavenCentral"), settings.repositories());
-        assertEquals(List.of("io.micronaut:micronaut-http-server-netty"), settings.dependencies().runtime());
-        assertEquals(List.of("io.micronaut:micronaut-management"), settings.dependencies().developmentRuntime());
-        assertEquals(Map.of("io.micronaut:micronaut-http", List.of("org.slf4j:slf4j-api")), settings.dependencies().artifactExclusions());
-        assertEquals("app", settings.sources().typescript());
-        assertEquals("spec", settings.sources().typescriptTest());
-        assertEquals(List.of("more"), settings.sources().additionalResources());
-        assertFalse(settings.controlPanel().enabled());
-        assertTrue(settings.controlPanelConfigured());
-        assertTrue(settings.testResources().configured());
-        assertEquals(30, settings.testResources().clientTimeout());
-        assertEquals(25, settings.toolchain().javaVersion());
-        assertEquals("https://example.com/jdk.tar.gz", settings.toolchain().downloadUrl());
+        assertEquals("shop", model.project().name());
+        assertEquals(new Scripts("lib", "strict"), model.settings().language(Scripts.class));
+        assertEquals("java-tests", model.settings().sources().javaTest());
+        assertEquals(List.of("io.micronaut:micronaut-management"), model.settings().dependencies().developmentRuntime());
+        // and what the file leaves out is the default the language specified
+        ProjectModel.Settings empty = reader.readTree(JsonNode.from(Map.of("app", Map.of()))).settings();
+        assertEquals(new Scripts("scripts", "plain"), empty.language(Scripts.class));
+        assertEquals(ProjectModel.PackagingFormat.FAT_JAR, empty.packaging().format());
     }
 
     @Test
-    void whatAPackageJsonLeavesOutIsAsProjectsOfItsLanguageHaveIt() {
-        ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
-
-        assertEquals("src", settings.sources().typescript());
-        assertEquals("test", settings.sources().typescriptTest());
-        assertEquals("resources", settings.sources().resources());
-        assertEquals("test-resources", settings.sources().testResources());
-        assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
-        assertEquals(PyronautManagedVersions.micronautPlatformVersion(), settings.platformVersion());
-        assertFalse(settings.controlPanelConfigured());
-        // and a pyproject.toml as it had them
-        ProjectModel.Settings python = new ProjectModelReader().readTree(JsonNode.from(Map.of())).settings();
-        assertEquals("config", python.sources().resources());
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, python.packaging().format());
+    void theSettingsOfALanguageStandWhereItPlacedThem() {
+        List<FieldSpec> fields = FILE.fields();
+        assertEquals(fields.indexOf(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA) - 1, fields.indexOf(SCRIPTS));
+        assertEquals(fields.size() - 1, fields.indexOf(DIALECT));
+        assertEquals(ProjectConfigSpec.FIELDS.size() + 2, fields.size());
+        List<FieldSpec> python = PythonProject.PYPROJECT.fields();
+        assertEquals(python.indexOf(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA) - 2, python.indexOf(PythonProject.PYRONAUT_SOURCES_PYTHON));
+        // only before a setting every project has
+        assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("x.json").fields(SCRIPTS, DIALECT).build());
     }
 
     @Test
-    void anErrorNamesTheSettingAsTheFileHasIt() {
-        assertEquals("Invalid type for 'micronaut.dependencies.developmentRuntime': expected array",
-            refused(Map.of("dependencies", Map.of("developmentRuntime", "io.micronaut:micronaut-management"))));
-        assertEquals("Invalid type for 'micronaut.testResources.serverEnvironment': expected object",
-            refused(Map.of("testResources", Map.of("serverEnvironment", "A=b"))));
-        assertEquals("Invalid type for 'micronaut.dependencies': expected object",
-            refused(Map.of("dependencies", List.of("io.micronaut:micronaut-management"))));
-        assertEquals("Invalid value for 'micronaut.packaging.format': expected one of "
-                + ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(),
-            refused(Map.of("packaging", Map.of("format", "zip"))));
-        // a key Pyronaut had once is none here
-        assertEquals("Unknown setting 'micronaut.build.mode'",
-            refused(Map.of("build", Map.of("mode", "native"))));
-        assertEquals("Unknown setting 'micronaut.dependencies.compile'",
-            refused(Map.of("dependencies", Map.of("compile", List.of()))));
-        // and a pyproject.toml names it as it did
-        assertEquals("Invalid type for 'tool.pyronaut.dependencies.development-runtime': expected array",
-            assertThrows(ProjectModelException.class, () -> new ProjectModelReader().readTree(JsonNode.from(
-                Map.of("tool", Map.of("pyronaut", Map.of("dependencies", Map.of("development-runtime", "x"))))))).getMessage());
-    }
+    void aFileHasNoSettingOfAnotherLanguage() {
+        assertTrue(FILE.has(SCRIPTS));
+        assertFalse(FILE.has(PythonProject.PYRONAUT_PROCESSOR_MODE));
+        assertFalse(PythonProject.PYPROJECT.has(SCRIPTS));
+        assertEquals(List.of(), FILE.paths(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
+        assertEquals(List.of("app.sources.scripts"), FILE.paths(SCRIPTS));
+        assertEquals("Unknown setting 'app.processor': it is a setting of the projects of another language",
+            refused(Map.of("processor", Map.of("mode", "jvm"))));
+        assertEquals("Unknown setting 'app.sources.pythonTest': it is a setting of the projects of another language",
+            refused(Map.of("sources", Map.of("pythonTest", "tests"))));
+        assertEquals("Unknown setting 'app.scripts.dialekt'",
+            refused(Map.of("scripts", Map.of("dialekt", "plain"))));
 
-    @Test
-    void aKeyThatIsNoSettingIsRefusedInAPackageJson() {
-        assertEquals("Unknown setting 'micronaut.depndencies'",
-            refused(Map.of("depndencies", Map.of())));
-        assertEquals("Unknown setting 'micronaut.dependencies.development-runtime': it is written 'micronaut.dependencies.developmentRuntime'",
-            refused(Map.of("dependencies", Map.of("development-runtime", List.of()))));
-        assertEquals("Unknown setting 'micronaut.test-resources': it is written 'micronaut.testResources'",
-            refused(Map.of("test-resources", Map.of("enabled", true))));
-        assertEquals("Unknown setting 'micronaut.sources.python': it is a setting of the projects of another language",
-            refused(Map.of("sources", Map.of("python", "src"))));
-        assertEquals("Unknown setting 'micronaut.ideStubs': it is a setting of the projects of another language",
-            refused(Map.of("ideStubs", Map.of("enabled", true))));
-        // a version in place of its section, where the section has nothing else
-        assertEquals("Invalid type for 'micronaut.testResources': expected object",
-            refused(Map.of("testResources", "3.0.1")));
-        // the keys of a setting that is a map are the user's
-        assertEquals("Invalid type for 'micronaut.platform': expected string or object",
-            refused(Map.of("platform", 5)));
-        reader.readTree(JsonNode.from(Map.of("micronaut", Map.of("testResources", Map.of("serverEnvironment", Map.of("any-KEY_at.all", "x"))))));
-    }
-
-    @Test
-    void aPyprojectHasNoSettingOfAnotherLanguageAndKeepsWhatItDoesNotKnow() {
-        ProjectModel model = new ProjectModelReader().readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of(
-            "sources", Map.of("typescript", "app", "python", "app"),
-            "not-a-setting", true
+        ProjectModel pyproject = new ProjectModelReader().readTree(JsonNode.from(Map.of("tool", Map.of("pyronaut", Map.of(
+            "sources", Map.of("scripts", "lib", "python", "app")
         )))));
-
-        assertEquals("app", model.settings().sources().python());
-        assertEquals("src", model.settings().sources().typescript());
-        assertNull(ProjectFile.PYPROJECT.path("tool.pyronaut.sources.typescript"));
-        assertNull(ProjectFile.PACKAGE_JSON.path("tool.pyronaut.sources.python-test"));
-        assertNull(ProjectFile.PACKAGE_JSON.path("build-system.requires"));
-        assertEquals("tool.pyronaut.sources.python-test", ProjectFile.PYPROJECT.path("tool.pyronaut.sources.python-test"));
-        assertEquals("micronaut.build.docker.nativeBaseImage", ProjectFile.PACKAGE_JSON.path("tool.pyronaut.build.docker.native-base-image"));
-        assertEquals("name", ProjectFile.PACKAGE_JSON.path("project.name"));
-        assertEquals("micronaut", ProjectFile.PACKAGE_JSON.path("tool.pyronaut"));
-        // a file nothing was written in before has one spelling of a key
-        assertEquals(List.of("micronaut.controlPanel.productionEnabled"), ProjectFile.PACKAGE_JSON.paths(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_PRODUCTION_ENABLED));
-        assertEquals(List.of(), ProjectFile.PACKAGE_JSON.paths(ProjectConfigSpec.PYRONAUT_SOURCES_PYTHON_TEST));
+        assertEquals("app", PythonSettings.of(pyproject).sources());
+        assertThrows(IllegalStateException.class, () -> pyproject.settings().language(Scripts.class));
+        ProjectModel scripts = reader.readTree(JsonNode.from(Map.of("app", Map.of())));
+        assertThrows(IllegalStateException.class, () -> PythonSettings.of(scripts));
+        // a model that was made has the settings of no language
+        ProjectModel made = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null, null, null, null, null, null, null, null, null, null, false, null));
+        assertNull(made.settings().language());
+        assertNull(PythonSettings.of(made).processor());
     }
 
     @Test
-    void theSchemaOfAPackageJsonDescribesTheFieldAndLeavesTheRestOfTheFileFree() {
-        ProjectJsonSchemaGenerator generator = new ProjectJsonSchemaGenerator();
-        String schema = generator.generate(ProjectFile.PACKAGE_JSON);
+    void aSettingIsLimitedToWhatTheLanguageCanHave() {
+        assertEquals("Invalid value for 'app.packaging.format': expected one of [fat-jar, docker-jvm]",
+            refused(Map.of("packaging", Map.of("format", "wheel-jvm"))));
+        assertEquals("Invalid value for 'app.scripts.dialect': expected one of [plain, strict]",
+            refused(Map.of("scripts", Map.of("dialect", "loose"))));
+        assertEquals(ProjectModel.PackagingFormat.DOCKER_JVM,
+            reader.readTree(JsonNode.from(Map.of("app", Map.of("packaging", Map.of("format", "docker-jvm"))))).settings().packaging().format());
+        assertEquals(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(), PythonProject.PYPROJECT.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        // only to values the setting has
+        assertThrows(IllegalArgumentException.class, () -> ProjectFile.named("x.json").accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "zip"));
+    }
 
-        assertTrue(schema.contains("\"micronaut\""));
+    @Test
+    void theSchemaOfAFileHasTheSettingsOfItsLanguageAlone() {
+        String schema = new ProjectJsonSchemaGenerator().generate(FILE);
+
+        assertTrue(schema.contains("\"app\""));
+        assertTrue(schema.contains("\"dialect\""));
+        assertTrue(schema.contains("\"enum\": [\"plain\", \"strict\"]"));
+        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"docker-jvm\"]"));
         assertTrue(schema.contains("\"developmentRuntime\""));
-        assertTrue(schema.contains("\"typescriptTest\""));
-        assertTrue(schema.contains("\"type\": [\"object\", \"string\"]"));
-        assertTrue(schema.contains("\"default\": \"fat-jar\""));
-        assertTrue(schema.contains("\"default\": \"resources\""));
-        for (String absent : List.of("\"tool\"", "\"pyronaut\"", "development-runtime", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "Deprecated alias", "pytest")) {
+        for (String absent : List.of("\"tool\"", "\"pyronaut\"", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "wheel", "pytest")) {
             assertFalse(schema.contains(absent), absent);
         }
-        // and the schema of a pyproject.toml has nothing of TypeScript
-        assertFalse(generator.generate().contains("typescript"));
-        assertFalse(generator.generateProject().contains("typescript"));
+        // and the schema of a pyproject.toml has nothing of it
+        assertFalse(new ProjectJsonSchemaGenerator().generate().contains("dialect"));
     }
 
     private String refused(Map<String, Object> settings) {
-        return assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", settings)))).getMessage();
+        return assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of("name", "shop", "app", settings)))).getMessage();
     }
 }

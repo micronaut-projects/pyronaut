@@ -16,7 +16,6 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.ProjectFile;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
@@ -33,8 +32,8 @@ import java.util.Map;
  * A TypeScript project: its {@code package.json}, and where its sources and outputs are.
  *
  * <p>What a Python project says in the {@code [tool.pyronaut]} tables of its {@code pyproject.toml}, a TypeScript
- * project says in the {@code "micronaut"} field of its {@code package.json}: the same settings, written as JSON is,
- * in camel case. The reader of the project model reads the file as the kind it is, so everything that takes that
+ * project says in the {@code "micronaut"} field of its {@code package.json}: the settings every project has and those of
+ * TypeScript, written as JSON is, in camel case, and none of those of Python. The reader of the project model reads the file as the kind it is, so everything that takes that
  * model serves both, and an error names a setting as the {@code package.json} has it.</p>
  *
  * @param directory       the directory of the project
@@ -79,14 +78,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         }
         ProjectModel model;
         try {
-            model = new ProjectModelReader(ProjectFile.PACKAGE_JSON).readTree(JsonNode.from(packageJson));
+            model = new ProjectModelReader(TypeScriptProject.PACKAGE_JSON).readTree(JsonNode.from(packageJson));
         } catch (ProjectModelException e) {
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
-        ProjectModel.Sources directories = model.settings().sources();
+        TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
         return new Project(root, text(packageJson.get("name"), root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
             names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
-            root.resolve(directories.typescript()), root.resolve(directories.typescriptTest()), model);
+            root.resolve(typescript.sources()), root.resolve(typescript.testSources()), model);
     }
 
     private static String text(Object value, String otherwise) {

@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.config.model;
 
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,17 +47,17 @@ class ProjectModelReaderTest {
         assertEquals(Boolean.FALSE, model.settings().controlPanel().productionEnabled());
         assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
         assertEquals("jvm", model.settings().build().mode());
-        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
-        assertEquals("jvm", model.settings().processor().mode());
-        assertEquals(Boolean.FALSE, model.settings().processor().incremental());
-        assertEquals("conservative", model.settings().processor().pythonIncrementalMode());
-        assertEquals(Boolean.FALSE, model.settings().processor().daemon());
-        assertEquals("warn", model.settings().processor().typeCheck().mode());
-        assertEquals("annotated", model.settings().processor().staticCompilation().mode());
-        assertEquals("build/reports/static", model.settings().processor().staticCompilation().report());
-        assertEquals(Boolean.TRUE, model.settings().processor().staticCompilation().strict());
-        assertEquals("src", model.settings().sources().python());
-        assertEquals("tests", model.settings().sources().pythonTest());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).bytecodeEnabled());
+        assertEquals("jvm", PythonSettings.of(model).processor().mode());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).processor().incremental());
+        assertEquals("conservative", PythonSettings.of(model).processor().pythonIncrementalMode());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).processor().daemon());
+        assertEquals("warn", PythonSettings.of(model).processor().typeCheck().mode());
+        assertEquals("annotated", PythonSettings.of(model).processor().staticCompilation().mode());
+        assertEquals("build/reports/static", PythonSettings.of(model).processor().staticCompilation().report());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).processor().staticCompilation().strict());
+        assertEquals("src", PythonSettings.of(model).sources());
+        assertEquals("tests", PythonSettings.of(model).testSources());
         assertEquals("src-java", model.settings().sources().java());
         assertEquals("test-java", model.settings().sources().javaTest());
         assertEquals("config", model.settings().sources().resources());
@@ -66,12 +67,12 @@ class ProjectModelReaderTest {
         assertEquals("ee", model.settings().toolchain().distribution());
         assertEquals("jvm", model.settings().toolchain().type());
         assertEquals(Integer.valueOf(25), model.settings().toolchain().javaVersion());
-        assertNotNull(model.settings().ideStubs());
-        assertEquals(Boolean.TRUE, model.settings().ideStubs().enabled());
-        assertEquals("vscode", model.settings().ideStubs().ide());
-        assertEquals(List.of("io.micronaut", "jakarta"), model.settings().ideStubs().packages());
-        assertEquals(List.of("*ModuleInfo"), model.settings().ideStubs().excludePatterns());
-        assertEquals("__pyronaut__/ide-stubs", model.settings().ideStubs().destinationDir());
+        assertNotNull(PythonSettings.of(model).ideStubs());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).ideStubs().enabled());
+        assertEquals("vscode", PythonSettings.of(model).ideStubs().ide());
+        assertEquals(List.of("io.micronaut", "jakarta"), PythonSettings.of(model).ideStubs().packages());
+        assertEquals(List.of("*ModuleInfo"), PythonSettings.of(model).ideStubs().excludePatterns());
+        assertEquals("__pyronaut__/ide-stubs", PythonSettings.of(model).ideStubs().destinationDir());
         assertNotNull(model.settings().build().metadata());
         assertEquals(List.of(), model.settings().build().metadata().excludedModules());
         assertNotNull(model.settings().build().docker());
@@ -104,7 +105,7 @@ class ProjectModelReaderTest {
 
         ProjectModel model = reader.readFile(file);
 
-        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).bytecodeEnabled());
     }
 
     @Test
@@ -117,7 +118,7 @@ class ProjectModelReaderTest {
 
         ProjectModel model = reader.readFile(file);
 
-        assertEquals(Boolean.TRUE, model.settings().build().pythonBytecodeEnabled());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).bytecodeEnabled());
     }
 
     @Test
@@ -157,7 +158,6 @@ class ProjectModelReaderTest {
         ProjectModel.Settings defaults = reader.readFile(file).settings();
         ProjectModel.Build contradictoryBuild = new ProjectModel.Build(
             "jvm",
-            defaults.build().pythonBytecodeEnabled(),
             defaults.build().nativeBase(),
             defaults.build().metadata(),
             defaults.build().docker()
@@ -167,19 +167,19 @@ class ProjectModelReaderTest {
             defaults.coreVersion(), defaults.platformVersion(), defaults.repositories(),
             new ProjectModel.Packaging(ProjectModel.PackagingFormat.DOCKER_NATIVE),
             defaults.dependencies(), defaults.run(), defaults.controlPanel(), contradictoryBuild,
-            defaults.processor(), defaults.test(), defaults.sources(), defaults.toolchain(), defaults.ideStubs(),
-            defaults.validation(), defaults.testResources(), defaults.controlPanelConfigured()
+            defaults.test(), defaults.sources(), defaults.toolchain(),
+            defaults.validation(), defaults.testResources(), defaults.controlPanelConfigured(), defaults.language()
         );
         assertEquals("native", canonical.build().mode());
 
-        ProjectModel.Settings compatibility = new ProjectModel.Settings(
-            defaults.coreVersion(), defaults.platformVersion(), defaults.repositories(), defaults.dependencies(),
-            defaults.run(), defaults.controlPanel(), contradictoryBuild, defaults.processor(), defaults.test(),
-            defaults.sources(), defaults.toolchain(), defaults.ideStubs(), defaults.validation(),
-            defaults.testResources(), defaults.controlPanelConfigured()
+        ProjectModel.Settings unpackaged = new ProjectModel.Settings(
+            defaults.coreVersion(), defaults.platformVersion(), defaults.repositories(), null, defaults.dependencies(),
+            defaults.run(), defaults.controlPanel(), contradictoryBuild, defaults.test(),
+            defaults.sources(), defaults.toolchain(), defaults.validation(),
+            defaults.testResources(), defaults.controlPanelConfigured(), defaults.language()
         );
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, compatibility.packaging().format());
-        assertEquals("jvm", compatibility.build().mode());
+        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, unpackaged.packaging().format());
+        assertEquals("jvm", unpackaged.build().mode());
     }
 
     @Test
@@ -240,8 +240,8 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals("app", model.settings().sources().python());
-        assertEquals("spec", model.settings().sources().pythonTest());
+        assertEquals("app", PythonSettings.of(model).sources());
+        assertEquals("spec", PythonSettings.of(model).testSources());
         assertEquals("java-src", model.settings().sources().java());
         assertEquals("java-test", model.settings().sources().javaTest());
         assertEquals("app-config", model.settings().sources().resources());
@@ -456,14 +456,14 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals("jvm", model.settings().processor().mode());
-        assertEquals(Boolean.FALSE, model.settings().processor().incremental());
-        assertEquals("conservative", model.settings().processor().pythonIncrementalMode());
-        assertEquals(Boolean.FALSE, model.settings().processor().daemon());
-        assertEquals("off", model.settings().processor().typeCheck().mode());
-        assertEquals("off", model.settings().processor().staticCompilation().mode());
-        assertEquals("__pyronaut__/reports/static-compilation", model.settings().processor().staticCompilation().report());
-        assertEquals(Boolean.FALSE, model.settings().processor().staticCompilation().strict());
+        assertEquals("jvm", PythonSettings.of(model).processor().mode());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).processor().incremental());
+        assertEquals("conservative", PythonSettings.of(model).processor().pythonIncrementalMode());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).processor().daemon());
+        assertEquals("off", PythonSettings.of(model).processor().typeCheck().mode());
+        assertEquals("off", PythonSettings.of(model).processor().staticCompilation().mode());
+        assertEquals("__pyronaut__/reports/static-compilation", PythonSettings.of(model).processor().staticCompilation().report());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).processor().staticCompilation().strict());
     }
 
     @Test
@@ -480,7 +480,7 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals("native", model.settings().processor().mode());
+        assertEquals("native", PythonSettings.of(model).processor().mode());
     }
 
     @Test
@@ -495,7 +495,7 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals(Boolean.TRUE, model.settings().processor().incremental());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).processor().incremental());
     }
 
     @Test
@@ -510,7 +510,7 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals("optimistic", model.settings().processor().pythonIncrementalMode());
+        assertEquals("optimistic", PythonSettings.of(model).processor().pythonIncrementalMode());
     }
 
     @Test
@@ -525,7 +525,7 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals(Boolean.TRUE, model.settings().processor().daemon());
+        assertEquals(Boolean.TRUE, PythonSettings.of(model).processor().daemon());
     }
 
     @Test
@@ -617,7 +617,7 @@ class ProjectModelReaderTest {
 
         ProjectModel model = reader.readFile(file);
         assertEquals("jvm", model.settings().test().mode());
-        assertEquals(ProjectModel.TestEngine.BOTH, model.settings().test().engine());
+        assertEquals(PythonSettings.TestEngine.BOTH, PythonSettings.of(model).testEngine());
     }
 
     @Test
@@ -632,7 +632,7 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals(ProjectModel.TestEngine.JUNIT, model.settings().test().engine());
+        assertEquals(PythonSettings.TestEngine.JUNIT, PythonSettings.of(model).testEngine());
     }
 
     @Test
@@ -970,11 +970,11 @@ class ProjectModelReaderTest {
             """);
 
         ProjectModel model = reader.readFile(file);
-        assertEquals(Boolean.FALSE, model.settings().ideStubs().enabled());
-        assertEquals("pycharm", model.settings().ideStubs().ide());
-        assertEquals(List.of("io.micronaut.http", "jakarta.inject"), model.settings().ideStubs().packages());
-        assertEquals(List.of("*ModuleInfo", "io.micronaut.http.internal.*"), model.settings().ideStubs().excludePatterns());
-        assertEquals("__pyronaut__/custom-stubs", model.settings().ideStubs().destinationDir());
+        assertEquals(Boolean.FALSE, PythonSettings.of(model).ideStubs().enabled());
+        assertEquals("pycharm", PythonSettings.of(model).ideStubs().ide());
+        assertEquals(List.of("io.micronaut.http", "jakarta.inject"), PythonSettings.of(model).ideStubs().packages());
+        assertEquals(List.of("*ModuleInfo", "io.micronaut.http.internal.*"), PythonSettings.of(model).ideStubs().excludePatterns());
+        assertEquals("__pyronaut__/custom-stubs", PythonSettings.of(model).ideStubs().destinationDir());
     }
 
     @Test
