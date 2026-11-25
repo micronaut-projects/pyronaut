@@ -76,7 +76,7 @@ public final class MicronautMain {
           build   Compiles the sources and writes dist/<name>-<version>.jar
           run     Compiles the sources and runs the application
           dev     Runs the application in development mode: an edit is compiled and served
-          test    Runs the tests; --watch runs them again after each edit
+          test    Runs the test files of the test directory; --watch runs them again after each edit
           clean   Removes what the command wrote
 
           --project-dir <dir>        The project, the working directory by default
@@ -538,7 +538,7 @@ public final class MicronautMain {
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", classpath("test"))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
-            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", compilerOptions()))
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
             .set("test.runner", "junit-platform")
@@ -575,21 +575,12 @@ public final class MicronautMain {
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", classpath(scope))
-            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions()))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
             // the directories the project adds to its resources hold no configuration
             .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
-    }
-
-    // The arguments of the compile tool that development mode passes on: the compiler and the npm packages
-    private List<String> compilerOptions() {
-        List<String> arguments = new ArrayList<>(List.of("--tsc", project.tsc().toString()));
-        if (Files.isDirectory(project.nodeModules())) {
-            arguments.addAll(List.of("--node-modules", project.nodeModules().toString()));
-        }
-        return arguments;
     }
 
     // The source file of the class the build writes for each test file, as lines of a properties file: the class is
@@ -686,12 +677,11 @@ public final class MicronautMain {
         }
         List<String> command = java(classpath("build"));
         command.add(COMPILE_TOOL);
-        command.addAll(List.of("--incremental", "true", "--tsc", project.tsc().toString(), "--sources", sources.toString(),
+        command.addAll(List.of("--incremental", "true", "--sources", sources.toString(),
             "--classpath", String.join(File.pathSeparator, against.stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
-        if (Files.isDirectory(project.nodeModules())) {
-            command.addAll(List.of("--node-modules", project.nodeModules().toString()));
-        }
+        // the sources are the application's: a test file among them is none of it
+        command.addAll(project.compilerOptions(true));
         int status = execute(command);
         timed("sources compiled", started);
         return status;

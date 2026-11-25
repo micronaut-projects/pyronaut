@@ -136,6 +136,32 @@ class ProjectTest {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--project-dir"}));
     }
     @Test
+    void theTestsAreInADirectoryOfTheirOwnWhichTheCompilerOfTheApplicationIsTold() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescriptTest\": \"spec\" } } }");
+        // the compiler is the one of the package of the platform, whichever the test runs on
+        for (String platform : List.of("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64")) {
+            Path lib = Files.createDirectories(directory.resolve("node_modules/@typescript/typescript-" + platform + "/lib"));
+            Files.writeString(lib.resolve(platform.startsWith("win32") ? "tsc.exe" : "tsc"), "");
+        }
+        Project project = Project.load(directory);
+        Path tests = directory.toAbsolutePath().normalize().resolve("spec");
+        List<String> application = project.compilerOptions(true);
+        assertEquals(List.of("--tests-in", tests.toString()), application.subList(application.size() - 2, application.size()));
+        assertEquals(application.subList(0, application.size() - 2), project.compilerOptions(false));
+        assertEquals("--tsc", application.getFirst());
+
+        for (String sources : List.of("{ \"typescript\": \"app\", \"typescriptTest\": \"app\" }", "{ \"typescriptTest\": \"src/test\" }",
+            "{ \"typescript\": \"test/app\" }", "{ \"typescript\": \"app/../test\" }")) {
+            Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": " + sources + " } }");
+            String refused = assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage();
+            assertTrue(refused.contains("the tests are in a directory of their own") && refused.endsWith("of which one is in the other"), refused);
+        }
+        // beside each other they are two directories, whatever their names begin with
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescript\": \"src\", \"typescriptTest\": \"src-test\" } } }");
+        assertEquals(directory.toAbsolutePath().normalize().resolve("src-test"), Project.load(directory).tests());
+    }
+
+    @Test
     void theTestsHaveTheDevelopmentDependenciesTheyImport() throws IOException {
         Files.writeString(directory.resolve("package.json"), """
             {
