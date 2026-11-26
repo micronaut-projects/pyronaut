@@ -83,6 +83,28 @@ class MavenClasspathResolverScopeTest {
         }
     }
 
+    @Test
+    void theClientOfTestResourcesIsWhereTheToolOfALanguagePackagesItNot() {
+        ProjectModel.TestResources resources = new ProjectModel.TestResources(
+            true, Boolean.TRUE, "4.3.0", null, true, List.of(), null, null, null, null,
+            null, Map.of(), Map.of(), null, null, null, List.of());
+        ProjectModel base = model();
+        ProjectModel model = new ProjectModel(new ProjectModel.Project("demo", "1.0.0", List.of()), null, new ProjectModel.Settings(
+            null, null, List.of(), null, base.settings().dependencies(),
+            null, null, null, null, null, null, null, resources, false, null));
+        String client = "io.micronaut.testresources:micronaut-test-resources-client:4.3.0";
+        // Pyronaut has it in the runtime scope, and so in the scopes that start from it, and leaves it out of what it packages by its name
+        for (InstallScope scope : List.of(InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+            assertTrue(new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of()).contains(client), scope.cliValue());
+        }
+        // a tool that packages the runtime scope as it is has it where the application is worked on, and not in what it packages
+        assertFalse(new MavenClasspathResolver().language(GuestLanguage.TYPESCRIPT).coordinatesForScope(model, InstallScope.RUNTIME, Map.of()).contains(client));
+        for (InstallScope scope : List.of(InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+            assertTrue(new MavenClasspathResolver().language(GuestLanguage.TYPESCRIPT).coordinatesForScope(model, scope, Map.of()).contains(client), scope.cliValue());
+        }
+        assertFalse(new MavenClasspathResolver().language(GuestLanguage.TYPESCRIPT).coordinatesForScope(model, InstallScope.BUILD, Map.of()).contains(client));
+    }
+
     private static final String MICRONAUT_DEV = "io.micronaut:micronaut-dev";
 
     private static List<String> projectCoordinates(ProjectModel.Project project, InstallScope scope) {
