@@ -74,17 +74,24 @@ final class TestResourcesSession {
         }
         Files.createDirectories(directory);
         boolean running = running(directory).isPresent();
-        Forked factory = new Forked(java, directory.resolve("server.log"), configured);
-        ServerSettings server = ServerUtils.startOrConnectToExistingServer(
-            configured.explicitPort(),
-            directory.resolve("server.port"),
-            directory,
-            UUID.randomUUID().toString(),
-            null,
-            classpath.stream().map(Path::toFile).toList(),
-            configured.clientTimeout(),
-            configured.serverIdleTimeoutMinutes(),
-            factory);
+        Path log = directory.resolve("server.log");
+        Path port = directory.resolve("server.port");
+        Forked factory = new Forked(java, log, port, configured);
+        ServerSettings server;
+        try {
+            server = ServerUtils.startOrConnectToExistingServer(
+                configured.explicitPort(),
+                port,
+                directory,
+                UUID.randomUUID().toString(),
+                null,
+                classpath.stream().map(Path::toFile).toList(),
+                configured.clientTimeout(),
+                configured.serverIdleTimeoutMinutes(),
+                factory);
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
+        }
         return new TestResourcesSession(directory, server, !running);
     }
 
@@ -148,14 +155,19 @@ final class TestResourcesSession {
     // Starts the server as a process of its own, which outlives nothing but this command: its output is kept in a
     // file, since what it says while it pulls an image or starts a container is what explains a start that fails
     private static final class Forked implements ServerFactory {
+        // how long the server is given to say where it listens, on a machine that is busy with something else
+        private static final Duration PATIENCE = Duration.ofSeconds(8);
+
         private final Path java;
         private final Path log;
+        private final Path port;
         private final ProjectModel.TestResources configured;
         private Process process;
 
-        Forked(Path java, Path log, ProjectModel.TestResources configured) {
+        Forked(Path java, Path log, Path port, ProjectModel.TestResources configured) {
             this.java = java;
             this.log = log;
+            this.port = port;
             this.configured = configured;
         }
 
@@ -187,7 +199,17 @@ final class TestResourcesSession {
             if (process != null && !process.isAlive()) {
                 throw new IllegalStateException("The server of test resources ended as it started, with status " + process.exitValue() + ": see " + log);
             }
-            Thread.sleep(duration.toMillis());
+            if (process == null || Files.exists(port)) {
+                Thread.sleep(duration.toMillis());
+                return;
+            }
+            // The library asks a few times, half a second apart, whether the server has written its port, and gives
+            // up. A server that starts beside a build takes longer: each wait is for the port, as long as it takes
+            // within reason, and for no longer than the server lives.
+            long until = System.nanoTime() + Math.max(duration.toNanos(), PATIENCE.toNanos());
+            while (!Files.exists(port) && process.isAlive() && System.nanoTime() < until) {
+                Thread.sleep(50);
+            }
         }
     }
 }

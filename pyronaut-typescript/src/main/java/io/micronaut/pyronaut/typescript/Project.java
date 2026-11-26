@@ -355,6 +355,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
 
     /**
      * @param scope the name of a scope
+     * @return the file that lists the jars of sources of the scope, a path on each line
+     */
+    Path sourcesFile(String scope) {
+        return state().resolve("resolved").resolve(scope + ".sources");
+    }
+
+    /**
+     * @param scope the name of a scope
      * @return the file that lists the class path of the scope, a path on each line
      */
     Path classpathFile(String scope) {

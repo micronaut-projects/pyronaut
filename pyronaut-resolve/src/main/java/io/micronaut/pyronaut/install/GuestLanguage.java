@@ -85,6 +85,9 @@ public record GuestLanguage(String name,
             "io.micronaut.test:micronaut-test-junit5",
             // the tests run in the launcher of development mode, in its test mode, which compiles them itself
             "io.micronaut:micronaut-dev",
+            // test mode writes a page of the results, which its LiveReload server serves while the tests are watched
+            "io.micronaut:micronaut-dev-test-report",
+            "io.micronaut:micronaut-dev-livereload",
             "io.micronaut:micronaut-inject-typescript",
             "io.micronaut.serde:micronaut-serde-jackson"
         ),
