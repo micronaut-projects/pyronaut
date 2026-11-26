@@ -249,7 +249,11 @@ public final class MicronautMain {
             // That the sources do not compile is said and does not fail this step: it is the one npm runs when a
             // project is installed, and a project is installed to be worked on, with the errors it has.
             int compiled = compile("main", project.sources(), classpath("runtime"), true);
-            if (compiled == 0 && Files.isDirectory(project.tests())) {
+            if (compiled == 0 && Files.isDirectory(project.tests()) && !Files.isDirectory(project.nodeModules().resolve("vitest"))) {
+                // The tests are written against Vitest, whose declarations they are checked with. Without the package
+                // every test file would fail to compile, with errors that say nothing of the cause.
+                System.err.println("[micronaut] The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of " + Project.FILE_NAME + ".");
+            } else if (compiled == 0 && Files.isDirectory(project.tests())) {
                 // The tests are compiled as well, for what an editor reads of them: the declarations of what the
                 // tests have beside the application, as the module a test asks the application for a bean by.
                 // That they do not compile is said, as for the sources.
