@@ -74,6 +74,7 @@ public final class MicronautMain {
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
+          create  Creates a project: micronaut create --help
           sync    Resolves the Java dependencies, brings micronaut.lock up to date with them, and writes
                   the declarations of the Java API with the tsconfig.json an editor reads
           build   Compiles the sources and writes dist/<name>-<version>.jar
@@ -125,6 +126,18 @@ public final class MicronautMain {
     }
 
     static int run(String[] args) {
+        if (args.length > 0 && args[0].equals("create")) {
+            // no project yet: its options are its own
+            try {
+                return CreateCommand.run(List.of(args).subList(1, args.length));
+            } catch (IOException e) {
+                System.err.println("micronaut: " + e.getMessage());
+                return 1;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return 130;
+            }
+        }
         Options options;
         try {
             options = Options.parse(args);
