@@ -632,7 +632,7 @@ public final class MicronautMain {
         // compile here either. The tests are compiled against what they have beside.
         DevLaunchManifest described = manifest(directory, "runtime");
         described.testMode()
-            .classpath("test.compile-classpath", "test-compile.argfile", classpath("test"))
+            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath("build")))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
@@ -674,7 +674,7 @@ public final class MicronautMain {
         List<Path> resources = project.resourceRoots();
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
-            .classpath("compile-classpath", "compile.argfile", classpath(scope))
+            .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath("build")))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
@@ -781,7 +781,10 @@ public final class MicronautMain {
         command.add("-Dslf4j.internal.verbosity=ERROR");
         command.add(COMPILE_TOOL);
         command.addAll(List.of("--incremental", "true", "--sources", sources.toString(),
-            "--classpath", String.join(File.pathSeparator, against.stream().map(Path::toString).toList()),
+            // What the project names for its build is compiled against as well. An annotation that the build alone
+            // reads, as those of OpenAPI, is imported by the sources and is in no jar the application runs with: it
+            // needs its declarations, and the Java types of the classes that carry it need its class.
+            "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath("build")).stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
         // of the sources of the application, a test file among them is none of it
         command.addAll(project.compilerOptions(application));
