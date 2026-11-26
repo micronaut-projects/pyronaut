@@ -42,9 +42,10 @@ final class TypeScriptProject {
      *
      * <p>The file has the settings the command reads and no other: what the shared model has for a build of images
      * or of a native executable, for the toolchain, for validation, for the modes of the tests and of development
-     * and for test resources is left out until the command does something with it, and is refused where a file
-     * gives it. Test resources are off for the same reason: the resolver would otherwise give the application
-     * their client. The JDK is not one a project names the download of: see the command.</p>
+     * is left out until the command does something with it, and is refused where a file gives it. Test resources
+     * are off unless a project turns them on: the command then starts their server for development mode and for
+     * the tests, which have their client, and the jar it builds has not. The JDK is not one a project names the
+     * download of: see the command.</p>
      */
     static final ProjectFile PACKAGE_JSON = ProjectFile.named("package.json")
         .project("")
@@ -57,7 +58,7 @@ final class TypeScriptProject {
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES, "test-resources")
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
-        .without("tool.pyronaut.toolchain", "tool.pyronaut.test-resources", "tool.pyronaut.validation", "tool.pyronaut.build",
+        .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build",
             "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test")
         .defaults(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED, Boolean.FALSE)
         .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES)))

@@ -89,6 +89,11 @@ public final class MicronautMain {
           --timings                  Says how long each step took
         """;
 
+    // The server of test resources of this command, which outlives a start of development mode
+    private static TestResourcesSession testResources;
+    private static List<Path> testResourcesClasspath = List.of();
+    private static boolean testResourcesHook;
+
     private final Project project;
     private final Options options;
     private Jdk jdk;
@@ -191,7 +196,12 @@ public final class MicronautMain {
                 throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
             }
         }
-        List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
+        List<InstallScope> scopes = new ArrayList<>(List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST));
+        if (project.testResources()) {
+            // what the server of test resources runs with, worked out from what the application depends on: the
+            // module for a database where the application has its driver
+            scopes.add(InstallScope.TEST_RESOURCES_SERVER);
+        }
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
         List<Path> lists = scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList();
         // With --locked nothing is taken as resolved before: every artifact is checked against the lock each time,
@@ -508,9 +518,9 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
         }
-        classpath.addAll(classpath("development-runtime"));
+        classpath.addAll(withBuildScope(classpath("development-runtime"), classpath("build")));
         // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, List.of(), manifest), null);
+        return develop(directory, launcher(classpath, testResources(), manifest), null);
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -553,15 +563,16 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("test"))) {
             classpath.add(project.npmModules("test"));
         }
-        classpath.addAll(classpath("test"));
+        classpath.addAll(withBuildScope(classpath("test"), classpath("build")));
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
         writeTestSources(sources);
-        List<String> properties = List.of(
+        List<String> properties = new ArrayList<>(List.of(
             "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
-            "-Dpyronaut.dev.test.sources=" + sources);
+            "-Dpyronaut.dev.test.sources=" + sources));
+        properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
         return develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
     }
@@ -792,6 +803,63 @@ public final class MicronautMain {
         }
         roots.addAll(project.resourceRoots());
         return roots;
+    }
+
+    // What the launcher is told of the server of test resources, where the project has them. The server is started
+    // before the application, once for the command: development mode that starts again for a project file that
+    // changed keeps it, unless what the server runs with changed too. It is stopped as the command ends.
+    private List<String> testResources() throws IOException {
+        if (!project.testResources()) {
+            stopTestResources();
+            return List.of();
+        }
+        List<Path> classpath = classpath(InstallScope.TEST_RESOURCES_SERVER.cliValue());
+        synchronized (MicronautMain.class) {
+            if (testResources != null && !classpath.equals(testResourcesClasspath)) {
+                stopTestResources();
+            }
+            if (testResources == null) {
+                long started = System.nanoTime();
+                if (!testResourcesHook) {
+                    testResourcesHook = true;
+                    Runtime.getRuntime().addShutdownHook(new Thread(MicronautMain::stopTestResources, "micronaut-test-resources"));
+                }
+                testResources = TestResourcesSession.start(project.state().resolve("test-resources"), project.model().settings().testResources(), classpath, jdk().java());
+                testResourcesClasspath = classpath;
+                System.err.printf(Locale.ROOT, "[micronaut] test resources at %s%s, in %.2f s%n", testResources.uri(),
+                    testResources.started() ? "" : " of a session that runs already", (System.nanoTime() - started) / 1e9);
+            }
+            return testResources.properties();
+        }
+    }
+
+    private static synchronized void stopTestResources() {
+        if (testResources != null) {
+            testResources.stop();
+            testResources = null;
+        }
+    }
+
+    // The class path of the launcher of development mode, which compiles there: the visitors and the annotation
+    // processors of a compilation are those of the class path the compile tool runs with, so what the project names
+    // for its build is on it too, as it is where a build runs the tool. What the application runs with comes first,
+    // and an artifact of the build scope that is there in another version is left out.
+    static List<Path> withBuildScope(List<Path> classpath, List<Path> build) {
+        List<Path> launched = new ArrayList<>(classpath);
+        Set<Path> artifacts = new LinkedHashSet<>();
+        classpath.forEach(entry -> artifacts.add(artifact(entry)));
+        for (Path entry : build) {
+            if (artifacts.add(artifact(entry))) {
+                launched.add(entry);
+            }
+        }
+        return launched;
+    }
+
+    // The directory of an artifact in a Maven repository, above that of its version, or the entry itself
+    private static Path artifact(Path entry) {
+        Path version = entry.getParent();
+        return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
     }
 
     private List<Path> classpath(String scope) throws IOException {

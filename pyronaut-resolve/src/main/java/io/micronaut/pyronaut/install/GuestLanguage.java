@@ -27,12 +27,17 @@ import java.util.List;
  * @param runtimeModules     the modules added to the runtime scope
  * @param developmentModules the modules added to the development runtime scope beside the runtime ones
  * @param testModules        the modules added to the test scope beside the runtime ones
+ * @param testResourcesClientAtRuntime whether the client of test resources, where a project has them, is a module of
+ *                           the runtime scope, as Pyronaut has it, which leaves it out of what it packages by its
+ *                           name. A language whose tool packages the runtime scope as it is has the client in
+ *                           the development and the test scope alone
  */
 public record GuestLanguage(String name,
                             List<String> buildModules,
                             List<String> runtimeModules,
                             List<String> developmentModules,
-                            List<String> testModules) {
+                            List<String> testModules,
+                            boolean testResourcesClientAtRuntime) {
 
     /**
      * Python, as Pyronaut resolves it.
@@ -50,7 +55,8 @@ public record GuestLanguage(String name,
             "io.micronaut.openapi:micronaut-openapi-annotations"
         ),
         List.of(),
-        List.of()
+        List.of(),
+        true
     );
 
     /**
@@ -81,7 +87,8 @@ public record GuestLanguage(String name,
             "io.micronaut:micronaut-dev",
             "io.micronaut:micronaut-inject-typescript",
             "io.micronaut.serde:micronaut-serde-jackson"
-        )
+        ),
+        false
     );
 
     public GuestLanguage {

@@ -254,6 +254,15 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return whether the project has test resources: the command then starts their server for development mode and
+     *     for the tests
+     */
+    boolean testResources() {
+        ProjectModel.TestResources configured = model.settings().testResources();
+        return configured != null && Boolean.TRUE.equals(configured.enabled());
+    }
+
+    /**
      * @return the directories of resources of the tests that exist
      */
     List<Path> testResourceRoots() {

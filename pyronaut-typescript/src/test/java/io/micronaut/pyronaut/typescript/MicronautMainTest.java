@@ -121,4 +121,18 @@ class MicronautMainTest {
         assertNotEquals(replaced, deleted);
         assertTrue(deleted.contains(first + " missing"), deleted);
     }
+
+    @Test
+    void theLauncherOfDevelopmentModeHasWhatTheProjectNamesForItsBuild() {
+        Path repository = directory.resolve("repository");
+        Path core = repository.resolve("io/micronaut/micronaut-core/5.3.0/micronaut-core-5.3.0.jar");
+        Path older = repository.resolve("io/micronaut/micronaut-core/5.2.0/micronaut-core-5.2.0.jar");
+        Path processor = repository.resolve("io/micronaut/data/micronaut-data-processor/5.2.4/micronaut-data-processor-5.2.4.jar");
+        Path modules = directory.resolve("npm/main");
+
+        // the visitors of a compilation are those of the class path the launcher has: what the application runs with
+        // comes first, and an artifact that is there in another version is not there twice
+        assertEquals(List.of(modules, core, processor), MicronautMain.withBuildScope(List.of(modules, core), List.of(older, processor, modules)));
+        assertEquals(List.of(core), MicronautMain.withBuildScope(List.of(core), List.of()));
+    }
 }
