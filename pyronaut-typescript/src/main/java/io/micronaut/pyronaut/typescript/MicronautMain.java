@@ -448,6 +448,18 @@ public final class MicronautMain {
             Files.createDirectories(schema.getParent());
             Files.writeString(schema, described);
         }
+        // and the schema of the application's configuration, which a configuration in JSON names: one that names
+        // none is given the entry, as Pyronaut gives a configuration in TOML its line
+        Path configuration = ConfigurationSchema.write(schema.getParent(), classpath("runtime"));
+        if (configuration != null) {
+            List<Path> roots = new ArrayList<>(project.resourceRoots());
+            roots.addAll(project.testResourceRoots());
+            for (Path root : roots) {
+                for (Path named : ConfigurationSchema.name(root, configuration)) {
+                    System.err.println("[micronaut] " + project.directory().relativize(named) + " names the schema of its configuration now, for an editor");
+                }
+            }
+        }
     }
 
     /**
@@ -1020,7 +1032,10 @@ public final class MicronautMain {
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
-            Process process = process(command).inheritIO().start();
+            ProcessBuilder application = process(command);
+            // what the project's .env file says of the environment, where the environment does not say it itself
+            DotEnv.read(project.directory()).forEach(application.environment()::putIfAbsent);
+            Process process = application.inheritIO().start();
             Thread ending = new Thread(process::destroy, "micronaut-child");
             Runtime.getRuntime().addShutdownHook(ending);
             boolean changed = false;
