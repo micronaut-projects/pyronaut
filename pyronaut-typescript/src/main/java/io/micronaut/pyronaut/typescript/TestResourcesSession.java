@@ -90,6 +90,8 @@ final class TestResourcesSession {
                 configured.serverIdleTimeoutMinutes(),
                 factory);
         } catch (IOException | RuntimeException e) {
+            // a server that is still starting would otherwise be left behind, with nobody to stop it
+            factory.end();
             throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
         }
         return new TestResourcesSession(directory, server, !running);
@@ -192,6 +194,12 @@ final class TestResourcesSession {
             builder.redirectErrorStream(true);
             builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
             process = builder.start();
+        }
+
+        void end() {
+            if (process != null && process.isAlive()) {
+                process.destroy();
+            }
         }
 
         @Override
