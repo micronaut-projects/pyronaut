@@ -40,11 +40,13 @@ import java.util.zip.ZipException;
 
 /**
  * Bundles Micronaut configuration schemas discovered on the runtime classpath
- * into a single application schema rooted by {@code x-micronaut.prefix}.
+ * into a single application schema rooted by {@code x-micronaut.prefix}. The schema
+ * is a JSON schema whatever format the configuration is written in, so every command
+ * that resolves a class path writes it for the editor of its language.
  */
-final class MicronautApplicationJsonSchemaBundler {
-    static final String SCHEMA_FILE_NAME = "micronaut-application.schema.json";
-    static final String STATE_FILE_NAME = "micronaut-application.schema.state";
+public final class MicronautApplicationJsonSchemaBundler {
+    public static final String SCHEMA_FILE_NAME = "micronaut-application.schema.json";
+    public static final String STATE_FILE_NAME = "micronaut-application.schema.state";
 
     private static final String SCHEMA_RESOURCE_PREFIX = "META-INF/micronaut-configuration-schemas/";
     private static final String ROOT_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
@@ -52,7 +54,7 @@ final class MicronautApplicationJsonSchemaBundler {
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
 
-    MicronautApplicationJsonSchemaBundler() {
+    public MicronautApplicationJsonSchemaBundler() {
         this(JsonMapper.createDefault());
     }
 
@@ -68,7 +70,7 @@ final class MicronautApplicationJsonSchemaBundler {
         return write(Files.readAllLines(manifestFile, StandardCharsets.UTF_8), schemaFile);
     }
 
-    SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile) throws IOException {
+    public SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile) throws IOException {
         return write(runtimeClasspath, schemaFile, List.of());
     }
 
@@ -415,7 +417,13 @@ final class MicronautApplicationJsonSchemaBundler {
         return value;
     }
 
-    record SchemaWriteResult(Status status, int mergedSchemas) {
+    /**
+     * What a call did.
+     *
+     * @param status        whether a schema was written, was there already, or is not there
+     * @param mergedSchemas how many schemas of the class path were bundled, where one was written
+     */
+    public record SchemaWriteResult(Status status, int mergedSchemas) {
         static SchemaWriteResult generated(int mergedSchemas) {
             return new SchemaWriteResult(Status.GENERATED, mergedSchemas);
         }
@@ -433,7 +441,10 @@ final class MicronautApplicationJsonSchemaBundler {
         }
     }
 
-    enum Status {
+    /**
+     * Whether a schema was written, was there already for the same class path, or is not there.
+     */
+    public enum Status {
         GENERATED,
         CACHED,
         NONE
