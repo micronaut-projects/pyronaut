@@ -37,7 +37,9 @@ import java.util.stream.Stream;
  *
  * <p>A test file of the directory is a test of a page. It runs on Node.js, with the Vitest the project installs
  * and a DOM that is emulated, and not in the application as the tests of the server do: {@code micronaut test}
- * runs both.</p>
+ * runs both. A test file named {@code *.integration.test.*} is one whose page calls the application itself: the
+ * command starts the application for those, in its test environment and with its test resources, and tells the
+ * tests its address in the environment variable {@value #APPLICATION_URL}.</p>
  */
 final class FrontEnd {
 
@@ -50,7 +52,12 @@ final class FrontEnd {
     /** The name of the file the build of the server writes its client to, in the directory the project names. */
     static final String CLIENT = "server.ts";
 
+    /** The environment variable that tells a test of a page where the application is, where the command started it. */
+    static final String APPLICATION_URL = "MICRONAUT_APPLICATION_URL";
+
     private static final List<String> EXTENSIONS = List.of(".tsx", ".ts", ".jsx", ".js");
+
+    private static final Pattern INTEGRATION_TEST_FILE = Pattern.compile(".+\\.integration\\.(test|spec)\\.[cm]?[jt]sx?");
 
     private static final Pattern TEST_FILE = Pattern.compile(".+\\.(test|spec)\\.[cm]?[jt]sx?");
 
@@ -114,6 +121,17 @@ final class FrontEnd {
                 .sorted()
                 .toList();
         }
+    }
+
+    /**
+     * @param tests    the test files of a front end
+     * @param selected the files and directories that were asked for, or none for every test
+     * @return whether a test that runs is one whose page calls the application, by its name
+     */
+    static boolean needsApplication(List<Path> tests, List<String> selected) {
+        return tests.stream()
+            .filter(test -> selected.isEmpty() || selected.stream().anyMatch(asked -> test.startsWith(Path.of(asked))))
+            .anyMatch(test -> INTEGRATION_TEST_FILE.matcher(test.getFileName().toString()).matches());
     }
 
     /**

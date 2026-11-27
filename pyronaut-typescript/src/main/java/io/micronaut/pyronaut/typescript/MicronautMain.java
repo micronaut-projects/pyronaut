@@ -35,6 +35,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -1197,14 +1200,98 @@ public final class MicronautMain {
             return 0;
         }
         long started = System.nanoTime();
-        int status;
-        try {
-            status = execute(FrontEnd.runTests(project.nodeModules(), web, options.testName(), files));
-        } catch (IOException e) {
-            throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
+        Process application = null;
+        Map<String, String> environment = new LinkedHashMap<>();
+        if (FrontEnd.needsApplication(FrontEnd.tests(web), files)) {
+            int port;
+            try (ServerSocket free = new ServerSocket(0)) {
+                port = free.getLocalPort();
+            }
+            application = pageApplication(port);
+            if (application == null) {
+                return 1;
+            }
+            environment.put(FrontEnd.APPLICATION_URL, "http://localhost:" + port);
+            timed("application for the tests of the pages", started);
         }
-        timed("tests of the pages", started);
-        return status;
+        try {
+            List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files);
+            if (System.getenv("MICRONAUT_TRACE") != null) {
+                System.err.println("[micronaut] " + String.join(" ", command));
+            }
+            ProcessBuilder tests = process(command).inheritIO();
+            tests.environment().putAll(environment);
+            Process process;
+            try {
+                process = tests.start();
+            } catch (IOException e) {
+                throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
+            }
+            Thread ending = new Thread(process::destroy, "micronaut-child");
+            Runtime.getRuntime().addShutdownHook(ending);
+            try {
+                return process.waitFor();
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(ending);
+                } catch (IllegalStateException e) {
+                    // the JVM is shutting down, and the hook runs
+                }
+                timed("tests of the pages", started);
+            }
+        } finally {
+            if (application != null) {
+                application.destroy();
+                application.waitFor();
+            }
+        }
+    }
+
+    // The application as a test of a page calls it: compiled as a build compiles it, and started in its test
+    // environment on a port that is free, with its test resources. What it logs is kept in a file, and shown where
+    // it does not start. Null where it does not compile or does not start.
+    private Process pageApplication(int port) throws IOException, InterruptedException {
+        int status = compile("main", project.sources(), classpath("runtime"), true);
+        if (status == 0) {
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return null;
+        }
+        // what the application runs with, and what its tests have beside: the client of the test resources
+        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        classpath.addAll(classpath("test"));
+        List<String> command = java(classpath);
+        command.addAll(project.typescript().jvmOptions());
+        command.addAll(testResources());
+        command.add("-Dmicronaut.environments=test");
+        command.add("-Dmicronaut.server.port=" + port);
+        command.add(Project.MAIN_CLASS);
+        Path log = project.state().resolve("test").resolve("pages-application.log");
+        Files.createDirectories(log.getParent());
+        if (System.getenv("MICRONAUT_TRACE") != null) {
+            System.err.println("[micronaut] " + String.join(" ", command));
+        }
+        ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
+        Process application = builder.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(application::destroy, "micronaut-page-application"));
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120);
+        while (application.isAlive() && System.nanoTime() < deadline) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("localhost", port), 200);
+                return application;
+            } catch (IOException e) {
+                Thread.sleep(100);
+            }
+        }
+        application.destroy();
+        application.waitFor();
+        System.err.println("[micronaut] The application did not start for the tests of the pages. What it logged, in "
+            + project.directory().relativize(log) + ", ends:");
+        List<String> lines = Files.readAllLines(log);
+        lines.subList(Math.max(0, lines.size() - 30), lines.size()).forEach(System.err::println);
+        return null;
     }
 
     // Adds up what the applications of the run wrote of the lines they ran, for the sources of the application: a

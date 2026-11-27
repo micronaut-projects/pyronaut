@@ -89,6 +89,17 @@ class FrontEndTest {
         assertEquals("jsdom", FrontEnd.environment(modules, root));
         assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString(), "--environment", "jsdom", "-t", "adds", "Shelf.test.tsx"),
             FrontEnd.runTests(modules, root, "adds", List.of("Shelf.test.tsx")));
+        // a test named as one of the page with the application asks for the application, where it is among those that run
+        List<Path> tests = FrontEnd.tests(root);
+        assertFalse(FrontEnd.needsApplication(tests, List.of()));
+        Path live = Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
+        tests = FrontEnd.tests(root);
+        assertTrue(FrontEnd.needsApplication(tests, List.of()));
+        assertTrue(FrontEnd.needsApplication(tests, List.of(live.toString())));
+        assertTrue(FrontEnd.needsApplication(tests, List.of(web.toString())));
+        assertFalse(FrontEnd.needsApplication(tests, List.of(web.resolve("Shelf.test.tsx").toString())));
+        assertFalse(FrontEnd.needsApplication(tests, List.of(root.resolve("api.spec.ts").toString())));
+        Files.delete(live);
         // a configuration of Vitest in the front end says the environment itself
         Files.writeString(root.resolve("vitest.config.ts"), "");
         assertNull(FrontEnd.environment(modules, root));
