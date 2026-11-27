@@ -15,13 +15,12 @@
  */
 package io.micronaut.pyronaut.nativebuild;
 
-import java.io.IOException;
-import java.nio.file.Files;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
+
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.zip.ZipFile;
 
 final class NativeImageConfigurationSupport {
     private NativeImageConfigurationSupport() {
@@ -32,35 +31,14 @@ final class NativeImageConfigurationSupport {
                                                   Set<String> selectedModules,
                                                   Function<Path, String> gavResolver,
                                                   boolean verbose) {
-        int exclusions = 0;
-        for (Path entry : runtimeClasspath) {
+        // the configuration of every library that has metadata is left out: the builder restates what Micronaut needs
+        List<String> exclusions = ReachabilityMetadata.exclusions(selectedModules, runtimeClasspath, entry -> {
             String gav = gavResolver.apply(entry);
-            if (gav == null || !selectedModules.contains(gav.substring(0, gav.lastIndexOf(':')))
-                || !hasBundledNativeImageConfiguration(entry)) {
-                continue;
-            }
-            command.add("--exclude-config");
-            command.add(".*\\Q" + entry.toAbsolutePath().normalize().getFileName() + "\\E.*");
-            command.add("^/META-INF/native-image/.*");
-            exclusions++;
-        }
+            return gav == null ? null : gav.substring(0, gav.lastIndexOf(':'));
+        });
+        command.addAll(exclusions);
         if (verbose) {
-            System.err.println("Bundled native-image configurations excluded: " + exclusions + ", metadata modules: " + selectedModules);
+            System.err.println("Bundled native-image configurations excluded: " + exclusions.size() / 3 + ", metadata modules: " + selectedModules);
         }
-    }
-
-    private static boolean hasBundledNativeImageConfiguration(Path entry) {
-        if (entry == null || !Files.isRegularFile(entry)
-            || !entry.getFileName().toString().endsWith(".jar")) {
-            return false;
-        }
-        // ZipFile reads only the central directory; streaming the jar would inflate every entry
-        try (ZipFile zip = new ZipFile(entry.toFile())) {
-            return zip.stream()
-                .anyMatch(zipEntry -> !zipEntry.isDirectory() && zipEntry.getName().startsWith("META-INF/native-image/"));
-        } catch (IOException ignored) {
-            // Native-image will report unreadable classpath entries itself.
-        }
-        return false;
     }
 }
