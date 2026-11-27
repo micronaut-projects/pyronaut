@@ -24,12 +24,15 @@ import io.micronaut.pyronaut.install.InstallScope;
 import io.micronaut.pyronaut.install.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.nativemetadata.NativeResources;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import io.micronaut.pyronaut.toolchain.Jdk;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -47,6 +50,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -693,16 +697,101 @@ public final class MicronautMain {
         String name = project.jarName();
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
+        List<Path> runtime = classpath("runtime");
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
-        classpath.addAll(classpath("runtime"));
+        classpath.addAll(runtime);
+        // what the build plugins of GraalVM add for the libraries of an application: without it Netty is
+        // initialized as the image is built, and the build fails on the loggers it then holds
+        ReachabilityMetadata.Selection metadata = reachabilityMetadata(runtime);
+        List<String> more = new ArrayList<>(metadata.exclusions(classpath, entry -> {
+            String coordinates = coordinates(entry);
+            return coordinates == null ? null : coordinates.substring(0, coordinates.lastIndexOf(':'));
+        }));
+        more.addAll(metadata.configuration(List.of(imageResources(classpath))));
+        timed("reachability metadata of " + metadata.modules().size() + " libraries selected", started);
         String named = System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS");
-        List<String> more = named == null || named.isBlank() ? List.of() : List.of(named.strip().split("\\s+"));
+        if (named != null && !named.isBlank()) {
+            more.addAll(List.of(named.strip().split("\\s+")));
+        }
         int status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more));
         if (status == 0) {
             timed("executable built", started);
             System.out.println(project.directory().relativize(executable));
         }
         return status;
+    }
+
+    // The resources of the project, which an image has only where it is told of them, as the build plugins of
+    // GraalVM tell it: the files of every directory of the class path, but for the classes, for what Micronaut
+    // includes in every image of itself and for what configures the image. The configuration that names them is
+    // written among what the command keeps for the project, and its directory is returned.
+    private Path imageResources(List<Path> classpath) throws IOException {
+        Set<String> resources = new TreeSet<>();
+        for (Path entry : classpath) {
+            if (!Files.isDirectory(entry)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(entry)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
+                    if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
+                        resources.add(name);
+                    }
+                }
+            }
+        }
+        Path directory = project.state().resolve("native").resolve("resources");
+        write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
+        return directory;
+    }
+
+    // The metadata the GraalVM reachability metadata repository has for the libraries the application runs with,
+    // unless the project turns it off. The repository is an artifact, resolved by itself as the inspector is, in
+    // the version the project names or else the one the command was built with, and extracted once among what the
+    // command keeps for the project.
+    private ReachabilityMetadata.Selection reachabilityMetadata(List<Path> runtime) throws IOException {
+        ProjectModel.Build build = project.model().settings().build();
+        ProjectModel.Metadata named = build == null ? null : build.metadata();
+        if (named != null && Boolean.FALSE.equals(named.enabled())) {
+            return ReachabilityMetadata.Selection.NONE;
+        }
+        String version = named == null || named.version() == null || named.version().isBlank() ? CommandVersions.REACHABILITY_METADATA : named.version().strip();
+        Path extracted = project.state().resolve("native").resolve("reachability-metadata-" + version);
+        if (!Files.isDirectory(extracted)) {
+            Path archive = resolvedBeside("native-metadata-" + version, "native-metadata", ReachabilityMetadata.coordinates(version), "micronaut build --format native").stream()
+                .filter(entry -> entry.getFileName().toString().endsWith("-repository.zip")).findFirst()
+                .orElseThrow(() -> new IllegalStateException("The reachability metadata " + version + " was resolved without its archive"));
+            try (InputStream content = Files.newInputStream(archive)) {
+                ReachabilityMetadata.extract(content, extracted);
+            }
+        }
+        Set<String> without = named == null || named.excludedModules() == null ? Set.of() : Set.copyOf(named.excludedModules());
+        List<String> artifacts = new ArrayList<>();
+        for (Path entry : runtime) {
+            String coordinates = coordinates(entry);
+            if (coordinates != null && !without.contains(coordinates.substring(0, coordinates.lastIndexOf(':')))) {
+                artifacts.add(coordinates);
+            }
+        }
+        return ReachabilityMetadata.select(extracted, artifacts);
+    }
+
+    // The artifact that an entry of a class path is, as group:artifact:version, by where it is in the local Maven
+    // repository, or null for an entry that is none: the classes of the project or of a library beside it
+    private String coordinates(Path entry) {
+        Path repository = localRepository();
+        Path file = entry.toAbsolutePath().normalize();
+        if (!file.startsWith(repository) || !Files.isRegularFile(file)) {
+            return null;
+        }
+        Path relative = repository.relativize(file);
+        int names = relative.getNameCount();
+        if (names < 4) {
+            return null;
+        }
+        List<String> group = new ArrayList<>();
+        relative.subpath(0, names - 3).forEach(name -> group.add(name.toString()));
+        return String.join(".", group) + ":" + relative.getName(names - 3) + ":" + relative.getName(names - 2);
     }
 
     // The directories of resources of the application: its own, and after them, where the project has no logging
@@ -767,25 +856,33 @@ public final class MicronautMain {
         if (version == null) {
             throw new IllegalStateException("The application has no GraalVM on its class path that an inspector could be added for");
         }
-        Path resolved = project.classpathFile("inspect-" + version);
+        List<Path> entries = resolvedBeside("inspect-" + version, "inspect", INSPECTOR + ":" + version, "micronaut dev --inspect");
+        Set<Path> has = new LinkedHashSet<>();
+        classpath.forEach(entry -> has.add(artifact(entry)));
+        return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
+    }
+
+    // What the command resolves beside the project: an artifact that is no dependency of the application and no
+    // part of what the project locks. It is resolved with the repositories and the platform of the project, once,
+    // and has a lock of its own among what the command keeps for the project.
+    private List<Path> resolvedBeside(String name, String lockName, String coordinates, String command) throws IOException {
+        Path resolved = project.classpathFile(name);
         List<Path> entries = Files.isRegularFile(resolved) ? Files.readAllLines(resolved).stream().filter(line -> !line.isBlank()).map(Path::of).toList() : List.of();
         if (entries.isEmpty() || !entries.stream().allMatch(Files::isRegularFile)) {
             ProjectModel.Settings settings = project.model().settings();
             ProjectModel.Dependencies own = settings.dependencies();
-            ProjectModel.Dependencies tool = new ProjectModel.Dependencies(List.of(INSPECTOR + ":" + version), List.of(), List.of(), List.of(), own.boms(), own.exclusions(),
+            ProjectModel.Dependencies tool = new ProjectModel.Dependencies(List.of(coordinates), List.of(), List.of(), List.of(), own.boms(), own.exclusions(),
                 own.artifactExclusions());
             ProjectModel model = new ProjectModel(project.model().project(), project.model().buildSystem(), new ProjectModel.Settings(settings.coreVersion(), settings.platformVersion(),
                 settings.repositories(), settings.packaging(), tool, settings.run(), settings.controlPanel(), settings.build(), settings.test(), settings.sources(), settings.toolchain(),
                 settings.validation(), settings.testResources(), settings.controlPanelConfigured(), settings.language()));
-            Path lock = project.state().resolve("resolved").resolve("inspect.lock");
+            Path lock = project.state().resolve("resolved").resolve(lockName + ".lock");
             entries = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(new ProjectDependencies.Request(model, project.directory(), localRepository(), options.offline(),
-                List.of(InstallScope.RUNTIME), project.directory().relativize(lock).toString(), ProjectDependencies.Lock.RENEW, "Micronaut", "micronaut dev --inspect",
-                "micronaut dev --inspect")).classpaths().getOrDefault(InstallScope.RUNTIME, List.of());
+                List.of(InstallScope.RUNTIME), project.directory().relativize(lock).toString(), ProjectDependencies.Lock.RENEW, "Micronaut", command,
+                command)).classpaths().getOrDefault(InstallScope.RUNTIME, List.of());
             write(resolved, String.join("\n", entries.stream().map(Path::toString).toList()) + "\n");
         }
-        Set<Path> has = new LinkedHashSet<>();
-        classpath.forEach(entry -> has.add(artifact(entry)));
-        return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
+        return entries;
     }
 
     // The jar of what the launchers of every language share, the launcher that is started and the listener that

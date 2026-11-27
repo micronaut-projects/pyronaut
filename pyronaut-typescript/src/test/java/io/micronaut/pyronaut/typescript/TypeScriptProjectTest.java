@@ -82,7 +82,7 @@ class TypeScriptProjectTest {
     @Test
     void aPackageJsonHasTheSettingsTheCommandReadsAndNoOther() {
         // what the shared model has for what the command does not do yet is refused, and is not in the schema
-        for (String section : List.of("toolchain", "validation", "build", "test", "run", "dev")) {
+        for (String section : List.of("toolchain", "validation", "test", "run", "dev")) {
             assertEquals("Unknown setting 'micronaut." + section + "': a project that is described in package.json does not have it",
                 refused(Map.of(section, Map.of())));
         }
@@ -119,6 +119,19 @@ class TypeScriptProjectTest {
         assertEquals("registry.example.com/shop:1", typescript.image());
         assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null), settings(Map.of()).language(TypeScriptProject.Settings.class));
         assertEquals("Unknown setting 'micronaut.jvm.memory'", refused(Map.of("jvm", Map.of("memory", "1g"))));
+        // of a build, the reachability metadata a native executable is built with, which is an artifact: an
+        // address of its archive, and what Pyronaut builds its own images with, are no settings of the file
+        ProjectModel.Metadata metadata = settings(Map.of("build", Map.of("metadata", Map.of("version", "1.1.18", "excludedModules", List.of("io.netty:netty-common")))))
+            .build().metadata();
+        assertEquals("1.1.18", metadata.version());
+        assertEquals(List.of("io.netty:netty-common"), metadata.excludedModules());
+        assertEquals(Boolean.FALSE, settings(Map.of("build", Map.of("metadata", Map.of("enabled", false)))).build().metadata().enabled());
+        assertEquals("Unknown setting 'micronaut.build.metadata.repositoryUrl': a project that is described in package.json does not have it",
+            refused(Map.of("build", Map.of("metadata", Map.of("repositoryUrl", "https://example.com/metadata.zip")))));
+        assertEquals("Unknown setting 'micronaut.build.docker': a project that is described in package.json does not have it",
+            refused(Map.of("build", Map.of("docker", Map.of("imageName", "shop")))));
+        assertEquals("Unknown setting 'micronaut.build.nativeBase': a project that is described in package.json does not have it",
+            refused(Map.of("build", Map.of("nativeBase", "default"))));
         assertTrue(schema.contains("additionalTestResources"));
         // and what is read of them is what a project has that names none of them: no test resources, whose
         // client the application would otherwise be given

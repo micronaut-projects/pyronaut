@@ -66,9 +66,11 @@ final class TypeScriptProject {
      * not know is refused there, since nothing else reads the field. The project is packaged as the command builds
      * it, into a jar that has what it runs with.
      *
-     * <p>The file has the settings the command reads and no other: what the shared model has for a build of images
-     * or of a native executable, for the toolchain, for validation, for the modes of the tests and of development
-     * is left out until the command does something with it, and is refused where a file gives it. Test resources
+     * <p>The file has the settings the command reads and no other: what the shared model has for a build of images,
+     * for the toolchain, for validation, for the modes of the tests and of development is left out until the command
+     * does something with it, and is refused where a file gives it. Of a build it has the reachability metadata a
+     * native executable is built with: whether it is used, its version and the modules that take none of it. The
+     * metadata is resolved as an artifact, so the address of an archive of it is no setting here. Test resources
      * are off unless a project turns them on: the command then starts their server for development mode and for
      * the tests, which have their client, and the jar it builds has not. The JDK is not one a project names the
      * download of: see the command.</p>
@@ -88,8 +90,8 @@ final class TypeScriptProject {
         .formats(null, NATIVE)
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library", "docker-jvm", "native")
-        .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build",
-            "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
+        .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build.native-base", "tool.pyronaut.build.docker",
+            "tool.pyronaut.build.metadata.repository-url", "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
             // the settings of test resources that the command does not read: it starts a server of its own for the
             // project, with the JDK of the project, and keeps its log with its settings
             "tool.pyronaut.test-resources.shared-server", "tool.pyronaut.test-resources.shared-server-namespace",

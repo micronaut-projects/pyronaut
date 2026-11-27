@@ -100,13 +100,13 @@ final class Packaging {
      * @param classpath   the class path of the application
      * @param mainClass   its main class
      * @param executable  the executable to write
-     * @param options     options of {@code native-image} beside those the command gives
+     * @param options     the options of {@code native-image} that follow from the libraries of the application, and
+     *                    those the developer names
      * @return the command line that builds the executable
      */
     static List<String> nativeImage(Path nativeImage, List<Path> classpath, String mainClass, Path executable, List<String> options) {
         List<String> command = new ArrayList<>();
         command.add(nativeImage.toString());
-        command.add("--no-fallback");
         command.addAll(JVM_FLAGS.subList(0, 1));
         command.addAll(options);
         command.add("-cp");

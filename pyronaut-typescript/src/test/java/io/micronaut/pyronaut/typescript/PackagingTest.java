@@ -53,7 +53,7 @@ class PackagingTest {
     void anExecutableIsBuiltFromTheClassPathOfTheApplication() {
         List<String> command = Packaging.nativeImage(Path.of("/graalvm/bin/native-image"), List.of(Path.of("/app/classes"), Path.of("/repository/netty.jar")), "app.Main",
             Path.of("/app/dist/shop"), List.of("-Ob"));
-        assertEquals(List.of("/graalvm/bin/native-image", "--no-fallback", "--enable-native-access=ALL-UNNAMED", "-Ob", "-cp",
+        assertEquals(List.of("/graalvm/bin/native-image", "--enable-native-access=ALL-UNNAMED", "-Ob", "-cp",
             "/app/classes" + File.pathSeparator + "/repository/netty.jar", "-o", "/app/dist/shop", "app.Main"), command);
     }
 
