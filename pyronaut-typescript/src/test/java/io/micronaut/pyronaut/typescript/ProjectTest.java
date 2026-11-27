@@ -136,6 +136,23 @@ class ProjectTest {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--project-dir"}));
     }
     @Test
+    void theProcessorsAreToldWhereTheFrontEndKeepsTheClientForTheBrowser() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"client\": { \"directory\": \"web/generated\" } } }");
+        for (String platform : List.of("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64")) {
+            Path lib = Files.createDirectories(directory.resolve("node_modules/@typescript/typescript-" + platform + "/lib"));
+            Files.writeString(lib.resolve(platform.startsWith("win32") ? "tsc.exe" : "tsc"), "");
+        }
+        Project project = Project.load(directory);
+        String option = "-Amicronaut.http.browser.client.directory=" + directory.toAbsolutePath().normalize().resolve("web/generated");
+        // for the sources of the application, whose routes the client is written from, and not for those of its tests
+        assertTrue(project.compilerOptions(true).contains(option), project.compilerOptions(true).toString());
+        assertFalse(project.compilerOptions(false).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertFalse(Project.load(directory).compilerOptions(true).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+    }
+
+    @Test
     void theTestsAreInADirectoryOfTheirOwnWhichTheCompilerOfTheApplicationIsTold() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescriptTest\": \"spec\" } } }");
         // the compiler is the one of the package of the platform, whichever the test runs on

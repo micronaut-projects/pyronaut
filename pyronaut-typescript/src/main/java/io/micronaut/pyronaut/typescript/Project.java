@@ -367,6 +367,11 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+            String client = typescript().clientDirectory();
+            if (client != null && !client.isBlank()) {
+                // where the front end keeps the client the build writes from the routes, for a page to import
+                arguments.add("-Amicronaut.http.browser.client.directory=" + directory.resolve(client).normalize());
+            }
         }
         if (application && library()) {
             // what depends on the library imports its sources by the name of the package

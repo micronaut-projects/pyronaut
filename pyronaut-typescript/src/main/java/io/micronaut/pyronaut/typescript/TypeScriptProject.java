@@ -48,6 +48,10 @@ final class TypeScriptProject {
     static final FieldSpec CONTAINER_IMAGE = new FieldSpec(
         "tool.pyronaut.container.image", ValueType.STRING, "The name of the container image of the application, with its tag.", null, List.of(), List.of());
 
+    static final FieldSpec CLIENT_DIRECTORY = new FieldSpec(
+        "tool.pyronaut.client.directory", ValueType.STRING,
+        "The directory of the front end that the build writes the client for the browser to, as server.ts.", null, List.of(), List.of());
+
     /**
      * The format of an executable: the application as `native-image` of GraalVM builds it, for the machine it is
      * built on.
@@ -80,8 +84,9 @@ final class TypeScriptProject {
         .settings("micronaut", ProjectFile.Keys.CAMEL)
         .strict()
         .fields(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA, SOURCES, TEST_SOURCES)
-        .sections(null, new SectionSpec("tool.pyronaut.jvm", List.of(), true), new SectionSpec("tool.pyronaut.container", List.of(), true))
-        .fields(null, JVM_OPTIONS, CONTAINER_BASE_IMAGE, CONTAINER_IMAGE)
+        .sections(null, new SectionSpec("tool.pyronaut.jvm", List.of(), true), new SectionSpec("tool.pyronaut.container", List.of(), true),
+            new SectionSpec("tool.pyronaut.client", List.of(), true))
+        .fields(null, JVM_OPTIONS, CONTAINER_BASE_IMAGE, CONTAINER_IMAGE, CLIENT_DIRECTORY)
         .shorthand(ProjectConfigSpec.PYRONAUT_CORE_VERSION)
         .shorthand(ProjectConfigSpec.PYRONAUT_PLATFORM_VERSION)
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_RESOURCES, "resources")
@@ -99,7 +104,7 @@ final class TypeScriptProject {
             "tool.pyronaut.test-resources.startup-optimization", "tool.pyronaut.test-resources.leyden-jvm-args")
         .defaults(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED, Boolean.FALSE)
         .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES), values.strings(JVM_OPTIONS), values.string(CONTAINER_BASE_IMAGE),
-            values.string(CONTAINER_IMAGE)))
+            values.string(CONTAINER_IMAGE), values.string(CLIENT_DIRECTORY)))
         .build();
 
     private TypeScriptProject() {
@@ -113,8 +118,11 @@ final class TypeScriptProject {
      * @param jvmOptions  the options of the JVM the application runs with
      * @param baseImage   the image a container image of the application is built on
      * @param image       the name of that container image, or null for the name and the version of the package
+     * @param clientDirectory the directory the build writes the client for the browser to, or null for none: the
+     *                    visitor that writes it is the module micronaut-http-browser-client among the build
+     *                    dependencies, and without it nothing is written
      */
-    record Settings(String sources, String testSources, List<String> jvmOptions, String baseImage, String image) {
+    record Settings(String sources, String testSources, List<String> jvmOptions, String baseImage, String image, String clientDirectory) {
         Settings {
             jvmOptions = jvmOptions == null ? List.of() : List.copyOf(jvmOptions);
             baseImage = baseImage == null || baseImage.isBlank() ? BASE_IMAGE : baseImage;
