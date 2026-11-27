@@ -367,10 +367,10 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            String client = typescript().clientDirectory();
-            if (client != null && !client.isBlank()) {
+            Path client = clientDirectory();
+            if (client != null) {
                 // where the front end keeps the client the build writes from the routes, for a page to import
-                arguments.add("-Amicronaut.http.browser.client.directory=" + directory.resolve(client).normalize());
+                arguments.add("-Amicronaut.http.browser.client.directory=" + client);
             }
         }
         if (application && library()) {
@@ -421,6 +421,52 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      */
     Path classpathFile(String scope) {
         return state().resolve("resolved").resolve(scope + ".classpath");
+    }
+
+    /**
+     * @return the directory of the front end of the project, or null where it names none
+     */
+    Path web() {
+        String web = typescript().webDirectory();
+        return web == null || web.isBlank() ? null : directory.resolve(web).normalize();
+    }
+
+    /**
+     * @return the directory the build writes the client for the browser to: the one the project names, or else the
+     *     directory {@code generated} of its front end, or null where it has neither
+     */
+    Path clientDirectory() {
+        String client = typescript().clientDirectory();
+        if (client != null && !client.isBlank()) {
+            return directory.resolve(client).normalize();
+        }
+        Path web = web();
+        return web == null ? null : web.resolve("generated");
+    }
+
+    /**
+     * @return the directory the bundles of the front end are written to, which is one of the resources of the
+     *     application where the project has a front end
+     */
+    Path webOutput() {
+        return state().resolve("web");
+    }
+
+    /**
+     * @return the executable of esbuild, of the package of the platform that the package esbuild installs
+     */
+    Path esbuild() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String arch = System.getProperty("os.arch", "");
+        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        Path installed = nodeModules().resolve("@esbuild").resolve(platform + "-" + cpu);
+        Path executable = platform.equals("win32") ? installed.resolve("esbuild.exe") : installed.resolve("bin").resolve("esbuild");
+        if (!Files.isRegularFile(executable)) {
+            throw new IllegalStateException("The front end is bundled with esbuild, which is not installed: " + executable
+                + " is missing. Run `npm install --save-dev esbuild`");
+        }
+        return executable;
     }
 
     /**

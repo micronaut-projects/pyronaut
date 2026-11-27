@@ -572,6 +572,10 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        status = frontEnd(true, false, false);
+        if (status != 0) {
+            return status;
+        }
         long started = System.nanoTime();
         String format = options.format() == null ? project.format() : options.format();
         if (format.equals("library") != project.library()) {
@@ -830,6 +834,10 @@ public final class MicronautMain {
     // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
     private List<Path> resourceRoots() throws IOException {
         List<Path> roots = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            // the bundles of the front end, which the command wrote
+            roots.add(project.webOutput());
+        }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         Path defaults = project.state().resolve("defaults");
         if (!configured && Files.isRegularFile(project.classpathFile("runtime")) && classpath("runtime").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
@@ -841,6 +849,70 @@ public final class MicronautMain {
 
     // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
     // carries its source map, by which the debugger shows the TypeScript and stops in it
+    // The front end of the project, where it has one: its pages are checked against the client the build of the
+    // server wrote, by the compiler of the project, and bundled for the server and for the browser. A command
+    // that leaves the compiling to the launcher compiles first where a source is newer than the client, so that a
+    // page is checked against the routes as they are. In development mode what does not compile is said and the
+    // command goes on: the page is being edited.
+    private int frontEnd(boolean compiled, boolean development, boolean lenient) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null) {
+            return 0;
+        }
+        if (!Files.isDirectory(web)) {
+            throw new IllegalArgumentException("The front end of the project, " + project.directory().relativize(web) + ", is not there");
+        }
+        long started = System.nanoTime();
+        boolean writesClient = classpath("build").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
+        if (!compiled && writesClient && FrontEnd.stale(project.clientDirectory().resolve(FrontEnd.CLIENT), project.sources())) {
+            int status = compile("main", project.sources(), classpath("runtime"), true);
+            if (status != 0 && !lenient) {
+                return status;
+            }
+        }
+        if (Files.isRegularFile(web.resolve("tsconfig.json"))) {
+            int status = execute(List.of(project.tsc().toString(), "-p", web.toString()));
+            if (status != 0) {
+                System.err.println("[micronaut] The front end does not compile");
+                if (!lenient) {
+                    return status;
+                }
+            }
+        }
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            if (entry != null) {
+                Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                int status = execute(FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
+                if (status != 0 && !lenient) {
+                    return status;
+                }
+            }
+        }
+        timed("front end", started);
+        return 0;
+    }
+
+    // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
+    // ends
+    private List<Process> watchFrontEnd() throws IOException {
+        List<Process> bundlers = new ArrayList<>();
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web)) {
+            return bundlers;
+        }
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            if (entry != null) {
+                Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                Process bundler = process(FrontEnd.bundle(project.esbuild(), entry, output, server, true, true)).inheritIO().start();
+                Runtime.getRuntime().addShutdownHook(new Thread(bundler::destroy, "micronaut-bundler"));
+                bundlers.add(bundler);
+            }
+        }
+        return bundlers;
+    }
+
     private List<String> compilerOptions(boolean application) {
         List<String> arguments = new ArrayList<>(project.compilerOptions(application));
         if (options.inspect() != null) {
@@ -969,6 +1041,10 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        status = frontEnd(true, false, false);
+        if (status != 0) {
+            return status;
+        }
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
         classpath.addAll(classpath("runtime"));
         classpath.addAll(inspector(classpath));
@@ -991,6 +1067,8 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        // the pages as they are now, before the application starts; what does not compile is said, and edited
+        frontEnd(false, true, true);
         Path directory = project.state().resolve("dev");
         Path manifest = manifest(directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
@@ -998,8 +1076,14 @@ public final class MicronautMain {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(withBuildScope(classpath("development-runtime"), classpath("build")));
-        // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, testResources(), manifest), null);
+        // the bundles are written again when a page changes, or the client it imports, which the launcher writes
+        List<Process> bundlers = watchFrontEnd();
+        try {
+            // RESTART where the project file changed: whoever called resolves again and starts a new process
+            return develop(directory, launcher(classpath, testResources(), manifest), null);
+        } finally {
+            bundlers.forEach(Process::destroy);
+        }
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -1015,6 +1099,10 @@ public final class MicronautMain {
             packages.add("vitest");
         }
         status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals("vitest")).toList());
+        if (status != 0) {
+            return status;
+        }
+        status = frontEnd(false, true, false);
         if (status != 0) {
             return status;
         }
@@ -1116,7 +1204,11 @@ public final class MicronautMain {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        List<Path> resources = project.resourceRoots();
+        List<Path> resources = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            // the bundles of the front end, which the command wrote and writes again as the pages change
+            resources.add(project.webOutput());
+        }
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath("build")))

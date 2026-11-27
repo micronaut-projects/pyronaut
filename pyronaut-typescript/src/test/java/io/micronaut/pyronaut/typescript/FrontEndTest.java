@@ -1,0 +1,87 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class FrontEndTest {
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void theEntriesOfTheBundlesAreFoundByTheirNames() throws IOException {
+        assertNull(FrontEnd.entry(directory, "server"));
+        Files.writeString(directory.resolve("server.js"), "");
+        Files.writeString(directory.resolve("client.ts"), "");
+        assertEquals(directory.resolve("server.js"), FrontEnd.entry(directory, "server"));
+        assertEquals(directory.resolve("client.ts"), FrontEnd.entry(directory, "client"));
+        // a file with JSX before one without
+        Files.writeString(directory.resolve("server.tsx"), "");
+        assertEquals(directory.resolve("server.tsx"), FrontEnd.entry(directory, "server"));
+    }
+
+    @Test
+    void theBundleOfTheServerIsAModuleThatKeepsItsNamesAndTheBrowsersIsAScript() {
+        Path esbuild = Path.of("/bin/esbuild");
+        Path entry = Path.of("/web/server.tsx");
+        Path output = Path.of("/out/views/ssr-components.mjs");
+        List<String> server = FrontEnd.bundle(esbuild, entry, output, true, false, false);
+        assertEquals(List.of("/bin/esbuild", "/web/server.tsx", "--bundle", "--platform=browser", "--jsx=automatic",
+            "--define:process.env.NODE_ENV=\"production\"", "--log-level=warning", "--outfile=/out/views/ssr-components.mjs", "--format=esm", "--keep-names"), server);
+
+        List<String> browser = FrontEnd.bundle(esbuild, Path.of("/web/client.tsx"), Path.of("/out/static/client.js"), false, false, false);
+        assertTrue(browser.containsAll(List.of("--format=iife", "--minify")), browser.toString());
+        assertFalse(browser.contains("--keep-names"));
+
+        // in development mode it is not minified, has its source map, and is written again when a file changes
+        List<String> watched = FrontEnd.bundle(esbuild, Path.of("/web/client.tsx"), Path.of("/out/static/client.js"), false, true, true);
+        assertTrue(watched.containsAll(List.of("--define:process.env.NODE_ENV=\"development\"", "--sourcemap=inline", "--watch=forever")), watched.toString());
+        assertFalse(watched.contains("--minify"));
+    }
+
+    @Test
+    void whatACompilationWroteIsStaleWhereItIsMissingOrASourceIsNewer() throws IOException {
+        Path sources = Files.createDirectories(directory.resolve("src/shop"));
+        Path source = Files.writeString(sources.resolve("orders.ts"), "");
+        Path written = directory.resolve("web/generated/server.ts");
+        assertTrue(FrontEnd.stale(written, directory.resolve("src")));
+
+        Files.createDirectories(written.getParent());
+        Files.writeString(written, "");
+        Files.setLastModifiedTime(source, FileTime.from(Instant.parse("2026-11-27T10:00:00Z")));
+        Files.setLastModifiedTime(written, FileTime.from(Instant.parse("2026-11-27T10:00:05Z")));
+        assertFalse(FrontEnd.stale(written, directory.resolve("src")));
+
+        Files.setLastModifiedTime(source, FileTime.from(Instant.parse("2026-11-27T10:00:09Z")));
+        assertTrue(FrontEnd.stale(written, directory.resolve("src")));
+        // a project without sources has nothing that could be newer
+        assertFalse(FrontEnd.stale(written, directory.resolve("nothing")));
+    }
+}

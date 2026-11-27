@@ -28,6 +28,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -150,6 +151,23 @@ class ProjectTest {
 
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
         assertFalse(Project.load(directory).compilerOptions(true).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+        assertNull(Project.load(directory).web());
+        assertNull(Project.load(directory).clientDirectory());
+
+        // a project with a front end has the client in it, unless it names another directory
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" } } }");
+        Project withFrontEnd = Project.load(directory);
+        Path root = directory.toAbsolutePath().normalize();
+        assertEquals(root.resolve("web"), withFrontEnd.web());
+        assertEquals(root.resolve("web/generated"), withFrontEnd.clientDirectory());
+        assertTrue(withFrontEnd.compilerOptions(true).contains("-Amicronaut.http.browser.client.directory=" + root.resolve("web/generated")));
+        assertEquals(root.resolve(".micronaut/web"), withFrontEnd.webOutput());
+        IllegalStateException missing = assertThrows(IllegalStateException.class, withFrontEnd::esbuild);
+        assertTrue(missing.getMessage().contains("npm install --save-dev esbuild"), missing.getMessage());
+
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" }, \"client\": { \"directory\": \"web/api\" } } }");
+        assertEquals(root.resolve("web/api"), Project.load(directory).clientDirectory());
     }
 
     @Test

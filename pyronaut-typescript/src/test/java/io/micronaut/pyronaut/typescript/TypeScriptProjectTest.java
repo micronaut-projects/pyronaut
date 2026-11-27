@@ -117,12 +117,16 @@ class TypeScriptProjectTest {
         assertEquals(List.of("-Xmx512m", "-XX:+UseZGC"), typescript.jvmOptions());
         assertEquals("ghcr.io/graalvm/jdk-community:25", typescript.baseImage());
         assertEquals("registry.example.com/shop:1", typescript.image());
-        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null), settings(Map.of()).language(TypeScriptProject.Settings.class));
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null), settings(Map.of()).language(TypeScriptProject.Settings.class));
         assertEquals("Unknown setting 'micronaut.jvm.memory'", refused(Map.of("jvm", Map.of("memory", "1g"))));
         // where the front end has the client for the browser written
         assertEquals("web/generated", settings(Map.of("client", Map.of("directory", "web/generated"))).language(TypeScriptProject.Settings.class).clientDirectory());
         assertTrue(schema.contains("\"client\""), "client");
         assertEquals("Unknown setting 'micronaut.client.file'", refused(Map.of("client", Map.of("file", "api.ts"))));
+        // the front end, whose pages the command bundles
+        assertEquals("web", settings(Map.of("web", Map.of("directory", "web"))).language(TypeScriptProject.Settings.class).webDirectory());
+        assertTrue(schema.contains("\"web\""), "web");
+        assertEquals("Unknown setting 'micronaut.web.bundler'", refused(Map.of("web", Map.of("bundler", "webpack"))));
         // of a build, the reachability metadata a native executable is built with, which is an artifact: an
         // address of its archive, and what Pyronaut builds its own images with, are no settings of the file
         ProjectModel.Metadata metadata = settings(Map.of("build", Map.of("metadata", Map.of("version", "1.1.18", "excludedModules", List.of("io.netty:netty-common")))))
@@ -149,7 +153,7 @@ class TypeScriptProjectTest {
     void whatAPackageJsonLeavesOutIsAsProjectsOfItsLanguageHaveIt() {
         ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
 
-        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null), settings.language(TypeScriptProject.Settings.class));
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null), settings.language(TypeScriptProject.Settings.class));
         assertEquals("resources", settings.sources().resources());
         assertEquals("test-resources", settings.sources().testResources());
         assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
