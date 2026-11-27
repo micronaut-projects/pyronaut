@@ -67,6 +67,34 @@ class FrontEndTest {
     }
 
     @Test
+    void theTestsOfThePagesAreTheTestFilesOfTheFrontEndAndRunOnNodeWithTheDomTheProjectInstalls() throws IOException {
+        Path web = Files.createDirectories(directory.resolve("web/pages"));
+        Path modules = Files.createDirectories(directory.resolve("node_modules"));
+        assertEquals(List.of(), FrontEnd.tests(web.getParent()));
+        Files.writeString(web.resolve("Shelf.test.tsx"), "");
+        Files.writeString(web.getParent().resolve("api.spec.ts"), "");
+        Files.writeString(web.resolve("Shelf.tsx"), "");
+        // not the client the build writes, and not a package
+        Files.writeString(Files.createDirectories(web.getParent().resolve("generated")).resolve("server.test.ts"), "");
+        Files.writeString(Files.createDirectories(web.getParent().resolve("node_modules/x")).resolve("x.test.js"), "");
+        assertEquals(List.of(web.getParent().resolve("api.spec.ts"), web.resolve("Shelf.test.tsx")), FrontEnd.tests(web.getParent()));
+
+        // without a DOM installed the tests run without one
+        Path root = web.getParent();
+        assertNull(FrontEnd.environment(modules, root));
+        assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString()), FrontEnd.runTests(modules, root, null, List.of()));
+        Files.createDirectories(modules.resolve("happy-dom"));
+        assertEquals("happy-dom", FrontEnd.environment(modules, root));
+        Files.createDirectories(modules.resolve("jsdom"));
+        assertEquals("jsdom", FrontEnd.environment(modules, root));
+        assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString(), "--environment", "jsdom", "-t", "adds", "Shelf.test.tsx"),
+            FrontEnd.runTests(modules, root, "adds", List.of("Shelf.test.tsx")));
+        // a configuration of Vitest in the front end says the environment itself
+        Files.writeString(root.resolve("vitest.config.ts"), "");
+        assertNull(FrontEnd.environment(modules, root));
+    }
+
+    @Test
     void whatACompilationWroteIsStaleWhereItIsMissingOrASourceIsNewer() throws IOException {
         Path sources = Files.createDirectories(directory.resolve("src/shop"));
         Path source = Files.writeString(sources.resolve("orders.ts"), "");

@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -33,6 +34,10 @@ import java.util.stream.Stream;
  * written to {@value #BROWSER_BUNDLE}. Both are resources of the application. A directory with a
  * {@code tsconfig.json} is checked by the compiler of the project first. The bundler is esbuild, which the project
  * installs: its executable is run as it is, without Node.js.</p>
+ *
+ * <p>A test file of the directory is a test of a page. It runs on Node.js, with the Vitest the project installs
+ * and a DOM that is emulated, and not in the application as the tests of the server do: {@code micronaut test}
+ * runs both.</p>
  */
 final class FrontEnd {
 
@@ -46,6 +51,8 @@ final class FrontEnd {
     static final String CLIENT = "server.ts";
 
     private static final List<String> EXTENSIONS = List.of(".tsx", ".ts", ".jsx", ".js");
+
+    private static final Pattern TEST_FILE = Pattern.compile(".+\\.(test|spec)\\.[cm]?[jt]sx?");
 
     private FrontEnd() {
     }
@@ -88,6 +95,64 @@ final class FrontEnd {
             // forever: the command ends it, and not the end of an input it does not have
             command.add("--watch=forever");
         }
+        return command;
+    }
+
+    /**
+     * @param web the directory of the front end
+     * @return its test files, by the names Vitest goes by, in the order of their paths; none of the client the build
+     *     writes and none of an installed package
+     * @throws IOException if the directory cannot be read
+     */
+    static List<Path> tests(Path web) throws IOException {
+        try (Stream<Path> files = Files.walk(web)) {
+            return files.filter(Files::isRegularFile)
+                .filter(file -> {
+                    String relative = web.relativize(file).toString().replace('\\', '/');
+                    return !relative.startsWith("generated/") && !relative.contains("node_modules/") && TEST_FILE.matcher(file.getFileName().toString()).matches();
+                })
+                .sorted()
+                .toList();
+        }
+    }
+
+    /**
+     * @param nodeModules the directory of the npm packages of the project
+     * @param web         the directory of the front end
+     * @return the DOM the tests of the pages run with: none where the front end has a configuration of Vitest, which
+     *     says it; else the one the project installs, jsdom before happy-dom; else null, for a test without a DOM
+     */
+    static String environment(Path nodeModules, Path web) {
+        for (String extension : List.of(".ts", ".mts", ".js", ".mjs")) {
+            if (Files.isRegularFile(web.resolve("vitest.config" + extension)) || Files.isRegularFile(web.resolve("vite.config" + extension))) {
+                return null;
+            }
+        }
+        for (String dom : List.of("jsdom", "happy-dom")) {
+            if (Files.isDirectory(nodeModules.resolve(dom))) {
+                return dom;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param nodeModules the directory of the npm packages of the project
+     * @param web         the directory of the front end
+     * @param name        a regular expression the names of the tests to run match, or null for all
+     * @param files       the test files to run, or none for all
+     * @return the command line that runs the tests of the pages once, on Node.js
+     */
+    static List<String> runTests(Path nodeModules, Path web, String name, List<String> files) {
+        List<String> command = new ArrayList<>(List.of("node", nodeModules.resolve("vitest").resolve("vitest.mjs").toString(), "run", "--root", web.toString()));
+        String environment = environment(nodeModules, web);
+        if (environment != null) {
+            command.addAll(List.of("--environment", environment));
+        }
+        if (name != null) {
+            command.addAll(List.of("-t", name));
+        }
+        command.addAll(files);
         return command;
     }
 

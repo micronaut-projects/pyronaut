@@ -1106,6 +1106,25 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        // Of what was asked for, a file or a directory of the front end is a test of a page, which runs on Node.js,
+        // and the rest is the application's. Without a selection both run.
+        List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = new ArrayList<>();
+        Path web = project.web();
+        if (web != null) {
+            selected.removeIf(asked -> {
+                Path path = project.directory().resolve(asked).normalize();
+                if (path.startsWith(web)) {
+                    pages.add(path.toString());
+                    return true;
+                }
+                return false;
+            });
+        }
+        int pageTests = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages) : 0;
+        if (!pages.isEmpty() && selected.isEmpty()) {
+            return pageTests;
+        }
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
         // The application is compiled against what it runs with, as development mode and a build compile it and
@@ -1129,7 +1148,7 @@ public final class MicronautMain {
         if (!options.watch()) {
             described.set("test.once", "true");
         }
-        List<String> patterns = testPatterns(project, options.selected());
+        List<String> patterns = testPatterns(project, selected);
         if (!patterns.isEmpty()) {
             described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
@@ -1167,7 +1186,25 @@ public final class MicronautMain {
         if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
             coverage(counted);
         }
-        return ended;
+        // the tests of the pages failed and those of the application did not: the command failed
+        return ended == 0 ? pageTests : ended;
+    }
+
+    // The tests of the pages of the front end, where it has any: once, on Node.js, with the Vitest of the project
+    private int pageTests(List<String> files) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web) || FrontEnd.tests(web).isEmpty()) {
+            return 0;
+        }
+        long started = System.nanoTime();
+        int status;
+        try {
+            status = execute(FrontEnd.runTests(project.nodeModules(), web, options.testName(), files));
+        } catch (IOException e) {
+            throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
+        }
+        timed("tests of the pages", started);
+        return status;
     }
 
     // Adds up what the applications of the run wrote of the lines they ran, for the sources of the application: a
