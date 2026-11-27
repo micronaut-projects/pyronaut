@@ -74,15 +74,18 @@ public final class MicronautMain {
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
-          create  Creates a project: micronaut create --help
-          sync    Resolves the Java dependencies, brings micronaut.lock up to date with them, and writes
-                  the declarations of the Java API with the tsconfig.json an editor reads
-          build   Compiles the sources and writes dist/<name>-<version>.jar
-          run     Compiles the sources and runs the application
-          dev     Runs the application in development mode: an edit is compiled and served
-          test    Runs the test files of the test directory; --watch, or -t, runs them again after
-                  each edit and serves a page of their results
-          clean   Removes what the command wrote
+          create    Creates a project: micronaut create --help
+          generate  Writes a controller, a bean, a client, a test or a whole resource:
+                    micronaut generate --help
+          add       Adds a feature of Micronaut Launch to the project: micronaut add --help
+          sync      Resolves the Java dependencies, brings micronaut.lock up to date with them, and
+                    writes the declarations of the Java API with the tsconfig.json an editor reads
+          build     Compiles the sources and writes dist/<name>-<version>.jar
+          run       Compiles the sources and runs the application
+          dev       Runs the application in development mode: an edit is compiled and served
+          test      Runs the test files of the test directory; --watch, or -t, runs them again after
+                    each edit and serves a page of their results
+          clean     Removes what the command wrote
 
           --project-dir <dir>        The project, the working directory by default
           --local-repository <dir>   The local Maven repository: MICRONAUT_LOCAL_REPOSITORY, or else
@@ -126,10 +129,15 @@ public final class MicronautMain {
     }
 
     static int run(String[] args) {
-        if (args.length > 0 && args[0].equals("create")) {
-            // no project yet: its options are its own
+        if (args.length > 0 && List.of("create", "generate", "g", "add").contains(args[0])) {
+            // no project yet, or nothing of it to resolve: the options of these are their own
+            List<String> rest = List.of(args).subList(1, args.length);
             try {
-                return CreateCommand.run(List.of(args).subList(1, args.length));
+                return switch (args[0]) {
+                    case "create" -> CreateCommand.run(rest);
+                    case "add" -> AddCommand.run(rest);
+                    default -> GenerateCommand.run(rest);
+                };
             } catch (IOException e) {
                 System.err.println("micronaut: " + e.getMessage());
                 return 1;

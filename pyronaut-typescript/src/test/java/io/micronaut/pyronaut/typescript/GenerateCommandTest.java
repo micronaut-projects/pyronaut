@@ -1,0 +1,201 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class GenerateCommandTest {
+
+    private static final GenerateCommand.Dependencies PLAIN = new GenerateCommand.Dependencies(
+        List.of("io.micronaut:micronaut-http-server-netty"), List.of("io.micronaut:micronaut-http-client"));
+    private static final GenerateCommand.Dependencies WITH_DATA = new GenerateCommand.Dependencies(
+        List.of("io.micronaut.data:micronaut-data-jdbc", "org.postgresql:postgresql:42.7.13", "io.micronaut.flyway:micronaut-flyway"), List.of());
+
+    @Test
+    void aNameHasItsDirectoryItsFileItsClassesAndItsPath() {
+        GenerateCommand.Names names = GenerateCommand.Names.of("shop/order-lines");
+        assertEquals("shop/orderLines", names.directory());
+        assertEquals("order-lines", names.file());
+        assertEquals("OrderLines", names.plural());
+        assertEquals("OrderLine", names.singular());
+        assertEquals("/shop/order-lines", names.path());
+        assertEquals("order_lines", names.table());
+        assertEquals("shop/orderLines/order-lines.controller.ts", names.file("controller.ts"));
+
+        assertEquals("Category", GenerateCommand.Names.singular("Categories"));
+        assertEquals("Address", GenerateCommand.Names.singular("Addresses"));
+        assertEquals("Box", GenerateCommand.Names.singular("Boxes"));
+        assertEquals("Stock", GenerateCommand.Names.singular("Stocks"));
+        // a word that names no plural is the name of all of them, and one of them is an item
+        assertEquals("StockItem", GenerateCommand.Names.singular("Stock"));
+        assertEquals("GlassItem", GenerateCommand.Names.singular("Glass"));
+
+        for (String refused : List.of("Orders", "order_lines", "../orders", "orders/", "/orders", "9lives", "orders.ts", "")) {
+            assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Names.of(refused), refused);
+        }
+    }
+
+    @Test
+    void whatIsAskedForIsAKindAndAName() {
+        GenerateCommand.Request request = GenerateCommand.Request.parse(List.of("service", "orders", "--dry-run", "--project-dir", "elsewhere"));
+        assertEquals("bean", request.kind());
+        assertEquals("orders", request.name());
+        assertTrue(request.dryRun());
+        assertEquals(Path.of("elsewhere"), request.projectDirectory());
+        assertTrue(GenerateCommand.Request.parse(List.of("--help")).help());
+        assertEquals("What to generate, and its name", assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Request.parse(List.of())).getMessage());
+        assertEquals("No name for the controller", assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Request.parse(List.of("controller"))).getMessage());
+        assertEquals("Unknown kind: module", assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Request.parse(List.of("module", "orders"))).getMessage());
+        assertEquals("Unknown argument: more", assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Request.parse(List.of("bean", "orders", "more"))).getMessage());
+        assertEquals("Unknown argument: --force", assertThrows(IllegalArgumentException.class, () -> GenerateCommand.Request.parse(List.of("bean", "orders", "--force"))).getMessage());
+    }
+
+    @Test
+    void aControllerABeanAClientAndATestAreWrittenWithTheirNames() {
+        GenerateCommand.Generated controller = GenerateCommand.generate("controller", "shop/order-lines", PLAIN);
+        assertEquals(List.of("shop/orderLines/order-lines.controller.ts"), List.copyOf(controller.sources().keySet()));
+        assertEquals(List.of("shop/orderLines/order-lines.controller.test.ts"), List.copyOf(controller.tests().keySet()));
+        String source = controller.sources().get("shop/orderLines/order-lines.controller.ts");
+        assertTrue(source.contains("@Controller(\"/shop/order-lines\")\nexport class OrderLinesController {"), source);
+        assertTrue(controller.tests().values().iterator().next().contains("await fetch(url + \"/shop/order-lines\")"));
+        assertEquals(List.of(), controller.notes());
+        assertNull(controller.migration());
+        // nothing of a template is left unfilled
+        controller.sources().values().forEach(text -> assertFalse(text.contains("{{"), text));
+        controller.tests().values().forEach(text -> assertFalse(text.contains("{{"), text));
+
+        GenerateCommand.Generated bean = GenerateCommand.generate("bean", "orders", PLAIN);
+        assertTrue(bean.sources().get("orders/orders.service.ts").contains("@Singleton\nexport class OrdersService {"));
+        assertTrue(bean.tests().get("orders/orders.service.test.ts").contains("import { OrdersService } from \"./orders.service\";"));
+
+        GenerateCommand.Generated client = GenerateCommand.generate("client", "orders", PLAIN);
+        assertTrue(client.sources().get("orders/orders.client.ts").contains("@Client(\"/orders\")\nexport class OrdersClient {"));
+        assertTrue(client.tests().isEmpty());
+        // the client is among what the tests have, and not among what the application runs with
+        assertEquals(1, client.notes().size());
+        assertTrue(client.notes().get(0).contains("runtime dependencies"), client.notes().get(0));
+
+        GenerateCommand.Generated test = GenerateCommand.generate("test", "orders", PLAIN);
+        assertTrue(test.sources().isEmpty());
+        assertEquals(List.of("orders/orders.test.ts"), List.copyOf(test.tests().keySet()));
+
+        GenerateCommand.Generated withoutClient = GenerateCommand.generate("controller", "orders", new GenerateCommand.Dependencies(List.of(), List.of()));
+        assertTrue(withoutClient.notes().get(0).contains("test dependencies"), withoutClient.notes().get(0));
+    }
+
+    @Test
+    void aResourceIsKeptInMemoryWhereTheProjectHasNoMicronautData() {
+        GenerateCommand.Generated resource = GenerateCommand.generate("resource", "orders", PLAIN);
+        assertEquals(List.of("orders/orders.ts", "orders/orders.controller.ts"), List.copyOf(resource.sources().keySet()));
+        assertEquals(List.of("orders/orders.controller.test.ts"), List.copyOf(resource.tests().keySet()));
+        String kept = resource.sources().get("orders/orders.ts");
+        assertTrue(kept.contains("@Singleton\n@OneObject\nexport class OrderStore {"), kept);
+        assertTrue(kept.contains("const order = { id: ++this.last, name: draft.name };"), kept);
+        String controller = resource.sources().get("orders/orders.controller.ts");
+        assertTrue(controller.contains("import { type Order, type OrderDraft, OrderStore } from \"./orders\";"), controller);
+        assertTrue(controller.contains("constructor(private readonly orders: OrderStore) {"), controller);
+        assertNull(resource.migration());
+        assertEquals(List.of("the project has no Micronaut Data for JDBC, so the orders are kept in memory"), resource.notes());
+        resource.sources().values().forEach(text -> assertFalse(text.contains("{{"), text));
+        resource.tests().values().forEach(text -> assertFalse(text.contains("{{"), text));
+    }
+
+    @Test
+    void aResourceIsKeptByARepositoryWhereTheProjectHasMicronautData() {
+        GenerateCommand.Generated resource = GenerateCommand.generate("resource", "order-lines", WITH_DATA);
+        String kept = resource.sources().get("orderLines/order-lines.ts");
+        assertNotNull(kept);
+        assertTrue(kept.contains("@JdbcRepository({ dialect: Dialect.POSTGRES })\nexport abstract class OrderLineRepository {"), kept);
+        assertTrue(kept.contains("@Serdeable\n@MappedEntity(\"order_lines\")\nexport class OrderLine {"), kept);
+        assertTrue(resource.sources().get("orderLines/order-lines.controller.ts").contains("return this.orderLines.save(new OrderLine(null, draft.name));"));
+        assertEquals("order_lines", resource.table());
+        assertEquals("CREATE TABLE order_lines (\n    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,\n    name VARCHAR(255) NOT NULL\n);\n", resource.migration());
+        // no HTTP client among the dependencies of this project
+        assertEquals(1, resource.notes().size());
+        resource.sources().values().forEach(text -> assertFalse(text.contains("{{"), text));
+
+        GenerateCommand.Dependencies mysql = new GenerateCommand.Dependencies(List.of("io.micronaut.data:micronaut-data-jdbc", "com.mysql:mysql-connector-j"),
+            List.of("io.micronaut:micronaut-http-client"));
+        assertEquals("MYSQL", mysql.dialect());
+        GenerateCommand.Generated withoutFlyway = GenerateCommand.generate("resource", "orders", mysql);
+        assertNull(withoutFlyway.migration());
+        assertEquals(List.of("the repository reads and writes the table orders, with the columns id and name: the project has no Flyway to create it with"), withoutFlyway.notes());
+        GenerateCommand.Dependencies mysqlWithFlyway = new GenerateCommand.Dependencies(
+            List.of("io.micronaut.data:micronaut-data-jdbc", "com.mysql:mysql-connector-j", "io.micronaut.flyway:micronaut-flyway"), List.of("io.micronaut:micronaut-http-client"));
+        assertTrue(GenerateCommand.generate("resource", "orders", mysqlWithFlyway).migration().contains("id BIGINT AUTO_INCREMENT PRIMARY KEY,"));
+        assertEquals("ANSI", new GenerateCommand.Dependencies(List.of("io.micronaut.data:micronaut-data-jdbc"), List.of()).dialect());
+        assertNull(PLAIN.dialect());
+    }
+
+    @Test
+    void theFilesAreWrittenIntoTheProjectAndNoneIsWrittenOver(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "version": "0.1.0",
+              "micronaut": {
+                "core": "5.3.0",
+                "platform": "5.2.4",
+                "dependencies": {
+                  "runtime": ["io.micronaut:micronaut-http-server-netty", "io.micronaut.data:micronaut-data-jdbc", "com.h2database:h2", "io.micronaut.flyway:micronaut-flyway"],
+                  "test": ["io.micronaut:micronaut-http-client"]
+                }
+              }
+            }
+            """);
+        Path migrations = Files.createDirectories(directory.resolve("resources/db/migration"));
+        Files.writeString(migrations.resolve("V1__first.sql"), "");
+        Files.writeString(migrations.resolve("V7__later.sql"), "");
+        Files.writeString(migrations.resolve("notes.txt"), "");
+        assertEquals(8, GenerateCommand.nextMigration(migrations));
+        assertEquals(1, GenerateCommand.nextMigration(directory.resolve("none")));
+        List<String> project = List.of("--project-dir", directory.toString());
+
+        assertEquals(0, GenerateCommand.run(concat(List.of("resource", "orders", "--dry-run"), project)));
+        assertFalse(Files.exists(directory.resolve("src")));
+
+        assertEquals(0, GenerateCommand.run(concat(List.of("resource", "orders"), project)));
+        assertTrue(Files.readString(directory.resolve("src/orders/orders.ts")).contains("Dialect.H2"));
+        assertTrue(Files.isRegularFile(directory.resolve("src/orders/orders.controller.ts")));
+        assertTrue(Files.isRegularFile(directory.resolve("test/orders/orders.controller.test.ts")));
+        assertTrue(Files.readString(migrations.resolve("V8__create_orders.sql")).contains("CREATE TABLE orders ("));
+
+        // a controller of the same name is the file the resource wrote: nothing is written, the test of it neither
+        Files.delete(directory.resolve("test/orders/orders.controller.test.ts"));
+        assertEquals(3, GenerateCommand.run(concat(List.of("controller", "orders"), project)));
+        assertFalse(Files.exists(directory.resolve("test/orders/orders.controller.test.ts")));
+
+        assertEquals(2, GenerateCommand.run(concat(List.of("resource"), project)));
+        assertEquals(8, GenerateCommand.run(List.of("bean", "orders", "--project-dir", directory.resolve("none").toString())));
+    }
+
+    private static List<String> concat(List<String> first, List<String> second) {
+        return java.util.stream.Stream.concat(first.stream(), second.stream()).toList();
+    }
+}
