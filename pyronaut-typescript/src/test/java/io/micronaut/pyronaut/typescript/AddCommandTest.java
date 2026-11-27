@@ -211,6 +211,66 @@ class AddCommandTest {
     }
 
     @Test
+    void theTestsOfAMinimalProjectAreWhatPackageJsonSaysOfThem(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path before = Files.createDirectories(directory.resolve("before"));
+        Path after = Files.createDirectories(directory.resolve("after"));
+        String minimal = """
+            {
+              "name": "notes",
+              "scripts": { "dev": "micronaut dev" },
+              "devDependencies": { "@micronaut/cli": "1.0.0" },
+              "micronaut": {
+                "dependencies": {
+                  "runtime": ["io.micronaut:micronaut-http-server-netty"]
+                }
+              }
+            }
+            """;
+        Files.writeString(before.resolve("package.json"), minimal);
+        Files.writeString(project.resolve("package.json"), minimal.replace("\"micronaut dev\"", "\"micronaut dev --verbose\""));
+        Files.writeString(after.resolve("package.json"), """
+            {
+              "name": "notes",
+              "scripts": { "dev": "micronaut dev", "test": "micronaut test", "test:watch": "micronaut test --watch" },
+              "devDependencies": { "@micronaut/cli": "1.0.0", "vitest": "5.1.0" },
+              "micronaut": {
+                "dependencies": {
+                  "runtime": ["io.micronaut:micronaut-http-server-netty"],
+                  "test": ["io.micronaut:micronaut-http-client"]
+                }
+              }
+            }
+            """);
+        Files.writeString(before.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server, typescript-minimal]\n");
+        Files.writeString(after.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server]\n");
+        Files.writeString(project.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server, typescript-minimal]\n");
+        // what a project that is not minimal has beside its tests: an example, and another entry point
+        Files.createDirectories(before.resolve("src/notes"));
+        Files.createDirectories(after.resolve("src/notes"));
+        Files.createDirectories(after.resolve("test/notes"));
+        Files.createDirectories(project.resolve("src/notes"));
+        Files.writeString(before.resolve("src/notes/main.ts"), "// one file\n");
+        Files.writeString(project.resolve("src/notes/main.ts"), "// one file, worked on\n");
+        Files.writeString(after.resolve("src/main.ts"), "// the entry point\n");
+        Files.writeString(after.resolve("src/notes/hello.ts"), "// an example\n");
+        Files.writeString(after.resolve("test/notes/hello.test.ts"), "// its test\n");
+
+        AddCommand.Result result = AddCommand.merge(project, before, after, false, file -> file.equals("package.json") || file.equals("micronaut-cli.yml"));
+
+        assertEquals(List.of(), result.left());
+        Map<?, ?> written = (Map<?, ?>) Json.parse(Files.readString(project.resolve("package.json")));
+        assertEquals(Map.of("dev", "micronaut dev --verbose", "test", "micronaut test", "test:watch", "micronaut test --watch"), written.get("scripts"));
+        assertEquals(Map.of("@micronaut/cli", "1.0.0", "vitest", "5.1.0"), written.get("devDependencies"));
+        assertEquals(List.of("io.micronaut:micronaut-http-client"), ((Map<?, ?>) ((Map<?, ?>) written.get("micronaut")).get("dependencies")).get("test"));
+        assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\n", Files.readString(project.resolve("micronaut-cli.yml")));
+        assertFalse(Files.exists(project.resolve("src/main.ts")));
+        assertFalse(Files.exists(project.resolve("src/notes/hello.ts")));
+        assertFalse(Files.exists(project.resolve("test/notes/hello.test.ts")));
+        assertEquals("// one file, worked on\n", Files.readString(project.resolve("src/notes/main.ts")));
+    }
+
+    @Test
     void jsonIsWrittenAsNpmWritesIt() {
         String text = "{\n  \"name\": \"a \\\"b\\\" \\\\ c\",\n  \"private\": true,\n  \"count\": 3,\n  \"ratio\": 1.5,\n  \"none\": null,\n  \"empty\": {},\n  \"list\": [],\n"
             + "  \"nested\": [\n    {\n      \"line\": \"one\\ntwo\"\n    },\n    2\n  ]\n}\n";

@@ -413,7 +413,21 @@ final class GenerateCommand {
             System.out.println((request.dryRun() ? "would create " : "created ") + project.directory().relativize(file.getKey()));
         }
         generated.notes().forEach(note -> System.out.println("note: " + note));
+        if (!generated.tests().isEmpty() && withoutTests(project)) {
+            System.out.println("note: the project was created with no tests: `micronaut add " + AddCommand.TESTS + "` adds the scripts that run them, Vitest, and what "
+                + "its features need for testing");
+        }
         return 0;
+    }
+
+    // Whether the project is one Launch wrote with no tests, as its list of features says
+    private static boolean withoutTests(Project project) throws IOException {
+        Path listed = project.directory().resolve(AddCommand.FEATURES_FILE);
+        if (!Files.isRegularFile(listed)) {
+            return false;
+        }
+        List<String> features = AddCommand.features(Files.readString(listed, StandardCharsets.UTF_8));
+        return features != null && features.contains(CreateCommand.MINIMAL);
     }
 
     // The number of the next migration: one more than the highest a file of the directory has

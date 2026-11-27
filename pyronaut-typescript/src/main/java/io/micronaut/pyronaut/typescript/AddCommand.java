@@ -27,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -48,6 +49,12 @@ final class AddCommand {
 
     static final String FEATURES_FILE = "micronaut-cli.yml";
 
+    /**
+     * What is added to a project that was created with no tests, in place of a feature: what Launch writes for the
+     * tests of a project with the same features.
+     */
+    static final String TESTS = "tests";
+
     private static final String USAGE = """
         Usage: micronaut add <feature>[,<feature>...] [--dry-run]
 
@@ -56,10 +63,14 @@ final class AddCommand {
           What the project has already is left as it is. `micronaut create --list-features` lists
           the features there are.
 
+          `micronaut add tests` gives a project that was created with --minimal its tests: the
+          scripts, Vitest, and what its features need for testing.
+
           --dry-run             Says what would be added, and changes nothing
           --project-dir <dir>   The project, the working directory by default
         """;
-    private static final Pattern FEATURES = Pattern.compile("(?m)^features:\\s*\\[([^\\]]*)]\\s*$");
+    // to the end of its line and not past it: the line break stays where the list is written again
+    private static final Pattern FEATURES = Pattern.compile("(?m)^features:\\s*\\[([^\\]]*)][ \\t]*$");
 
     private AddCommand() {
     }
@@ -113,9 +124,18 @@ final class AddCommand {
             System.err.println("micronaut: " + listed + " lists no features");
             return 8;
         }
+        boolean tests = features.remove(TESTS);
+        if (tests && !features.isEmpty()) {
+            System.err.println("micronaut: `" + TESTS + "` is added by itself, and the features after it: " + String.join(", ", features));
+            return 2;
+        }
+        if (tests && !current.contains(CreateCommand.MINIMAL)) {
+            System.out.println("the project has its tests already: only one that was created with --minimal has none");
+            return 0;
+        }
         List<String> added = features.stream().filter(feature -> !current.contains(feature)).distinct().toList();
         features.stream().filter(current::contains).forEach(feature -> System.out.println("the project has " + feature + " already"));
-        if (added.isEmpty()) {
+        if (added.isEmpty() && !tests) {
             return 0;
         }
         String launch = System.getenv(CreateCommand.LAUNCH);
@@ -128,22 +148,31 @@ final class AddCommand {
         Path work = Files.createTempDirectory("micronaut-add");
         List<String> wanted = new ArrayList<>(current);
         wanted.addAll(added);
+        List<String> named = added;
+        if (tests) {
+            // the project Launch writes with the same features and its tests is the one that is not minimal
+            wanted.remove(CreateCommand.MINIMAL);
+            named = List.of(TESTS);
+        }
         int status = launch(launch, work.resolve("before"), name, current, List.of());
         if (status == 0) {
-            status = launch(launch, work.resolve("after"), name, wanted, added);
+            status = launch(launch, work.resolve("after"), name, wanted, named);
         }
         if (status != 0) {
             deleteRecursively(work);
             return status;
         }
-        Result result = merge(root, work.resolve("before").resolve(name), work.resolve("after").resolve(name), dryRun);
+        // of a project that is not minimal the tests are what package.json says of them: its other sources are an
+        // example the project did not ask for, and the configuration of an editor is written by `micronaut sync`
+        Result result = merge(root, work.resolve("before").resolve(name), work.resolve("after").resolve(name), dryRun,
+            tests ? file -> file.equals(Project.FILE_NAME) || file.equals(FEATURES_FILE) : file -> true);
         String tense = dryRun ? "would be " : "";
         result.done().forEach(line -> System.out.println(line.replace("{}", tense)));
         result.left().forEach(line -> System.out.println("not added: " + line));
         if (result.left().isEmpty() || dryRun) {
             deleteRecursively(work);
         } else {
-            System.out.println("What Launch writes with " + String.join(", ", added) + " is in " + work.resolve("after").resolve(name));
+            System.out.println("What Launch writes with " + String.join(", ", named) + " is in " + work.resolve("after").resolve(name));
         }
         if (!dryRun && !result.done().isEmpty()) {
             System.out.println();
@@ -193,6 +222,20 @@ final class AddCommand {
      * @return what was added, and what could not be
      */
     static Result merge(Path project, Path before, Path after, boolean dryRun) throws IOException {
+        return merge(project, before, after, dryRun, file -> true);
+    }
+
+    /**
+     * Adds to a project what one project of Launch has and another has not, of some of its files.
+     *
+     * @param project the project
+     * @param before  what Launch writes with the features the project has
+     * @param after   what Launch writes with the new features as well
+     * @param dryRun  whether nothing is to be written
+     * @param taken   which files are added to, each by its path in the project with forward slashes
+     * @return what was added, and what could not be
+     */
+    static Result merge(Path project, Path before, Path after, boolean dryRun, Predicate<String> taken) throws IOException {
         List<String> done = new ArrayList<>();
         List<String> left = new ArrayList<>();
         List<Path> files;
@@ -201,7 +244,7 @@ final class AddCommand {
         }
         for (Path file : files) {
             String name = file.toString().replace('\\', '/');
-            if (name.equals("launch.log")) {
+            if (name.equals("launch.log") || !taken.test(name)) {
                 continue;
             }
             String wanted = Files.readString(after.resolve(file), StandardCharsets.UTF_8);
