@@ -68,6 +68,8 @@ public final class MicronautMain {
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
     private static final int RESTART = -2;
+    // nor this: a library the project depends on was compiled again under a running launcher
+    private static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
@@ -105,11 +107,49 @@ public final class MicronautMain {
 
     private final Project project;
     private final Options options;
+    // whether the project is compiled for another that depends on it, which has compiled what this one depends on
+    private final boolean forAnother;
     private Jdk jdk;
+    private Libraries libraries;
 
     private MicronautMain(Project project, Options options) {
+        this(project, options, false);
+    }
+
+    private MicronautMain(Project project, Options options, boolean forAnother) {
         this.project = project;
         this.options = options;
+        this.forAnother = forAnother;
+    }
+
+    // The libraries of Micronaut among the npm packages of the project, read once for a run of the command
+    private Libraries libraries() throws IOException {
+        if (libraries == null) {
+            libraries = Libraries.of(project);
+        }
+        return libraries;
+    }
+
+    // Compiles the libraries that are projects beside this one, each after what it depends on: the project is
+    // compiled and run against their classes. A library that was installed from a registry has its jar.
+    private int compileLibraries() throws IOException, InterruptedException {
+        for (Libraries.Library library : libraries().all()) {
+            if (!library.worked()) {
+                continue;
+            }
+            long started = System.nanoTime();
+            MicronautMain compiled = new MicronautMain(library.project(), options, true);
+            int status = compiled.sync(false);
+            if (status == 0) {
+                status = compiled.compile("main", library.project().sources(), compiled.classpath("runtime"), true);
+            }
+            if (status != 0) {
+                System.err.println("[micronaut] The library " + library.name() + " does not compile: " + library.project().directory());
+                return status;
+            }
+            timed("library " + library.name() + " compiled", started);
+        }
+        return 0;
     }
 
     /**
@@ -166,16 +206,17 @@ public final class MicronautMain {
                 case "run" -> main.runApplication();
                 case "dev" -> {
                     int ended = main.dev(false);
-                    while (ended == RESTART) {
-                        // the project file changed: read again, resolved again, and a process with the new class path
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev(true);
+                    while (ended == RESTART || ended == RELAUNCH) {
+                        // the project file changed: read again, resolved again, and a process with the new class path.
+                        // A library that changed is compiled already, and the process is all that is new.
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev(ended == RESTART);
                     }
                     yield ended;
                 }
                 case "test" -> {
                     int ended = main.test(false);
-                    while (ended == RESTART) {
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test(true);
+                    while (ended == RESTART || ended == RELAUNCH) {
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test(ended == RESTART);
                     }
                     yield ended;
                 }
@@ -252,8 +293,9 @@ public final class MicronautMain {
             ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
                 : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
             boolean locked = Files.isRegularFile(lock);
+            // with what the libraries of the project run with, so that one resolution finds a version of each artifact
             ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
-                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
+                new ProjectDependencies.Request(libraries().merged(project.model()), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
                     "Micronaut", "micronaut sync", "micronaut sync --update"));
             lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println("[micronaut] " + change));
             Files.createDirectories(stamp.getParent());
@@ -268,6 +310,12 @@ public final class MicronautMain {
             write(stamp, digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
+        if (!forAnother) {
+            int libraries = compileLibraries();
+            if (libraries != 0) {
+                return libraries;
+            }
+        }
         if (declarations) {
             // The declarations of the Java API are written by a compilation, which also says what does not compile.
             // That the sources do not compile is said and does not fail this step: it is the one npm runs when a
@@ -333,7 +381,7 @@ public final class MicronautMain {
     // is laid out; the lock, the repository and how it was asked for; and what no project file says, the settings of
     // Maven the user has, the platform, and this command, another version of which may give a scope other modules
     private String inputs(Path lock, Path localRepository) throws IOException {
-        return project.described() + "\n"
+        return project.described() + "\n" + libraries().described() + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
             + "\n" + ProjectDependencies.environment() + "\n" + installed();
     }
@@ -507,6 +555,23 @@ public final class MicronautMain {
             resources.add(project.npmModules("main"));
         }
         resources.addAll(project.resourceRoots());
+        if (project.library()) {
+            // A library is a jar of its own classes, its npm packages and its resources: what depends on it resolves
+            // the Java artifacts it names, and has nothing of them twice.
+            List<Path> roots = new ArrayList<>();
+            roots.add(project.classes("main"));
+            roots.addAll(resources);
+            LibraryJar.write(jar, roots, project.name(), project.version());
+            timed("jar written", started);
+            System.out.println(project.directory().relativize(jar));
+            return 0;
+        }
+        // the class path the application is packaged with: its libraries, and what was resolved
+        Path packaged = project.classpathFile("runtime");
+        if (!libraries().isEmpty()) {
+            packaged = project.classpathFile("runtime-packaged");
+            write(packaged, String.join("\n", classpath("runtime").stream().map(Path::toString).toList()) + "\n");
+        }
         Path packager = packagerLibraries();
         if (packager != null) {
             // The packager copies its launcher from the jar it is loaded from, which a native executable is not: it
@@ -519,7 +584,7 @@ public final class MicronautMain {
             // Each value with its option, as one argument: the packager reads an argument that starts with @ as
             // the name of a file of arguments, and the name of an npm package may start so.
             command.addAll(List.of(JAR_TOOL, "--output=" + jar, "--classes-dir=" + project.classes("main"),
-                "--classpath-file=" + project.classpathFile("runtime"), "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
+                "--classpath-file=" + packaged, "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
             for (Path directory : resources) {
                 command.add("--resource-dir=" + directory);
             }
@@ -809,7 +874,10 @@ public final class MicronautMain {
     }
 
     // Writes the modules of npm packages where the run time loads them from
-    private int npmModules(String kind, List<String> packages, List<String> told) throws IOException, InterruptedException {
+    private int npmModules(String kind, List<String> named, List<String> told) throws IOException, InterruptedException {
+        // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
+        Set<String> libraryNames = libraries().names();
+        List<String> packages = named.stream().filter(name -> !libraryNames.contains(name)).toList();
         Path output = project.npmModules(kind);
         if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
             deleteRecursively(output);
@@ -989,12 +1057,20 @@ public final class MicronautMain {
         return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
     }
 
+    // The class path of a scope: what was resolved for it, and before that, where the application or its tests
+    // run with the scope, the libraries of the project
     private List<Path> classpath(String scope) throws IOException {
         Path file = project.classpathFile(scope);
         if (!Files.isRegularFile(file)) {
             throw new IllegalStateException("The dependencies of the project are not resolved: run `micronaut sync`");
         }
-        return Files.readAllLines(file).stream().filter(line -> !line.isBlank()).map(Path::of).toList();
+        List<Path> resolved = Files.readAllLines(file).stream().filter(line -> !line.isBlank()).map(Path::of).toList();
+        if (libraries().isEmpty() || !Set.of("runtime", "development-runtime", "test").contains(scope)) {
+            return resolved;
+        }
+        List<Path> entries = new ArrayList<>(libraries().classpath());
+        entries.addAll(resolved);
+        return entries;
     }
 
     // The JDK the tools and the application run with: the GraalVM of JAVA_HOME, or one that was downloaded before,
@@ -1040,6 +1116,8 @@ public final class MicronautMain {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
+            // the sources of the libraries that are projects beside this one: the launcher watches the project's own
+            String libraryFiles = libraries().written();
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
@@ -1050,10 +1128,23 @@ public final class MicronautMain {
             Thread ending = new Thread(process::destroy, "micronaut-child");
             Runtime.getRuntime().addShutdownHook(ending);
             boolean changed = false;
+            boolean library = false;
             try {
                 while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                     if (whileRunning != null) {
                         whileRunning.run();
+                    }
+                    String libraryNow = libraries().written();
+                    if (!libraryNow.equals(libraryFiles)) {
+                        libraryFiles = libraryNow;
+                        System.err.println("[micronaut] A library of the project changed: compiling it");
+                        if (compileLibraries() == 0) {
+                            library = true;
+                            System.err.println("[micronaut] Starting again with the library as it is now");
+                            process.destroy();
+                            process.waitFor();
+                            break;
+                        }
                     }
                     long now = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : written;
                     if (now != written) {
@@ -1075,6 +1166,9 @@ public final class MicronautMain {
             }
             if (changed) {
                 return RESTART;
+            }
+            if (library) {
+                return RELAUNCH;
             }
             if (!RelaunchMarker.taken(directory, process.exitValue())) {
                 return process.exitValue();

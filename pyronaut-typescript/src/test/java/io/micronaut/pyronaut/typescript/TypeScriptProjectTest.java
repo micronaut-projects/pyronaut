@@ -137,7 +137,7 @@ class TypeScriptProjectTest {
         assertEquals("Invalid type for 'micronaut.dependencies': expected object",
             refused(Map.of("dependencies", List.of("io.micronaut:micronaut-management"))));
         // the formats a file may give are those its language is packaged in
-        assertEquals("Invalid value for 'micronaut.packaging.format': expected one of [fat-jar]",
+        assertEquals("Invalid value for 'micronaut.packaging.format': expected one of [fat-jar, library]",
             refused(Map.of("packaging", Map.of("format", "wheel-jvm"))));
         // a key Pyronaut had once is none here
         assertEquals("Unknown setting 'micronaut.packaging.mode'",
@@ -190,7 +190,7 @@ class TypeScriptProjectTest {
         assertTrue(schema.contains("\"typescriptTest\""));
         assertTrue(schema.contains("\"type\": [\"object\", \"string\"]"));
         assertTrue(schema.contains("\"default\": \"fat-jar\""));
-        assertTrue(schema.contains("\"enum\": [\"fat-jar\"]"));
+        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"library\"]"), schema);
         assertTrue(schema.contains("\"default\": \"resources\""));
         for (String absent : List.of("\"tool\"", "\"pyronaut\"", "development-runtime", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "Deprecated alias", "pytest", "wheel")) {
             assertFalse(schema.contains(absent), absent);

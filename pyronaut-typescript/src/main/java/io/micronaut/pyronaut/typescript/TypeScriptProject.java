@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectConfigSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.ValueType;
 import io.micronaut.pyronaut.config.model.ProjectFile;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 
 import java.util.List;
 
@@ -33,6 +34,12 @@ final class TypeScriptProject {
 
     static final FieldSpec TEST_SOURCES = new FieldSpec(
         "tool.pyronaut.sources.typescript-test", ValueType.STRING, "TypeScript test sources directory.", "test", List.of(), List.of());
+
+    /**
+     * The format of a library: a jar of the classes of the project and nothing it depends on, for the applications
+     * that depend on the package.
+     */
+    static final ProjectModel.PackagingFormat LIBRARY = new ProjectModel.PackagingFormat("library", "jvm");
 
     /**
      * The {@code package.json} of a TypeScript project: the name and the version are the package's, and the settings
@@ -56,8 +63,9 @@ final class TypeScriptProject {
         .shorthand(ProjectConfigSpec.PYRONAUT_PLATFORM_VERSION)
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_RESOURCES, "resources")
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES, "test-resources")
+        .formats(ProjectModel.PackagingFormat.DOCKER_JVM, LIBRARY)
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
-        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
+        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library")
         .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build",
             "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
             // the settings of test resources that the command does not read: it starts a server of its own for the
