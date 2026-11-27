@@ -104,9 +104,21 @@ class TypeScriptProjectTest {
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES));
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_ENABLED));
         String schema = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
-        for (String absent : List.of("downloadUrl", "validation", "docker", "restartExcludes", "bannerEnabled", "javaTest")) {
+        for (String absent : List.of("downloadUrl", "validation", "\"docker\"", "restartExcludes", "bannerEnabled", "javaTest")) {
             assertFalse(schema.contains(absent), absent);
         }
+        // the options of the JVM and the container image are settings of a TypeScript project, which its command reads
+        for (String present : List.of("\"jvm\"", "\"options\"", "\"container\"", "\"baseImage\"", "\"image\"")) {
+            assertTrue(schema.contains(present), present);
+        }
+        TypeScriptProject.Settings typescript = settings(Map.of("jvm", Map.of("options", List.of("-Xmx512m", "-XX:+UseZGC")),
+            "container", Map.of("baseImage", "ghcr.io/graalvm/jdk-community:25", "image", "registry.example.com/shop:1"),
+            "packaging", Map.of("format", "docker-jvm"))).language(TypeScriptProject.Settings.class);
+        assertEquals(List.of("-Xmx512m", "-XX:+UseZGC"), typescript.jvmOptions());
+        assertEquals("ghcr.io/graalvm/jdk-community:25", typescript.baseImage());
+        assertEquals("registry.example.com/shop:1", typescript.image());
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null), settings(Map.of()).language(TypeScriptProject.Settings.class));
+        assertEquals("Unknown setting 'micronaut.jvm.memory'", refused(Map.of("jvm", Map.of("memory", "1g"))));
         assertTrue(schema.contains("additionalTestResources"));
         // and what is read of them is what a project has that names none of them: no test resources, whose
         // client the application would otherwise be given
@@ -120,7 +132,7 @@ class TypeScriptProjectTest {
     void whatAPackageJsonLeavesOutIsAsProjectsOfItsLanguageHaveIt() {
         ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
 
-        assertEquals(new TypeScriptProject.Settings("src", "test"), settings.language(TypeScriptProject.Settings.class));
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null), settings.language(TypeScriptProject.Settings.class));
         assertEquals("resources", settings.sources().resources());
         assertEquals("test-resources", settings.sources().testResources());
         assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
@@ -137,7 +149,7 @@ class TypeScriptProjectTest {
         assertEquals("Invalid type for 'micronaut.dependencies': expected object",
             refused(Map.of("dependencies", List.of("io.micronaut:micronaut-management"))));
         // the formats a file may give are those its language is packaged in
-        assertEquals("Invalid value for 'micronaut.packaging.format': expected one of [fat-jar, library]",
+        assertEquals("Invalid value for 'micronaut.packaging.format': expected one of [fat-jar, library, docker-jvm, native]",
             refused(Map.of("packaging", Map.of("format", "wheel-jvm"))));
         // a key Pyronaut had once is none here
         assertEquals("Unknown setting 'micronaut.packaging.mode'",
@@ -190,7 +202,7 @@ class TypeScriptProjectTest {
         assertTrue(schema.contains("\"typescriptTest\""));
         assertTrue(schema.contains("\"type\": [\"object\", \"string\"]"));
         assertTrue(schema.contains("\"default\": \"fat-jar\""));
-        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"library\"]"), schema);
+        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"library\", \"docker-jvm\", \"native\"]"), schema);
         assertTrue(schema.contains("\"default\": \"resources\""));
         for (String absent : List.of("\"tool\"", "\"pyronaut\"", "development-runtime", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "Deprecated alias", "pytest", "wheel")) {
             assertFalse(schema.contains(absent), absent);

@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
+import io.micronaut.pyronaut.config.model.ProjectConfigSpec.SectionSpec;
 import io.micronaut.pyronaut.config.model.ProjectConfigSpec.ValueType;
 import io.micronaut.pyronaut.config.model.ProjectFile;
 import io.micronaut.pyronaut.config.model.ProjectModel;
@@ -34,6 +35,24 @@ final class TypeScriptProject {
 
     static final FieldSpec TEST_SOURCES = new FieldSpec(
         "tool.pyronaut.sources.typescript-test", ValueType.STRING, "TypeScript test sources directory.", "test", List.of(), List.of());
+
+    static final FieldSpec JVM_OPTIONS = new FieldSpec(
+        "tool.pyronaut.jvm.options", ValueType.STRING_ARRAY, "Options of the JVM the application runs with.", null, List.of(), List.of());
+
+    /** The image a container image is built on where a project names none: one with a GraalVM JDK. */
+    static final String BASE_IMAGE = "container-registry.oracle.com/graalvm/jdk:25";
+
+    static final FieldSpec CONTAINER_BASE_IMAGE = new FieldSpec(
+        "tool.pyronaut.container.base-image", ValueType.STRING, "The image a container image of the application is built on.", BASE_IMAGE, List.of(), List.of());
+
+    static final FieldSpec CONTAINER_IMAGE = new FieldSpec(
+        "tool.pyronaut.container.image", ValueType.STRING, "The name of the container image of the application, with its tag.", null, List.of(), List.of());
+
+    /**
+     * The format of an executable: the application as `native-image` of GraalVM builds it, for the machine it is
+     * built on.
+     */
+    static final ProjectModel.PackagingFormat NATIVE = new ProjectModel.PackagingFormat("native", "native");
 
     /**
      * The format of a library: a jar of the classes of the project and nothing it depends on, for the applications
@@ -59,13 +78,16 @@ final class TypeScriptProject {
         .settings("micronaut", ProjectFile.Keys.CAMEL)
         .strict()
         .fields(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA, SOURCES, TEST_SOURCES)
+        .sections(null, new SectionSpec("tool.pyronaut.jvm", List.of(), true), new SectionSpec("tool.pyronaut.container", List.of(), true))
+        .fields(null, JVM_OPTIONS, CONTAINER_BASE_IMAGE, CONTAINER_IMAGE)
         .shorthand(ProjectConfigSpec.PYRONAUT_CORE_VERSION)
         .shorthand(ProjectConfigSpec.PYRONAUT_PLATFORM_VERSION)
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_RESOURCES, "resources")
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES, "test-resources")
         .formats(ProjectModel.PackagingFormat.DOCKER_JVM, LIBRARY)
+        .formats(null, NATIVE)
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
-        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library")
+        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library", "docker-jvm", "native")
         .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build",
             "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
             // the settings of test resources that the command does not read: it starts a server of its own for the
@@ -74,7 +96,8 @@ final class TypeScriptProject {
             "tool.pyronaut.test-resources.logs-dir", "tool.pyronaut.test-resources.debug-server", "tool.pyronaut.test-resources.java-executable",
             "tool.pyronaut.test-resources.startup-optimization", "tool.pyronaut.test-resources.leyden-jvm-args")
         .defaults(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED, Boolean.FALSE)
-        .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES)))
+        .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES), values.strings(JVM_OPTIONS), values.string(CONTAINER_BASE_IMAGE),
+            values.string(CONTAINER_IMAGE)))
         .build();
 
     private TypeScriptProject() {
@@ -85,7 +108,14 @@ final class TypeScriptProject {
      *
      * @param sources     the directory of the TypeScript sources of the application
      * @param testSources the directory of the test files
+     * @param jvmOptions  the options of the JVM the application runs with
+     * @param baseImage   the image a container image of the application is built on
+     * @param image       the name of that container image, or null for the name and the version of the package
      */
-    record Settings(String sources, String testSources) {
+    record Settings(String sources, String testSources, List<String> jvmOptions, String baseImage, String image) {
+        Settings {
+            jvmOptions = jvmOptions == null ? List.of() : List.copyOf(jvmOptions);
+            baseImage = baseImage == null || baseImage.isBlank() ? BASE_IMAGE : baseImage;
+        }
     }
 }

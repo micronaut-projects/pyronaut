@@ -312,6 +312,21 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return how the project is packaged where a build is not told otherwise: {@code fat-jar}, {@code library},
+     *     {@code docker-jvm} or {@code native}
+     */
+    String format() {
+        return model.settings().packaging().format().value();
+    }
+
+    /**
+     * @return what the project file says of the JVM and of a container image
+     */
+    TypeScriptProject.Settings typescript() {
+        return model.settings().language(TypeScriptProject.Settings.class);
+    }
+
+    /**
      * @return whether the project is a library: its beans are for the applications that depend on it, and it is
      *     packaged as a jar of its own classes
      */

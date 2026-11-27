@@ -73,6 +73,9 @@ public final class MicronautMain {
     private static final int TEST_LIVERELOAD_PORT = 35730;
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
+    private static final List<String> FORMATS = List.of("fat-jar", "library", "docker-jvm", "native");
+    // the jar of the inspector: org.graalvm.polyglot:inspect, which the guide names, is a POM that stands for it
+    private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -82,11 +85,14 @@ public final class MicronautMain {
           add       Adds a feature of Micronaut Launch to the project: micronaut add --help
           sync      Resolves the Java dependencies, brings micronaut.lock up to date with them, and
                     writes the declarations of the Java API with the tsconfig.json an editor reads
-          build     Compiles the sources and writes dist/<name>-<version>.jar
+          build     Compiles the sources and writes dist/<name>-<version>.jar, or with --format
+                    docker-jvm a container image of it, or with --format native an executable
           run       Compiles the sources and runs the application
           dev       Runs the application in development mode: an edit is compiled and served
           test      Runs the test files of the test directory; --watch, or -t, runs them again after
-                    each edit and serves a page of their results
+                    each edit and serves a page of their results. A test file, a directory of them
+                    or a pattern of their names after the command runs those files alone, and
+                    --name <pattern> the tests whose name matches, as vitest -t does
           clean     Removes what the command wrote
 
           --project-dir <dir>        The project, the working directory by default
@@ -97,6 +103,11 @@ public final class MicronautMain {
           --locked                   Fails if an artifact is not in micronaut.lock, and leaves the file
                                      as it is
           --timings                  Says how long each step took
+          --format <format>          For build: fat-jar, library, docker-jvm or native, in place of the
+                                     format the project names
+          --inspect[=<port>]         For run, dev and test: a debugger attaches to the JavaScript, at
+                                     port 9229 unless another is named; --inspect-brk has the
+                                     JavaScript wait for it
         """;
 
     // The server of test resources of this command, which outlives a start of development mode
@@ -549,12 +560,32 @@ public final class MicronautMain {
             return status;
         }
         long started = System.nanoTime();
+        String format = options.format() == null ? project.format() : options.format();
+        if (format.equals("library") != project.library()) {
+            throw new IllegalArgumentException(project.library() ? "The project is a library, which is built as one: a jar of its own classes"
+                : "A library says so in its " + Project.FILE_NAME + ", for what depends on it: \"packaging\": { \"format\": \"library\" } in the \"" + Project.FIELD + "\" field");
+        }
+        if (format.equals("native")) {
+            return nativeExecutable();
+        }
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        resources.addAll(project.resourceRoots());
+        resources.addAll(resourceRoots());
+        // A jar is written when what goes into it changed: the classes, the resources, the class path, and the
+        // command that writes it. A build that changed nothing leaves the file as it is, with the time it has.
+        List<Path> packagedRoots = new ArrayList<>(resources);
+        packagedRoots.add(project.classes("main"));
+        Path stamp = project.state().resolve("dist").resolve(project.jarName() + ".sha256");
+        String inputs = digest(format + "\n" + jar + "\n" + project.name() + "\n" + project.version() + "\n" + listing(packagedRoots) + "\n"
+            + String.join("\n", classpath("runtime").stream().map(Path::toString).toList()) + "\n" + installed());
+        if (Files.isRegularFile(jar) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
+            timed("jar (as written before)", started);
+            System.out.println(project.directory().relativize(jar));
+            return format.equals("docker-jvm") ? containerImage(jar) : 0;
+        }
         if (project.library()) {
             // A library is a jar of its own classes, its npm packages and its resources: what depends on it resolves
             // the Java artifacts it names, and has nothing of them twice.
@@ -562,6 +593,7 @@ public final class MicronautMain {
             roots.add(project.classes("main"));
             roots.addAll(resources);
             LibraryJar.write(jar, roots, project.name(), project.version());
+            write(stamp, inputs);
             timed("jar written", started);
             System.out.println(project.directory().relativize(jar));
             return 0;
@@ -600,9 +632,160 @@ public final class MicronautMain {
                 .applicationVersion(project.version())
                 .build());
         }
+        write(stamp, inputs);
         timed("jar written", started);
         System.out.println(project.directory().relativize(jar));
-        return 0;
+        return format.equals("docker-jvm") ? containerImage(jar) : 0;
+    }
+
+    // The files of directories, each with its size and when it was written: what tells that one of them changed
+    private static String listing(List<Path> roots) throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                    text.append(file).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                }
+            }
+        }
+        return text.toString();
+    }
+
+    // A container image of the jar: a Dockerfile beside it, and the image that docker or podman builds from the two
+    private int containerImage(Path jar) throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        TypeScriptProject.Settings settings = project.typescript();
+        Path dockerfile = jar.resolveSibling("Dockerfile");
+        write(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        System.out.println(project.directory().relativize(dockerfile));
+        String tool = Packaging.containerTool();
+        if (tool == null) {
+            throw new IllegalStateException("Neither docker nor podman is on the path, so no image was built. " + project.directory().relativize(dockerfile)
+                + " is written: build the image from it, or name the program that does with MICRONAUT_CONTAINER_TOOL");
+        }
+        String image = settings.image() == null || settings.image().isBlank() ? Packaging.imageName(project.name(), project.version()) : settings.image();
+        // only the jar is sent to what builds the image: the directory may have the jars of other builds
+        Path context = project.state().resolve("dist").resolve("image");
+        deleteRecursively(context);
+        Files.createDirectories(context);
+        Files.copy(jar, context.resolve(jar.getFileName()));
+        Files.copy(dockerfile, context.resolve("Dockerfile"));
+        int status = execute(List.of(tool, "build", "--tag", image, "--file", context.resolve("Dockerfile").toString(), context.toString()));
+        deleteRecursively(context);
+        if (status == 0) {
+            timed("image built", started);
+            System.out.println(image);
+        }
+        return status;
+    }
+
+    // An executable of the application, built by native-image of the GraalVM the command runs the application with
+    private int nativeExecutable() throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        Path nativeImage = jdk().home().resolve("bin").resolve(windows ? "native-image.cmd" : "native-image");
+        if (!Files.isRegularFile(nativeImage)) {
+            throw new IllegalStateException("The JDK the application is built with has no native-image: " + jdk().home() + ". An executable is built with a GraalVM, which JAVA_HOME names");
+        }
+        String name = project.jarName();
+        Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
+        Files.createDirectories(executable.getParent());
+        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        classpath.addAll(classpath("runtime"));
+        String named = System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS");
+        List<String> more = named == null || named.isBlank() ? List.of() : List.of(named.strip().split("\\s+"));
+        int status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more));
+        if (status == 0) {
+            timed("executable built", started);
+            System.out.println(project.directory().relativize(executable));
+        }
+        return status;
+    }
+
+    // The directories of resources of the application: its own, and after them, where the project has no logging
+    // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
+    private List<Path> resourceRoots() throws IOException {
+        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
+        Path defaults = project.state().resolve("defaults");
+        if (!configured && Files.isRegularFile(project.classpathFile("runtime")) && classpath("runtime").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
+            write(defaults.resolve("logback.xml"), Packaging.logback());
+            roots.add(defaults);
+        }
+        return roots;
+    }
+
+    // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
+    // carries its source map, by which the debugger shows the TypeScript and stops in it
+    private List<String> compilerOptions(boolean application) {
+        List<String> arguments = new ArrayList<>(project.compilerOptions(application));
+        if (options.inspect() != null) {
+            arguments.addAll(List.of("--source-maps", "true"));
+        }
+        return arguments;
+    }
+
+    // What the JVM of the application is started with beside its class path: the options the project names, those
+    // of MICRONAUT_JVM_OPTIONS, and where a debugger is asked for, the port its inspector listens on
+    private List<String> applicationOptions() throws IOException {
+        List<String> started = new ArrayList<>(project.typescript().jvmOptions());
+        String named = System.getenv("MICRONAUT_JVM_OPTIONS");
+        if (named != null && !named.isBlank()) {
+            started.addAll(List.of(named.strip().split("\\s+")));
+        }
+        if (options.inspect() != null) {
+            started.add("-Dmicronaut.typescript.inspect=" + options.inspect());
+            if (options.inspectSuspend()) {
+                started.add("-Dmicronaut.typescript.inspect-suspend=true");
+            }
+            Path launch = project.directory().resolve(".vscode").resolve("launch.json");
+            if (!Files.exists(launch)) {
+                write(launch, Packaging.launchConfiguration(options.inspect()));
+                System.err.println("[micronaut] " + project.directory().relativize(launch) + " written: VS Code attaches with Run and Debug, Attach to Micronaut");
+            }
+        }
+        return started;
+    }
+
+    // The inspector of GraalVM, where a debugger is asked for: what a class path lacks of it, in the version of the
+    // GraalVM artifacts the class path has. It is resolved by itself, and is no part of what the project locks.
+    private List<Path> inspector(List<Path> classpath) throws IOException {
+        if (options.inspect() == null) {
+            return List.of();
+        }
+        String version = null;
+        for (Path entry : classpath) {
+            Path directory = entry.getParent();
+            if (directory != null && directory.getParent() != null && directory.getParent().getFileName().toString().equals("polyglot")
+                && entry.getFileName().toString().startsWith("polyglot-")) {
+                version = directory.getFileName().toString();
+            }
+        }
+        if (version == null) {
+            throw new IllegalStateException("The application has no GraalVM on its class path that an inspector could be added for");
+        }
+        Path resolved = project.classpathFile("inspect-" + version);
+        List<Path> entries = Files.isRegularFile(resolved) ? Files.readAllLines(resolved).stream().filter(line -> !line.isBlank()).map(Path::of).toList() : List.of();
+        if (entries.isEmpty() || !entries.stream().allMatch(Files::isRegularFile)) {
+            ProjectModel.Settings settings = project.model().settings();
+            ProjectModel.Dependencies own = settings.dependencies();
+            ProjectModel.Dependencies tool = new ProjectModel.Dependencies(List.of(INSPECTOR + ":" + version), List.of(), List.of(), List.of(), own.boms(), own.exclusions(),
+                own.artifactExclusions());
+            ProjectModel model = new ProjectModel(project.model().project(), project.model().buildSystem(), new ProjectModel.Settings(settings.coreVersion(), settings.platformVersion(),
+                settings.repositories(), settings.packaging(), tool, settings.run(), settings.controlPanel(), settings.build(), settings.test(), settings.sources(), settings.toolchain(),
+                settings.validation(), settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+            Path lock = project.state().resolve("resolved").resolve("inspect.lock");
+            entries = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(new ProjectDependencies.Request(model, project.directory(), localRepository(), options.offline(),
+                List.of(InstallScope.RUNTIME), project.directory().relativize(lock).toString(), ProjectDependencies.Lock.RENEW, "Micronaut", "micronaut dev --inspect",
+                "micronaut dev --inspect")).classpaths().getOrDefault(InstallScope.RUNTIME, List.of());
+            write(resolved, String.join("\n", entries.stream().map(Path::toString).toList()) + "\n");
+        }
+        Set<Path> has = new LinkedHashSet<>();
+        classpath.forEach(entry -> has.add(artifact(entry)));
+        return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
     }
 
     // The jar of what the launchers of every language share, the launcher that is started and the listener that
@@ -653,7 +836,9 @@ public final class MicronautMain {
         }
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
         classpath.addAll(classpath("runtime"));
+        classpath.addAll(inspector(classpath));
         List<String> command = java(classpath);
+        command.addAll(applicationOptions());
         command.add(Project.MAIN_CLASS);
         command.addAll(options.applicationArguments());
         return execute(command);
@@ -707,7 +892,7 @@ public final class MicronautMain {
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath("build")))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
-            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
             .set("test.runner", "junit-platform")
@@ -719,6 +904,10 @@ public final class MicronautMain {
             .set("livereload.port", String.valueOf(TEST_LIVERELOAD_PORT));
         if (!options.watch()) {
             described.set("test.once", "true");
+        }
+        List<String> patterns = testPatterns(project, options.selected());
+        if (!patterns.isEmpty()) {
+            described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
         Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
@@ -734,6 +923,11 @@ public final class MicronautMain {
             "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
             "-Dpyronaut.dev.test.sources=" + sources));
+        if (options.testName() != null) {
+            // The tests of a file exist once the file runs, so a test is selected by its name by what runs the file:
+            // a regular expression that is looked for in the names of its suites and its own, as vitest -t takes
+            properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
+        }
         properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
         return develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
@@ -748,7 +942,7 @@ public final class MicronautMain {
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath("build")))
-            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions(true)))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
@@ -804,17 +998,59 @@ public final class MicronautMain {
                 if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
                     continue;
                 }
-                Path directory = project.tests().relativize(file).getParent();
-                StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
-                String base = name.substring(0, name.length() - ".ts".length());
-                for (int i = 0; i < base.length(); i++) {
-                    char c = base.charAt(i);
-                    type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
-                }
-                lines.add(property(type.toString(), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
+                lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
             }
         }
         return lines;
+    }
+
+    /**
+     * @param tests the directory of the tests
+     * @param file  a test file in it
+     * @return the name of the class the build writes for the file: that of the file, in the package its directory is
+     */
+    static String testClass(Path tests, Path file) {
+        Path directory = tests.relativize(file).getParent();
+        StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
+        String name = file.getFileName().toString();
+        String base = name.substring(0, name.length() - ".ts".length());
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
+        }
+        return type.toString();
+    }
+
+    /**
+     * What selects the tests that were asked for, as the launcher matches a test: by its class, or by its class and
+     * its name with a dot between them, with {@code *} for any text.
+     *
+     * @param project  the project
+     * @param selected what was named after the test command: a test file, a directory of the tests, or a pattern
+     * @return a pattern for each: the class of a file, every class of a directory, and a pattern as it is, or with
+     *     any text around it where it has neither a dot nor a star
+     */
+    static List<String> testPatterns(Project project, List<String> selected) {
+        List<String> patterns = new ArrayList<>();
+        for (String named : selected) {
+            Path given = Path.of(named);
+            Path found = null;
+            for (Path base : List.of(Path.of("").toAbsolutePath(), project.directory(), project.tests())) {
+                Path candidate = base.resolve(given).normalize();
+                if (found == null && candidate.startsWith(project.tests()) && Files.exists(candidate)) {
+                    found = candidate;
+                }
+            }
+            if (found != null && Files.isDirectory(found)) {
+                String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
+                patterns.add(directory.isEmpty() ? "*" : directory + ".*");
+            } else if (found != null && (named.endsWith(".test.ts") || named.endsWith(".spec.ts"))) {
+                patterns.add(testClass(project.tests(), found));
+            } else {
+                patterns.add(named.contains("*") || named.contains(".") ? named : "*" + named + "*");
+            }
+        }
+        return patterns;
     }
 
     // The command line of the launcher: the one of the development runtime that marks a relaunch, which comes
@@ -827,7 +1063,9 @@ public final class MicronautMain {
         List<Path> launched = new ArrayList<>();
         launched.add(library);
         launched.addAll(classpath);
+        launched.addAll(inspector(classpath));
         List<String> command = java(launched);
+        command.addAll(applicationOptions());
         command.addAll(properties);
         command.add(GUEST_LAUNCHER);
         command.add("--manifest");
@@ -860,7 +1098,7 @@ public final class MicronautMain {
             "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath("build")).stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
         // of the sources of the application, a test file among them is none of it
-        command.addAll(project.compilerOptions(application));
+        command.addAll(compilerOptions(application));
         // the declarations of the Java API have the documentation of the sources that were resolved with it
         Path documentation = project.sourcesFile(application ? "runtime" : "test");
         List<String> documented = Files.isRegularFile(documentation) ? Files.readAllLines(documentation).stream().filter(line -> !line.isBlank()).toList() : List.of();
@@ -975,13 +1213,13 @@ public final class MicronautMain {
     }
 
     // The directories of the application on its class path: its classes, its npm packages, its resources
-    private List<Path> applicationRoots(String kind) {
+    private List<Path> applicationRoots(String kind) throws IOException {
         List<Path> roots = new ArrayList<>();
         roots.add(project.classes(kind));
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        roots.addAll(project.resourceRoots());
+        roots.addAll(resourceRoots());
         return roots;
     }
 
@@ -1249,10 +1487,15 @@ public final class MicronautMain {
      * @param locked               whether every artifact has to be in the lock
      * @param watch                whether the tests run again after each edit
      * @param timings              whether to say how long each step took
+     * @param format               how a build packages the project, or null for the format the project names
+     * @param inspect              the port a debugger attaches at, or null for no debugger
+     * @param inspectSuspend       whether the JavaScript waits for the debugger
+     * @param selected             the test files, the directories of them and the patterns that select the tests to run
+     * @param testName             a regular expression that selects tests by their names, or null
      * @param applicationArguments the arguments of the application
      */
     record Options(String command, Path projectDirectory, Path localRepository, boolean offline, boolean update, boolean locked, boolean watch, boolean timings,
-                   List<String> applicationArguments) {
+                   String format, Integer inspect, boolean inspectSuspend, List<String> selected, String testName, List<String> applicationArguments) {
 
         static Options parse(String[] args) {
             String command = null;
@@ -1263,6 +1506,11 @@ public final class MicronautMain {
             boolean locked = false;
             boolean watch = false;
             boolean timings = false;
+            String format = null;
+            Integer inspect = null;
+            boolean inspectSuspend = false;
+            List<String> selected = new ArrayList<>();
+            String testName = null;
             List<String> applicationArguments = new ArrayList<>();
             for (int i = 0; i < args.length; i++) {
                 String argument = args[i];
@@ -1278,12 +1526,26 @@ public final class MicronautMain {
                     case "--locked" -> locked = true;
                     case "--watch", "-w", "-t" -> watch = true;
                     case "--timings" -> timings = true;
+                    case "--format" -> format = value(args, ++i, argument);
+                    case "--name" -> testName = value(args, ++i, argument);
                     case "-h", "--help" -> command = "help";
                     default -> {
-                        if (argument.startsWith("-") || command != null) {
+                        if (argument.equals("--inspect") || argument.equals("--inspect-brk") || argument.startsWith("--inspect=") || argument.startsWith("--inspect-brk=")) {
+                            int named = argument.indexOf('=');
+                            try {
+                                inspect = named < 0 ? Packaging.INSPECT_PORT : Integer.parseInt(argument.substring(named + 1));
+                            } catch (NumberFormatException e) {
+                                throw new IllegalArgumentException(argument.substring(0, named) + " takes a port: " + argument);
+                            }
+                            inspectSuspend = argument.startsWith("--inspect-brk");
+                        } else if (!argument.startsWith("-") && "test".equals(command)) {
+                            // which tests to run: a file, a directory or a pattern
+                            selected.add(argument);
+                        } else if (argument.startsWith("-") || command != null) {
                             throw new IllegalArgumentException("Unknown argument: " + argument);
+                        } else {
+                            command = argument;
                         }
-                        command = argument;
                     }
                 }
             }
@@ -1293,7 +1555,14 @@ public final class MicronautMain {
             if (update && locked) {
                 throw new IllegalArgumentException("--update writes micronaut.lock anew and --locked leaves it as it is: name one of them");
             }
-            return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, List.copyOf(applicationArguments));
+            if (format != null && !FORMATS.contains(format)) {
+                throw new IllegalArgumentException("--format is one of " + String.join(", ", FORMATS) + ", and not " + format);
+            }
+            if (testName != null && !"test".equals(command)) {
+                throw new IllegalArgumentException("--name selects tests, for the test command");
+            }
+            return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, format, inspect, inspectSuspend,
+                List.copyOf(selected), testName, List.copyOf(applicationArguments));
         }
 
         private static String value(String[] args, int index, String option) {
