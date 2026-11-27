@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.install.InstallScope;
 import io.micronaut.pyronaut.install.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.nativemetadata.NativeLogback;
 import io.micronaut.pyronaut.nativemetadata.NativeResources;
 import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
@@ -728,9 +729,11 @@ public final class MicronautMain {
     // The resources of the project, which an image has only where it is told of them, as the build plugins of
     // GraalVM tell it: the files of every directory of the class path, but for the classes, for what Micronaut
     // includes in every image of itself and for what configures the image. The configuration that names them is
-    // written among what the command keeps for the project, and its directory is returned.
+    // written among what the command keeps for the project, and its directory is returned. With it is written which
+    // classes a configuration of Logback among those resources names, which Logback makes by reflection.
     private Path imageResources(List<Path> classpath) throws IOException {
         Set<String> resources = new TreeSet<>();
+        Set<String> logged = new TreeSet<>();
         for (Path entry : classpath) {
             if (!Files.isDirectory(entry)) {
                 continue;
@@ -740,12 +743,20 @@ public final class MicronautMain {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
                     if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
                         resources.add(name);
+                        if (NativeLogback.isConfiguration(name)) {
+                            logged.addAll(NativeLogback.classes(Files.readString(file)));
+                        }
                     }
                 }
             }
         }
         Path directory = project.state().resolve("native").resolve("resources");
         write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
+        if (logged.isEmpty()) {
+            Files.deleteIfExists(directory.resolve(NativeLogback.FILE_NAME));
+        } else {
+            write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
+        }
         return directory;
     }
 
