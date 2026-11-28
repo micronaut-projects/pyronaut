@@ -359,6 +359,15 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         if (Files.isDirectory(nodeModules())) {
             arguments.addAll(List.of("--node-modules", nodeModules().toString()));
         }
+        // what the project says to the processors, for its sources and for those of its tests
+        for (String option : typescript().buildOptions()) {
+            int equals = option.indexOf('=');
+            if (equals < 1 || option.substring(0, equals).chars().anyMatch(Character::isWhitespace)) {
+                throw new IllegalStateException("The option [" + option + "] of \"build\": { \"options\" } in " + FILE_NAME
+                    + " is not written as key=value, as micronaut.typescript.loop.state.messages=false is");
+            }
+            arguments.add("-A" + option);
+        }
         if (application) {
             arguments.addAll(List.of("--tests-in", tests.toString()));
             try {

@@ -117,12 +117,15 @@ class TypeScriptProjectTest {
         assertEquals(List.of("-Xmx512m", "-XX:+UseZGC"), typescript.jvmOptions());
         assertEquals("ghcr.io/graalvm/jdk-community:25", typescript.baseImage());
         assertEquals("registry.example.com/shop:1", typescript.image());
-        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null), settings(Map.of()).language(TypeScriptProject.Settings.class));
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null, List.of()), settings(Map.of()).language(TypeScriptProject.Settings.class));
         assertEquals("Unknown setting 'micronaut.jvm.memory'", refused(Map.of("jvm", Map.of("memory", "1g"))));
         // where the front end has the client for the browser written
         assertEquals("web/generated", settings(Map.of("client", Map.of("directory", "web/generated"))).language(TypeScriptProject.Settings.class).clientDirectory());
         assertTrue(schema.contains("\"client\""), "client");
         assertEquals("Unknown setting 'micronaut.client.file'", refused(Map.of("client", Map.of("file", "api.ts"))));
+        // what the project says to the processors that read its sources
+        assertEquals(List.of("micronaut.typescript.loop.state.messages=false"), settings(Map.of("build", Map.of("options", List.of("micronaut.typescript.loop.state.messages=false"))))
+            .language(TypeScriptProject.Settings.class).buildOptions());
         // the front end, whose pages the command bundles
         assertEquals("web", settings(Map.of("web", Map.of("directory", "web"))).language(TypeScriptProject.Settings.class).webDirectory());
         assertTrue(schema.contains("\"web\""), "web");
@@ -153,7 +156,7 @@ class TypeScriptProjectTest {
     void whatAPackageJsonLeavesOutIsAsProjectsOfItsLanguageHaveIt() {
         ProjectModel.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of()))).settings();
 
-        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null), settings.language(TypeScriptProject.Settings.class));
+        assertEquals(new TypeScriptProject.Settings("src", "test", List.of(), TypeScriptProject.BASE_IMAGE, null, null, null, List.of()), settings.language(TypeScriptProject.Settings.class));
         assertEquals("resources", settings.sources().resources());
         assertEquals("test-resources", settings.sources().testResources());
         assertEquals(ProjectModel.PackagingFormat.FAT_JAR, settings.packaging().format());
