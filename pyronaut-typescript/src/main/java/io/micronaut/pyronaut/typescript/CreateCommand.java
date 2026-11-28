@@ -115,6 +115,8 @@ final class CreateCommand {
         if (!aligned.equals(written)) {
             Files.writeString(description, aligned, StandardCharsets.UTF_8);
         }
+        // what a coding agent has to know of such a project, unless Launch wrote the file itself
+        AgentsFile.write(directory);
         System.out.println();
         System.out.println("Next:");
         System.out.println("  cd " + Path.of("").toAbsolutePath().relativize(directory));
