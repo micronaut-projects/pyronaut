@@ -67,6 +67,22 @@ class MicronautMainTest {
         assertEquals("@acme/kit", MicronautMain.warned("warning: @acme/kit: /node_modules/@acme/kit/a.js imports modules"));
         // a package whose name another starts with is another package
         assertNotEquals(MicronautMain.warned("warning: zod-core: x"), MicronautMain.warned("warning: zod: x"));
+
+        // Of a package that needs modules of Node.js the command says the line of the package, and the lines of its
+        // files to whoever traces it; of a package the project did not ask for, as Vitest, neither
+        java.util.Set<String> heard = java.util.Set.of("hashes");
+        String needs = "needs: hashes: needs modules of Node.js the run time does not have (crypto) in 1 file. What of the package uses them fails.";
+        String file = "warning: hashes: /node_modules/hashes/index.js requires modules of Node.js the run time does not have (crypto): the file fails when it runs";
+        assertEquals("[micronaut] The npm package hashes needs modules of Node.js the run time does not have (crypto) in 1 file. What of the package uses them fails.",
+            MicronautMain.said(needs, heard, false));
+        assertEquals(null, MicronautMain.said(file, heard, false));
+        assertEquals(file, MicronautMain.said(file, heard, true));
+        assertEquals(null, MicronautMain.said(needs.replace("hashes", "vitest"), heard, true));
+        assertEquals(null, MicronautMain.said(file.replace("hashes", "vitest"), heard, true));
+        // what the tool says of anything else is said as it is
+        String other = "warning: hashes: /node_modules/hashes/a.js requires the ECMAScript module ./b.mjs inside a block";
+        assertEquals(other, MicronautMain.said(other, heard, false));
+        assertEquals("Left out x", MicronautMain.said("Left out x", heard, false));
         assertEquals("no package", MicronautMain.warned("warning: no package"));
     }
 

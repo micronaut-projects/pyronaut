@@ -228,7 +228,7 @@ public final class MicronautMain {
         try {
             MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
             return switch (options.command()) {
-                case "sync" -> main.sync(true);
+                case "sync" -> main.syncAndPackages();
                 case "build" -> main.build();
                 case "run" -> main.runApplication();
                 case "dev" -> {
@@ -276,6 +276,17 @@ public final class MicronautMain {
 
     // Resolves the scopes of the project, unless the last resolution was of the same package.json, lock and
     // repository and the artifacts it listed are still the files they were. The class path of each scope is kept as a file with a path on each line.
+    // What an installation runs: the dependencies resolved and the declarations written, and then the npm packages
+    // of the application read, so that a package the run time cannot load is said where it was installed and not
+    // at the first build after it. What is read is kept: the build that follows finds it done.
+    private int syncAndPackages() throws IOException, InterruptedException {
+        int status = sync(true);
+        if (status == 0 && Files.isRegularFile(project.classpathFile("build"))) {
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
+        }
+        return status;
+    }
+
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
         Path lock = project.directory().resolve(LOCK_FILE);
@@ -1558,8 +1569,9 @@ public final class MicronautMain {
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
-                if (!line.startsWith("warning: ") || heard.contains(warned(line))) {
-                    System.err.println(line);
+                String shown = said(line, heard, System.getenv("MICRONAUT_TRACE") != null);
+                if (shown != null) {
+                    System.err.println(shown);
                 }
             }
             status = process.waitFor();
@@ -1588,6 +1600,35 @@ public final class MicronautMain {
      * @param line a warning of the tool that reads the npm packages
      * @return the package it is of: the tool names it first
      */
+    /**
+     * What the command says of a line of the tool that reads the npm packages. Of a package that needs modules of
+     * Node.js the run time does not have the tool says a line for the package, with what there is in their place,
+     * and a line for each file: the command says the first, and the others to whoever traces it. Of a package the
+     * project did not ask for it says neither.
+     *
+     * @param line   a line of the tool
+     * @param heard  the packages the project is told of: those it names, and what is installed for them
+     * @param traced whether the command is traced
+     * @return the line to say, or null for none
+     */
+    static String said(String line, Set<String> heard, boolean traced) {
+        if (line.startsWith("needs: ")) {
+            String text = line.substring("needs: ".length());
+            int end = text.indexOf(": ");
+            if (end < 0 || !heard.contains(text.substring(0, end))) {
+                return null;
+            }
+            return "[micronaut] The npm package " + text.substring(0, end) + text.substring(end + 1);
+        }
+        if (!line.startsWith("warning: ")) {
+            return line;
+        }
+        if (!heard.contains(warned(line))) {
+            return null;
+        }
+        return traced || !line.contains(" modules of Node.js the run time does not have") ? line : null;
+    }
+
     static String warned(String line) {
         String text = line.substring("warning: ".length());
         int end = text.indexOf(": ");
