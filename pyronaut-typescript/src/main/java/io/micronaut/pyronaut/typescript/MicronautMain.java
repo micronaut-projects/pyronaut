@@ -110,6 +110,8 @@ public final class MicronautMain {
                     the tests whose name matches, as vitest -t does. --coverage says which lines
                     of the sources the tests ran, and writes coverage/lcov.info
           clean     Removes what the command wrote
+          info      Says which command this is and what it finds on the machine and in the
+                    project: micronaut info --help. --version says the version alone
 
           --project-dir <dir>        The project, the working directory by default
           --local-repository <dir>   The local Maven repository: MICRONAUT_LOCAL_REPOSITORY, or else
@@ -196,13 +198,14 @@ public final class MicronautMain {
     }
 
     static int run(String[] args) {
-        if (args.length > 0 && List.of("create", "generate", "g", "add").contains(args[0])) {
+        if (args.length > 0 && List.of("create", "generate", "g", "add", "info", "version", "--version", "-V").contains(args[0])) {
             // no project yet, or nothing of it to resolve: the options of these are their own
             List<String> rest = List.of(args).subList(1, args.length);
             try {
                 return switch (args[0]) {
                     case "create" -> CreateCommand.run(rest);
                     case "add" -> AddCommand.run(rest);
+                    case "info", "version", "--version", "-V" -> InfoCommand.run(List.of(args));
                     default -> GenerateCommand.run(rest);
                 };
             } catch (IOException e) {
