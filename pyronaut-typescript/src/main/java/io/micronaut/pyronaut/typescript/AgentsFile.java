@@ -50,6 +50,7 @@ final class AgentsFile {
         - `npx micronaut generate controller|bean|client|test|resource <name>` writes a source and its test.
         - `npx micronaut add <feature>` adds a feature of Micronaut Launch.
         - `npx micronaut info` says the versions of everything, for a report of a fault.
+        - `npx micronaut upgrade` names the Micronaut of a newer command in `package.json`.
 
         ## Where things are
 
