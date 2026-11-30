@@ -4092,6 +4092,48 @@ For tests, Pyronaut also creates <code><em>pyronaut</em>/test-classes</code> fro
 </div>
 </div>
 <div class="sect1">
+<h2 id="packageInitializers">Python packages and <code><em>init</em>.py</code></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Organize application code into packages by creating directories under the Python source directory.
+You do not need an <code><em>init</em>.py</code> file: Pyronaut generates the <code><em>init</em>.py</code> of every package it processes.
+The generated initializer exports each top-level class defined in the modules of the package, so both of these imports work:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from bookshelf.book import Book
+from bookshelf import Book</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Pyronaut generates the initializer because packages can be shared between source roots and libraries.
+For example, an application and a library on its classpath can both add modules to the same package.
+The generated initializer merges every contribution, so one source root does not hide another.</p>
+</div>
+<div class="paragraph">
+<p>An <code><em>init</em>.py</code> that is empty or contains only a docstring and comments is accepted.
+Pyronaut ignores the file and uses the generated initializer instead, so a package docstring is not kept at runtime.</p>
+</div>
+<div class="paragraph">
+<p><code>pyronaut process</code> rejects an <code><em>init</em>.py</code> that contains any other code, such as imports, functions, constants, or start-up logic.
+Move that code out of the initializer:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Classes need no re-export. The generated initializer already exports them from the package.</p>
+</li>
+<li>
+<p>Move functions and constants into a module of the package, then import them from that module, for example <code>from bookshelf.util import slugify</code>.</p>
+</li>
+<li>
+<p>Move package start-up work into a bean, for example a <code>@Context</code> bean or a <code>StartupEvent</code> listener, so that Micronaut runs it during application startup (see <a href="#dependencyInjection">Dependency Injection</a>).</p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_resource_directories">Resource directories</h2>
 <div class="sectionbody">
 <div class="paragraph">
@@ -6717,7 +6759,7 @@ class OwnerService:
 <p>avoid mutating module exports dynamically when processors depend on those exports</p>
 </li>
 <li>
-<p>keep <code><em>init</em>.py</code> re-exports straightforward; package initializers are shared outputs, so Pyronaut regenerates them when Python changes</p>
+<p>do not write package <code><em>init</em>.py</code> re-exports; Pyronaut generates package initializers as shared outputs and regenerates them when Python changes (see <a href="#packageInitializers">Python packages and <code><em>init</em>.py</code></a>)</p>
 </li>
 </ul>
 </div>
