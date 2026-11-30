@@ -8084,11 +8084,21 @@ The fixture passes additional properties into the Micronaut context during boots
 <div class="sectionbody">
 <div class="paragraph">
 <p>The fixture returns an application context wrapper.
-You can look up beans by Java class name, Java type, or Python class when Pyronaut can resolve the Python type to its generated bean name.</p>
+You can look up beans by Java class name, Java type, or Python class.</p>
+</div>
+<div class="paragraph">
+<p>A Python class resolves to the Java class Pyronaut generated for it.
+Every module of a Python package shares the Java package of that package, so the class <code>BookRepository</code> declared in <code>bookshelf/repository.py</code> is generated as <code>bookshelf.BookRepository</code>, and <code>my_context[BookRepository]</code> and <code>my_context["bookshelf.BookRepository"]</code> return the same bean.</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import java
+from bookshelf.repository import BookRepository
+
+
+def test_repository(my_context):
+    repository = my_context[BookRepository]
+    assert repository is not None
 
 
 def test_environment(my_context):

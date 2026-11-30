@@ -73,6 +73,7 @@ loadScripts(document, 'script');</script>
 <ol class="toc-list">
 <li><a href="#bootstrapFixture(java.util.Map,org.graalvm.polyglot.Value,java.lang.String%5B%5D,java.lang.String%5B%5D,java.lang.String%5B%5D,java.util.List,boolean,boolean,boolean,boolean,boolean)" tabindex="0">bootstrapFixture(Map, Value, String[], String[], String[], List, boolean, boolean, boolean, boolean, boolean)</a></li>
 <li><a href="#invokeTestFunction(org.graalvm.polyglot.Value)" tabindex="0">invokeTestFunction(Value)</a></li>
+<li><a href="#generatedJavaClass(org.graalvm.polyglot.Value)" tabindex="0">generatedJavaClass(Value)</a></li>
 <li><a href="#createMicronautTestValue(java.lang.String%5B%5D,java.lang.String%5B%5D,java.lang.String%5B%5D,boolean,boolean,boolean,boolean,boolean)" tabindex="0">createMicronautTestValue(String[], String[], String[], boolean, boolean, boolean, boolean, boolean)</a></li>
 <li><a href="#start(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue)" tabindex="0">start(Value, MicronautTestValue)</a></li>
 <li><a href="#resolveTestProperties(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue,java.util.Map)" tabindex="0">resolveTestProperties(Value, MicronautTestValue, Map)</a></li>
@@ -240,34 +241,39 @@ Micronaut Test loads property sources and service-backed test resources.</div>
 <div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
 <div class="block">Builds a Micronaut test value from GraalPy-friendly inputs.</div>
 </div>
-<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>io.micronaut.context.ApplicationContext</code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#getContext()" class="member-name-link">getContext</a>()</code></div>
-<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a></code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#interceptTestBody(io.micronaut.test.pytest.extension.PytestMicronautExtension.Callable,java.lang.String)" class="member-name-link">interceptTestBody</a><wbr>(<a href="PytestMicronautExtension.Callable.html" title="interface in io.micronaut.test.pytest.extension">PytestMicronautExtension.Callable</a>&nbsp;body,
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static @Nullable <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Class.html" title="class or interface in java.lang" class="external-link">Class</a><wbr>&lt;?&gt;</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#generatedJavaClass(org.graalvm.polyglot.Value)" class="member-name-link">generatedJavaClass</a><wbr>(@Nullable org.graalvm.polyglot.Value&nbsp;pythonClass)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">Resolves a Python class to the Java class the Python compiler generated for it.</div>
+</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>io.micronaut.context.ApplicationContext</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#getContext()" class="member-name-link">getContext</a>()</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#interceptTestBody(io.micronaut.test.pytest.extension.PytestMicronautExtension.Callable,java.lang.String)" class="member-name-link">interceptTestBody</a><wbr>(<a href="PytestMicronautExtension.Callable.html" title="interface in io.micronaut.test.pytest.extension">PytestMicronautExtension.Callable</a>&nbsp;body,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testName)</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
 <div class="block">Runs a test body inside the <code>TestMethodInterceptor</code> chain of the
 extension serving the current test, so that the interceptors configured by <code>MicronautTest</code>
 actually wrap it.</div>
 </div>
-<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="PytestMicronautExtension.TestFunctionResult.html" title="class in io.micronaut.test.pytest.extension">PytestMicronautExtension.TestFunctionResult</a></code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#invokeTestFunction(org.graalvm.polyglot.Value)" class="member-name-link">invokeTestFunction</a><wbr>(org.graalvm.polyglot.Value&nbsp;invocation)</code></div>
-<div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="PytestMicronautExtension.TestFunctionResult.html" title="class in io.micronaut.test.pytest.extension">PytestMicronautExtension.TestFunctionResult</a></code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#invokeTestFunction(org.graalvm.polyglot.Value)" class="member-name-link">invokeTestFunction</a><wbr>(org.graalvm.polyglot.Value&nbsp;invocation)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
 <div class="block">Invokes a pytest test function through Java so Java exceptions are converted before pytest wrappers see them.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>protected void</code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#postProcessBuilder(io.micronaut.context.ApplicationContextBuilder)" class="member-name-link">postProcessBuilder</a><wbr>(io.micronaut.context.ApplicationContextBuilder&nbsp;builder)</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
 <div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>protected void</code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#resolveTestProperties(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue,java.util.Map)" class="member-name-link">resolveTestProperties</a><wbr>(org.graalvm.polyglot.Value&nbsp;context,
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#postProcessBuilder(io.micronaut.context.ApplicationContextBuilder)" class="member-name-link">postProcessBuilder</a><wbr>(io.micronaut.context.ApplicationContextBuilder&nbsp;builder)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>protected void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#resolveTestProperties(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue,java.util.Map)" class="member-name-link">resolveTestProperties</a><wbr>(org.graalvm.polyglot.Value&nbsp;context,
  io.micronaut.test.annotation.MicronautTestValue&nbsp;testAnnotationValue,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Map.html" title="class or interface in java.util" class="external-link">Map</a>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>,<wbr><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html" title="class or interface in java.lang" class="external-link">Object</a>&gt;&nbsp;testProperties)</code></div>
-<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>@Nullable <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#start(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue)" class="member-name-link">start</a><wbr>(org.graalvm.polyglot.Value&nbsp;node,
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>@Nullable <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#start(org.graalvm.polyglot.Value,io.micronaut.test.annotation.MicronautTestValue)" class="member-name-link">start</a><wbr>(org.graalvm.polyglot.Value&nbsp;node,
  io.micronaut.test.annotation.MicronautTestValue&nbsp;testAnnotationValue)</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Starts Micronaut test support for a pytest node.</div>
 </div>
 </div>
@@ -393,6 +399,30 @@ actually wrap it.</div>
 <dd><code>invocation</code> - A zero-argument Python callable that invokes the test function with pytest fixtures.</dd>
 <dt>Returns:</dt>
 <dd>The invocation result.</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="generatedJavaClass(org.graalvm.polyglot.Value)">
+<h3>generatedJavaClass</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="annotations">@Nullable
+</span><span class="modifiers">public static</span>&nbsp;<span class="return-type">@Nullable <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Class.html" title="class or interface in java.lang" class="external-link">Class</a>&lt;?&gt;</span>&nbsp;<span class="element-name">generatedJavaClass</span><wbr><span class="parameters">(@Nullable
+ @Nullable org.graalvm.polyglot.Value&nbsp;pythonClass)</span></div>
+<div class="block">Resolves a Python class to the Java class the Python compiler generated for it.
+
+<p>The resolution is delegated to the host access Micronaut Core configures for the GraalPy
+context, which maps a Python class passed where a <code>Class</code> is expected through the
+application's registered target type mappings and, for generated interfaces and abstract
+classes that have no mapping, through the names the compiler gives generated classes. Asking it
+keeps the test context lookup in step with the compiler instead of re-deriving the generated
+class name from the Python module.</p></div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>pythonClass</code> - The Python class.</dd>
+<dt>Returns:</dt>
+<dd>The generated Java class, or <code>null</code> if the class has no generated Java class.</dd>
 </dl>
 </div>
 </section>
