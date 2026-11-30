@@ -475,6 +475,21 @@ installed, setup runs <code>pyenv install</code> if pyenv is available, and othe
 <code>~/.pyronaut/sdks</code>.</p>
 </div>
 <div class="paragraph">
+<p>To use a GraalPy installed elsewhere, name its executable in <code>~/.pyronaut/settings.toml</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[graalpy]
+executable = "/opt/graalpy-25.4.4/bin/graalpy"</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The <code>PYRONAUT_GRAALPY</code> environment variable overrides that setting. Setup then uses only that interpreter: it never
+searches pyenv, installs, or downloads GraalPy, and it fails when the executable does not exist or when
+<code>graalpy --version</code> does not report the version that <code>pyronaut --version</code> shows. Run <code>pyronaut setup</code> again after you
+change the setting; until then, other commands report that setup is required.</p>
+</div>
+<div class="paragraph">
 <p>Pyronaut records setup state in <code>setup.json</code> under the Pyronaut home directory:</p>
 </div>
 <div class="listingblock">
@@ -8779,6 +8794,7 @@ additional-test-resources = ["tests-fixtures"]</code></pre>
 It then locates the exact GraalPy interpreter the SDK was built with (shown by <code>pyronaut --version</code> as <code>GraalPy Interpreter</code>, for example <code>graalpy3.13-25.4.4</code>).
 Setup reuses a matching GraalPy when the CLI itself runs on one, when <code>~/.pyronaut/sdks/&lt;version&gt;</code> already contains one, or when pyenv already has that version installed.
 Otherwise it runs <code>pyenv install &lt;version&gt;</code> when pyenv is available, and falls back to downloading the checksum-verified GraalPy release from GitHub into <code>~/.pyronaut/sdks/&lt;version&gt;</code>.
+An explicitly configured interpreter, from the <code>PYRONAUT_GRAALPY</code> environment variable or <code>executable</code> in the <code>[graalpy]</code> table of <code>~/.pyronaut/settings.toml</code> (the environment variable wins), replaces that search: setup validates it with <code>graalpy --version</code> and fails with the reported version when it does not match, instead of falling back to another GraalPy. Changing the configured executable requires <code>pyronaut setup</code> again.
 Delegated commands receive that interpreter through <code>PYRONAUT_PYTHON_EXECUTABLE</code> and <code>PATH</code>; a project <code>.venv</code> takes precedence.
 It then seeds wheel-bundled Pyronaut artifacts into the selected Maven repository, and resolves the wheel&#8217;s portable dependency descriptors, including the compiler classpaths of the native launchers.
 Setup does not download the native <code>pyronaut-dev</code>, <code>pyronaut-run</code>, and <code>pyronaut-run-python</code> launchers.
@@ -8877,7 +8893,7 @@ Unlike the execution commands it never requires valid setup state, so it can dia
 <p>GraalVM JDK: the discovery used by <code>pyronaut setup --offline</code> (<code>JAVA_HOME</code>, <code>~/.pyronaut/sdks</code>, SDKMAN, jenv, Gradle JDKs) finds a GraalVM JDK 25+. The check reports a warning when it silently ignores <code>JAVA_HOME</code> because it does not point to a compatible GraalVM.</p>
 </li>
 <li>
-<p>GraalPy: inside a project, the check verifies that <code>.venv</code> uses GraalPy; otherwise it checks the GraalPy recorded by <code>pyronaut setup</code>, or a GraalPy selected by <code>PYENV_VERSION</code>, by the global <code>~/.pyenv/version</code> file, or found on <code>PATH</code>. A GraalPy other than the version bundled with the SDK is a warning.</p>
+<p>GraalPy: inside a project, the check verifies that <code>.venv</code> uses GraalPy; otherwise it checks the GraalPy configured by <code>PYRONAUT_GRAALPY</code> or <code>[graalpy] executable</code>, the GraalPy recorded by <code>pyronaut setup</code>, or a GraalPy selected by <code>PYENV_VERSION</code>, by the global <code>~/.pyenv/version</code> file, or found on <code>PATH</code>. A GraalPy other than the version bundled with the SDK is a warning.</p>
 </li>
 <li>
 <p>Interpreter: the check verifies that the pieces agree. <code>PYRONAUT_PYTHON_EXECUTABLE</code> must point at an existing GraalPy, an activated <code>VIRTUAL_ENV</code> must be the project <code>.venv</code>, and the <code>.venv</code> must use the currently selected GraalPy (the check reports a <code>.venv</code> that remained after <code>pyenv global</code> moved to another version, or whose base interpreter someone removed).</p>
@@ -10758,6 +10774,9 @@ ASCII set for the Java tools.</p>
 </li>
 <li>
 <p><code>PYRONAUT_TEST_RESOURCES_DISABLED=true</code>: disables automatic test-resources orchestration for <code>dev</code> and <code>test</code>.</p>
+</li>
+<li>
+<p><code>PYRONAUT_GRAALPY=&lt;graalpy&gt;</code>: the GraalPy interpreter that <code>pyronaut setup</code> validates and records instead of searching for or provisioning one; overrides <code>[graalpy] executable</code> in <code>~/.pyronaut/settings.toml</code>.</p>
 </li>
 <li>
 <p><code>PYRONAUT_PYTHON_EXECUTABLE=&lt;python&gt;</code>: overrides the GraalPy interpreter that <code>pyronaut setup</code> recorded for delegated commands, and the Python executable used for wheel builds.</p>
