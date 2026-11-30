@@ -8892,7 +8892,7 @@ Pass a version such as <code>1.0.0</code> or <code>v1.0.0</code> to install that
 <div class="olist arabic">
 <ol class="arabic">
 <li>
-<p>downloads the release&#8217;s wheel and installs it with <code>pip</code> into the Python environment that runs <code>pyronaut</code>;</p>
+<p>downloads the release&#8217;s wheel and installs it into the Python environment that runs <code>pyronaut</code>, with the installer that manages that environment (see below);</p>
 </li>
 <li>
 <p>runs the new version&#8217;s <code>pyronaut setup</code>, which prepares the Maven repository recorded by the previous setup (commands download the matching native launchers when they first need them);</p>
@@ -8905,6 +8905,38 @@ Pass a version such as <code>1.0.0</code> or <code>v1.0.0</code> to install that
 <div class="paragraph">
 <p>Update never removes versions newer than the one it installs, nor a launcher version pinned by <code>[native-images].version</code>.
 If setup fails, the new wheel stays installed and older versions are kept; fix the reported problem and run <code>pyronaut setup</code>.</p>
+</div>
+<div class="paragraph">
+<p>Update picks the installer from the environment that runs <code>pyronaut</code>:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 33.3333%;">
+<col style="width: 66.6667%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Installed with</th>
+<th class="tableblock halign-left valign-top">Wheel installed with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>uv tool install pyronaut</code>, or into a <code>uv venv</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>uv pip install --python &lt;environment python&gt; --no-deps &lt;wheel&gt;</code>. A uv tool receipt is left as it is, so <code>uv tool upgrade pyronaut</code> keeps working.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pipx install pyronaut</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">pipx&#8217;s shared <code>pip</code>, or <code>pipx runpip pyronaut install</code> when the environment has no <code>pip</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pip install pyronaut</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pip</code> from the same Python, or <code>uv pip install --python</code> when that Python has no <code>pip</code>.</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>When the matching installer is not on the <code>PATH</code>, update installs nothing and prints the command to run instead, for example <code>uv tool upgrade pyronaut &amp;&amp; pyronaut setup</code> (or <code>uv tool install --force pyronaut==&lt;version&gt; &amp;&amp; pyronaut setup</code> for a requested version).</p>
 </div>
 <div class="paragraph">
 <p><code>--check</code> reports an available update without installing it, and <code>--keep-old</code> skips the removal of older versions.
