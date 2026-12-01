@@ -46,6 +46,8 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -69,6 +71,8 @@ public final class JavaToolchain {
     private static final String DEFAULT_VERSION = JAVA_VERSION + "i4";
     // how long a download may go without a byte before it is given up, with the lock on the kept JDKs it holds
     private static final Duration STALLED = Duration.ofSeconds(90);
+    // an entry of NO_PROXY that names a port: host:port, *.domain:port or .domain:port
+    private static final Pattern HOST_PORT = Pattern.compile("([^:\\[\\]]+):(\\d+)");
 
     private final Function<String, String> environment;
     private final Path sdks;
@@ -184,10 +188,7 @@ public final class JavaToolchain {
                 return installed.get();
             }
             messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
-            downloaded = download(from, sha256 == null || sha256.isBlank() ? null : sha256.strip().toLowerCase(Locale.ROOT));
-        }
-        if (!downloaded.serves(javaVersion)) {
-            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+            downloaded = download(from, sha256 == null || sha256.isBlank() ? null : sha256.strip().toLowerCase(Locale.ROOT), javaVersion);
         }
         return downloaded;
     }
@@ -208,8 +209,9 @@ public final class JavaToolchain {
             + (platform.equals("windows") ? "zip" : "tar.gz");
     }
 
-    // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones
-    private Jdk download(URI url, String sha256) throws IOException {
+    // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones. A JDK that does
+    // not serve the version is not kept: kept, it would be found again, and no later download could replace it.
+    private Jdk download(URI url, String sha256, int javaVersion) throws IOException {
         Files.createDirectories(sdks);
         String path = url.getPath() == null ? "" : url.getPath();
         String name = path.substring(path.lastIndexOf('/') + 1);
@@ -297,6 +299,13 @@ public final class JavaToolchain {
                 }
                 top = directories.get(0);
             }
+            Jdk unpackedJdk = Jdk.read(top);
+            if (unpackedJdk == null) {
+                throw new IOException(name + " does not hold a JDK");
+            }
+            if (!unpackedJdk.serves(javaVersion)) {
+                throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+            }
             Path kept = sdks.resolve(top.getFileName().toString());
             if (!Files.exists(kept)) {
                 try {
@@ -330,8 +339,17 @@ public final class JavaToolchain {
         String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
         String excluded = named("NO_PROXY");
         if (excluded != null) {
+            int port = url.getPort() >= 0 ? url.getPort() : "https".equalsIgnoreCase(url.getScheme()) ? 443 : 80;
             for (String pattern : excluded.split(",")) {
                 String suffix = pattern.strip().toLowerCase(Locale.ROOT);
+                // host:port excludes the host on that port only
+                Matcher withPort = HOST_PORT.matcher(suffix);
+                if (withPort.matches()) {
+                    if (Integer.parseInt(withPort.group(2)) != port) {
+                        continue;
+                    }
+                    suffix = withPort.group(1);
+                }
                 suffix = suffix.startsWith("*") ? suffix.substring(1) : suffix;
                 if (suffix.equals("*") || !suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix))) {
                     return Optional.empty();

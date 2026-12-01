@@ -152,6 +152,14 @@ class JavaToolchainTest {
             Path others = directory.resolve("others");
             new JavaToolchain(name -> null, others, said::add).require(25, url, null, false);
             assertTrue(said.stream().anyMatch(line -> line.contains(checksum) && line.contains("not checked")), said.toString());
+            // a JDK older than the one asked for is not kept: kept, it would be found again, and no later download
+            // could take its place
+            Path older = directory.resolve("older");
+            String message = assertThrows(IllegalStateException.class, () -> new JavaToolchain(name -> null, older, said::add).require(26, url, null, false)).getMessage();
+            assertTrue(message.contains("needs a GraalVM for Java 26"), message);
+            try (Stream<Path> kept = Files.list(older)) {
+                assertEquals(List.of(".lock"), kept.map(file -> file.getFileName().toString()).toList());
+            }
         } finally {
             server.stop(0);
         }
@@ -180,6 +188,12 @@ class JavaToolchainTest {
         JavaToolchain small = new JavaToolchain(Map.of("https_proxy", "proxy.example:8080")::get, sdks, line -> { });
         assertEquals(8080, ((InetSocketAddress) small.proxy(download).orElseThrow().select(download).get(0).address()).getPort());
         assertTrue(new JavaToolchain(Map.<String, String>of()::get, sdks, line -> { }).proxy(download).isEmpty());
+        // an entry with a port excludes the host on that port only, the one of the scheme where the address has none
+        JavaToolchain ported = new JavaToolchain(Map.of("HTTPS_PROXY", "http://proxy.example:3128", "NO_PROXY", "downloads.example.com:443,.mirror.example:8443")::get, sdks, line -> { });
+        assertTrue(ported.proxy(download).isEmpty());
+        assertTrue(ported.proxy(URI.create("https://downloads.example.com:8443/jdk.tar.gz")).isPresent());
+        assertTrue(ported.proxy(URI.create("https://a.mirror.example:8443/jdk.tar.gz")).isEmpty());
+        assertTrue(ported.proxy(URI.create("https://a.mirror.example/jdk.tar.gz")).isPresent());
     }
 
     private Path jdk(String path, String javaVersion, String graalVmVersion) throws IOException {
