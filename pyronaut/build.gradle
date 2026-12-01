@@ -1,6 +1,7 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
 import io.micronaut.pyronaut.gradle.PyronautGraalVmDevBuilds
 import org.gradle.api.GradleException
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.nio.file.Files
 import java.util.regex.Pattern
 
@@ -302,6 +303,7 @@ tasks.register("prepareWheelSources", Sync) {
         def installerClasspathEntries = (new File(toolsRoot, "pyronaut-install/lib").listFiles() ?: [])
             .findAll { it.isFile() && (it.name.endsWith(".jar") || it.name.endsWith(".pom")) }
             .collect { it.name } as Set
+        def bundledToolArtifacts = [] as Set
         def originProjects = delegatedCliProjects.collectEntries { cliProject ->
             def command = cliProject.command
             [(command): cliProject.path]
@@ -362,9 +364,11 @@ tasks.register("prepareWheelSources", Sync) {
                             )
                         }
                         def artifact = matches.first()
-                        // only Pyronaut's own modules: the projects of an included Micronaut core build are
-                        // resolved from Maven like any other Micronaut module
-                        if (artifact.moduleVersion.id.group == projectGroup) {
+                        // Pyronaut's own modules, and the projects of a Micronaut core build included from source:
+                        // that core is a snapshot Maven may resolve to a different build than the installer bundles
+                        if (artifact.moduleVersion.id.group == projectGroup
+                            || artifact.id.componentIdentifier instanceof ProjectComponentIdentifier) {
+                            bundledToolArtifacts.add(fileName)
                             return "bundled\t${fileName}"
                         }
                         def classifier = artifact.classifier ?: ""
@@ -452,7 +456,8 @@ tasks.register("prepareWheelSources", Sync) {
         // build-generated descriptors by pyronaut-install.
         sharedLib.listFiles()?.findAll { it.isFile() }.each { artifact ->
             def repositoryOwnedJar = artifact.name.startsWith("micronaut-pyronaut-") && artifact.name.endsWith(".jar")
-            if (!installerClasspathEntries.contains(artifact.name) && !repositoryOwnedJar) {
+            if (!installerClasspathEntries.contains(artifact.name) && !repositoryOwnedJar
+                && !bundledToolArtifacts.contains(artifact.name)) {
                 artifact.delete()
             }
         }
