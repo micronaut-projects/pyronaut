@@ -2,9 +2,12 @@
 # platform, then @micronaut-projects/cli, which names them, then create-micronaut, which depends on it. The archives are also
 # attached to the release.
 #
-# npm trusted publishing: the job's OIDC token is the credential, so there is no npm token among the secrets, and
-# npm records the provenance of each version. Each package needs this workflow and the environment npm named as
-# its trusted publisher on npmjs.com. Nothing is published until the repository variable NPM_PUBLISH is 'true'.
+# npm trusted publishing: the job's OIDC token is the credential, and npm records the provenance of each version.
+# Each package needs this workflow and the environment npm named as its trusted publisher on npmjs.com, which npm
+# offers only for a package that exists. So the first release publishes with an access token instead: the secret
+# NPM_TOKEN of the environment npm, a granular token that may write the scope and create-micronaut. Once each
+# package has its trusted publisher, delete the secret: every release after is published by OIDC alone. Nothing is
+# published until the repository variable NPM_PUBLISH is 'true'.
 name: Publish npm release
 on:
   release:
@@ -74,16 +77,24 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
       - name: Publish to npm
         env:
           VERSION: ${{ needs.version.outputs.version }}
           DIST_TAG: ${{ needs.version.outputs.dist-tag }}
+          # for the first release only: see the top of this file
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          cd dist
           # trusted publishing needs npm 11.5.1 or later
+          if ! node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$(npm --version)"; then
+            npm install --global npm@11
+          fi
           npm --version
+          if [[ -n "${NPM_TOKEN}" ]]; then
+            echo "::notice::Publishing with the access token NPM_TOKEN: delete it once each package has its trusted publisher"
+            npm config set "//registry.npmjs.org/:_authToken" "${NPM_TOKEN}"
+          fi
+          cd dist
           publish() {
             local name="$1" archive="$2"
             if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
