@@ -235,9 +235,9 @@ public class PyronautRunMain implements Callable<Integer> {
      *
      * @param root The project directory
      * @return The resolved project
-     * @throws Exception If the project cannot be read
+     * @throws IOException If the project cannot be read
      */
-    private ResolvedProject resolveProject(Path root) throws Exception {
+    private ResolvedProject resolveProject(Path root) throws IOException {
         PyprojectModel model;
         ResolvedProjectLayout layout;
         if (isPackagedJar()) {
