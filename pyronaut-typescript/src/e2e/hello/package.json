@@ -1,0 +1,35 @@
+{
+  "name": "hello",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "micronaut build",
+    "start": "micronaut run",
+    "test": "micronaut test",
+    "prepare": "micronaut sync"
+  },
+  "devDependencies": {
+    "@micronaut/cli": "0.0.0",
+    "typescript": "7.1.0-beta",
+    "vitest": "5.1.0"
+  },
+  "micronaut": {
+    "core": "5.3.0-SNAPSHOT",
+    "platform": "5.2.4",
+    "dependencies": {
+      "runtime": [
+        "ch.qos.logback:logback-classic",
+        "io.micronaut.serde:micronaut-serde-jackson",
+        "io.micronaut:micronaut-http-server-netty"
+      ],
+      "build": [
+        "io.micronaut.serde:micronaut-serde-processor",
+        "io.micronaut:micronaut-http-validation"
+      ],
+      "test": [
+        "io.micronaut:micronaut-http-client"
+      ]
+    }
+  }
+}

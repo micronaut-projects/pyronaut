@@ -1,0 +1,131 @@
+# The micronaut command of TypeScript projects, through npm as a developer gets it: its packages are built and
+# served by a registry of their own, the command is installed from it, and a sample project is installed, tested,
+# built and run with it. Linux on x64 only for now; publish-npm-release.yml builds every platform.
+name: TypeScript command
+on:
+  push:
+    branches:
+      - master
+      - '[0-9]+.[0-9]+.x'
+    paths: &paths
+      - 'pyronaut-typescript/**'
+      - 'pyronaut-config-model/**'
+      - 'pyronaut-dev-launch/**'
+      - 'pyronaut-jar-build/**'
+      - 'pyronaut-native-metadata/**'
+      - 'pyronaut-resolve/**'
+      - 'pyronaut-toolchain/**'
+      - 'micronaut-core'
+      - 'gradle/**'
+      - '.github/workflows/typescript-command*.yml'
+  pull_request:
+    branches:
+      - master
+      - '[0-9]+.[0-9]+.x'
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: typescript-command-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  packages:
+    uses: ./.github/workflows/typescript-command-packages.yml
+    secrets: inherit
+    with:
+      platforms: '["linux-x64"]'
+
+  through-npm:
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
+      DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
+      DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
+      REGISTRY: http://localhost:4873
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          submodules: true
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: npm-linux-x64
+          path: ${{ runner.temp }}/npm-dist
+      - name: Serve the packages
+        id: registry
+        run: |
+          set -euo pipefail
+          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf "${REGISTRY}/@micronaut/cli" > /dev/null && break
+            sleep 1
+          done
+          archive="$(basename "$(ls "${RUNNER_TEMP}"/npm-dist/micronaut-cli-[0-9]*.tgz)")"
+          version="${archive#micronaut-cli-}"
+          echo "version=${version%.tgz}" >> "${GITHUB_OUTPUT}"
+      - name: Install the command from the registry
+        env:
+          VERSION: ${{ steps.registry.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/command" && cd "${RUNNER_TEMP}/command"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "--@micronaut:registry=${REGISTRY}" "@micronaut/cli@${VERSION}"
+          npx micronaut --version
+      # The sample needs the TypeScript modules of Micronaut Core, which the core of the submodule has once
+      # micronaut-core#14637 is merged
+      - name: Check that the core has the TypeScript modules
+        id: core
+        run: |
+          if [[ -f micronaut-core/inject-typescript/build.gradle.kts ]]; then
+            echo "typescript=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::The core of the submodule has no TypeScript modules: the sample project is not built"
+          fi
+      - name: Set up GraalVM
+        if: steps.core.outputs.typescript == 'true'
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.4'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Gradle
+        if: steps.core.outputs.typescript == 'true'
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Publish the core of the submodule to a local repository
+        if: steps.core.outputs.typescript == 'true'
+        run: ./gradlew -p micronaut-core publishToMavenLocal "-Dmaven.repo.local=${RUNNER_TEMP}/m2" -x javadoc -x test --no-daemon
+      - name: Install, test, build and run the sample project
+        if: steps.core.outputs.typescript == 'true'
+        env:
+          VERSION: ${{ steps.registry.outputs.version }}
+          MICRONAUT_LOCAL_REPOSITORY: ${{ runner.temp }}/m2
+        run: |
+          set -euo pipefail
+          cp -R pyronaut-typescript/src/e2e/hello "${RUNNER_TEMP}/hello" && cd "${RUNNER_TEMP}/hello"
+          echo "@micronaut:registry=${REGISTRY}" > .npmrc
+          npm pkg set "devDependencies.@micronaut/cli=${VERSION}"
+          # prepare runs micronaut sync
+          npm install --no-audit --no-fund
+          npm test
+          npm run build
+          java -jar dist/hello-0.1.0.jar > "${RUNNER_TEMP}/hello.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -sf http://localhost:8080/hello/CI > "${RUNNER_TEMP}/response.txt" && break
+            sleep 1
+          done
+          kill %1 || true
+          grep -q 'Hello, CI' "${RUNNER_TEMP}/response.txt" || { cat "${RUNNER_TEMP}/hello.log"; exit 1; }
+      - name: Show the registry's log
+        if: failure()
+        run: cat "${RUNNER_TEMP}/registry.log" || true

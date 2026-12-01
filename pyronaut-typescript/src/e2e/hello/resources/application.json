@@ -1,0 +1,8 @@
+{
+  "$schema": "../.micronaut/schemas/micronaut-application.schema.json",
+  "micronaut": {
+    "application": {
+      "name": "hello"
+    }
+  }
+}
