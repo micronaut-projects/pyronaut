@@ -216,43 +216,15 @@
 </div>
 <div class="paragraph">
 <p>Use type hints and decorators to build applications for development, direct
-execution, or deployment as JVM applications, native executables, or
+execution, or deployment on the Java virtual machine (JVM), as native executables, or in
 containers. You write ordinary Python while Pyronaut connects it to the
 Micronaut application model.</p>
 </div>
 <div class="sect1">
-<h2 id="_recommended_path">Recommended path</h2>
-<div class="sectionbody">
-<div class="olist arabic">
-<ol class="arabic">
-<li>
-<p>Start with <a href="#installation">Installing Pyronaut</a>.</p>
-</li>
-<li>
-<p>Follow <a href="#project">Create a Pyronaut Project</a> to build a project in project mode; complete <a href="#project-installation">Step 3: Install project dependencies</a> before running pytest. Alternatively, follow <a href="#fastApiTutorial">The FastAPI Tutorial</a> to try direct-source mode without a project virtual environment.</p>
-</li>
-<li>
-<p>After the tutorial, read <a href="#concepts">Micronaut Concepts for Python Developers</a>. The remaining chapters assume you
-understand these concepts. Then use <a href="#configuration">Configure a Pyronaut Project</a> as you add dependencies and
-application settings.</p>
-</li>
-<li>
-<p>Use <a href="#testing">Testing</a> and <a href="#packaging">Packaging and Deployment</a> when you are ready to verify and distribute the application.</p>
-</li>
-</ol>
-</div>
-<div class="paragraph">
-<p>If an existing Maven or Gradle build manages the project, or if Python code
-needs Java libraries, see <a href="#mavenGradle">Using Maven and Gradle Projects</a> and
-<a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a>.</p>
-</div>
-</div>
-</div>
-<div class="sect1">
-<h2 id="_a_minimal_application">A minimal application</h2>
+<h2 id="minimalApplication">A minimal application</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Create <code>app.py</code>:</p>
+<p>A Pyronaut application can start from a single file. Create <code>app.py</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -273,54 +245,199 @@ def index() -&gt; dict[str, str]:
 </div>
 </div>
 <div class="paragraph">
-<p>Pyronaut processes the source, starts a server on port 8080, and reloads it when the file changes. The route returns JSON, Pyronaut generates an OpenAPI description, and it serves Swagger UI at <code>/swagger-ui/index.html</code>. This direct-source application does not need <code>pyproject.toml</code>, a GraalPy virtual environment, or a separate application server.</p>
+<p>Pyronaut processes the source, starts a server on port 8080, and reloads it when the file changes. The route returns
+JSON, and Swagger UI for the generated OpenAPI description is served at <code>/swagger-ui/index.html</code>. There is no separate
+application server to install.</p>
+</div>
+<div class="paragraph">
+<p>Add a <code>pyproject.toml</code> when the application grows beyond a few files, needs packages from PyPI, needs Python tests run
+with pytest, or needs to be packaged; <a href="#project">Create a Pyronaut Project</a> shows the layout. Until then, the single
+file is enough.</p>
 </div>
 </div>
 </div>
 <div class="sect1">
-<h2 id="_why_choose_pyronaut">Why choose Pyronaut</h2>
+<h2 id="_recommended_path">Recommended path</h2>
 <div class="sectionbody">
-<div class="paragraph">
-<p>A typical production Python service combines a web framework, an application
-server, validation, serialization, testing, observability, packaging, and
-deployment tooling. Pyronaut connects these concerns through one application
-model on top of Micronaut.</p>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><a href="#installation">Install Pyronaut</a> and run <code>pyronaut setup</code>.</p>
+</li>
+<li>
+<p>Run the <a href="#minimalApplication">minimal application</a> above.</p>
+</li>
+<li>
+<p>Follow <a href="#fastApiTutorial">The FastAPI Tutorial</a>, which grows that single file into an API with validation, a request
+body, and tests.</p>
+</li>
+<li>
+<p>Move to a project with <a href="#project">Create a Pyronaut Project</a>, which uses the standard <code>pyproject.toml</code>, <code>src/</code>, and
+<code>tests/</code> layout and pytest fixtures.</p>
+</li>
+<li>
+<p>Read <a href="#concepts">Micronaut Concepts for Python Developers</a>. The remaining chapters assume you understand these
+concepts. Then use <a href="#configuration">Configure a Pyronaut Project</a> as you add dependencies and application settings.</p>
+</li>
+<li>
+<p>Use <a href="#testing">Testing</a> and <a href="#packaging">Packaging and Deployment</a> when you are ready to verify and distribute the
+application.</p>
+</li>
+</ol>
 </div>
 <div class="paragraph">
-<p>Compared with Flask and FastAPI:</p>
+<p>If an existing Maven or Gradle build manages the project, or if Python code needs Java libraries, see
+<a href="#mavenGradle">Using Maven and Gradle Projects</a> and <a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_why_a_python_developer_might_use_pyronaut">Why a Python developer might use Pyronaut</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p><strong>Speed.</strong> Pyronaut runs your Python code on GraalPy, a Python implementation with a just-in-time compiler, inside the
+JVM. After warm-up, request handling is fast: in our measurements of an endpoint that reads one row
+from PostgreSQL, a Pyronaut application on the JVM handled about four times the requests per second of the equivalent
+FastAPI application under Uvicorn, with lower p99 latency. Treat that as a starting point and measure your own workload.</p>
+</div>
+<div class="paragraph">
+<p><strong>Batteries included.</strong> Routing, request validation, JSON serialization, configuration files, dependency injection (the
+framework creates your service objects and passes them to the code that needs them, so you do not wire them up by
+hand), OpenAPI documentation, health checks, and a test client are part of the framework rather than separate packages
+you choose and glue together.</p>
+</div>
+<div class="paragraph">
+<p><strong>Databases in development and tests without setup.</strong> Enable Test Resources, declare a PostgreSQL driver, and leave the
+connection URL out of <code>application.toml</code>. When you run <code>pyronaut dev</code> or <code>pyronaut test</code>, Pyronaut starts PostgreSQL in a Docker container
+and passes the URL and credentials to the application, so there is no connection string to copy into a <code>.env</code> file and
+no database to install. See <a href="#testResources">Test Resources and Docker</a>.</p>
+</div>
+<div class="paragraph">
+<p><strong>One command-line tool.</strong> <code>pyronaut</code> creates projects, installs Python and Java dependencies, runs the development server
+with reload, runs tests, and builds wheels, container images, and standalone executables.</p>
+</div>
+<div class="sect2">
+<h3 id="_where_pyronaut_is_weaker">Where Pyronaut is weaker</h3>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Install size.</strong> The CLI wheel is about 72 MB, and <code>pyronaut setup</code> downloads a GraalVM JDK and GraalPy. With the
+optional native launchers and a project virtual environment, expect about 3.4 GiB on disk; see
+<a href="#installation">Installing Pyronaut</a> for the breakdown.</p>
+</li>
+<li>
+<p><strong>C extensions.</strong> GraalPy runs pure-Python packages, and many popular packages with C extensions, but not every package
+on PyPI. Check a package before you depend on it; <code>pyronaut doctor</code> reports GraalPy&#8217;s published compatibility results
+for the packages a project declares. See <a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a>.</p>
+</li>
+<li>
+<p><strong>Startup on the JVM.</strong> A JVM application takes seconds to start, longer than Uvicorn. Native executables start much
+faster; see <a href="#packaging">Packaging and Deployment</a>.</p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_compared_with_flask_and_fastapi">Compared with Flask and FastAPI</h2>
+<div class="sectionbody">
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 14.2857%;">
+<col style="width: 28.5714%;">
+<col style="width: 28.5714%;">
+<col style="width: 28.5715%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top"></th>
+<th class="tableblock halign-left valign-top">Flask</th>
+<th class="tableblock halign-left valign-top">FastAPI</th>
+<th class="tableblock halign-left valign-top">Pyronaut</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Routing</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.route</code> decorators on functions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.get</code> decorators on functions; type hints bind parameters</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@Get</code>, <code>@Post</code> decorators on functions or on methods of a <code>@Controller</code> class; type hints bind parameters. Routes are
+checked when the source is processed, before the server starts.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Validation</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Add-on packages such as Marshmallow or WTForms</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pydantic models</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Dataclasses with constraints in <code>Annotated</code>, such as <code>Annotated[str, NotBlank]</code>. Invalid input returns
+<code>400 Bad Request</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Database access</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Add-on packages such as SQLAlchemy</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Add-on packages such as SQLAlchemy or SQLModel</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Micronaut Data repositories or JDBC from Python, or pure-Python database libraries. Connection pools and transactions
+come from configuration.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Testing</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">pytest with the Flask test client</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">pytest with <code>TestClient</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">pytest or JUnit-style modules run with <code>pyronaut test</code>; a <code>requests</code>-compatible client targets an embedded server.
+Databases and other services can start automatically in Docker.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Packaging</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">You choose the WSGI server, Docker image, and process manager</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">You choose the ASGI server and Docker image</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pyronaut build</code> produces a wheel, a runnable JAR (a Java archive started with <code>java -jar</code>), a container image, or a native executable. The server is built in.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Startup and throughput</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Starts quickly; throughput limited by CPython and the GIL</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Starts quickly; good I/O concurrency with <code>async</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Seconds to start on the JVM, fast with a native executable. Higher throughput after warm-up, and several Python
+interpreter contexts can run Python code in parallel.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Ecosystem and C extensions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">All of PyPI on CPython</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">All of PyPI on CPython</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pure-Python packages and the C-extension packages GraalPy supports, plus any Java library from Maven Central.</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Some differences that the table does not show:</p>
 </div>
 <div class="ulist">
 <ul>
 <li>
-<p><strong>Decorators map to Micronaut annotations.</strong> <code>@Get</code>, <code>@Singleton</code>, <code>@Value</code>, and the other decorators in this guide correspond to Micronaut annotations. Type hints on parameters and return values tell Micronaut how to bind requests, validate input, and serialize output.</p>
+<p><strong>Decorators are Micronaut annotations.</strong> <code>@Get</code>, <code>@Singleton</code>, <code>@Value</code>, and the other decorators in this guide are
+Micronaut&#8217;s Java annotations used from Python. See <a href="#how">How Pyronaut Works</a>.</p>
 </li>
 <li>
-<p><strong>Processing happens before startup.</strong> <code>pyronaut process</code> reads your decorators and type hints and generates route and bean metadata, serializers, and validation metadata before the application starts. Source and generated-metadata errors can therefore appear during processing instead of on the first request.</p>
+<p><strong>Processing happens before startup.</strong> <code>pyronaut process</code> reads your decorators and type hints and generates route
+metadata, serializers, and validation code before the application starts, so mistakes in them show up as errors with
+a file and line number instead of on the first request.</p>
 </li>
 <li>
-<p><strong>Java libraries are available from Python.</strong> Declare a Java library in <code>pyproject.toml</code>, resolve it with <code>pyronaut install</code>, and import its classes from Python. See <a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a> for supported integration patterns.</p>
-</li>
-<li>
-<p><strong>Threads and <code>asyncio</code> both work.</strong> Plain <code>def</code> routes run on a thread pool, <code>async def</code> routes run on the Netty event loop, and Python coroutines can await Java asynchronous results directly. See <a href="#threading">Threading, Blocking Work and asyncio</a>.</p>
+<p><strong>Threads and <code>asyncio</code> both work.</strong> Plain <code>def</code> routes run on a thread pool, <code>async def</code> routes run on the server&#8217;s
+event loop, and Python coroutines can await Java asynchronous results directly. See
+<a href="#threading">Threading, Blocking Work and asyncio</a>.</p>
 </li>
 </ul>
 </div>
-<div class="paragraph">
-<p>The application model also provides:</p>
 </div>
+</div>
+<div class="sect1">
+<h2 id="_what_else_is_included">What else is included</h2>
+<div class="sectionbody">
 <div class="dlist">
 <dl>
 <dt class="hdlist1">Observability and operations</dt>
 <dd>
 <p>Pyronaut exposes Micronaut&#8217;s management endpoints (health, info, environment, loggers, routes, and thread dumps) as part of the runtime. Add the Micronaut modules for <a href="https://micronaut-projects.github.io/micronaut-micrometer/latest/guide/">Micrometer</a> metrics with registries for Prometheus, Datadog, CloudWatch, and others, <a href="https://micronaut-projects.github.io/micronaut-tracing/latest/guide/">OpenTelemetry</a> distributed tracing, and <a href="https://micronaut-projects.github.io/micronaut-kubernetes/latest/guide/">Kubernetes</a> service discovery, configuration, and health probes through <code>[tool.pyronaut.dependencies]</code>. For JVM deployments, Java tooling such as Java Flight Recorder, heap and thread analysis, and JMX also applies to the Python service.</p>
-</dd>
-<dt class="hdlist1">Test Resources for local infrastructure</dt>
-<dd>
-<p>With <code>MicronautTest</code>, <code>pyronaut test</code> can run pytest against the application context and an embedded server. When the configured dependencies identify a supported service, <a href="https://micronaut-projects.github.io/micronaut-test-resources/latest/guide/">Micronaut Test Resources</a> can start the service, often in a Docker container through Testcontainers, and supply its connection settings. This can remove the need to hard-code local service URLs and credentials. The same mechanism supports <code>pyronaut dev</code>. See <a href="#testResources">Test Resources and Docker</a>.</p>
-</dd>
-<dt class="hdlist1">One CLI for the application lifecycle</dt>
-<dd>
-<p><code>pyronaut create</code>, <code>dev</code>, <code>test</code>, <code>validate-config</code>, and <code>build</code> cover the project lifecycle. The build command supports Python wheels, runnable JARs, container images, GraalVM native executables, and reusable Crema runtime images. See <a href="#packaging">Packaging and Deployment</a>.</p>
 </dd>
 <dt class="hdlist1">Multiple deployment targets</dt>
 <dd>
@@ -338,29 +455,10 @@ model on top of Micronaut.</p>
 <h2 id="_project_structure">Project structure</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>A typical Pyronaut project directory contains:</p>
-</div>
-<div class="ulist">
-<ul>
-<li>
-<p>Python application sources under <code>src</code></p>
-</li>
-<li>
-<p>Python tests under <code>tests</code></p>
-</li>
-<li>
-<p>Micronaut configuration such as <code>application.toml</code> under <code>config</code></p>
-</li>
-<li>
-<p>Python and Java dependencies declared in <code>pyproject.toml</code></p>
-</li>
-<li>
-<p>Generated state under <code><em>pyronaut</em></code>, which is safe to delete</p>
-</li>
-</ul>
-</div>
-<div class="paragraph">
-<p>The <code>pyronaut</code> command is the single entry point. It creates projects, resolves Java dependencies, processes sources, runs applications during development or for deployment, runs tests, validates configuration, and builds wheels, JARs, native executables, and container images. It also generates editor stubs that VS Code (Pylance) and PyCharm can use for completion of Micronaut and Java APIs.</p>
+<p>A Pyronaut project uses the usual Python layout: <code>pyproject.toml</code> at the root, application code under <code>src</code>, tests under
+<code>tests</code>, and configuration such as <code>application.toml</code> under <code>config</code>. Pyronaut writes generated state to
+<code><em>pyronaut</em></code>, which is safe to delete. <a href="#projectStructure">Pyronaut Project Layout and Generated State</a> shows a
+complete file tree.</p>
 </div>
 </div>
 </div>
@@ -373,7 +471,8 @@ model on top of Micronaut.</p>
 <p>Install with <a href="#installation">Installing Pyronaut</a>.</p>
 </li>
 <li>
-<p>Choose <a href="#project">Create a Pyronaut Project</a> for a project workflow or <a href="#fastApiTutorial">The FastAPI Tutorial</a> for direct-source mode.</p>
+<p>Grow the single file with <a href="#fastApiTutorial">The FastAPI Tutorial</a>, then move to a project with
+<a href="#project">Create a Pyronaut Project</a>.</p>
 </li>
 <li>
 <p>Continue with <a href="#configuration">Configure a Pyronaut Project</a> to add dependencies, application settings, and editor support.</p>
@@ -408,7 +507,8 @@ model on top of Micronaut.</p>
 <div id="preamble">
 <div class="sectionbody">
 <div class="paragraph">
-<p>Install the Pyronaut CLI, then run <code>pyronaut setup</code> to provision the SDK that runs Pyronaut applications.</p>
+<p>Install the Pyronaut CLI, then run <code>pyronaut setup</code> to provision the SDK that runs Pyronaut applications. Setup
+downloads a Java runtime and GraalPy, a few hundred megabytes in total; see <a href="#setupSize">Download and disk size</a>.</p>
 </div>
 </div>
 </div>
@@ -419,7 +519,26 @@ model on top of Micronaut.</p>
 <p>The CLI requires Python 3.10 or later. On Python 3.10, which has no built-in TOML parser, the <code>tomli</code> package is installed automatically with the CLI.</p>
 </div>
 <div class="paragraph">
-<p>Install Pyronaut from PyPI:</p>
+<p>The recommended way to install the CLI is as a <a href="https://docs.astral.sh/uv/">uv</a> tool, which gives it an isolated
+environment and puts <code>pyronaut</code> on your <code>PATH</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">uv tool install pyronaut
+pyronaut --version</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To try Pyronaut without installing it, run it through <code>uvx</code>, for example <code>uvx pyronaut --version</code>, then
+<code>uvx pyronaut setup</code> and <code>uvx pyronaut dev app.py</code>.</p>
+</div>
+<div class="paragraph">
+<p>Install the CLI as a tool rather than adding it to a project&#8217;s own dependencies. Pyronaut creates and manages the
+project&#8217;s <code>.venv</code> with GraalPy, and <code>uv run</code> in a project would otherwise create that <code>.venv</code> with CPython; see
+<a href="#python-uv-projects">uv projects</a> for how Pyronaut works with uv-managed projects.</p>
+</div>
+<div class="paragraph">
+<p>Alternatively, install the CLI with <code>pip</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -440,7 +559,7 @@ pyronaut --version</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The Python installation used by <code>pip</code> only installs the CLI. Pyronaut applications run with the embedded GraalPy
+<p>The Python installation that uv or <code>pip</code> uses only runs the CLI. Pyronaut applications run with the embedded GraalPy
 runtime supplied by the Pyronaut SDK, and <code>pyronaut setup</code> provisions the matching GraalPy interpreter for project
 virtual environments. <code>pyronaut --version</code> shows the required version on the <code>GraalPy Interpreter</code> line.
 If your application or tests use Python packages, see <a href="#project-installation">Getting Started Step 3: Install project dependencies</a>
@@ -517,6 +636,16 @@ Help and version commands remain available before setup.</p>
 <p>The command also removes the launchers and cached artifacts of older versions. See <a href="#pyronautCliV2">Pyronaut CLI Reference</a> for its options.</p>
 </div>
 <div class="paragraph">
+<p><code>pyronaut update</code> installs the new wheel with <code>pip</code> from the CLI&#8217;s own Python environment. A <code>uv tool</code> environment has
+no <code>pip</code>, so if you installed the CLI with uv, upgrade with uv and then provision the new version:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">uv tool upgrade pyronaut
+pyronaut setup</code></pre>
+</div>
+</div>
+<div class="paragraph">
 <p>If <code>pyronaut setup</code> or any later command fails, run <code>pyronaut doctor</code> first:</p>
 </div>
 <div class="listingblock">
@@ -564,6 +693,70 @@ See
 </td>
 </tr>
 </table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="setupSize">Download and disk size</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Pyronaut is a large install compared with a Python web framework, because it brings its own Java runtime and Python
+implementation. Approximate sizes on macOS and Linux:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 28.5714%;">
+<col style="width: 14.2857%;">
+<col style="width: 14.2857%;">
+<col style="width: 42.8572%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Piece</th>
+<th class="tableblock halign-left valign-top">Download</th>
+<th class="tableblock halign-left valign-top">On disk</th>
+<th class="tableblock halign-left valign-top">What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Pyronaut CLI wheel</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">72 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">72 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The <code>pyronaut</code> command and the Java tools it runs. Installed by uv or <code>pip</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">GraalVM JDK</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">370 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">750 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The Java runtime that runs your application, the processor, and the test runner during development. Skipped when a
+compatible GraalVM is already installed.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">GraalPy</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">105 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">470 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The Python interpreter used to create the project&#8217;s <code>.venv</code>, so that packages you install match the Python
+implementation that runs your code. Skipped when a matching GraalPy is already installed.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Native launchers (optional)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">620 MB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">1.9 GB</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Precompiled executables that start <code>pyronaut dev</code>, <code>test</code>, and direct-source commands faster than the JVM. Downloaded the first time a command needs them, or with <code>pyronaut setup --native-launchers</code>.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Maven artifacts and project <code>.venv</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">varies</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">varies</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Java libraries in <code>~/.m2/repository</code>, shared between projects, and each project&#8217;s Python packages.</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>With the native launchers and one project, expect about 3.4 GiB on disk in total. <code>pyronaut update</code> removes the
+launchers and cached artifacts of older versions, and <code>pyronaut clean --full</code> removes a project&#8217;s <code>.venv</code> and
+<code><em>pyronaut</em></code>.</p>
 </div>
 </div>
 </div>
@@ -766,8 +959,9 @@ Docker is only required when using Micronaut Test Resources or Docker package fo
 
 <div class="paragraph">
 <p>Use this guide to create a Pyronaut project, add an HTTP route, configure the
-application, and run a test. If you prefer direct-source mode, follow the
-<a href="#fastApiTutorial">FastAPI tutorial</a> instead.</p>
+application, and run a test. A project is the standard Python layout: <code>pyproject.toml</code>, sources under <code>src/</code>, and
+tests under <code>tests/</code>. If you would rather start from a single file, follow the
+<a href="#fastApiTutorial">FastAPI tutorial</a> first.</p>
 </div>
 <div class="sect1">
 <h2 id="prerequisites">Step 1: Complete the prerequisites</h2>
@@ -804,7 +998,9 @@ cd hello-pyronaut</code></pre>
 <p>Add <code>--features data-jdbc,mysql</code> to the <code>pyronaut create</code> command when you need those Micronaut features.
 The generated project includes <code>src/main.py</code> for logging setup, <code>tests/test_application.py</code> as a starter test, and
 <code>config/application.toml</code> for application settings. The following steps add an HTTP route, configure its port, and
-replace the starter test.</p>
+replace the starter test. <a href="#completeProjectTree">A complete project</a> shows the full file tree of a project like this
+one, and <a href="#fastApiProject">step 8 of the FastAPI tutorial</a> shows a larger project-mode example with validation and
+pytest fixtures.</p>
 </div>
 <div class="paragraph">
 <p>The following optional subsection briefly explains the project configuration. Skip it to continue with the generated
@@ -1272,11 +1468,8 @@ invalid body:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from typing import Annotated
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import requests
 
-import requests
-
-from jakarta.inject import Inject
 from micronaut.context import ApplicationContext
 from micronaut.test.extensions.junit5.annotation import MicronautTest
 from pyronaut.build import Dependency
@@ -1291,24 +1484,25 @@ Dependency(
 
 MicronautTest()
 
-context: Annotated[ApplicationContext, Inject]
 
-def client():
-    return requests.with_context(context)
-
-def test_root():
-    response = client().get("/")
+def test_root(context: ApplicationContext):
+    client = requests.with_context(context)
+    response = client.get("/")
     assert response.json() == {"Hello": "World"}
 
-def test_read_item():
-    response = client().get("/items/5", params={"q": "somequery"})
+
+def test_read_item(context: ApplicationContext):
+    client = requests.with_context(context)
+    response = client.get("/items/5", params={"q": "somequery"})
     assert response.json() == {
         "item_id": 5,
         "q": "somequery",
     }
 
-def test_update_item():
-    response = client().put(
+
+def test_update_item(context: ApplicationContext):
+    client = requests.with_context(context)
+    response = client.put(
         "/items/5",
         json={"name": "Foo", "price": 42.0, "is_offer": True},
     )
@@ -1317,8 +1511,10 @@ def test_update_item():
         "item_id": 5,
     }
 
-def test_item_validation():
-    response = client().put(
+
+def test_item_validation(context: ApplicationContext):
+    client = requests.with_context(context)
+    response = client.put(
         "/items/5",
         json={"name": "", "price": -1},
     )
@@ -1334,13 +1530,31 @@ def test_item_validation():
 </div>
 </div>
 <div class="paragraph">
-<p><code>MicronautTest()</code> starts and stops an embedded server for the generated JUnit 5 test module.
-<code>requests.with_context</code> accepts the injected <code>ApplicationContext</code> and provides a <code>requests</code>-compatible client backed by
-the Micronaut HTTP client. The test covers the root response, path and query binding, a valid request body, and a
-validation failure.
-Functions whose names start with <code>test</code> become JUnit 5 test methods automatically. You do not need a top-level test
-class, an <code>@Test</code> decorator, a <code>self</code> parameter, or a return annotation. Injected values are available through
-module-level attributes. The development server does not need to run separately.</p>
+<p><code>MicronautTest()</code> starts the application and an embedded server for the test module and stops them afterwards.
+Each test function declares a <code>context: ApplicationContext</code> parameter, and Pyronaut passes in the running application,
+much like a pytest fixture. The application context is the running application: it holds its configuration and the
+objects it created. <code>requests.with_context(context)</code> returns a <code>requests</code>-compatible client whose relative URLs point at
+the embedded server, backed by the Micronaut HTTP client. The test covers the root response, path and query binding, a
+valid request body, and a validation failure.</p>
+</div>
+<div class="paragraph">
+<p>Functions whose names start with <code>test</code> become test methods automatically. You do not need a test class, an <code>@Test</code>
+decorator, or a <code>self</code> parameter. The development server does not need to run separately.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+A single-file test like this one runs on JUnit 5, the test runner Micronaut uses on the JVM, rather than on pytest,
+because pytest needs files on disk and a project virtual environment. That is why <code>context</code> arrives as a parameter
+instead of from a <code>@pytest.fixture</code>. Once the application lives in a project, the tests are ordinary pytest modules
+with fixtures; see <a href="#fastApiProject">Step 8</a>.
+</td>
+</tr>
+</table>
 </div>
 </div>
 </div>
@@ -1358,6 +1572,188 @@ module-level attributes. The development server does not need to run separately.
 <div class="paragraph">
 <p>Pyronaut processes and runs the source directly. This direct-source workflow does not require a separate application
 server.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="fastApiProject">Step 8: Move the application into a project</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A single file is the fastest way to start. When the application grows beyond a few files, needs packages from PyPI, or
+you want pytest, move it into a project with a <code>pyproject.toml</code>. Here is the same application as a project:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-text hljs" data-lang="text">hello-pyronaut/
+├── pyproject.toml              # project metadata and dependencies
+├── config/
+│   └── application.toml        # application settings
+├── src/
+│   └── hello_pyronaut/
+│       ├── main.py             # the root route
+│       └── controllers.py      # the /items routes and the Item dataclass
+├── tests/
+│   └── test_main.py            # pytest tests
+├── .venv/                      # generated by pyronaut install (GraalPy virtual environment)
+└── __pyronaut__/               # generated by Pyronaut; safe to delete, do not commit</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>pyproject.toml</code> lists the Java libraries the application uses, grouped by when they are needed: <code>runtime</code> for the
+running application, <code>build</code> for code generation during processing, and <code>test</code> for tests. A Python package such as
+<code>httpx</code> would go in the usual <code>[project] dependencies</code> list.</p>
+</div>
+<div class="listingblock">
+<div class="title">pyproject.toml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[project]
+name = "hello-pyronaut"
+version = "1.0.0"
+
+[tool.pyronaut.dependencies]
+runtime = [
+    "io.micronaut.serde:micronaut-serde-jackson",
+    "io.micronaut.validation:micronaut-validation",
+    "io.micronaut:micronaut-http-server-netty",
+]
+build = [
+    "io.micronaut.serde:micronaut-serde-processor",
+    "io.micronaut.validation:micronaut-validation-processor",
+    "io.micronaut:micronaut-http-validation",
+]
+test = [
+    "io.micronaut.pyronaut:micronaut-pyronaut-pytest",
+    "io.micronaut.pyronaut:micronaut-pyronaut-requests",
+    "io.micronaut:micronaut-http-client",
+]</code></pre>
+</div>
+</div>
+<div class="listingblock">
+<div class="title">config/application.toml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[micronaut.application]
+name = "hello-pyronaut"</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>main.py</code> keeps the root route as a module-level function:</p>
+</div>
+<div class="listingblock">
+<div class="title">src/hello_pyronaut/main.py</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from micronaut.http.annotation import Get
+
+
+@Get("/")
+def read_root() -&gt; dict:
+    return {"Hello": "World"}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>controllers.py</code> groups the item routes in a <code>@Controller</code> class, which puts them under a common <code>/items</code> prefix. A
+controller class is also where you would receive services through <code><em>init</em></code>; see
+<a href="#dependencyInjection">Dependency Injection</a>.</p>
+</div>
+<div class="listingblock">
+<div class="title">src/hello_pyronaut/controllers.py</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from dataclasses import dataclass
+from typing import Annotated
+
+from jakarta.validation import Valid
+from jakarta.validation.constraints import NotBlank, Positive
+from micronaut.http.annotation import Body, Controller, Get, Put
+from micronaut.serde.annotation import Serdeable
+
+
+@Serdeable
+@dataclass
+class Item:
+    name: Annotated[str, NotBlank]
+    price: Annotated[float, Positive]
+    is_offer: bool | None = None
+
+
+@Controller("/items")
+class ItemController:
+    @Get("/{item_id}")
+    def read_item(self, item_id: int, q: str | None = None) -&gt; dict:
+        return {"item_id": item_id, "q": q}
+
+    @Put("/{item_id}")
+    def update_item(self, item_id: int, item: Annotated[Item, Body, Valid]) -&gt; dict:
+        return {"item_name": item.name, "item_id": item_id}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The package directory does not need an <code><em>init</em>.py</code>; Pyronaut generates package initializers when it processes the
+sources.</p>
+</div>
+<div class="paragraph">
+<p>The tests now use pytest fixtures. The <code>context</code> fixture starts the application once for the module and stops it when
+the module&#8217;s tests finish, and the <code>client</code> fixture builds an HTTP client on top of it:</p>
+</div>
+<div class="listingblock">
+<div class="title">tests/test_main.py</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import pytest
+import requests
+
+from pyronaut.test import MicronautTest, micronaut_test_fixture
+
+
+@pytest.fixture(scope="module")
+def context(request):
+    context = micronaut_test_fixture(request, MicronautTest())
+    yield context
+    context.stop()
+
+
+@pytest.fixture
+def client(context):
+    return requests.with_context(context)
+
+
+def test_root(client):
+    response = client.get("/")
+    assert response.json() == {"Hello": "World"}
+
+
+def test_read_item(client):
+    response = client.get("/items/5", params={"q": "somequery"})
+    assert response.json() == {"item_id": 5, "q": "somequery"}
+
+
+def test_update_item(client):
+    response = client.put(
+        "/items/5",
+        json={"name": "Foo", "price": 42.0, "is_offer": True},
+    )
+    assert response.json() == {"item_name": "Foo", "item_id": 5}
+
+
+def test_item_validation(client):
+    response = client.put("/items/5", json={"name": "", "price": -1})
+    assert response.status_code == 400</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>micronaut_test_fixture</code> starts the application with an embedded server on a random port. Remove <code>scope="module"</code> to
+start a fresh application for every test. See <a href="#micronautTest">Using MicronautTest</a> for the options.</p>
+</div>
+<div class="paragraph">
+<p>Install the dependencies and run the tests from the project directory:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pyronaut install
+pyronaut test</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>pyronaut install</code> creates <code>.venv</code> with GraalPy, installs pytest and any Python dependencies into it, and resolves the
+Java libraries. Run the tests with <code>pyronaut test</code>, not with <code>python -m pytest</code>; see <a href="#testing">Testing</a> for why. Start
+the development server with <code>pyronaut dev</code>, which now needs no file argument because it finds <code>pyproject.toml</code>.</p>
 </div>
 </div>
 </div>
@@ -1387,6 +1783,9 @@ server.</p>
 <li>
 <p>Standalone HTTP integration tests with <code>MicronautTest()</code> and <code>pyronaut test</code>.</p>
 </li>
+<li>
+<p>A project layout with <code>pyproject.toml</code>, <code>src/</code>, <code>tests/</code>, and pytest fixtures when the application grows.</p>
+</li>
 </ul>
 </div>
 <div class="paragraph">
@@ -1400,7 +1799,7 @@ server.</p>
 <div class="ulist">
 <ul>
 <li>
-<p>Use <a href="#project">Create a Pyronaut Project</a> for a project-based workflow.</p>
+<p>Use <a href="#project">Create a Pyronaut Project</a> to generate a new project with <code>pyronaut create</code>.</p>
 </li>
 <li>
 <p>Read <a href="#concepts">Micronaut Concepts for Python Developers</a> to understand the framework model.</p>
@@ -1431,8 +1830,9 @@ before it runs, and which runtime features the Pyronaut SDK includes for you.</p
 <h2 id="_use_micronaut_annotations_as_decorators">Use Micronaut annotations as decorators</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Micronaut uses annotations such as <code>@Controller</code>, <code>@Get</code>, <code>@Singleton</code>, and <code>@Value</code>. Pyronaut exposes these annotations
-as Python decorators. Import them from the Java package with the leading <code>io.</code> removed:</p>
+<p>Micronaut uses annotations such as <code>@Controller</code>, <code>@Get</code>, <code>@Singleton</code>, and <code>@Value</code>. A Java annotation looks like a
+Python decorator but does not wrap anything: it is a label that the framework reads to decide how to treat a class or
+method. Pyronaut exposes these annotations as Python decorators. Import them from the Java package with the leading <code>io.</code> removed:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -1443,19 +1843,6 @@ as Python decorators. Import them from the Java package with the leading <code>i
 def index() -&gt; str:
     return "Hello from Pyronaut"</code></pre>
 </div>
-</div>
-<div class="admonitionblock note">
-<table>
-<tr>
-<td class="icon">
-<i class="fa icon-note" title="Note"></i>
-</td>
-<td class="content">
-Decorator names retain the capitalization of their corresponding Micronaut annotations. For example, use <code>@Get</code>,
-not <code>@get</code>.
-</td>
-</tr>
-</table>
 </div>
 <div class="admonitionblock note">
 <table>
@@ -1477,18 +1864,17 @@ For example, when the <a href="https://docs.micronaut.io/latest/api/">Micronaut 
 <p>Pass annotation members as keyword arguments, for example <code>@Get(value="/", produces="text/plain")</code>, or pass a single
 positional argument for the <code>value</code> member, as in <code>@Get("/")</code>.</p>
 </div>
-<div class="admonitionblock note">
-<table>
-<tr>
-<td class="icon">
-<i class="fa icon-note" title="Note"></i>
-</td>
-<td class="content">
-A decorator on a Python class corresponds to a type-level annotation. A decorator on a function or method
-corresponds to a method-level annotation.
-</td>
-</tr>
-</table>
+<div class="paragraph">
+<p>Put a decorator where the Micronaut guide puts the annotation. A decorator on a class configures the whole class, and a
+decorator on a function or method configures that function:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@Controller("/books")       # applies to the class: every route in it starts with /books
+class BookController:
+    @Get("/{isbn}")         # applies to this method: GET /books/{isbn}
+    def show(self, isbn: str) -&gt; str: ...</code></pre>
+</div>
 </div>
 <div class="paragraph">
 <p>Use <code>typing.Annotated</code> for annotations that Java applies to fields or parameters. It keeps the type hint and annotation
@@ -1509,6 +1895,31 @@ def save(name: Annotated[str, NotBlank, Size(min=1, max=30)], payload: Annotated
 <div class="paragraph">
 <p>A bare name inside <code>Annotated</code>, such as <code>NotBlank</code>, applies the annotation with its default values. Call the annotation
 to pass members.</p>
+</div>
+<div class="sect2">
+<h3 id="_why_the_decorators_are_capitalized">Why the decorators are capitalized</h3>
+<div class="paragraph">
+<p>Each decorator imported from a Micronaut package is a Micronaut annotation and keeps the annotation&#8217;s exact name.
+Java names classes, annotations included, in CapitalizedWords. <code>@Get</code> is the annotation
+<code>io.micronaut.http.annotation.Get</code>, so its name, its arguments, and its documentation are the ones in the Micronaut
+guide and API reference. In this release, import and use the annotations under those names: <code>@Get</code>, <code>@Controller</code>,
+<code>@Singleton</code>.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+A future Pyronaut release adds curated <code>pyronaut</code> modules that group these imports
+(<code>from pyronaut import http, context, serde</code>) and also export each annotation under a snake_case name, so
+<code>@http.get("/")</code>, <code>@context.singleton</code> and <code>@serde.serdeable</code> will work alongside <code>@http.Get("/")</code>. Until then,
+the CapitalizedWords names are the only ones.
+</td>
+</tr>
+</table>
+</div>
 </div>
 <div class="sect2">
 <h3 id="_names_that_clash_with_python_keywords">Names that clash with Python keywords</h3>
@@ -3224,7 +3635,8 @@ class CatalogClient(ABC):
 <div class="ulist">
 <ul>
 <li>
-<p><a href="#threadingModel">The Threading Model</a>: which thread runs each kind of Python function and why.</p>
+<p><a href="#threadingModel">The Threading Model</a>: which thread runs each kind of Python function and why, and why
+<a href="#moduleState">module-level variables are not shared between requests</a>.</p>
 </li>
 <li>
 <p><a href="#blockingWork">Running Blocking Code</a>: how to keep slow operations away from the event loop.</p>
@@ -3241,7 +3653,7 @@ class CatalogClient(ABC):
 </ul>
 </div>
 <div class="paragraph">
-<p>The short version: write <code>def</code> routes for ordinary code, write <code>async def</code> routes when you want to await other services concurrently, and never call blocking code from an <code>async def</code> function without <code>run_in_executor</code>. If you follow those three rules, the defaults Pyronaut applies will serve most applications well.</p>
+<p>The short version: write <code>def</code> routes for ordinary code, write <code>async def</code> routes when you want to await other services concurrently, and never call blocking code from an <code>async def</code> function without <code>run_in_executor</code>. If you follow those three rules, the defaults Pyronaut applies will serve most applications well. Keep state that requests share in a <code>@Singleton</code> bean, not in a module-level variable.</p>
 </div>
 
 <h2 id="threadingModel"><a class="anchor" href="#threadingModel"></a>6.5.1 The Threading Model</h2>
@@ -3351,6 +3763,82 @@ Never set <code>virtual = true</code> for an executor that runs Python code. Gra
 </div>
 <div class="paragraph">
 <p>See the <a href="https://docs.micronaut.io/latest/guide/#threadPools">Configuring Server Thread Pools</a> section of the Micronaut guide for executor types and options.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="moduleState">Module-level state is per context</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>In a Flask or FastAPI process, a module-level variable is shared by every request the process handles. In Pyronaut
+that is not true by default. To run Python code on several threads in parallel, Pyronaut keeps a pool of GraalPy
+contexts (independent Python interpreters inside the same process; see <a href="#contextPool">The GIL and the Context Pool</a>),
+and each context imports your modules separately. A request uses whichever context is free, so a module-level variable
+can hold a different value from one request to the next.</p>
+</div>
+<div class="paragraph">
+<p>This counter does not count the application&#8217;s requests:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from micronaut.http.annotation import Get
+
+counter = 0  # one copy per context, not one per application
+
+
+@Get("/hits")
+def hits() -&gt; dict:
+    global counter
+    counter += 1
+    return {"count": counter}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Under concurrent load each context keeps its own <code>counter</code>, so successive responses can return values such as <code>39</code>,
+<code>11</code>, <code>98</code>, and <code>2</code>. The same applies to module-level caches, lists, and connections.</p>
+</div>
+<div class="paragraph">
+<p>Keep state that requests share in a <code>@Singleton</code> bean. Pyronaut creates one instance for the whole application,
+whichever context handles the request, and passes it to any controller that asks for it in <code><em>init</em></code> (see
+<a href="#dependencyInjection">Dependency Injection</a>):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import threading
+
+from jakarta.inject import Singleton
+from micronaut.http.annotation import Controller, Get
+
+
+@Singleton
+class HitCounter:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._count = 0
+
+    def increment(self) -&gt; int:
+        with self._lock:  # several requests can call this at the same time
+            self._count += 1
+            return self._count
+
+
+@Controller("/hits")
+class HitController:
+    def __init__(self, counter: HitCounter):
+        self.counter = counter
+
+    @Get("/")
+    def hits(self) -&gt; dict:
+        return {"count": self.counter.increment()}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>For state that must survive a restart or be shared between several running copies of the application, use an
+external store such as a database instead.</p>
+</div>
+<div class="paragraph">
+<p>Constants, functions, classes, and values that are cheap to rebuild, such as a compiled regular expression, are fine at
+module level: each context builds its own copy, and the copies are identical.</p>
 </div>
 </div>
 </div>
@@ -4167,6 +4655,43 @@ It is safe to delete this directory when you want a clean local Pyronaut state; 
 </div>
 <div class="paragraph">
 <p>For Maven and Gradle projects (see <a href="#mavenGradle">Using Maven and Gradle Projects</a>) Pyronaut writes the same generated state under the build&#8217;s output directory instead: <code>target/pyronaut</code> for Maven and <code>build/pyronaut</code> for Gradle.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="completeProjectTree">A complete project</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The following tree shows how the files of a small project fit together. It is the project from
+<a href="#fastApiProject">step 8 of the FastAPI tutorial</a>, after <code>pyronaut install</code> and <code>pyronaut test</code> have run:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-text hljs" data-lang="text">hello-pyronaut/
+├── pyproject.toml              # [project] metadata, Python and Java dependencies, [tool.pyronaut] settings
+├── config/                     # resources: on the classpath for run, test and build
+│   └── application.toml        # application settings, such as the server port and data sources
+├── src/                        # python: application sources
+│   └── hello_pyronaut/         # a package; no __init__.py needed
+│       ├── main.py             # module-level routes
+│       └── controllers.py      # @Controller classes and @Serdeable dataclasses
+├── tests/                      # python-test: pytest modules or JUnit-style modules
+│   └── test_main.py            # pytest fixtures for the application context and an HTTP client
+├── .venv/                      # generated by pyronaut install: GraalPy virtual environment
+├── .vscode/                    # generated by pyronaut install for VS Code: points the editor at the stubs
+└── __pyronaut__/               # generated: safe to delete, do not commit
+    ├── classes/                # processed application sources
+    ├── test-classes/           # processed test sources
+    ├── resolved-*-dependencies # resolved Java dependencies, one file per scope
+    ├── ide-stubs/              # editor stubs for Micronaut and Java APIs
+    ├── schemas/                # JSON schemas for pyproject.toml and application.toml
+    └── reports/tests/          # test reports such as index.html and junit.xml</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The comments on <code>config/</code>, <code>src/</code> and <code>tests/</code> name the <code>[tool.pyronaut.sources]</code> setting each directory corresponds
+to. Keep <code>.venv/</code> and <code><em>pyronaut</em>/</code> out of version control; the <code>.gitignore</code> that <code>pyronaut create</code> writes already
+excludes them.</p>
 </div>
 </div>
 </div>
@@ -7778,7 +8303,7 @@ assert records[0].levelno == logging.WARNING</code></pre>
 Use <code>pyronaut test</code> when tests need the Micronaut classpath, processed sources, test resources, or Micronaut test integration.</p>
 </div>
 <div class="paragraph">
-<p>If you usually use pytest, keep using it: write ordinary <code>test_*.py</code> modules with fixtures, parametrization and marks, and use the <code>MicronautTest</code> fixture described in <a href="#micronautTest">Using MicronautTest</a> when a test needs a running application. The JUnit 5 Python module style described below trades pytest&#8217;s fixture model for direct dependency injection into the test module; it is the better fit for direct-source tests and for tests that share an application context across many test functions.</p>
+<p>If you usually use pytest, keep using it: write ordinary <code>test_*.py</code> modules with fixtures, parametrization and marks, and use the <code>MicronautTest</code> fixture described in <a href="#micronautTest">Using MicronautTest</a> when a test needs a running application. The JUnit 5 Python module style described below trades pytest&#8217;s fixture model for direct dependency injection into the test module; it is the better fit for direct-source tests and for tests that share an application context across many test functions. Either way, run the tests with <code>pyronaut test</code>; <a href="#plainPytest">plain pytest cannot collect them</a>.</p>
 </div>
 </div>
 </div>
@@ -7820,13 +8345,41 @@ test = [
 <pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pyronaut test</code></pre>
 </div>
 </div>
+<div class="sect2">
+<h3 id="plainPytest">Run tests with <code>pyronaut test</code>, not <code>python -m pytest</code></h3>
 <div class="paragraph">
-<p>VS Code&#8217;s Python pytest support invokes pytest directly and is not suitable for Micronaut-backed Pyronaut tests.
-Use the Pyronaut VS Code Test Explorer extension when running these tests from VS Code.
-See <a href="#vscodeExtension">VS Code Test Explorer Extension</a>.</p>
+<p>Running pytest directly, for example <code>.venv/bin/python -m pytest</code>, cannot collect Pyronaut tests. The modules they
+import, such as <code>micronaut</code>, <code>pyronaut.test</code>, the Pyronaut <code>requests</code> client, and any Java class, are not packages in
+<code>.venv</code>. They exist only inside the Java process that <code>pyronaut test</code> starts, together with your processed sources and
+the Test Resources services. Plain pytest stops at the first such import:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-text hljs" data-lang="text">ImportError while importing test module '.../tests/test_main.py'.
+E   ModuleNotFoundError: No module named 'requests'</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>pyronaut test</code> still runs pytest, with your fixtures, parametrization, marks, and plugins; it runs it inside that
+process. Pass pytest-style selectors with <code>--tests</code>, as described in <a href="#projectTestDiscovery">Project test discovery</a>.
+To run tests from an editor:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>VS Code</strong>: install the Pyronaut Test Explorer extension, which runs the tests you select through <code>pyronaut test</code>, and
+turn off the Python extension&#8217;s own pytest discovery. See <a href="#vscodeExtension">VS Code Test Explorer Extension</a>.</p>
+</li>
+<li>
+<p><strong>PyCharm</strong>: PyCharm&#8217;s pytest run configurations call pytest directly and fail in the same way. Create a <strong>Shell Script</strong>
+run configuration that runs <code>pyronaut test</code> in the project directory, adding <code>--tests tests/test_main.py::test_root</code>
+to run a single test. <a href="#ideSetup">IDE Setup for VS Code and PyCharm</a> covers code completion.</p>
+</li>
+</ul>
 </div>
 <div class="paragraph">
 <p><code>pyronaut test</code> performs install and process preflight, runs configuration validation for the <code>test</code> scenario, starts configured project test resources, and delegates discovery to the configured engines. For direct sources, Test Resources starts only when runtime dependencies and inline runtime <code>@AppConfig</code> declarations identify a missing property supported by an inferred provider. Use <code>--disable-test-resources</code> to disable either form of automatic orchestration.</p>
+</div>
 </div>
 </div>
 </div>
@@ -7834,7 +8387,7 @@ See <a href="#vscodeExtension">VS Code Test Explorer Extension</a>.</p>
 <h2 id="_junit_5_python_modules">JUnit 5 Python modules</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>The JUnit engine supports Python modules as JUnit 5 tests. Invoke <code>MicronautTest()</code> at module level. Top-level functions whose names start with <code>test</code> become test methods, while helper and lifecycle functions are also defined at module level. Injected values are available through their module-level attributes.</p>
+<p>The JUnit engine supports Python modules as JUnit 5 tests. Invoke <code>MicronautTest()</code> at module level. Top-level functions whose names start with <code>test</code> become test methods, while helper and lifecycle functions are also defined at module level. Injected values are available through their module-level attributes, or as parameters of a test function: <code>def test_root(context: ApplicationContext)</code> receives the running application context, as in <a href="#fastApiTutorial">The FastAPI Tutorial</a>.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -7909,7 +8462,7 @@ pyronaut test --report build/test-reports Foo.java -- FooTest.java</code></pre>
 </div>
 </div>
 <div class="sect1">
-<h2 id="_project_test_discovery">Project test discovery</h2>
+<h2 id="projectTestDiscovery">Project test discovery</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Pyronaut discovers Python tests from the configured <code>python-test</code> source directory.
