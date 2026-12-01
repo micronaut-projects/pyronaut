@@ -884,8 +884,11 @@ public final class MicronautMain {
         }
         for (boolean server : List.of(true, false)) {
             Path entry = FrontEnd.entry(web, server ? "server" : "client");
-            if (entry != null) {
-                Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            if (entry == null) {
+                // the bundle of an entry that was taken away is no part of the application any more
+                Files.deleteIfExists(output);
+            } else {
                 int status = execute(FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
                 if (status != 0 && !lenient) {
                     return status;
@@ -1258,8 +1261,10 @@ public final class MicronautMain {
         if (status != 0) {
             return null;
         }
-        // what the application runs with, and what its tests have beside: the client of the test resources
-        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        // what the application runs with, and what its tests have beside: their resources, before those of the
+        // application as for the tests that run in it, and the client of the test resources
+        List<Path> classpath = new ArrayList<>(project.testResourceRoots());
+        classpath.addAll(applicationRoots("main"));
         classpath.addAll(classpath("test"));
         List<String> command = java(classpath);
         command.addAll(project.typescript().jvmOptions());

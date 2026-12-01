@@ -103,6 +103,11 @@ class FrontEndTest {
         // a configuration of Vitest in the front end says the environment itself
         Files.writeString(root.resolve("vitest.config.ts"), "");
         assertNull(FrontEnd.environment(modules, root));
+        // and one in CommonJS does too
+        Files.delete(root.resolve("vitest.config.ts"));
+        assertEquals("jsdom", FrontEnd.environment(modules, root));
+        Files.writeString(root.resolve("vite.config.cjs"), "");
+        assertNull(FrontEnd.environment(modules, root));
     }
 
     @Test

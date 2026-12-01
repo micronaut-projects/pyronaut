@@ -141,7 +141,7 @@ final class FrontEnd {
      *     says it; else the one the project installs, jsdom before happy-dom; else null, for a test without a DOM
      */
     static String environment(Path nodeModules, Path web) {
-        for (String extension : List.of(".ts", ".mts", ".js", ".mjs")) {
+        for (String extension : List.of(".ts", ".mts", ".cts", ".js", ".mjs", ".cjs")) {
             if (Files.isRegularFile(web.resolve("vitest.config" + extension)) || Files.isRegularFile(web.resolve("vite.config" + extension))) {
                 return null;
             }
