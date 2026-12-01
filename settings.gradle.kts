@@ -10,7 +10,7 @@ pluginManagement {
 
 plugins {
     id("io.micronaut.build.graalvm-dev-toolchain")
-    id("io.micronaut.build.shared.settings") version "8.1.5"
+    id("io.micronaut.build.shared.settings") version "8.2.3"
 }
 
 fun requiredGradleProperty(name: String): String =

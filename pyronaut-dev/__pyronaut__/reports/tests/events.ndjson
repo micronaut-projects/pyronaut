@@ -1,2 +1,0 @@
-{"runId":"5c3fca38-40ff-4ef2-8537-a78c9ab18e5a","seq":1,"eventType":"session_started","testId":null,"status":null,"timestamp":"2026-11-27T11:02:32.049228Z","payload":{}}
-{"runId":"5c3fca38-40ff-4ef2-8537-a78c9ab18e5a","seq":2,"eventType":"session_finished","testId":null,"status":"SUCCESSFUL","timestamp":"2026-11-27T11:02:32.050487Z","payload":{"total":"0","passed":"0","failed":"0","skipped":"0"}}
