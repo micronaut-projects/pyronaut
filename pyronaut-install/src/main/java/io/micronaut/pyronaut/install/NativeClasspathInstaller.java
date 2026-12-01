@@ -37,9 +37,21 @@ final class NativeClasspathInstaller {
     static final String RESOLVED_DIRECTORY = "resolved";
 
     private final MavenClasspathResolver resolver;
+    private final Map<String, Path> bundledArtifacts;
 
     NativeClasspathInstaller(MavenClasspathResolver resolver) {
+        this(resolver, Map.of());
+    }
+
+    /**
+     * @param resolver the Maven resolver
+     * @param bundledArtifacts the JARs the wheel bundles for its tools, by filename: a native compiler classpath entry
+     *                         with one of these names uses the bundled JAR, so the native launchers compile against
+     *                         the same Micronaut core snapshot as the JVM tools
+     */
+    NativeClasspathInstaller(MavenClasspathResolver resolver, Map<String, Path> bundledArtifacts) {
         this.resolver = resolver;
+        this.bundledArtifacts = Map.copyOf(bundledArtifacts);
     }
 
     void install(PyprojectModel model,
@@ -53,17 +65,25 @@ final class NativeClasspathInstaller {
         }
         Map<String, List<DescriptorEntry>> descriptors = new LinkedHashMap<>();
         Map<ArtifactKey, Artifact> requested = new LinkedHashMap<>();
+        Map<ArtifactKey, Path> resolvedByKey = new LinkedHashMap<>();
         for (String imageName : IMAGE_NAMES) {
             Path descriptor = descriptorDirectory.resolve(imageName + ".tsv");
             List<DescriptorEntry> entries = readDescriptor(descriptor);
             descriptors.put(imageName, entries);
             for (DescriptorEntry entry : entries) {
-                requested.putIfAbsent(entry.key(), entry.artifact());
+                Path bundled = bundledArtifacts.get(entry.fileName());
+                if (bundled == null) {
+                    requested.putIfAbsent(entry.key(), entry.artifact());
+                } else if (Files.isRegularFile(bundled)) {
+                    resolvedByKey.putIfAbsent(entry.key(), bundled.toAbsolutePath().normalize());
+                } else {
+                    throw new IOException("Missing bundled native launcher artifact: " + bundled);
+                }
             }
         }
 
         List<Artifact> artifacts = new ArrayList<>(requested.values());
-        List<Path> resolved = resolver.resolveToolArtifacts(
+        List<Path> resolved = artifacts.isEmpty() ? List.of() : resolver.resolveToolArtifacts(
             model,
             artifacts,
             localRepository,
@@ -74,13 +94,12 @@ final class NativeClasspathInstaller {
         if (resolved.size() != artifacts.size()) {
             throw new IOException("Incomplete native launcher classpath resolution");
         }
-        Map<ArtifactKey, Path> resolvedByKey = new LinkedHashMap<>();
         for (int i = 0; i < artifacts.size(); i++) {
             Path path = resolved.get(i).toAbsolutePath().normalize();
             if (!Files.isRegularFile(path)) {
                 throw new IOException("Resolved native launcher artifact does not exist: " + path);
             }
-            resolvedByKey.put(ArtifactKey.of(artifacts.get(i)), path);
+            resolvedByKey.putIfAbsent(ArtifactKey.of(artifacts.get(i)), path);
         }
 
         Path outputDirectory = descriptorDirectory.resolve(RESOLVED_DIRECTORY);
