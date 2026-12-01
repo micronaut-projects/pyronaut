@@ -5862,7 +5862,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(4, len(executed))
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
@@ -6189,7 +6189,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
@@ -6298,7 +6298,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
