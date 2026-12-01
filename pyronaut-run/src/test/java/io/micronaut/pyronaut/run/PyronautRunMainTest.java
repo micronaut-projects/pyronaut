@@ -569,6 +569,117 @@ class PyronautRunMainTest {
         assertEquals(false, bannerEnabled.get());
     }
 
+    @Test
+    void runsExternalMavenProjectWithoutProjectTomlFromItsBuildOutput() throws Exception {
+        Path project = tempDir.resolve("external-maven-run");
+        Path classes = Files.createDirectories(project.resolve("target/pyronaut/classes"));
+        Path resources = Files.createDirectories(project.resolve("src/main/resources"));
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        new ExternalProjectLayout(
+            ExternalProjectLayout.ProjectKind.MAVEN,
+            List.of(), List.of(), List.of(resources), List.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of()
+        ).write(project);
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        // Without project.toml there is no model, so the banner keeps its default.
+        assertEquals(Boolean.TRUE, started.bannerEnabled());
+        assertTrue(started.classpath().stream().anyMatch(url -> url.contains("src/main/resources")));
+    }
+
+    @Test
+    void runsExternalGradleProjectWithProjectTomlSettings() throws Exception {
+        Path project = tempDir.resolve("external-gradle-run");
+        Path classes = Files.createDirectories(project.resolve("build/pyronaut/classes"));
+        Files.writeString(project.resolve("build.gradle.kts"), "");
+        Files.writeString(
+            project.resolve("project.toml"),
+            """
+                [project]
+                name = "demo"
+                version = "1.0.0"
+
+                [tool.pyronaut]
+                repositories = ["mavenCentral"]
+
+                [tool.pyronaut.run]
+                banner-enabled = false
+
+                [tool.pyronaut.dependencies]
+                runtime = []
+                build = []
+                test = []
+                """,
+            StandardCharsets.UTF_8
+        );
+        new ExternalProjectLayout(
+            ExternalProjectLayout.ProjectKind.GRADLE,
+            List.of(), List.of(), List.of(), List.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of()
+        ).write(project);
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        assertEquals(Boolean.FALSE, started.bannerEnabled());
+    }
+
+    @Test
+    void runsPackagedWheelLayoutWithoutPyprojectFromCompiledOutputAndConfigDir() throws Exception {
+        Path project = tempDir.resolve("wheel-layout-run");
+        Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Path config = Files.createDirectories(project.resolve("config"));
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        assertEquals(Boolean.TRUE, started.bannerEnabled());
+        String configUrl = config.toUri().toURL().toString();
+        assertTrue(started.classpath().contains(configUrl), started.classpath().toString());
+    }
+
+    @Test
+    void micronautBuilderCarriesArgumentsAndDefaultPropertiesBelowApplicationConfiguration() {
+        PyronautRunMain.ApplicationArgs applicationArgs = new PyronautRunMain.ApplicationArgs(
+            Boolean.FALSE,
+            List.of("--demo.from-args=cli"),
+            false,
+            Map.of("demo.default-only", "default", "demo.from-args", "default")
+        );
+        io.micronaut.runtime.Micronaut micronaut = PyronautRunMain.buildMicronaut(applicationArgs);
+        micronaut.deduceEnvironment(false);
+        try (io.micronaut.context.ApplicationContext context = micronaut.build()) {
+            context.getEnvironment().start();
+            assertEquals("default", context.getProperty("demo.default-only", String.class).orElse(null));
+            assertEquals("cli", context.getProperty("demo.from-args", String.class).orElse(null));
+        }
+    }
+
+    private record StartedApplication(Path classesDir, Boolean bannerEnabled, List<String> classpath) {
+    }
+
+    private static StartedApplication runAndCapture(Path project) {
+        AtomicReference<StartedApplication> started = new AtomicReference<>();
+        AtomicReference<List<String>> classpath = new AtomicReference<>(List.of());
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> {
+                if (classLoader instanceof java.net.URLClassLoader urlClassLoader) {
+                    classpath.set(java.util.Arrays.stream(urlClassLoader.getURLs()).map(URL::toString).toList());
+                }
+            },
+            (classesDir, applicationArgs) -> {
+                started.set(new StartedApplication(classesDir, applicationArgs.bannerEnabled(), classpath.get()));
+                return false;
+            }
+        );
+        runMain.projectDir = project;
+        assertEquals(0, runMain.call());
+        return started.get();
+    }
+
     private static void writeMinimalPyproject(Path project) throws Exception {
         Files.createDirectories(project);
         Files.writeString(

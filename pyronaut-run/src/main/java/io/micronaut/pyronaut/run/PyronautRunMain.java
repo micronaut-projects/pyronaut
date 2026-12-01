@@ -413,11 +413,23 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    private static boolean startMicronautApplication(Path resolvedClassesDir,
-                                                     ApplicationArgs applicationArgs) {
+    /**
+     * Create the application builder from the launcher's arguments, banner
+     * setting, and default properties.
+     *
+     * @param applicationArgs the application arguments
+     * @return the application builder
+     */
+    static Micronaut buildMicronaut(ApplicationArgs applicationArgs) {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
         applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
+        return micronaut;
+    }
+
+    private static boolean startMicronautApplication(Path resolvedClassesDir,
+                                                     ApplicationArgs applicationArgs) {
+        Micronaut micronaut = buildMicronaut(applicationArgs);
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         if (contextClassLoader != null) {
             micronaut.classLoader(contextClassLoader);
