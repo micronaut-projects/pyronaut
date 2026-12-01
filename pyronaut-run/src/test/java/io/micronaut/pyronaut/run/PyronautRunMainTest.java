@@ -226,13 +226,28 @@ class PyronautRunMainTest {
         command.add("-cp");
         command.add(jarResources.toAbsolutePath() + java.io.File.pathSeparator + System.getProperty("java.class.path"));
         command.add(PackagedJarRouteProbe.class.getName());
-        Process process = new ProcessBuilder(command)
-            .directory(workingDirectory.toFile())
-            .redirectErrorStream(true)
-            .start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES), output);
-        assertEquals(0, process.exitValue(), output);
+        // output goes to a file, so a probe that hangs cannot block the read before the timeout applies
+        Path outputFile = Files.createTempFile("pyronaut-packaged-jar-probe", ".log");
+        try {
+            Process process = new ProcessBuilder(command)
+                .directory(workingDirectory.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(outputFile.toFile())
+                .start();
+            boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue(finished, () -> "the packaged JAR probe did not finish within two minutes:\n" + output);
+            assertEquals(0, process.exitValue(), output);
+            return probedRoutes(output);
+        } finally {
+            Files.deleteIfExists(outputFile);
+        }
+    }
+
+    private static Map<String, String> probedRoutes(String output) {
         Map<String, String> routes = new java.util.HashMap<>();
         output.lines()
             .filter(line -> line.startsWith(PackagedJarRouteProbe.PREFIX))
