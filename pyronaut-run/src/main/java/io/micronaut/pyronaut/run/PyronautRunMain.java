@@ -64,6 +64,7 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String MICRONAUT_PYTHON_ENABLED = "micronaut.python.enabled";
     private static final String PYTHON_ENABLED_MARKER = "META-INF/pyronaut/python-enabled";
     private static final String PACKAGED_JAR_PROPERTY = "pyronaut.packaged.jar";
+    private static final String PACKAGED_JAR_CONFIG_LOCATION = "classpath:/";
     private static final String APPLICATION_CLASSES_INDEX = "META-INF/pyronaut/application-classes.idx";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
     private static final String CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT = "micronaut.jsonschema.configuration.validator.fail-on-not-present";
@@ -417,6 +418,14 @@ public class PyronautRunMain implements Callable<Integer> {
      * Create the application builder from the launcher's arguments, banner
      * setting, and default properties.
      *
+     * <p>A packaged JAR searches only its classpath for application
+     * configuration. Micronaut otherwise also reads {@code ./config} relative
+     * to the process working directory, so launching the JAR from inside a
+     * project would let that project's files replace the JAR's own
+     * configuration. Files named by {@code micronaut.config.files} or
+     * {@code MICRONAUT_CONFIG_FILES}, environment variables and system
+     * properties are separate property sources and still apply.
+     *
      * @param applicationArgs the application arguments
      * @return the application builder
      */
@@ -424,6 +433,9 @@ public class PyronautRunMain implements Callable<Integer> {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
         applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
+        if (isPackagedJar()) {
+            micronaut.overrideConfigLocations(PACKAGED_JAR_CONFIG_LOCATION);
+        }
         return micronaut;
     }
 
