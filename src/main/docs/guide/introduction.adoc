@@ -73,9 +73,6 @@ with reload, runs tests, and builds wheels, container images, and standalone exe
 
 === Where Pyronaut is weaker
 
-* *Python code that loops over Java objects.* Every attribute access or call on a Java object crosses from Python into
-Java. A tight Python loop over thousands of Java objects is slower than the same loop over Python dicts on CPython. Keep
-hot loops on plain Python data, or move them into a Java library.
 * *Install size.* The CLI wheel is about 72 MB, and `pyronaut setup` downloads a GraalVM JDK and GraalPy. With the
 optional native launchers and a project virtual environment, expect about 3.4 GiB on disk; see
 <<installation,Installing Pyronaut>> for the breakdown.
