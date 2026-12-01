@@ -48,9 +48,11 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder
+        # Crema builds two images with a 20 GiB builder heap on a 16 GiB runner, the first while Gradle is still
+        # running: with 8 GiB of swap the runner was starved and lost contact with GitHub.
         run: |
           sudo install -m 600 /dev/null /mnt/pyronaut.swap
-          sudo fallocate -l 8G /mnt/pyronaut.swap
+          sudo fallocate -l 16G /mnt/pyronaut.swap
           sudo mkswap /mnt/pyronaut.swap
           sudo swapon /mnt/pyronaut.swap
           free -h
