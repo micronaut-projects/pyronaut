@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -85,12 +86,21 @@ final class ConfigurationSchema {
     /**
      * @param json      a configuration in JSON
      * @param reference where its schema is, from the file
-     * @return the configuration with a first entry that names the schema, or as it was where it has such an entry
-     *     or is no object
+     * @return the configuration with a first entry that names the schema, or as it was where its object has such
+     *     an entry, or it is no object: a "$schema" anywhere else in it, as a value or the key of an object within,
+     *     names no schema of the file
      */
     static String named(String json, String reference) {
         int open = json.indexOf('{');
-        if (json.contains(ENTRY) || open < 0 || !json.substring(0, open).isBlank()) {
+        if (open < 0 || !json.substring(0, open).isBlank()) {
+            return json;
+        }
+        try {
+            if (!(Json.parse(json) instanceof Map<?, ?> object) || object.containsKey(ENTRY.substring(1, ENTRY.length() - 1))) {
+                return json;
+            }
+        } catch (IllegalArgumentException e) {
+            // no JSON: it is the application's to say what is wrong with it, not this
             return json;
         }
         String rest = json.substring(open + 1);

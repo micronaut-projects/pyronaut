@@ -38,6 +38,9 @@ class ConfigurationSchemaTest {
         assertEquals("{\n  \"$schema\": \"../s.json\",\n  \"micronaut\": {}\n}\n", ConfigurationSchema.named("{\n  \"micronaut\": {}\n}\n", "../s.json"));
         assertEquals("{\n  \"$schema\": \"../s.json\"\n}\n", ConfigurationSchema.named("{}\n", "../s.json"));
         assertEquals("{\n  \"$schema\": \"../s.json\",\"a\":1}", ConfigurationSchema.named("{\"a\":1}", "../s.json"));
+        // "$schema" as a value, or as a key of an object within, names no schema of the file
+        assertEquals("{\n  \"$schema\": \"../s.json\",\"message\":\"$schema\"}", ConfigurationSchema.named("{\"message\":\"$schema\"}", "../s.json"));
+        assertEquals("{\n  \"$schema\": \"../s.json\",\"a\":{\"$schema\":1}}", ConfigurationSchema.named("{\"a\":{\"$schema\":1}}", "../s.json"));
     }
 
     @Test
@@ -46,6 +49,7 @@ class ConfigurationSchemaTest {
         assertEquals(named, ConfigurationSchema.named(named, "../s.json"));
         assertEquals("[1, 2]", ConfigurationSchema.named("[1, 2]", "../s.json"));
         assertEquals("", ConfigurationSchema.named("", "../s.json"));
+        assertEquals("{ not json", ConfigurationSchema.named("{ not json", "../s.json"));
     }
 
     @Test
