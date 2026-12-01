@@ -351,6 +351,13 @@ class MicronautPytestPlugin:
         self._attach_console_output(item, call.when, test_id)
         outcome = yield
         self._attach_server_errors(outcome.get_result())
+        if call.when == "teardown":
+            # Capture stays active until the teardown report is built so a
+            # fixture finalizer's server exception reaches its failure report.
+            try:
+                ServerErrorCapture.end()
+            except Exception:
+                pass
         self._record_call_result(test_id, call)
 
     def _attach_console_output(self, item, when, test_id):
@@ -497,10 +504,6 @@ class MicronautPytestPlugin:
             result = self.listener.successfulResult()
 
         self.listener.afterTest(test_id, item, result)
-        try:
-            ServerErrorCapture.end()
-        except Exception:
-            pass
 
         # Clean up stored result
         self.test_results.pop(test_id, None)

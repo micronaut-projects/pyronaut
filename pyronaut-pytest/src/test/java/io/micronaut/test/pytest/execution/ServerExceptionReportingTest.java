@@ -97,4 +97,54 @@ class ServerExceptionReportingTest {
             assertTrue(failure.contains("ValueError: deliberate server-side error 4242"), report);
         }
     }
+
+    @Test
+    void failingFixtureFinalizerReportsTheServerSideException() throws Exception {
+        Path testFile = tempDir.resolve("test_server_error_teardown.py");
+        Files.writeString(testFile, """
+            import pytest
+            import requests
+            from pyronaut.test import MicronautTest, micronaut_test_fixture
+
+            @pytest.fixture
+            def client(request):
+                fixture = micronaut_test_fixture(request, MicronautTest(transactional=False))
+                session = requests.with_context(fixture)
+                yield session
+                try:
+                    response = session.get("/pytest-server-error")
+                finally:
+                    fixture.stop()
+                assert response.status_code == 200, "finalizer failed"
+
+            def test_passes(client):
+                pass
+            """, StandardCharsets.UTF_8);
+        Path junitXml = tempDir.resolve("junit.xml");
+        try (ConsoleCapture ignored = ConsoleCapture.install();
+             Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            JUnitPytestTestListener listener = new JUnitPytestTestListener(
+                EngineExecutionListener.NOOP,
+                Set.of(),
+                tempDir.resolve("index.html").toString(),
+                tempDir.resolve("last-nodeid.txt").toString(),
+                tempDir.resolve("events.ndjson").toString()
+            );
+            Value runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
+
+            Value exitCode = runner.execute(new String[]{testFile + "::test_passes"}, listener, junitXml.toString());
+
+            String report = Files.readString(junitXml, StandardCharsets.UTF_8);
+            assertEquals(1, exitCode.asInt(), report);
+            // The teardown error, raised after the finalizer's request, still carries the
+            // server exception: capture outlives the finalizers until the teardown report.
+            int start = report.indexOf("<error");
+            assertTrue(start >= 0, report);
+            String error = report.substring(start, report.indexOf("</error>", start));
+            assertTrue(error.contains("finalizer failed"), report);
+            assertTrue(error.contains("Server-side exceptions logged during the test"), report);
+            assertTrue(error.contains("ValueError: deliberate server-side error 4242"), report);
+            assertTrue(error.contains("at &lt;python&gt;.explode(server_errors.py:5)"), report);
+        }
+    }
 }
