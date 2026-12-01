@@ -191,6 +191,15 @@ class _SkippedTest:
         self.reason = reason or "Skipped"
 
 
+def _outcome_rank(result) -> int:
+    """Rank a phase outcome: a failure (2) outranks a skip or expected failure (1), which outranks a pass (0)."""
+    if result is None:
+        return 0
+    if isinstance(result, (_ExpectedFailure, _SkippedTest)):
+        return 1
+    return 2
+
+
 def _skip_reason(report) -> str:
     longrepr = getattr(report, "longrepr", None)
     if isinstance(longrepr, tuple) and len(longrepr) >= 3:
@@ -351,7 +360,8 @@ class MicronautPytestPlugin:
         test_id = self._get_test_id(item)
         self._attach_console_output(item, call.when, test_id)
         outcome = yield
-        self._attach_server_errors(outcome.get_result())
+        report = outcome.get_result()
+        self._attach_server_errors(report)
         if call.when == "teardown":
             # Capture stays active until the teardown report is built so a
             # fixture finalizer's server exception reaches its failure report.
@@ -359,7 +369,7 @@ class MicronautPytestPlugin:
                 ServerErrorCapture.end()
             except Exception:
                 pass
-        self._record_call_result(test_id, call)
+        self._record_call_result(test_id, call, report)
 
     def _attach_console_output(self, item, when, test_id):
         for stream, key in (("stdout", "stdout"), ("stderr", "stderr")):
@@ -391,23 +401,38 @@ class MicronautPytestPlugin:
         failure = report.longreprtext if longrepr is not None else ""
         report.longrepr = f"{failure}\n{title}:\n{text}".lstrip("\n")
 
-    def _record_call_result(self, test_id, call):
+    def _record_call_result(self, test_id, call, report):
         """Store the outcome of a test phase for the result published after teardown.
 
-        Like pytest, the first phase that did not pass decides the test outcome: a
-        teardown error turns a passing test into a failure but never hides an earlier
-        setup or call failure.
+        The outcome is read from the phase report, so it is the one pytest reports: a
+        skip keeps pytest's reason, and an exception pytest's xfail handling turns into
+        an expected failure (in any phase) is not counted as a failure.
         """
-        if call.excinfo is None:
-            self.test_results.setdefault(test_id, None)
-            return
-        if self.test_results.get(test_id) is not None:
-            return
-        if call.excinfo.errisinstance(pytest.skip.Exception):
+        was_xfail = getattr(report, "wasxfail", None)
+        if getattr(report, "failed", False):
+            if was_xfail:
+                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
+                result = f"XPASS(strict): {was_xfail}"
+            elif call.excinfo is not None:
+                result = call.excinfo.value
+            else:
+                result = getattr(report, "longreprtext", None) or "Test failed"
+        elif getattr(report, "skipped", False):
             # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
-            self.test_results[test_id] = _SkippedTest(f"{call.excinfo.value}")
+            result = _ExpectedFailure(str(was_xfail)) if was_xfail else _SkippedTest(_skip_reason(report))
         else:
-            self.test_results[test_id] = call.excinfo.value
+            result = None
+        self._merge_result(test_id, result)
+
+    def _merge_result(self, test_id, result):
+        """Combine a phase outcome with those of the earlier setup, call and teardown phases.
+
+        A failure outranks a skip, which outranks a pass, and the first outcome of a rank
+        is kept: a teardown error turns a passing or skipped test into a failure, while a
+        finalizer that skips never hides an earlier setup or call failure.
+        """
+        if test_id not in self.test_results or _outcome_rank(result) > _outcome_rank(self.test_results[test_id]):
+            self.test_results[test_id] = result
 
     def pytest_runtest_logreport(self, report):
         """Forward captured stdout/stderr and framework-formatted failure details per test phase.
@@ -460,19 +485,6 @@ class MicronautPytestPlugin:
                     self._pending_wrap = None
 
         # On failure, forward framework-formatted details similar to terminal output (once per test)
-        was_xfail = getattr(report, "wasxfail", None)
-        if getattr(report, "skipped", False) and not was_xfail:
-            # Skipped tests (including skips raised during setup) are reported as aborted, not failed
-            self.test_results[test_id] = _SkippedTest(_skip_reason(report))
-            return
-        if phase == "call" and was_xfail:
-            if getattr(report, "skipped", False):
-                self.test_results[test_id] = _ExpectedFailure(str(was_xfail))
-                return
-            if getattr(report, "failed", False):
-                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
-                self.test_results[test_id] = f"XPASS(strict): {was_xfail}"
-
         if getattr(report, "failed", False) and test_id not in self._failure_reported:
             self._failure_reported.add(test_id)
             failure_text = getattr(report, "longreprtext", None)
