@@ -683,6 +683,8 @@ val nativeImageRuntimeArgs = listOf(
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport\$PrivateLoomCondition",
     "--initialize-at-build-time=io.micronaut.http.MediaType",
+    // MediaType's ClassValue cache of the media types named by @Produces.
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$1",
     "--initialize-at-build-time=io.micronaut.http.annotation",
     "--initialize-at-build-time=io.micronaut.messaging",
     "--initialize-at-build-time=io.micronaut.messaging.annotation",
