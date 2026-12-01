@@ -47,6 +47,19 @@ class NativeLogbackTest {
     }
 
     @Test
+    void theResourcesAConfigurationIncludesAreFound() {
+        String configuration = """
+            <configuration>
+                <include resource="logging/appenders.xml"/>
+                <include optional="true" resource='/logging/levels.xml' />
+                <!-- <include resource="commented.xml"/> -->
+                <include file="/etc/app/logback-extra.xml"/>
+            </configuration>
+            """;
+        assertEquals(Set.of("logging/appenders.xml", "logging/levels.xml"), NativeLogback.includes(configuration));
+    }
+
+    @Test
     void aConfigurationIsToldByItsName() {
         assertTrue(NativeLogback.isConfiguration("logback.xml"));
         assertTrue(NativeLogback.isConfiguration("config/logback-test.xml"));

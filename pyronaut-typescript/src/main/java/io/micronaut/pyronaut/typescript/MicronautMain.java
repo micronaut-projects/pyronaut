@@ -42,9 +42,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -734,6 +738,8 @@ public final class MicronautMain {
     private Path imageResources(List<Path> classpath) throws IOException {
         Set<String> resources = new TreeSet<>();
         Set<String> logged = new TreeSet<>();
+        Map<String, Path> named = new LinkedHashMap<>();
+        Deque<String> configurations = new ArrayDeque<>();
         for (Path entry : classpath) {
             if (!Files.isDirectory(entry)) {
                 continue;
@@ -743,11 +749,22 @@ public final class MicronautMain {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
                     if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
                         resources.add(name);
+                        named.putIfAbsent(name, file);
                         if (NativeLogback.isConfiguration(name)) {
-                            logged.addAll(NativeLogback.classes(Files.readString(file)));
+                            configurations.add(name);
                         }
                     }
                 }
+            }
+        }
+        // a configuration, and what it includes, by whatever name: <include resource="logging/appenders.xml"/>
+        Set<String> read = new HashSet<>();
+        while (!configurations.isEmpty()) {
+            Path file = named.get(configurations.poll());
+            if (file != null && read.add(file.toString())) {
+                String configuration = Files.readString(file);
+                logged.addAll(NativeLogback.classes(configuration));
+                configurations.addAll(NativeLogback.includes(configuration));
             }
         }
         Path directory = project.state().resolve("native").resolve("resources");
@@ -1070,11 +1087,13 @@ public final class MicronautMain {
     private void coverage(Path counted) throws IOException {
         Path sources = project.sources().toAbsolutePath().normalize();
         Coverage coverage = Coverage.read(counted).of(sources, project.directory().toAbsolutePath().normalize());
+        Path report = project.directory().resolve("coverage").resolve("lcov.info");
         if (coverage.isEmpty()) {
+            // the report of an earlier run is not this run's
+            Files.deleteIfExists(report);
             System.out.println("[micronaut] No line of a source of the application was run by a test: no coverage is written");
             return;
         }
-        Path report = project.directory().resolve("coverage").resolve("lcov.info");
         String lcov = coverage.lcov();
         write(report, lcov);
         List<String> unloaded = new ArrayList<>();

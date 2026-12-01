@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.nativemetadata;
 
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -36,6 +37,7 @@ public final class NativeLogback {
 
     private static final Pattern CLASS = Pattern.compile("\\bclass\\s*=\\s*([\"'])([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
+    private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\bresource\\s*=\\s*([\"'])([^\"']+)\\1");
 
     private NativeLogback() {
     }
@@ -48,6 +50,21 @@ public final class NativeLogback {
     public static boolean isConfiguration(String name) {
         String file = name.substring(name.lastIndexOf('/') + 1);
         return file.startsWith("logback") && file.endsWith(".xml");
+    }
+
+    /**
+     * @param configuration a configuration of Logback, as XML
+     * @return the resources it includes with {@code <include resource="..."/>}, whose classes Logback makes as
+     *     well: those of an included file are any name
+     */
+    public static Set<String> includes(String configuration) {
+        Set<String> included = new LinkedHashSet<>();
+        Matcher matcher = INCLUDE.matcher(COMMENT.matcher(configuration).replaceAll(""));
+        while (matcher.find()) {
+            String resource = matcher.group(2).strip();
+            included.add(resource.startsWith("/") ? resource.substring(1) : resource);
+        }
+        return included;
     }
 
     /**

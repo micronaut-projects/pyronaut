@@ -133,6 +133,31 @@ class CoverageTest {
     }
 
     @Test
+    void functionsThatShareANameAreCountedEachByItself() throws IOException {
+        Path sources = Files.createDirectories(project.resolve("src"));
+        Files.writeString(sources.resolve("hooks.ts"), "export const a = () => 1;\nexport const b = () => 2;\n");
+        Path reports = Files.createDirectories(project.resolve(".micronaut/coverage"));
+        // two functions without a name, the first run by one test file and neither by the other
+        String report = """
+            TN:
+            SF:hooks.ts
+            FN:1,<anonymous>
+            FN:2,<anonymous>
+            FNDA:%d,<anonymous>
+            FNDA:0,<anonymous>
+            DA:1,%d
+            DA:2,0
+            end_of_record
+            """;
+        Files.writeString(reports.resolve("coverage-1.info"), report.formatted(3, 3));
+        Files.writeString(reports.resolve("coverage-2.info"), report.formatted(0, 0));
+
+        String lcov = Coverage.read(reports).of(sources, project).lcov();
+
+        assertTrue(lcov.contains("FN:1,<anonymous>\nFN:2,<anonymous>\nFNDA:3,<anonymous>\nFNDA:0,<anonymous>\nFNF:2\nFNH:1\n"), lcov);
+    }
+
+    @Test
     void coverageIsOfOneRunAndAffectedTestsOfAWatchedOne() {
         MicronautMain.Options counted = MicronautMain.Options.parse(new String[] {"test", "--coverage", "test/shop"});
         assertTrue(counted.coverage());

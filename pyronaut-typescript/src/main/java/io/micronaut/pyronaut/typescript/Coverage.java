@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -59,11 +60,18 @@ final class Coverage {
         return coverage;
     }
 
+    // Functions that share a name in a source, as functions without one do, are told apart by the order they come
+    // in: the n-th FN of a name in a record and its n-th FNDA are one function, which a report of the same source
+    // has in the same place
     private void add(List<String> report) {
         Source current = null;
+        Map<String, Integer> declared = new HashMap<>();
+        Map<String, Integer> called = new HashMap<>();
         for (String line : report) {
             if (line.startsWith("SF:")) {
                 current = sources.computeIfAbsent(line.substring(3).strip(), source -> new Source());
+                declared.clear();
+                called.clear();
             } else if (line.equals("end_of_record")) {
                 current = null;
             } else if (current != null) {
@@ -71,9 +79,9 @@ final class Coverage {
                 if (line.startsWith("DA:") && comma > 0) {
                     current.lines.merge(Integer.parseInt(line.substring(3, comma)), Long.parseLong(line.substring(comma + 1)), Long::sum);
                 } else if (line.startsWith("FNDA:") && comma > 0) {
-                    current.calls.merge(line.substring(comma + 1), Long.parseLong(line.substring(5, comma)), Long::sum);
+                    current.calls.merge(Source.function(line.substring(comma + 1), called), Long.parseLong(line.substring(5, comma)), Long::sum);
                 } else if (line.startsWith("FN:") && comma > 0) {
-                    current.functions.putIfAbsent(line.substring(comma + 1), Integer.parseInt(line.substring(3, comma)));
+                    current.functions.putIfAbsent(Source.function(line.substring(comma + 1), declared), Integer.parseInt(line.substring(3, comma)));
                 }
             }
         }
@@ -113,10 +121,10 @@ final class Coverage {
         StringBuilder report = new StringBuilder();
         sources.forEach((source, counted) -> {
             report.append("TN:\nSF:").append(source).append('\n');
-            counted.functions.forEach((name, line) -> report.append("FN:").append(line).append(',').append(name).append('\n'));
-            counted.functions.keySet().forEach(name -> report.append("FNDA:").append(counted.calls.getOrDefault(name, 0L)).append(',').append(name).append('\n'));
+            counted.functions.forEach((function, line) -> report.append("FN:").append(line).append(',').append(Source.name(function)).append('\n'));
+            counted.functions.keySet().forEach(function -> report.append("FNDA:").append(counted.calls.getOrDefault(function, 0L)).append(',').append(Source.name(function)).append('\n'));
             report.append("FNF:").append(counted.functions.size()).append('\n');
-            report.append("FNH:").append(counted.functions.keySet().stream().filter(name -> counted.calls.getOrDefault(name, 0L) > 0).count()).append('\n');
+            report.append("FNH:").append(counted.functions.keySet().stream().filter(function -> counted.calls.getOrDefault(function, 0L) > 0).count()).append('\n');
             counted.lines.forEach((line, count) -> report.append("DA:").append(line).append(',').append(count).append('\n'));
             report.append("LF:").append(counted.lines.size()).append('\n').append("LH:").append(counted.run()).append('\n').append("end_of_record\n");
         });
@@ -156,6 +164,15 @@ final class Coverage {
         final Map<Integer, Long> lines = new TreeMap<>();
         final Map<String, Integer> functions = new LinkedHashMap<>();
         final Map<String, Long> calls = new LinkedHashMap<>();
+
+        // the key of a function: its name, and how many of that name came before it in the record
+        static String function(String name, Map<String, Integer> seen) {
+            return name + '\0' + seen.merge(name, 1, Integer::sum);
+        }
+
+        static String name(String function) {
+            return function.substring(0, function.lastIndexOf('\0'));
+        }
 
         long run() {
             return lines.values().stream().filter(count -> count > 0).count();
