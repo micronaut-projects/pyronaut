@@ -40,7 +40,7 @@ jobs:
         with:
           distribution: graalvm
           java-version: '25'
-          version: '25.4'
+          version: '25.5'
           github-token: ${{ github.token }}
       - name: Set up GraalPy
         uses: ./.github/actions/setup-graalpy-pyenv

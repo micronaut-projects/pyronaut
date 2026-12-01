@@ -19,17 +19,31 @@ export PYRONAUT_HOME="$work/pyronaut-home"
 mkdir -p "$PYRONAUT_HOME"
 
 tasks=(:micronaut-pyronaut:buildSdkWheel)
+base_url=
 if [[ $mode == crema ]]; then
   tasks+=(:micronaut-pyronaut-run-python:nativeBundle)
   # Bare --native-base must use the bundle built from this checkout.
-  "$python" - "$root" > "$PYRONAUT_HOME/settings.toml" <<'PY'
+  base_url=$root
+fi
+maven_local=false
+if grep -q '^pyronaut.micronaut.core.version=.*-SNAPSHOT$' gradle.properties; then
+  # A core snapshot built from the micronaut-core submodule is not the one Central publishes: publish it to
+  # Maven local, where the tools and the application resolve it.
+  tasks+=(:micronaut-pyronaut:prepareSdkMavenLocalEnvironment)
+  maven_local=true
+fi
+"$python" - "$base_url" "$maven_local" > "$PYRONAUT_HOME/settings.toml" <<'PY'
 import json
 import sys
 
-print('[native-images]')
-print('base-url = ' + json.dumps(sys.argv[1], ensure_ascii=False))
+base_url, maven_local = sys.argv[1], sys.argv[2] == 'true'
+if base_url:
+    print('[native-images]')
+    print('base-url = ' + json.dumps(base_url, ensure_ascii=False))
+if maven_local:
+    print('[maven]')
+    print('prepend-repositories = ["mavenLocal"]')
 PY
-fi
 ./gradlew --no-daemon --console=plain "${tasks[@]}"
 
 "$python" -m venv "$work/.venv-pyronaut"
