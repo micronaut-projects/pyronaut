@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
@@ -46,6 +47,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -94,6 +96,7 @@ public final class MicronautMain {
     // The server of test resources of this command, which outlives a start of development mode
     private static TestResourcesSession testResources;
     private static List<Path> testResourcesClasspath = List.of();
+    private static ProjectModel.TestResources testResourcesConfigured;
     private static boolean testResourcesHook;
 
     private final Project project;
@@ -882,13 +885,18 @@ public final class MicronautMain {
     // before the application, once for the command: development mode that starts again for a project file that
     // changed keeps it, unless what the server runs with changed too. It is stopped as the command ends.
     private List<String> testResources() throws IOException {
-        if (!project.testResources()) {
+        // PYRONAUT_TEST_RESOURCES_DISABLED turns them off for a run, as it does for Pyronaut, whose resolver then
+        // resolves no server
+        if (!project.testResources() || testResourcesDisabled(System::getenv)) {
             stopTestResources();
             return List.of();
         }
         List<Path> classpath = classpath(InstallScope.TEST_RESOURCES_SERVER.cliValue());
+        ProjectModel.TestResources configured = project.model().settings().testResources();
         synchronized (MicronautMain.class) {
-            if (testResources != null && !classpath.equals(testResourcesClasspath)) {
+            // a server of other settings, as another port or other properties, is started anew for a project file
+            // that was edited
+            if (testResources != null && (!classpath.equals(testResourcesClasspath) || !configured.equals(testResourcesConfigured))) {
                 stopTestResources();
             }
             if (testResources == null) {
@@ -897,13 +905,23 @@ public final class MicronautMain {
                     testResourcesHook = true;
                     Runtime.getRuntime().addShutdownHook(new Thread(MicronautMain::stopTestResources, "micronaut-test-resources"));
                 }
-                testResources = TestResourcesSession.start(project.state().resolve("test-resources"), project.model().settings().testResources(), classpath, jdk().java());
+                testResources = TestResourcesSession.start(project.state().resolve("test-resources"), configured, classpath, jdk().java());
                 testResourcesClasspath = classpath;
+                testResourcesConfigured = configured;
                 System.err.printf(Locale.ROOT, "[micronaut] test resources at %s%s, in %.2f s%n", testResources.uri(),
                     testResources.started() ? "" : " of a session that runs already", (System.nanoTime() - started) / 1e9);
             }
             return testResources.properties();
         }
+    }
+
+    /**
+     * @param environment the environment of the command
+     * @return whether PYRONAUT_TEST_RESOURCES_DISABLED turns test resources off, as Pyronaut reads it
+     */
+    static boolean testResourcesDisabled(Function<String, String> environment) {
+        String value = environment.apply("PYRONAUT_TEST_RESOURCES_DISABLED");
+        return value != null && List.of("1", "true", "yes", "on").contains(value.strip().toLowerCase(Locale.ROOT));
     }
 
     private static synchronized void stopTestResources() {

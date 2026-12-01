@@ -90,6 +90,9 @@ class TypeScriptProjectTest {
             refused(Map.of("sources", Map.of("java", "src/main/java"))));
         assertEquals("Unknown setting 'micronaut.toolchain': a project that is described in package.json does not have it",
             refused(Map.of("toolchain", Map.of("downloadUrl", "https://example.com/jdk.tar.gz"))));
+        // a setting of test resources the command does not read is refused, not taken and ignored
+        assertTrue(refused(Map.of("testResources", Map.of("enabled", true, "sharedServer", true))).contains("micronaut.testResources.sharedServer"),
+            refused(Map.of("testResources", Map.of("enabled", true, "sharedServer", true))));
         assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
         // test resources are a section of the file, off unless it turns them on: the command starts their server
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));

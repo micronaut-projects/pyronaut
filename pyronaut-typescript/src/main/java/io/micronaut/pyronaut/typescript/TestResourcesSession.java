@@ -73,7 +73,7 @@ final class TestResourcesSession {
             throw new IllegalStateException("The server of test resources has no class path: run `micronaut sync`");
         }
         Files.createDirectories(directory);
-        boolean running = running(directory).isPresent();
+        Optional<ServerSettings> before = running(directory);
         Path log = directory.resolve("server.log");
         Path port = directory.resolve("server.port");
         Forked factory = new Forked(java, log, port, configured);
@@ -94,7 +94,18 @@ final class TestResourcesSession {
             factory.end();
             throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
         }
-        return new TestResourcesSession(directory, server, !running);
+        return new TestResourcesSession(directory, server, startedAnew(before, server));
+    }
+
+    /**
+     * @param before the server whose settings were there, and whose port took a connection, before the start
+     * @param server the server the library started or connected to
+     * @return whether the server is one the library started: the one that was there is used only where its port
+     *     and its token are the ones it answers to, and the library otherwise starts another, which this session
+     *     then stops
+     */
+    static boolean startedAnew(Optional<ServerSettings> before, ServerSettings server) {
+        return before.map(known -> known.getPort() != server.getPort() || !known.getAccessToken().equals(server.getAccessToken())).orElse(true);
     }
 
     /**
