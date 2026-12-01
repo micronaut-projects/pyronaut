@@ -217,6 +217,7 @@ class MicronautPytestPlugin:
         self.test_results = {}  # Store test results by test id
         self.failure_messages = {}  # Store pytest-rendered failure details by test id
         self._failure_reported = set()  # Track tests for which failure block was forwarded
+        self._finishing_items = {}  # Items whose result is published once the teardown report exists
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -391,27 +392,40 @@ class MicronautPytestPlugin:
         report.longrepr = f"{failure}\n{title}:\n{text}".lstrip("\n")
 
     def _record_call_result(self, test_id, call):
+        """Store the outcome of a test phase for the result published after teardown.
 
-        # Store the test result for later use in teardown
-        if call.excinfo is not None:
-            if call.excinfo.errisinstance(pytest.skip.Exception):
-                # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
-                self.test_results[test_id] = _SkippedTest(f"{call.excinfo.value}")
-            else:
-                # Test failed
-                self.test_results[test_id] = call.excinfo.value
+        Like pytest, the first phase that did not pass decides the test outcome: a
+        teardown error turns a passing test into a failure but never hides an earlier
+        setup or call failure.
+        """
+        if call.excinfo is None:
+            self.test_results.setdefault(test_id, None)
+            return
+        if self.test_results.get(test_id) is not None:
+            return
+        if call.excinfo.errisinstance(pytest.skip.Exception):
+            # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
+            self.test_results[test_id] = _SkippedTest(f"{call.excinfo.value}")
         else:
-            # Test passed
-            self.test_results[test_id] = None
+            self.test_results[test_id] = call.excinfo.value
 
     def pytest_runtest_logreport(self, report):
         """Forward captured stdout/stderr and framework-formatted failure details per test phase.
         Also handle -s (capture=no) by emitting wrap-captured buffers if pytest didn't capture.
+
+        The test result is published from the teardown report, so a failing fixture
+        finalizer fails the test exactly as it does in pytest's own reports.
         """
         test_id = getattr(report, "nodeid", None)
         if not test_id:
             return
+        try:
+            self._log_phase_report(test_id, report)
+        finally:
+            if getattr(report, "when", None) == "teardown":
+                self._finish_test(test_id)
 
+    def _log_phase_report(self, test_id, report):
         phase = getattr(report, "when", None)
         # Forward captured streams only for the call phase to avoid duplicates
         if phase == "call":
@@ -489,9 +503,21 @@ class MicronautPytestPlugin:
             except Exception:
                 import traceback; traceback.print_exc()
 
+    @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
-        """Called after test teardown."""
+        """Run the Micronaut afterEach callbacks before fixture finalizers stop the context.
+
+        The test result itself is published once the teardown report exists.
+        """
         test_id = self._get_test_id(item)
+        self._finishing_items[test_id] = item
+        self.listener.beforeTeardown(test_id, item)
+
+    def _finish_test(self, test_id):
+        """Publish the test result combining the setup, call and teardown outcomes."""
+        if test_id not in self._finishing_items:
+            return
+        item = self._finishing_items.pop(test_id)
         exception = self.test_results.get(test_id)
 
         if isinstance(exception, (_ExpectedFailure, _SkippedTest)):

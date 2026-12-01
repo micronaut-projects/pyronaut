@@ -29,6 +29,7 @@ import org.junit.platform.engine.EngineExecutionListener;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -121,6 +122,7 @@ class ServerExceptionReportingTest {
                 pass
             """, StandardCharsets.UTF_8);
         Path junitXml = tempDir.resolve("junit.xml");
+        Path eventsReport = tempDir.resolve("events.ndjson");
         try (ConsoleCapture ignored = ConsoleCapture.install();
              Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
             JUnitPytestTestListener listener = new JUnitPytestTestListener(
@@ -128,7 +130,7 @@ class ServerExceptionReportingTest {
                 Set.of(),
                 tempDir.resolve("index.html").toString(),
                 tempDir.resolve("last-nodeid.txt").toString(),
-                tempDir.resolve("events.ndjson").toString()
+                eventsReport.toString()
             );
             Value runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
 
@@ -145,6 +147,19 @@ class ServerExceptionReportingTest {
             assertTrue(error.contains("Server-side exceptions logged during the test"), report);
             assertTrue(error.contains("ValueError: deliberate server-side error 4242"), report);
             assertTrue(error.contains("at &lt;python&gt;.explode(server_errors.py:5)"), report);
+            // The event stream agrees with pytest: the passing body does not hide the
+            // teardown error, which is published with the server exception.
+            String events = Files.readString(eventsReport, StandardCharsets.UTF_8);
+            List<String> finished = events.lines()
+                .filter(line -> line.contains("\"eventType\":\"test_finished\""))
+                .toList();
+            assertEquals(1, finished.size(), events);
+            String finishedEvent = finished.get(0);
+            assertTrue(finishedEvent.contains("\"status\":\"FAILED\""), finishedEvent);
+            assertTrue(finishedEvent.contains("finalizer failed"), finishedEvent);
+            assertTrue(finishedEvent.contains("Server-side exceptions logged during the test"), finishedEvent);
+            assertTrue(finishedEvent.contains("ValueError: deliberate server-side error 4242"), finishedEvent);
+            assertTrue(finishedEvent.contains("at <python>.explode(server_errors.py:5)"), finishedEvent);
         }
     }
 }
