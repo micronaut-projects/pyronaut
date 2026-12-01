@@ -99,6 +99,71 @@ final class UpgradeCommand {
     }
 
     /**
+     * @param json a {@code package.json}
+     * @return where the object of its field "micronaut" starts and ends, or null where it has none
+     */
+    static int[] micronautField(String json) {
+        int depth = 0;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '"') {
+                int end = stringEnd(json, i);
+                if (depth == 1 && json.substring(i + 1, end).equals("micronaut")) {
+                    int at = end + 1;
+                    while (at < json.length() && Character.isWhitespace(json.charAt(at))) {
+                        at++;
+                    }
+                    if (at < json.length() && json.charAt(at) == ':') {
+                        at++;
+                        while (at < json.length() && Character.isWhitespace(json.charAt(at))) {
+                            at++;
+                        }
+                        if (at < json.length() && json.charAt(at) == '{') {
+                            int close = objectEnd(json, at);
+                            return close < 0 ? null : new int[] {at, close + 1};
+                        }
+                    }
+                }
+                i = end;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+        }
+        return null;
+    }
+
+    // the index of the quote that ends the string that starts at the quote at start
+    private static int stringEnd(String json, int start) {
+        for (int i = start + 1; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '"') {
+                return i;
+            }
+        }
+        return json.length() - 1;
+    }
+
+    // the index of the brace that closes the object that opens at the brace at open, or -1
+    private static int objectEnd(String json, int open) {
+        int depth = 0;
+        for (int i = open; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '"') {
+                i = stringEnd(json, i);
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if ((c == '}' || c == ']') && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
      * @param description a {@code package.json}
      * @param core        the version of Micronaut Core of this command
      * @param platform    the version of the platform of this command
@@ -112,7 +177,12 @@ final class UpgradeCommand {
     }
 
     private static String raise(String description, Pattern named, String version, String what, List<String> changes) {
-        Matcher written = named.matcher(description);
+        // within the "micronaut" field alone: another field of the file may have a "core" or a "platform"
+        int[] field = micronautField(description);
+        if (field == null) {
+            return description;
+        }
+        Matcher written = named.matcher(description).region(field[0], field[1]);
         if (!written.find() || !CreateCommand.older(written.group(2), version)) {
             return description;
         }

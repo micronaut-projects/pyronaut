@@ -72,6 +72,15 @@ class UpgradeCommandTest {
     }
 
     @Test
+    void onlyTheVersionsOfTheMicronautFieldAreRaised() {
+        // another field, and an object within, may have a "core" or a "platform" of their own
+        String written = "{ \"config\": { \"core\": \"1.0.0\", \"platform\": \"x\" }, \"note\": \"\\\"micronaut\\\": {\", \"micronaut\": { \"core\": \"5.2.0\", \"platform\": \"5.2.0\" } }";
+        UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(written, "5.3.0", "5.2.4");
+        assertEquals("{ \"config\": { \"core\": \"1.0.0\", \"platform\": \"x\" }, \"note\": \"\\\"micronaut\\\": {\", \"micronaut\": { \"core\": \"5.3.0\", \"platform\": \"5.2.4\" } }", upgrade.description());
+        assertEquals(List.of(), UpgradeCommand.upgrade("{ \"config\": { \"core\": \"1.0.0\" } }", "5.3.0", "5.2.4").changes());
+    }
+
+    @Test
     void theCommandWritesTheFileUnlessItIsAskedNotTo() throws IOException {
         Path file = directory.resolve("package.json");
         String old = "{ \"micronaut\": { \"core\": \"5.0.0\", \"platform\": \"5.0.0\" } }";

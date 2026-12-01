@@ -104,8 +104,8 @@ class PackagingTest {
         Files.writeString(project.tests().resolve("shop/orderLines/order-lines.controller.test.ts"), "");
         Files.writeString(project.tests().resolve("smoke.test.ts"), "");
 
-        assertEquals("shop.orderLines.order_lines_controller_test", MicronautMain.testClass(project.tests(), project.tests().resolve("shop/orderLines/order-lines.controller.test.ts")));
-        assertEquals("smoke_test", MicronautMain.testClass(project.tests(), project.tests().resolve("smoke.test.ts")));
+        assertEquals("shop.orderLines.order_lines_controller_test", TestSources.testClass(project.tests(), project.tests().resolve("shop/orderLines/order-lines.controller.test.ts")));
+        assertEquals("smoke_test", TestSources.testClass(project.tests(), project.tests().resolve("smoke.test.ts")));
         assertEquals(List.of("shop.orderLines.order_lines_controller_test", "smoke_test", "shop.*", "shop.orderLines.*", "*", "*orders*", "*Test", "shop.other_test"),
             MicronautMain.testPatterns(project, List.of("test/shop/orderLines/order-lines.controller.test.ts", "smoke.test.ts", "test/shop", "shop/orderLines", "test", "orders", "*Test",
                 "shop.other_test")));

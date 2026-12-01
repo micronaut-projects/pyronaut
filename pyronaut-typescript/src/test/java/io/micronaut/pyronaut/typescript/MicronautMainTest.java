@@ -91,8 +91,8 @@ class MicronautMainTest {
         String key = "shop.b\u00fccher_test";
         String value = "test/shop/b\u00fccher: one = two.test.ts";
         Path file = directory.resolve("sources.properties");
-        Files.writeString(file, MicronautMain.property(key, true) + "=" + MicronautMain.property(value, false) + "\n"
-            + MicronautMain.property("a b:c=d#e!f", true) + "=" + MicronautMain.property(" led by a space \\ and a backslash", false) + "\n", java.nio.charset.StandardCharsets.ISO_8859_1);
+        Files.writeString(file, TestSources.property(key, true) + "=" + TestSources.property(value, false) + "\n"
+            + TestSources.property("a b:c=d#e!f", true) + "=" + TestSources.property(" led by a space \\ and a backslash", false) + "\n", java.nio.charset.StandardCharsets.ISO_8859_1);
         java.util.Properties read = new java.util.Properties();
         try (java.io.InputStream in = Files.newInputStream(file)) {
             read.load(in);

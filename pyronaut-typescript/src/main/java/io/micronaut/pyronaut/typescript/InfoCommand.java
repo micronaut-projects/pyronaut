@@ -23,6 +23,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,7 +33,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -284,15 +288,26 @@ final class InfoCommand {
         } catch (IOException e) {
             return null;
         }
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+        // read beside the wait, so that a tool that prints no line and does not end is given up on all the same
+        CompletableFuture<String> first = CompletableFuture.supplyAsync(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line = reader.readLine();
+                // what follows the first line is read so that the tool does not wait to write it
+                reader.transferTo(Writer.nullWriter());
+                return line;
+            } catch (IOException e) {
+                return null;
+            }
+        });
+        try {
             process.getOutputStream().close();
-            String first = reader.readLine();
             if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return null;
             }
-            return process.exitValue() == 0 && first != null && !first.isBlank() ? first.strip() : null;
-        } catch (IOException e) {
+            String line = first.get(5, TimeUnit.SECONDS);
+            return process.exitValue() == 0 && line != null && !line.isBlank() ? line.strip() : null;
+        } catch (IOException | ExecutionException | TimeoutException e) {
             process.destroyForcibly();
             return null;
         }

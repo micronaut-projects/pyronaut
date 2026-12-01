@@ -1189,7 +1189,7 @@ public final class MicronautMain {
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
-        writeTestSources(sources);
+        TestSources.write(sources, project);
         List<String> properties = new ArrayList<>(List.of(
             "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
@@ -1204,7 +1204,7 @@ public final class MicronautMain {
         }
         properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
-        int ended = develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
+        int ended = develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> TestSources.write(sources, project) : null);
         if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
             coverage(counted);
         }
@@ -1365,77 +1365,6 @@ public final class MicronautMain {
             .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
     }
 
-    // The source file of the class the build writes for each test file, as lines of a properties file: the class is
-    // named after the file, in the package its directory is
-    private void writeTestSources(Path file) throws IOException {
-        String text = String.join("\n", testSources()) + "\n";
-        if (!Files.isRegularFile(file) || !Files.readString(file, StandardCharsets.ISO_8859_1).equals(text)) {
-            Files.createDirectories(file.getParent());
-            Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
-            try {
-                Files.writeString(temporary, text, StandardCharsets.ISO_8859_1);
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
-        }
-    }
-
-    /**
-     * @param text a key or a value of a properties file
-     * @param key  whether it is a key
-     * @return it as such a file has it, which is read in ISO 8859-1: what is not ASCII by its number, and what
-     *     would end a key or start a comment behind a backslash
-     */
-    static String property(String text, boolean key) {
-        StringBuilder written = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\\' || key && (c == ' ' || c == ':' || c == '=' || c == '#' || c == '!') || !key && i == 0 && c == ' ') {
-                written.append('\\').append(c);
-            } else if (c < 0x20 || c > 0x7e) {
-                written.append(String.format("\\u%04x", (int) c));
-            } else {
-                written.append(c);
-            }
-        }
-        return written.toString();
-    }
-
-    private List<String> testSources() throws IOException {
-        List<String> lines = new ArrayList<>();
-        if (!Files.isDirectory(project.tests())) {
-            return lines;
-        }
-        try (Stream<Path> files = Files.walk(project.tests())) {
-            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String name = file.getFileName().toString();
-                if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
-                    continue;
-                }
-                lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
-            }
-        }
-        return lines;
-    }
-
-    /**
-     * @param tests the directory of the tests
-     * @param file  a test file in it
-     * @return the name of the class the build writes for the file: that of the file, in the package its directory is
-     */
-    static String testClass(Path tests, Path file) {
-        Path directory = tests.relativize(file).getParent();
-        StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
-        String name = file.getFileName().toString();
-        String base = name.substring(0, name.length() - ".ts".length());
-        for (int i = 0; i < base.length(); i++) {
-            char c = base.charAt(i);
-            type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
-        }
-        return type.toString();
-    }
-
     /**
      * What selects the tests that were asked for, as the launcher matches a test: by its class, or by its class and
      * its name with a dot between them, with {@code *} for any text.
@@ -1460,7 +1389,7 @@ public final class MicronautMain {
                 String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
                 patterns.add(directory.isEmpty() ? "*" : directory + ".*");
             } else if (found != null && (named.endsWith(".test.ts") || named.endsWith(".spec.ts"))) {
-                patterns.add(testClass(project.tests(), found));
+                patterns.add(TestSources.testClass(project.tests(), found));
             } else {
                 patterns.add(named.contains("*") || named.contains(".") ? named : "*" + named + "*");
             }
