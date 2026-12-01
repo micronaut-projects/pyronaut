@@ -13,6 +13,6 @@
   "files": ["bin"],
   "engines": { "node": ">=20" },
   "dependencies": {
-    "@micronaut/cli": "@VERSION@"
+    "@micronaut-projects/cli": "@VERSION@"
   }
 }

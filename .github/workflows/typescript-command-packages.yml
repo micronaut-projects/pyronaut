@@ -1,6 +1,6 @@
 # Builds the micronaut command of TypeScript projects as a native executable on each platform named, and packs its
-# npm packages: @micronaut/cli and create-micronaut, which are the same on every platform, and
-# @micronaut/cli-<platform>. Each platform's archives are uploaded as the artifact npm-<platform>.
+# npm packages: @micronaut-projects/cli and create-micronaut, which are the same on every platform, and
+# @micronaut-projects/cli-<platform>. Each platform's archives are uploaded as the artifact npm-<platform>.
 #
 # Called by typescript-command.yml for pull requests and by publish-npm-release.yml for a release. The command is
 # small enough (no GraalPy) to be built on GitHub-hosted runners, unlike the native images of Pyronaut.

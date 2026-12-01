@@ -1,5 +1,5 @@
 {
-  "name": "@micronaut/cli",
+  "name": "@micronaut-projects/cli",
   "version": "@VERSION@",
   "description": "The micronaut command: builds, runs, develops and tests a Micronaut application written in TypeScript",
   "license": "Apache-2.0",
@@ -13,9 +13,9 @@
   "files": ["bin"],
   "engines": { "node": ">=20" },
   "optionalDependencies": {
-    "@micronaut/cli-darwin-arm64": "@VERSION@",
-    "@micronaut/cli-linux-arm64": "@VERSION@",
-    "@micronaut/cli-linux-x64": "@VERSION@",
-    "@micronaut/cli-win32-x64": "@VERSION@"
+    "@micronaut-projects/cli-darwin-arm64": "@VERSION@",
+    "@micronaut-projects/cli-linux-arm64": "@VERSION@",
+    "@micronaut-projects/cli-linux-x64": "@VERSION@",
+    "@micronaut-projects/cli-win32-x64": "@VERSION@"
   }
 }

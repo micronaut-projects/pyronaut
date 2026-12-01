@@ -52,7 +52,7 @@ final class CreateCommand {
           --list-features             Lists the features there are
         """;
     private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
-    private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut/cli\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut-projects/cli\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
 

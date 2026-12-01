@@ -8,10 +8,10 @@ const path = require("node:path");
 const platform = `${process.platform}-${process.arch}`;
 let executable;
 try {
-    const description = require.resolve(`@micronaut/cli-${platform}/package.json`);
+    const description = require.resolve(`@micronaut-projects/cli-${platform}/package.json`);
     executable = path.join(path.dirname(description), "bin", process.platform === "win32" ? "micronaut.exe" : "micronaut");
 } catch (e) {
-    console.error(`micronaut: no command is packaged for ${platform}. It is installed as the optional dependency @micronaut/cli-${platform}.`);
+    console.error(`micronaut: no command is packaged for ${platform}. It is installed as the optional dependency @micronaut-projects/cli-${platform}.`);
     process.exit(9);
 }
 const command = spawn(executable, process.argv.slice(2), { stdio: "inherit" });

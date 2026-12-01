@@ -84,8 +84,8 @@ graalvmNative {
     }
 }
 
-// The npm packages of the command: @micronaut/cli, which starts the command of the platform it is installed on,
-// @micronaut/cli-<platform>, which has that command and the jars it starts beside it, and create-micronaut, what
+// The npm packages of the command: @micronaut-projects/cli, which starts the command of the platform it is installed on,
+// @micronaut-projects/cli-<platform>, which has that command and the jars it starts beside it, and create-micronaut, what
 // `npm create micronaut` runs. -Pnpm.version names their version, the version of Pyronaut by default, and
 // -Pnpm.platform the platform of the package of the command, the one of the machine by default.
 val npmPlatforms = mapOf(
@@ -182,9 +182,9 @@ fun npmArchive(name: String, assembled: TaskProvider<Sync>, archive: Provider<St
 }
 
 val npmArchives = listOf(
-    npmArchive("Cli", npmCliPackage, npmVersion.map { "micronaut-cli-$it.tgz" }),
+    npmArchive("Cli", npmCliPackage, npmVersion.map { "micronaut-projects-cli-$it.tgz" }),
     npmArchive("Create", npmCreatePackage, npmVersion.map { "create-micronaut-$it.tgz" }),
-    npmArchive("Platform", npmPlatformPackage, npmVersion.zip(npmPlatform) { version, platform -> "micronaut-cli-$platform-$version.tgz" }),
+    npmArchive("Platform", npmPlatformPackage, npmVersion.zip(npmPlatform) { version, platform -> "micronaut-projects-cli-$platform-$version.tgz" }),
 )
 tasks.register("npmPack") {
     group = "npm"

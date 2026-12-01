@@ -10,7 +10,7 @@
     "prepare": "micronaut sync"
   },
   "devDependencies": {
-    "@micronaut/cli": "0.0.0",
+    "@micronaut-projects/cli": "0.0.0",
     "typescript": "7.1.0-beta",
     "vitest": "5.1.0"
   },

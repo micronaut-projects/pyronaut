@@ -1,7 +1,7 @@
 {
-  "name": "@micronaut/cli-@PLATFORM@",
+  "name": "@micronaut-projects/cli-@PLATFORM@",
   "version": "@VERSION@",
-  "description": "The micronaut command for @DESCRIPTION@, which @micronaut/cli installs on such a machine",
+  "description": "The micronaut command for @DESCRIPTION@, which @micronaut-projects/cli installs on such a machine",
   "license": "Apache-2.0",
   "homepage": "https://micronaut.io",
   "repository": {

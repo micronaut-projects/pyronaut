@@ -50,7 +50,7 @@ class CreateCommandTest {
             {
               "name": "library",
               "devDependencies": {
-                "@micronaut/cli": "0.0.1",
+                "@micronaut-projects/cli": "0.0.1",
                 "vitest": "5.1.0"
               },
               "micronaut": {
@@ -61,7 +61,7 @@ class CreateCommandTest {
             """;
 
         String aligned = CreateCommand.align(written, "0.3.0", "5.3.0-SNAPSHOT");
-        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"@micronaut-projects/cli\": \"0.3.0\""), aligned);
         assertTrue(aligned.contains("\"core\": \"5.3.0-SNAPSHOT\""), aligned);
         // and nothing else of it is other than it was
         assertEquals(written.replace("0.0.1", "0.3.0").replace("5.2.1", "5.3.0-SNAPSHOT"), aligned);

@@ -64,11 +64,11 @@ jobs:
           set -euo pipefail
           node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 > "${RUNNER_TEMP}/registry.log" 2>&1 &
           for _ in $(seq 1 30); do
-            curl -sf "${REGISTRY}/@micronaut/cli" > /dev/null && break
+            curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null && break
             sleep 1
           done
-          archive="$(basename "$(ls "${RUNNER_TEMP}"/npm-dist/micronaut-cli-[0-9]*.tgz)")"
-          version="${archive#micronaut-cli-}"
+          archive="$(basename "$(ls "${RUNNER_TEMP}"/npm-dist/micronaut-projects-cli-[0-9]*.tgz)")"
+          version="${archive#micronaut-projects-cli-}"
           echo "version=${version%.tgz}" >> "${GITHUB_OUTPUT}"
       - name: Install the command from the registry
         env:
@@ -77,7 +77,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/command" && cd "${RUNNER_TEMP}/command"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund "--@micronaut:registry=${REGISTRY}" "@micronaut/cli@${VERSION}"
+          npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" "@micronaut-projects/cli@${VERSION}"
           npx micronaut --version
       # The sample needs the TypeScript modules of Micronaut Core, which the core of the submodule has once
       # micronaut-core#14637 is merged
@@ -113,8 +113,8 @@ jobs:
         run: |
           set -euo pipefail
           cp -R pyronaut-typescript/src/e2e/hello "${RUNNER_TEMP}/hello" && cd "${RUNNER_TEMP}/hello"
-          echo "@micronaut:registry=${REGISTRY}" > .npmrc
-          npm pkg set "devDependencies.@micronaut/cli=${VERSION}"
+          echo "@micronaut-projects:registry=${REGISTRY}" > .npmrc
+          npm pkg set "devDependencies.@micronaut-projects/cli=${VERSION}"
           # prepare runs micronaut sync
           npm install --no-audit --no-fund
           npm test
