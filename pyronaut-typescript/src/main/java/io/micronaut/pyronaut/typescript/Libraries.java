@@ -118,6 +118,20 @@ final class Libraries {
     }
 
     /**
+     * @return the npm packages the libraries depend on and that are no libraries themselves: their JavaScript is
+     *     read for the application, as that of the packages it names itself, since a library brings only its own
+     *     modules among its classes
+     */
+    List<String> npmDependencies() {
+        Set<String> names = names();
+        Set<String> packages = new LinkedHashSet<>();
+        for (Library library : libraries) {
+            library.project().npmDependencies().stream().filter(name -> !names.contains(name)).forEach(packages::add);
+        }
+        return List.copyOf(packages);
+    }
+
+    /**
      * @return what the libraries add to a class path: the classes and the resources of those that are worked on,
      *     and the jars of the others
      */

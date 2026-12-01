@@ -40,7 +40,7 @@ import java.util.stream.Stream;
 final class NodeModules {
 
     private static final String DIRECTORY = "node_modules";
-    private static final Map<Path, List<Path>> JOINED = new ConcurrentHashMap<>();
+    private static final Map<Path, String> JOINED = new ConcurrentHashMap<>();
 
     private NodeModules() {
     }
@@ -99,16 +99,35 @@ final class NodeModules {
             return roots.isEmpty() ? project.resolve(DIRECTORY) : roots.get(0);
         }
         Path joined = state.resolve(DIRECTORY);
-        // once for a run of the command: the packages do not change under it
-        if (!roots.equals(JOINED.get(joined))) {
+        // again where npm installed since: development mode restarts in the same process when package.json changes
+        String installed = installed(roots);
+        if (!installed.equals(JOINED.get(joined))) {
             try {
                 join(joined, roots);
             } catch (IOException e) {
                 throw new UncheckedIOException("The packages of " + roots + " cannot be linked in " + joined, e);
             }
-            JOINED.put(joined, roots);
+            JOINED.put(joined, installed);
         }
         return joined;
+    }
+
+    // What tells that npm installed in the roots: the time each directory and its .package-lock.json, which npm
+    // writes on every install, were last written
+    static String installed(List<Path> roots) {
+        StringBuilder state = new StringBuilder();
+        for (Path root : roots) {
+            state.append(root).append('@').append(modified(root)).append('/').append(modified(root.resolve(".package-lock.json"))).append('\n');
+        }
+        return state.toString();
+    }
+
+    private static long modified(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException e) {
+            return -1;
+        }
     }
 
     // Links each package of the roots in the directory, the first root that has a package before the others, and

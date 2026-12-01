@@ -29,6 +29,7 @@ import java.util.jar.JarFile;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -59,6 +60,18 @@ class LibrariesTest {
             }
             """.formatted(name, dependencies, format == null ? "" : "\"packaging\": { \"format\": \"" + format + "\" },", artifacts));
         return at.toRealPath();
+    }
+
+    @Test
+    void thePackagesOfAWorkspaceAreLinkedAgainWhereNpmInstalledSince() throws IOException {
+        Path one = Files.createDirectories(directory.resolve("one/node_modules"));
+        Path two = Files.createDirectories(directory.resolve("two/node_modules"));
+        String before = NodeModules.installed(List.of(one, two));
+        assertEquals(before, NodeModules.installed(List.of(one, two)));
+        // npm writes .package-lock.json on every install, as one that adds a package to a scope
+        Files.writeString(two.resolve(".package-lock.json"), "{}");
+        Files.setLastModifiedTime(two.resolve(".package-lock.json"), java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+        assertNotEquals(before, NodeModules.installed(List.of(one, two)));
     }
 
     private static void link(Path nodeModules, String name, Path target) throws IOException {
@@ -115,7 +128,7 @@ class LibrariesTest {
         Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
         Files.writeString(root.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");
         Path base = project(root.resolve("packages/base"), "@acme/base", "library", "", "\"io.micronaut:micronaut-management\", \"org.postgresql:postgresql:42.7.13\"");
-        Path shared = project(root.resolve("packages/shared"), "@acme/shared", "library", "\"@acme/base\": \"*\"", "\"io.micronaut.validation:micronaut-validation\"");
+        Path shared = project(root.resolve("packages/shared"), "@acme/shared", "library", "\"@acme/base\": \"*\", \"lodash\": \"^4\"", "\"io.micronaut.validation:micronaut-validation\"");
         Path service = project(root.resolve("services/orders"), "orders", null, "\"@acme/shared\": \"*\", \"zod\": \"^4\", \"published\": \"1.0.0\"",
             "\"io.micronaut:micronaut-http-server-netty\", \"org.postgresql:postgresql:42.7.9\"");
         Path nodeModules = Files.createDirectories(root.resolve("node_modules"));
@@ -135,6 +148,8 @@ class LibrariesTest {
         // one a library depends on before that library
         assertEquals(List.of("@acme/base", "@acme/shared", "published"), libraries.all().stream().map(Libraries.Library::name).toList());
         assertEquals(Set.of("@acme/base", "@acme/shared", "published"), libraries.names());
+        // what a library depends on that is no library is read for the application, as what it names itself
+        assertEquals(List.of("lodash"), libraries.npmDependencies());
         assertEquals(List.of(true, true, false), libraries.all().stream().map(Libraries.Library::worked).toList());
         assertEquals(List.of(base.resolve(".micronaut/classes/main"), base.resolve("resources"), shared.resolve(".micronaut/classes/main"), published.resolve("dist/published-1.0.0.jar")),
             libraries.classpath());

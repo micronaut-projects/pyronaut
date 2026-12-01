@@ -1211,8 +1211,12 @@ public final class MicronautMain {
     // Writes the modules of npm packages where the run time loads them from
     private int npmModules(String kind, List<String> named, List<String> told) throws IOException, InterruptedException {
         // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
-        Set<String> libraryNames = libraries().names();
-        List<String> packages = named.stream().filter(name -> !libraryNames.contains(name)).toList();
+        Libraries libraries = libraries();
+        Set<String> libraryNames = libraries.names();
+        Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
+        // and what the libraries depend on, which the application runs with as it runs with them
+        libraries.npmDependencies().stream().filter(name -> Files.isDirectory(project.nodeModules().resolve(name))).forEach(wanted::add);
+        List<String> packages = List.copyOf(wanted);
         Path output = project.npmModules(kind);
         if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
             deleteRecursively(output);
