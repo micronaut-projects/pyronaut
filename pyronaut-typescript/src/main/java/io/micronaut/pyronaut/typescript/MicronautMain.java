@@ -35,9 +35,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -45,6 +43,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -1279,21 +1278,18 @@ public final class MicronautMain {
         }
         ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
         DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
+        System.err.println("[micronaut] Starting the application for the tests of the pages, which logs to "
+            + project.directory().relativize(log));
         Process application = builder.start();
         Runtime.getRuntime().addShutdownHook(new Thread(application::destroy, "micronaut-page-application"));
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120);
-        while (application.isAlive() && System.nanoTime() < deadline) {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("localhost", port), 200);
-                return application;
-            } catch (IOException e) {
-                Thread.sleep(100);
-            }
+        Optional<String> failed = ApplicationStart.await(application, port, log, Duration.ofSeconds(120));
+        if (failed.isEmpty()) {
+            return application;
         }
         application.destroy();
         application.waitFor();
-        System.err.println("[micronaut] The application did not start for the tests of the pages. What it logged, in "
-            + project.directory().relativize(log) + ", ends:");
+        System.err.println("[micronaut] The application did not start for the tests of the pages: " + failed.get()
+            + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
         List<String> lines = Files.readAllLines(log);
         lines.subList(Math.max(0, lines.size() - 30), lines.size()).forEach(System.err::println);
         return null;
