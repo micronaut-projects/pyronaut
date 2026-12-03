@@ -212,10 +212,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             ProcessorProgressReporter.ProgressMode.fromCliValue(progress);
             ProcessingPass selectedPass = ProcessingPass.fromCliValue(pass);
             List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false);
-            if (externalLayout == null) {
-                // development mode compiles in process with the options the main pass uses
-                writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_PROCESSOR_OPTIONS), mainOptions);
-            }
+            writeDevelopmentOptions(root, externalLayout, mainOptions);
             List<String> testOptions = ProcessorOptions.resolve(root, model, options, true);
             if (externalLayout == null) {
                 // and test mode compiles the tests in process with the options of the test pass
@@ -911,6 +908,15 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             if (verbose) {
                 e.printStackTrace(System.err);
             }
+        }
+    }
+
+    /**
+     * Development mode compiles in process with the options the main pass of a Pyronaut project uses.
+     */
+    private static void writeDevelopmentOptions(Path root, ExternalProjectLayout externalLayout, List<String> mainOptions) {
+        if (externalLayout == null) {
+            writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_PROCESSOR_OPTIONS), mainOptions);
         }
     }
 
