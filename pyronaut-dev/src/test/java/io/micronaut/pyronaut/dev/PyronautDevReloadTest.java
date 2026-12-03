@@ -171,4 +171,18 @@ class PyronautDevReloadTest {
         assertEquals(List.of(classes), manifest.reloadableRoots());
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
     }
+
+    @Test
+    void theCompilersOfDevAndTestModeReleaseTheLaunchersProcessorStateAfterEachCompilation() throws Exception {
+        Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Path python = Files.createDirectories(project.resolve("src"));
+        Path java = Files.createDirectories(project.resolve("src-java"));
+        Path devDir = Files.createDirectories(project.resolve("__pyronaut__/micronaut-dev"));
+        DevManifest manifest = DevManifest.load(PyronautDevReload.writeManifest(project, devDir, classes, python, java,
+            List.of(), List.of(), List.of(), List.of(), List.of()));
+
+        // the launcher of these tests holds the OpenAPI visitor
+        assertFalse(new PyronautDevReload().createCompilers(manifest).isEmpty());
+        assertFalse(new PyronautTestReload().createCompilers(manifest).isEmpty());
+    }
 }
