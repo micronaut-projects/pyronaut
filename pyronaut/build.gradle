@@ -968,6 +968,7 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
 // These tests run the Pyronaut CLI and tools, which use the Maven repository and settings under HOME.
 ["testPythonOrchestrator", "testPythonOrchestratorE2E", "testPythonOrchestratorExternalE2E", "testPythonOrchestratorE2EFull"].each { name ->
     tasks.named(name) {
+        PyronautTestHome.unsetOverridesOfHome(environment)
         environment(PyronautTestHome.environment(project))
         finalizedBy(":checkMavenLocalUntouched")
         doFirst {

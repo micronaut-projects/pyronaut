@@ -183,6 +183,7 @@ def checkMavenLocalUntouched = tasks.register("checkMavenLocalUntouched", CheckM
 subprojects {
     tasks.withType(Test).configureEach {
         jvmArgs(testJvmArgs)
+        PyronautTestHome.unsetOverridesOfHome(environment)
         environment(testHomeEnvironment)
         jvmArgumentProviders.add(new PyronautTestHome.MavenRepositoryArgument(testHomeRepository))
         mustRunAfter(":$testHomePublicationsTask")

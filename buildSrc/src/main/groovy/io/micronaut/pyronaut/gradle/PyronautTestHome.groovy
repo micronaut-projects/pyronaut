@@ -21,8 +21,9 @@ final class PyronautTestHome {
     /** Gradle property that selects another test home, for example to test against a prepared repository. */
     static final String PROPERTY = "pyronaut.test.home"
 
-    // These take precedence over HOME in the Pyronaut CLI and tools, which treat a blank value as unset.
-    private static final List<String> OVERRIDES_OF_HOME = [
+    // These take precedence over HOME in the Pyronaut CLI and tools, so a test process runs without them. They are
+    // removed rather than set blank: GraalPy warns on stderr about an XDG variable that is not an absolute path.
+    static final List<String> OVERRIDES_OF_HOME = [
         "PYRONAUT_HOME",
         "PYRONAUT_CONFIG_DIR",
         "PYRONAUT_CACHE_DIR",
@@ -54,15 +55,25 @@ final class PyronautTestHome {
 
     /**
      * @return the environment of a process that runs tests. The tools a test uses must still find what is set up
-     * in the real home directory, so their locations are passed explicitly.
+     * in the real home directory, so their locations are passed explicitly. Apply it together with
+     * {@link #unsetOverridesOfHome(Map)}.
      */
     static Map<String, String> environment(Project project) {
         File realHome = new File(System.getProperty("user.home"))
-        OVERRIDES_OF_HOME.collectEntries { [it, ""] } + [
+        [
             HOME         : directory(project).absolutePath,
             PYENV_ROOT   : PyenvVersions.root().absolutePath,
             DOCKER_CONFIG: System.getenv("DOCKER_CONFIG") ?: new File(realHome, ".docker").absolutePath
         ]
+    }
+
+    /**
+     * Removes the variables that would take precedence over the test home from a process environment.
+     *
+     * @param environment the environment of a process that runs tests
+     */
+    static void unsetOverridesOfHome(Map<String, ?> environment) {
+        OVERRIDES_OF_HOME.each { environment.remove(it) }
     }
 
     /**

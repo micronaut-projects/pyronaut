@@ -302,6 +302,7 @@ fun defaultFixtureEnv(): Map<String, String> {
 
 fun org.gradle.process.ExecSpec.configureFixtureEnvironment(extra: Map<String, String> = emptyMap()) {
     workingDir = fixtureAppDir.asFile
+    PyronautTestHome.unsetOverridesOfHome(environment)
     environment(defaultFixtureEnv() + extra)
 }
 
@@ -331,6 +332,7 @@ fun Project.runFixtureCommand(command: List<String>, extraEnvironment: Map<Strin
         .directory(fixtureAppDir.asFile)
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
         .redirectErrorStream(true)
+    PyronautTestHome.unsetOverridesOfHome(processBuilder.environment())
     processBuilder.environment().putAll(defaultFixtureEnv() + extraEnvironment)
     val process = processBuilder.start()
     val maxCapturedCommandOutputChars = 32 * 1024
@@ -374,6 +376,7 @@ fun Project.runFixtureCommandExpectingFailure(command: List<String>, extraEnviro
         .directory(fixtureAppDir.asFile)
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
         .redirectErrorStream(true)
+    PyronautTestHome.unsetOverridesOfHome(processBuilder.environment())
     processBuilder.environment().putAll(defaultFixtureEnv() + extraEnvironment)
     val process = processBuilder.start()
     val output = StringBuilder()
