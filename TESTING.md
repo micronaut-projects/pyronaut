@@ -848,7 +848,6 @@ stages:
 
 variables:
   GIT_STRATEGY: clone                     # fresh build directories and profiles for every run
-  GIT_SUBMODULE_STRATEGY: normal          # the micronaut-core submodule a core snapshot is built from
   GRADLE_USER_HOME: $CI_PROJECT_DIR/.gradle-home
   PYRONAUT_BUILDER_MAX_HEAP: 48g          # instrumented GraalPy images outgrow the default 30 GiB
   PYRONAUT_PGO: "true"                    # "false" only for an emergency release without PGO

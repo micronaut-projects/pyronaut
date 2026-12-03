@@ -94,17 +94,17 @@ dependencyResolutionManagement {
 }
 
 if (micronautVersion.endsWith("-SNAPSHOT")) {
-    // An unreleased core is built from source: the micronaut-core submodule tracks the core branch of the
-    // snapshot, and including its build substitutes its projects for every io.micronaut core module the
-    // build resolves. pyronaut.micronaut.core.checkout points the build at another core checkout instead.
+    // An unreleased core is built from source: including a checkout of the core branch of the snapshot
+    // substitutes its projects for every io.micronaut core module the build resolves.
+    // pyronaut.micronaut.core.checkout names the checkout, by default micronaut-core in this repository.
     val micronautCoreCheckout = providers.gradleProperty("pyronaut.micronaut.core.checkout").orNull.takeIfNotBlank()
         ?.let { file(it) }
         ?: file("micronaut-core")
     if (!micronautCoreCheckout.resolve("settings.gradle").isFile) {
         throw GradleException(
             "Micronaut core $micronautVersion is built from source, but ${micronautCoreCheckout.absolutePath} " +
-                "is not a core checkout: run 'git submodule update --init micronaut-core', or set " +
-                "pyronaut.micronaut.core.checkout to a core checkout"
+                "is not a core checkout: set pyronaut.micronaut.core.checkout to a checkout of " +
+                "the core branch of that snapshot"
         )
     }
     gradle.extra["pyronaut.micronaut.core.checkout"] = micronautCoreCheckout
