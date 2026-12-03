@@ -1,0 +1,45 @@
+package io.micronaut.pyronaut.dev;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+
+class DevReloadFilesTest {
+
+    private static final Path INJECT = Path.of("/repo/micronaut-inject-5.3.0.jar");
+    private static final Path INJECT_JAVA = Path.of("/repo/micronaut-inject-java-5.3.0.jar");
+    private static final Path CORE = Path.of("/repo/micronaut-core-5.3.0.jar");
+    private static final Path CLASSES = Path.of("/repo/micronaut-inject");
+    private static final Path ROOT = Path.of("/");
+
+    @Test
+    void outsideANativeLaunchTheProcessorPathIsKept() {
+        List<Path> paths = List.of(INJECT, CORE);
+
+        assertSame(paths, DevReloadFiles.withoutNativeProvidedArtifacts(paths));
+        assertSame(paths, DevReloadFiles.withoutNativeProvidedArtifacts(" , ", paths));
+    }
+
+    @Test
+    void theJarsOfTheArtifactsTheImageHoldsAreDroppedByArtifactIdAndVersion() {
+        List<Path> kept = DevReloadFiles.withoutNativeProvidedArtifacts(
+            "io.micronaut:micronaut-inject, io.micronaut:micronaut-core-processor",
+            List.of(INJECT, INJECT_JAVA, CORE, CLASSES, ROOT));
+
+        // micronaut-inject-java is another artifact, and a directory or a root is no jar
+        assertEquals(List.of(INJECT_JAVA, CORE, CLASSES, ROOT), kept);
+    }
+
+    @Test
+    void aJarNamedLikeTheArtifactWithoutAVersionIsKept() {
+        Path unversioned = Path.of("/repo/micronaut-inject-.jar");
+        Path bare = Path.of("/repo/micronaut-inject.jar");
+
+        assertEquals(List.of(unversioned, bare),
+            DevReloadFiles.withoutNativeProvidedArtifacts("micronaut-inject", List.of(unversioned, bare)));
+    }
+}
