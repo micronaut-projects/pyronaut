@@ -1,5 +1,5 @@
 [versions]
-micronaut-serde = "3.2.5"
+micronaut-serde = "3.2.6"
 micronaut-picocli = "6.1.0"
 micronaut-logging = "2.1.0"
 micronaut-views = "6.3.1"
@@ -16,7 +16,7 @@ maven = "3.10.0"
 slf4j = "2.0.20"
 logback = "1.6.5"
 micronaut-test-resources = "4.3.1"
-micronaut-json-schema = "2.3.1"
+micronaut-json-schema = "2.4.0"
 micronaut-toml = "3.1.0"
 graalpy = "25.4.4.1.1"
 micronaut-control-panel = "2.2.0"
@@ -26,10 +26,10 @@ micronaut-openapi = "7.3.0"
 micronaut-sourcegen = "2.2.4"
 micronaut-reactor = "4.3.0"
 micronaut-cache = "6.1.1"
-micronaut-sql = "7.2.0"
+micronaut-sql = "7.2.1"
 micronaut-data = "5.2.3"
 javaparser = "3.28.2"
-graalvm-reachability-metadata = "1.1.14"
+graalvm-reachability-metadata = "1.1.18"
 
 [libraries]
 micronaut-serde = { module = "io.micronaut.serde:micronaut-serde-bom", version.ref = "micronaut-serde" }
