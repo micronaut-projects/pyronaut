@@ -162,31 +162,9 @@ public class PyronautRunMain implements Callable<Integer> {
         PyprojectModel model;
         try {
             configureEnv(System.getenv());
-            if (isPackagedJar()) {
-                // A runnable JAR is self-contained. Do not let files in the
-                // current working directory replace or augment its indexed
-                // application, even when it is launched from a Maven,
-                // Gradle, or another Pyronaut project.
-                model = null;
-                layout = new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of());
-            } else if (ExternalProjectLayout.isExternal(root)) {
-                ExternalProjectLayout external = ExternalProjectLayout.read(root);
-                layout = resolveExternalProjectLayout(root, external);
-                Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
-            } else {
-                Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
-                if (Files.isRegularFile(projectFile)) {
-                    model = modelReader.readFile(projectFile);
-                    Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-                    layout = resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()));
-                } else {
-                    // Packaged wheels and Docker images contain compiled output
-                    // and runtime metadata, not the source project's TOML.
-                    model = null;
-                    layout = resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of());
-                }
-            }
+            ResolvedProject project = resolveProject(root);
+            model = project.model();
+            layout = project.layout();
             resolveDefaultConfiguration(root, configDir);
             applyConfigurationValidationDefaults();
         } catch (IllegalStateException e) {
@@ -240,6 +218,38 @@ public class PyronautRunMain implements Callable<Integer> {
             restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
             restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
         }
+    }
+
+    /**
+     * Resolves the project the launcher runs: a packaged JAR, an external Maven or Gradle build, a Pyronaut
+     * project, or the compiled output of one without its TOML.
+     */
+    private ResolvedProject resolveProject(Path root) throws Exception {
+        if (isPackagedJar()) {
+            // A runnable JAR is self-contained. Do not let files in the
+            // current working directory replace or augment its indexed
+            // application, even when it is launched from a Maven,
+            // Gradle, or another Pyronaut project.
+            return new ResolvedProject(null, new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of()));
+        }
+        if (ExternalProjectLayout.isExternal(root)) {
+            ExternalProjectLayout external = ExternalProjectLayout.read(root);
+            ResolvedProjectLayout layout = resolveExternalProjectLayout(root, external);
+            Path projectToml = root.resolve("project.toml");
+            return new ResolvedProject(Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null, layout);
+        }
+        Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
+        if (!Files.isRegularFile(projectFile)) {
+            // Packaged wheels and Docker images contain compiled output
+            // and runtime metadata, not the source project's TOML.
+            return new ResolvedProject(null, resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of()));
+        }
+        PyprojectModel model = modelReader.readFile(projectFile);
+        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
+        return new ResolvedProject(model, resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources())));
+    }
+
+    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout) {
     }
 
     /**
