@@ -30,6 +30,7 @@ class PyronautRunDevelopmentRuntimeTest {
     void theDevelopmentRuntimeNeedsMicronautDevAndPyronautDevOnTheClasspath() {
         System.setProperty("pyronaut.dev.reload", "true");
         try {
+            assertTrue(PyronautRunMain.isDevelopmentRuntimeRequested());
             IllegalStateException error = assertThrows(IllegalStateException.class, PyronautRunMain::developmentRuntime);
             assertTrue(error.getMessage().contains("tool.pyronaut.dev.reload = \"process\""), error.getMessage());
         } finally {
