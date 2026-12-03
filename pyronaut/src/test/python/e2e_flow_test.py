@@ -522,7 +522,9 @@ class E2EFlowTest(unittest.TestCase):
                     self._wait_for_http(f"http://localhost:{port}/books/count"),
                 )
             except AssertionError as error:
-                output, _ = process.communicate(timeout=5)
+                # the application is still running when it fails to answer: stop it so its output can be read
+                self._stop_process(process)
+                output, _ = process.communicate(timeout=30)
                 raise AssertionError(f"{error}\n{output or ''}") from error
             finally:
                 self._stop_process(process)
