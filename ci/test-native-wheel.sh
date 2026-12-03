@@ -27,7 +27,7 @@ if [[ $mode == crema ]]; then
 fi
 maven_local=false
 if grep -q '^pyronaut.micronaut.core.version=.*-SNAPSHOT$' gradle.properties; then
-  # A core snapshot built from the micronaut-core submodule is not the one Central publishes: publish it to
+  # A core snapshot built from a core checkout is not the one Central publishes: publish it to
   # Maven local, where the tools and the application resolve it.
   tasks+=(:micronaut-pyronaut:prepareSdkMavenLocalEnvironment)
   maven_local=true
