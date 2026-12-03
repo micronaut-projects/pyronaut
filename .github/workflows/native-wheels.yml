@@ -26,9 +26,6 @@ jobs:
         mode: [native, crema]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          # Micronaut core snapshots are built from the micronaut-core submodule
-          submodules: true
       - name: Set up CPython
         id: cpython
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -48,9 +45,11 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder
+        # Crema builds two images with a 20 GiB builder heap on a 16 GiB runner, the first while Gradle is still
+        # running: with 8 GiB of swap the runner was starved and lost contact with GitHub.
         run: |
           sudo install -m 600 /dev/null /mnt/pyronaut.swap
-          sudo fallocate -l 8G /mnt/pyronaut.swap
+          sudo fallocate -l 16G /mnt/pyronaut.swap
           sudo mkswap /mnt/pyronaut.swap
           sudo swapon /mnt/pyronaut.swap
           free -h
