@@ -74,6 +74,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
      * Created by name by {@link PyronautRunMain}.
      */
     public PyronautDevReload() {
+        // the state of a run is set by start, which the run command calls next
     }
 
     /**
