@@ -544,6 +544,32 @@ final class ToolClasspathInstaller {
         });
     }
 
+    /**
+     * The JARs the installed wheel bundles for its tools, by filename. Resolving one of them from a repository
+     * instead can select a different build of the same snapshot.
+     *
+     * @return the bundled JARs, empty outside an installed wheel
+     * @throws IOException if the tool descriptors cannot be read
+     */
+    static Map<String, Path> packagedBundledArtifacts() throws IOException {
+        return packagedBundledArtifacts(findPackagedTools());
+    }
+
+    static Map<String, Path> packagedBundledArtifacts(Path packagedTools) throws IOException {
+        if (packagedTools == null || !Files.isRegularFile(packagedTools.resolve(RUNTIME_PROPERTIES_FILE))) {
+            return Map.of();
+        }
+        Map<String, Path> bundled = new LinkedHashMap<>();
+        for (ToolDescriptor descriptor : readDescriptors(packagedTools)) {
+            for (ToolEntry entry : descriptor.entries()) {
+                if (!entry.maven()) {
+                    bundled.putIfAbsent(entry.fileName(), packagedTools.resolve(SHARED_LIB).resolve(entry.fileName()));
+                }
+            }
+        }
+        return Map.copyOf(bundled);
+    }
+
     private static Path findPackagedTools() {
         String configured = System.getProperty(TOOLS_DIR_PROPERTY);
         if (configured == null || configured.isBlank()) {
