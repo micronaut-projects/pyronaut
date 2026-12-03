@@ -69,17 +69,9 @@ To also build the Javadocs, run `./gradlew docs`.
 
 If you use IntelliJ IDEA, you can import the project using the Intellij Gradle Tooling ("File / Import Project" and selecting the "settings.gradle" file).
 
-Stable GraalPy artifacts are resolved from Maven Central. While `pyronaut.micronaut.core.version` in `gradle.properties` is a snapshot, Micronaut Core is built from source: the `micronaut-core` submodule tracks the core branch of that snapshot, and the build includes it, so every core module resolves to its project. Check the submodule out with the repository:
+Micronaut Core and stable GraalPy artifacts are resolved from Maven Central.
 
-```bash
-git clone --recurse-submodules https://github.com/micronaut-projects/pyronaut.git
-# or, in an existing clone
-git submodule update --init micronaut-core
-```
-
-`git submodule update --remote micronaut-core` moves it to the head of the core branch. To build against another core checkout, pass `-Ppyronaut.micronaut.core.checkout=/path/to/micronaut-core`. The tasks that prepare the Maven local repository for the end-to-end tests publish the included core build there too, as the applications they run resolve Micronaut Core from it.
-
-Once the core version is released, set it in `gradle.properties` and remove the submodule: a released core is resolved from Maven Central.
+To build against an unreleased core, set `pyronaut.micronaut.core.version` in `gradle.properties` to its snapshot and pass `-Ppyronaut.micronaut.core.checkout=/path/to/micronaut-core`, a checkout of the core branch of that snapshot (without the property, the build looks for one in `micronaut-core` at the root of the repository). The build includes that checkout, so every core module resolves to its project, and the tasks that prepare the Maven local repository for the end-to-end tests publish the included core build there too, as the applications they run resolve Micronaut Core from it.
 
 ## Testing native bundles from a checkout
 

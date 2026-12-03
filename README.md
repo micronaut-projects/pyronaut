@@ -109,7 +109,7 @@ Clone the repository and select the GraalPy environment used by the Gradle
 wheel task:
 
 ```bash
-git clone --recurse-submodules https://github.com/micronaut-projects/pyronaut.git
+git clone https://github.com/micronaut-projects/pyronaut.git
 cd pyronaut
 export PYENV_VERSION=graalpy3.13-25.6.5
 ```
