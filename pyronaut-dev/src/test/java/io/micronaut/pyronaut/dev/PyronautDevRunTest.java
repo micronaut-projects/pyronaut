@@ -11,6 +11,8 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PyronautDevRunTest {
@@ -21,6 +23,18 @@ class PyronautDevRunTest {
         assertFalse(PyronautDevRun.isNativeUnsupportedJar("micronaut-runtime-5.2.10.jar"));
         // On the JVM the jars stay on the classpath.
         assertFalse(new PyronautDevRun().includeClasspathEntry("/repo/micronaut-runtime-osx-5.2.10.jar"));
+    }
+
+    @Test
+    void theNativeImageHoldsTheDevelopmentRuntimeAndCreatesItWhenTheCliAsksForIt() {
+        assertNull(System.getProperty("pyronaut.dev.reload"));
+        assertNull(new PyronautDevRun().createDevelopmentRuntime());
+        System.setProperty("pyronaut.dev.reload", "true");
+        try {
+            assertInstanceOf(PyronautDevReload.class, new PyronautDevRun().createDevelopmentRuntime());
+        } finally {
+            System.clearProperty("pyronaut.dev.reload");
+        }
     }
 
     @Test

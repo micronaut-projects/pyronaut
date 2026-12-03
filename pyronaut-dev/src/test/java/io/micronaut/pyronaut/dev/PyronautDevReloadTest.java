@@ -2,14 +2,22 @@ package io.micronaut.pyronaut.dev;
 
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.manifest.DevManifest;
+import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.run.PyronautRunMain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PyronautDevReloadTest {
@@ -109,5 +117,58 @@ class PyronautDevReloadTest {
         assertEquals(List.of("-Amicronaut.openapi.enabled=true"), manifest.compileOptions(SourceKind.PYTHON));
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(views)));
+    }
+
+    @Test
+    void startRunsTheFirstGenerationOverTheJarsAndForgetsTheProcessorState() throws Exception {
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "app"
+            version = "0.1.0"
+            """);
+        Path pyronautDir = project.resolve("__pyronaut__");
+        Path classes = Files.createDirectories(pyronautDir.resolve("classes"));
+        Path config = Files.createDirectories(project.resolve("config"));
+        Path jar = Files.createDirectories(project.resolve("lib")).resolve("micronaut-context.jar");
+        Files.writeString(jar, "");
+        Path processor = project.resolve("lib/micronaut-inject-python.jar");
+        Files.writeString(pyronautDir.resolve("resolved-build-dependencies"), processor + "\n\n");
+        Files.writeString(pyronautDir.resolve("resolved-processor-options"), "-Amicronaut.openapi.enabled=true\n \n");
+        Path hash = Files.writeString(pyronautDir.resolve("processor-main.sha256"), "stale");
+        Path incremental = Files.createDirectories(pyronautDir.resolve("incremental/main/state"));
+        Files.writeString(incremental.resolve("sources"), "stale");
+        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
+            classes, List.of(jar.toUri().toURL(), classes.toUri().toURL(), config.toUri().toURL()));
+
+        ClassLoader launcherLoader = getClass().getClassLoader();
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        AtomicReference<ClassLoader> generation = new AtomicReference<>();
+        // the run command's project loader, whose parent is the launcher's
+        try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], launcherLoader)) {
+            Thread.currentThread().setContextClassLoader(projectLoader);
+            PyronautDevReload reload = new PyronautDevReload();
+            reload.start(project, layout, model, List.of(), () -> {
+                generation.set(Thread.currentThread().getContextClassLoader());
+                return true;
+            });
+
+            // the generation's loader holds the reloadable tier over the jars, not the run command's project loader
+            ClassLoader runtime = reload.parentClassLoader();
+            assertSame(runtime, generation.get().getParent());
+            assertSame(launcherLoader, runtime.getParent());
+            assertEquals(List.of(jar.toUri().toURL()), List.of(((URLClassLoader) runtime).getURLs()));
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+
+        assertFalse(Files.exists(hash));
+        assertFalse(Files.exists(pyronautDir.resolve("incremental/main")));
+        Path devDir = pyronautDir.resolve("micronaut-dev");
+        assertEquals(List.of(processor.toString()), Files.readAllLines(devDir.resolve("processor.argfile")));
+        assertEquals(List.of("-Amicronaut.openapi.enabled=true"), Files.readAllLines(devDir.resolve("options.argfile")));
+        DevManifest manifest = DevManifest.load(devDir.resolve("dev.properties"));
+        assertEquals(List.of(classes), manifest.reloadableRoots());
+        assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
     }
 }
