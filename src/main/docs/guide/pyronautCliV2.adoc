@@ -88,9 +88,10 @@ pyronaut setup [--local-repository <dir>] [--offline] [--refresh] [--locked] [--
 ----
 
 Setup provisions the packaged/default GraalVM JDK first, so you do not need `JAVA_HOME` or a preinstalled Java runtime.
-It then locates the exact GraalPy interpreter the SDK was built with (shown by `pyronaut --version` as `GraalPy Interpreter`, for example `graalpy3.13-25.4.4`).
+It then locates the exact GraalPy interpreter the SDK was built with (shown by `pyronaut --version` as `GraalPy Interpreter`, for example `graalpy3.13-25.6.5`).
 Setup reuses a matching GraalPy when the CLI itself runs on one, when `~/.pyronaut/sdks/<version>` already contains one, or when pyenv already has that version installed.
 Otherwise it runs `pyenv install <version>` when pyenv is available, and falls back to downloading the checksum-verified GraalPy release from GitHub into `~/.pyronaut/sdks/<version>`.
+An explicitly configured interpreter, from the `PYRONAUT_GRAALPY` environment variable or `executable` in the `[graalpy]` table of `~/.pyronaut/settings.toml` (the environment variable wins), replaces that search: setup validates it with `graalpy --version` and fails with the reported version when it does not match, instead of falling back to another GraalPy. Changing the configured executable requires `pyronaut setup` again.
 Delegated commands receive that interpreter through `PYRONAUT_PYTHON_EXECUTABLE` and `PATH`; a project `.venv` takes precedence.
 It then seeds wheel-bundled Pyronaut artifacts into the selected Maven repository, and resolves the wheel's portable dependency descriptors, including the compiler classpaths of the native launchers.
 Setup does not download the native `pyronaut-dev`, `pyronaut-run`, and `pyronaut-run-python` launchers.
@@ -129,12 +130,24 @@ Pass a version such as `1.0.0` or `v1.0.0` to install that release instead, incl
 
 Update then:
 
-. downloads the release's wheel and installs it with `pip` into the Python environment that runs `pyronaut`;
+. downloads the release's wheel and installs it into the Python environment that runs `pyronaut`, with the installer that manages that environment (see below);
 . runs the new version's `pyronaut setup`, which prepares the Maven repository recorded by the previous setup (commands download the matching native launchers when they first need them);
 . removes the launchers, tool runtimes, setup state, and Pyronaut Maven artifacts of every version older than the installed one.
 
 Update never removes versions newer than the one it installs, nor a launcher version pinned by `[native-images].version`.
 If setup fails, the new wheel stays installed and older versions are kept; fix the reported problem and run `pyronaut setup`.
+
+Update picks the installer from the environment that runs `pyronaut`:
+
+[cols="1,2",options="header"]
+|===
+| Installed with | Wheel installed with
+| `uv tool install pyronaut`, or into a `uv venv` | `uv pip install --python <environment python> --no-deps <wheel>`. A uv tool receipt is left as it is, so `uv tool upgrade pyronaut` keeps working.
+| `pipx install pyronaut` | pipx's shared `pip`, or `pipx runpip pyronaut install` when the environment has no `pip`.
+| `pip install pyronaut` | `pip` from the same Python, or `uv pip install --python` when that Python has no `pip`.
+|===
+
+When the matching installer is not on the `PATH`, update installs nothing and prints the command to run instead, for example `uv tool upgrade pyronaut && pyronaut setup` (or `uv tool install --force pyronaut==<version> && pyronaut setup` for a requested version).
 
 `--check` reports an available update without installing it, and `--keep-old` skips the removal of older versions.
 Update reads releases through the GitHub API; set `GH_TOKEN` or `GITHUB_TOKEN` when the API requires authentication.
@@ -157,7 +170,7 @@ The checks, in order:
 - TOML parser: `tomllib` (Python 3.11 and newer) or the `tomli` package (Python 3.10) can be imported, so `pyproject.toml` can be read.
 - Pyronaut SDK: the installed wheel version and whether the cached setup state below `~/.pyronaut/setup` is valid for it (suggests `pyronaut setup`, or `pyronaut setup --refresh` when stale state exists).
 - GraalVM JDK: the discovery used by `pyronaut setup --offline` (`JAVA_HOME`, `~/.pyronaut/sdks`, SDKMAN, jenv, Gradle JDKs) finds a GraalVM JDK 25+. The check reports a warning when it silently ignores `JAVA_HOME` because it does not point to a compatible GraalVM.
-- GraalPy: inside a project, the check verifies that `.venv` uses GraalPy; otherwise it checks the GraalPy recorded by `pyronaut setup`, or a GraalPy selected by `PYENV_VERSION`, by the global `~/.pyenv/version` file, or found on `PATH`. A GraalPy other than the version bundled with the SDK is a warning.
+- GraalPy: inside a project, the check verifies that `.venv` uses GraalPy; otherwise it checks the GraalPy configured by `PYRONAUT_GRAALPY` or `[graalpy] executable`, the GraalPy recorded by `pyronaut setup`, or a GraalPy selected by `PYENV_VERSION`, by the global `~/.pyenv/version` file, or found on `PATH`. A GraalPy other than the version bundled with the SDK is a warning.
 - Interpreter: the check verifies that the pieces agree. `PYRONAUT_PYTHON_EXECUTABLE` must point at an existing GraalPy, an activated `VIRTUAL_ENV` must be the project `.venv`, and the `.venv` must use the currently selected GraalPy (the check reports a `.venv` that remained after `pyenv global` moved to another version, or whose base interpreter someone removed).
 - Native launchers: whether `pyronaut-dev`, `pyronaut-run`, and `pyronaut-run-python` are cached below `~/.pyronaut/bin` for the configured version and platform. Launchers that are not downloaded yet pass, because a command downloads them when it first needs one; stale launchers are a warning.
 
@@ -754,7 +767,7 @@ JVM Docker mode (`pyronaut build --docker`):
 - Stages a compact build context under a temporary `app/` root containing the configured resources directory, any `additional-resources` directories, `pyproject.toml`, processed classes, the project-local Maven cache, and the delegated `pyronaut-run` distribution.
 - Generates a default Dockerfile when `Dockerfile` is not present.
 - Builds an image tagged `<image-name>:<project-version>`.
-- Uses `tool.pyronaut.build.docker.jvm-base-image` when configured, otherwise defaults to `container-registry.oracle.com/graalvm/jdk:25i4`.
+- Uses `tool.pyronaut.build.docker.jvm-base-image` when configured, otherwise defaults to `container-registry.oracle.com/graalvm/jdk:25i6`.
 
 Native mode:
 
@@ -945,10 +958,10 @@ Example `pyproject.toml` Docker settings:
 ----
 [tool.pyronaut.build.docker]
 image-name = "acme/demo"
-jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i4"
-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4"
+jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i6"
+native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6"
 native-base-image = "gcr.io/distroless/base"
-static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8"
+static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8"
 static-native-base-image = "scratch"
 dockerfile = "docker/Dockerfile.jvm"
 dockerfile-native = "docker/Dockerfile.native"
@@ -1226,6 +1239,7 @@ ASCII set for the Java tools.
 - `PYRONAUT_LOCK_REPOSITORY=<dir>`: resolves Maven artifacts only from this directory of locked artifacts; implies `PYRONAUT_LOCKED`.
 - `PYRONAUT_LOCK_FILE=<file>`: uses this lock file instead of `pyronaut.lock` in the project directory.
 - `PYRONAUT_TEST_RESOURCES_DISABLED=true`: disables automatic test-resources orchestration for `dev` and `test`.
+- `PYRONAUT_GRAALPY=<graalpy>`: the GraalPy interpreter that `pyronaut setup` validates and records instead of searching for or provisioning one; overrides `[graalpy] executable` in `~/.pyronaut/settings.toml`.
 - `PYRONAUT_PYTHON_EXECUTABLE=<python>`: overrides the GraalPy interpreter that `pyronaut setup` recorded for delegated commands, and the Python executable used for wheel builds.
 - `PYRONAUT_NATIVE_BUILD_EXECUTABLE=<path>`: overrides native build delegate executable.
 - `PYRONAUT_INSTALL_EXECUTABLE`, `PYRONAUT_PROCESSOR_EXECUTABLE`, `PYRONAUT_RUN_EXECUTABLE`, `PYRONAUT_TEST_EXECUTABLE`, `PYRONAUT_VALIDATE_CONFIG_EXECUTABLE`, `PYRONAUT_TEST_RESOURCES_SERVER_EXECUTABLE`, `PYRONAUT_TUI_EXECUTABLE`: override specific delegated executables.
