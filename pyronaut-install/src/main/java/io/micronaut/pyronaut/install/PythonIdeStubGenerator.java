@@ -52,6 +52,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.HashMap;
@@ -100,6 +101,10 @@ final class PythonIdeStubGenerator {
      * it takes the default of the variable, an annotation that returns what it decorates with its type intact.
      */
     private static final String ANNOTATION_CALL_RETURN = " -> _M";
+    /**
+     * The body of a stub that declares a signature only.
+     */
+    private static final String ELLIPSIS_BODY = ": ...\n";
     /**
      * Declares the {@code _M} return type variable of an annotation call and its default, the protocol of an applied
      * annotation, which joins another with {@code &} ({@code NotBlank() & Size(max=50)}).
@@ -708,7 +713,7 @@ final class PythonIdeStubGenerator {
                 if (!invocation.isBlank()) {
                     annotationStub.append(", ").append(invocation);
                 }
-                annotationStub.append(")").append(ANNOTATION_CALL_RETURN).append(": ...\n");
+                annotationStub.append(")").append(ANNOTATION_CALL_RETURN).append(ELLIPSIS_BODY);
                 annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
                 annotationStub.append("    def __call__(self, *args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T: ...\n");
                 annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
@@ -804,7 +809,7 @@ final class PythonIdeStubGenerator {
                 }
                 stub.append(") -> None");
                 if (overloadedConstructors) {
-                    stub.append(": ...\n");
+                    stub.append(ELLIPSIS_BODY);
                 } else {
                     appendCallableBody(stub, constructorDocumentation, "    ");
                 }
@@ -856,7 +861,7 @@ final class PythonIdeStubGenerator {
                     stub.append(") -> ").append(returnType);
                 }
                 if (overloaded) {
-                    stub.append(": ...\n");
+                    stub.append(ELLIPSIS_BODY);
                 } else {
                     appendCallableBody(stub, methodDocumentation, "    ");
                 }
@@ -1399,7 +1404,7 @@ final class PythonIdeStubGenerator {
             if (!invocation.isBlank()) {
                 builder.append(invocation);
             }
-            builder.append(")").append(ANNOTATION_CALL_RETURN).append(": ...\n");
+            builder.append(")").append(ANNOTATION_CALL_RETURN).append(ELLIPSIS_BODY);
         }
         builder.append("@overload\n");
         builder.append("def ").append(type.getSimpleName()).append("(target: _T, /) -> _T: ...\n");
@@ -1655,7 +1660,7 @@ final class PythonIdeStubGenerator {
             }
             builder.append(") -> None");
             if (overloaded) {
-                builder.append(": ...\n");
+                builder.append(ELLIPSIS_BODY);
             } else {
                 appendCallableBody(builder, constructorDocumentation, "    ");
             }
@@ -1731,7 +1736,7 @@ final class PythonIdeStubGenerator {
                         .append(") -> ")
                         .append(returnType.rendered());
                     if (overloaded) {
-                        builder.append(": ...\n");
+                        builder.append(ELLIPSIS_BODY);
                     } else {
                         appendCallableBody(builder, methodDocumentation, "    ");
                     }
@@ -1745,7 +1750,7 @@ final class PythonIdeStubGenerator {
                     builder.append(") -> ")
                         .append(returnType.rendered());
                     if (overloaded) {
-                        builder.append(": ...\n");
+                        builder.append(ELLIPSIS_BODY);
                     } else {
                         appendCallableBody(builder, methodDocumentation, "    ");
                     }
@@ -2213,22 +2218,10 @@ final class PythonIdeStubGenerator {
         Map<String, Set<String>> imports = new TreeMap<>();
         Map<String, TypeVarBinding> typeVarBindings = new TreeMap<>();
         for (TypeDescriptor descriptor : symbols.values()) {
-            for (ImportRef importRef : descriptor.imports()) {
-                if (moduleName.equals(importRef.moduleName())) {
-                    continue;
-                }
-                imports.computeIfAbsent(importRef.moduleName(), ignored -> new TreeSet<>())
-                    .add(importRef.symbolName());
-            }
+            addImports(imports, moduleName, descriptor.imports());
             for (TypeVarBinding typeVarBinding : descriptor.typeVarBindings()) {
                 typeVarBindings.putIfAbsent(typeVarBinding.name(), typeVarBinding);
-                for (ImportRef importRef : typeVarBinding.imports()) {
-                    if (moduleName.equals(importRef.moduleName())) {
-                        continue;
-                    }
-                    imports.computeIfAbsent(importRef.moduleName(), ignored -> new TreeSet<>())
-                        .add(importRef.symbolName());
-                }
+                addImports(imports, moduleName, typeVarBinding.imports());
             }
         }
 
@@ -2254,12 +2247,7 @@ final class PythonIdeStubGenerator {
         if (hasAnnotations) {
             typeVarBindings.putIfAbsent("_T", new TypeVarBinding("_T", "_T = TypeVar(\"_T\")", Set.of()));
         }
-        if (!typeVarBindings.isEmpty()) {
-            for (TypeVarBinding typeVarBinding : typeVarBindings.values()) {
-                builder.append(typeVarBinding.declaration()).append("\n");
-            }
-            builder.append("\n");
-        }
+        appendTypeVarDeclarations(builder, typeVarBindings.values());
         if (hasAnnotations) {
             builder.append(ANNOTATION_MARKER_DECLARATIONS).append("\n");
         }
@@ -2268,6 +2256,27 @@ final class PythonIdeStubGenerator {
         }
         Files.writeString(packageFile, builder.toString(), StandardCharsets.UTF_8);
         return packageFile;
+    }
+
+    /**
+     * Adds the imports a stub of the module needs, without those of the module itself.
+     */
+    private static void addImports(Map<String, Set<String>> imports, String moduleName, Collection<ImportRef> importRefs) {
+        for (ImportRef importRef : importRefs) {
+            if (!moduleName.equals(importRef.moduleName())) {
+                imports.computeIfAbsent(importRef.moduleName(), ignored -> new TreeSet<>()).add(importRef.symbolName());
+            }
+        }
+    }
+
+    private static void appendTypeVarDeclarations(StringBuilder builder, Collection<TypeVarBinding> typeVarBindings) {
+        if (typeVarBindings.isEmpty()) {
+            return;
+        }
+        for (TypeVarBinding typeVarBinding : typeVarBindings) {
+            builder.append(typeVarBinding.declaration()).append("\n");
+        }
+        builder.append("\n");
     }
 
     private static GenericTypeContext methodTypeContext(Class<?> owner,
@@ -2540,7 +2549,7 @@ final class PythonIdeStubGenerator {
 
     private static void appendCallableBody(StringBuilder builder, String documentation, String indent) {
         if (documentation == null || documentation.isBlank()) {
-            builder.append(": ...\n");
+            builder.append(ELLIPSIS_BODY);
             return;
         }
         builder.append(":\n");
