@@ -6301,6 +6301,7 @@ def _run_with_auto_restart(
                 env_overrides=env_overrides,
                 java_home_provider=java_home_provider,
                 reload_in_process=reload_in_process,
+                local_repository=local_repository,
             )
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
@@ -6841,6 +6842,7 @@ def _run_tests_in_process(
             debug_vm=debug_vm,
             env_overrides=test_resources_env_overrides,
             java_home_provider=java_home_provider,
+            local_repository=local_repository,
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
@@ -6888,6 +6890,7 @@ def _build_test_reload_invocation(
     debug_vm: bool,
     env_overrides: dict[str, str] | None,
     java_home_provider: JavaHomeProvider | None,
+    local_repository: str | None = None,
 ) -> tuple[list[str], dict[str, str] | None]:
     """
     The test command's JVM invocation, its classpath and options, running the
@@ -6909,7 +6912,10 @@ def _build_test_reload_invocation(
     if native is not None:
         command_line, env = _native_test_reload_invocation(native, project_dir, env_overrides, java_home_provider)
         index = command_line.index("test")
-        command_line[index:index] = [*_native_reload_compiler_properties(command_line[0], args), *properties]
+        command_line[index:index] = [
+            *_native_reload_compiler_properties(command_line[0], args, local_repository),
+            *properties,
+        ]
         return command_line, env
     command_line, env = _build_java_delegate_invocation(
         "test",
@@ -6991,16 +6997,20 @@ def _native_parent_tier_class_path(command_line: Sequence[str]) -> list[str]:
     return command_line
 
 
-def _native_reload_compiler_properties(executable: str, args: Sequence[str]) -> list[str]:
+def _native_reload_compiler_properties(
+    executable: str, args: Sequence[str], local_repository: str | None = None
+) -> list[str]:
     """
     The system property naming the compiler jars of a native pyronaut-dev
     image, which the development runtime compiles changed sources against in
     process, as pyronaut process does: javac cannot read the classes the image
     holds, and what its processors generate refers to their versions, such as
-    sourcegen's @GeneratedSource, which the project's may not have.
+    sourcegen's @GeneratedSource, which the project's may not have. The
+    orchestrator strips --local-repository from the arguments it delegates, so
+    it passes the repository it read from them.
     """
     compiler_classpath = os.pathsep.join(
-        _native_launcher_compile_classpath_entries(executable, _extract_local_repository(args))
+        _native_launcher_compile_classpath_entries(executable, local_repository or _extract_local_repository(args))
     )
     return [f"-Dpyronaut.dev.compiler.class.path={compiler_classpath}"] if compiler_classpath else []
 
@@ -7122,6 +7132,7 @@ def _build_dev_delegate_invocation(
     env_overrides: dict[str, str] | None,
     java_home_provider: JavaHomeProvider | None,
     reload_in_process: bool = False,
+    local_repository: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     project_dir = Path(_extract_project_dir(args)).resolve()
     delegate_args, dev_jvm_args = _split_dev_delegate_options(args)
@@ -7161,7 +7172,7 @@ def _build_dev_delegate_invocation(
             # The processed classes and the resource directories are the
             # reloadable tier, read through each generation's loader.
             dev_command_line = _native_parent_tier_class_path(dev_command_line)
-            native_properties.extend(_native_reload_compiler_properties(dev_command_line[0], args))
+            native_properties.extend(_native_reload_compiler_properties(dev_command_line[0], args, local_repository))
         dev_command_line[command_index:command_index] = native_properties
         env = _build_non_test_resources_env("dev", java_home_provider)
         if dev_jvm_args:
