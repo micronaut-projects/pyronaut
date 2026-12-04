@@ -26,11 +26,10 @@ import io.micronaut.dev.manifest.ResourceRoot;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
-import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 
-
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -68,25 +67,21 @@ import java.util.concurrent.Callable;
  */
 public final class PyronautDevReload extends MicronautDevMain implements PyronautRunMain.DevelopmentRuntime {
 
-    /**
-     * The file written before the process exits with {@link MicronautDevMain#RELAUNCH}, under
-     * {@code __pyronaut__/micronaut-dev}: the CLI relaunches a process that exited with that status only when it
-     * finds the file, so that an application that exits with the same status itself is not started again.
-     */
-    static final String RELAUNCH_MARKER = RelaunchMarker.FILE_NAME;
+    private static final String RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER";
 
     private static final String MAIN_CLASS = "pyronaut_application.PyronautMain";
     private static final String MAIN_PASS = "main";
 
     private ClassLoader parent;
     private Path generations;
-    private Path devDirectory;
+    private Path relaunchMarker;
     private Callable<Boolean> launcher;
 
     /**
      * Created by name by {@link PyronautRunMain}.
      */
     public PyronautDevReload() {
+        // the state of a run is set by start, which the run command calls next
     }
 
     /**
@@ -114,8 +109,13 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             additionalResources.add(DevReloadFiles.resolve(root, resource));
         }
         Tiers tiers = tiers(layout.classpathUrls(), classes, additionalResources);
-        List<Path> config = tiers.config();
+        // dev mode runs with the test resource directories too, which the run command's layout leaves out: the
+        // development runtime must watch them for an edit to dev-only configuration to take effect
+        List<Path> config = withDirectory(tiers.config(), DevReloadFiles.resolve(root, sources.testResources()));
         List<Path> additional = tiers.additional();
+        for (String resource : sources.additionalTestResources()) {
+            additional = withDirectory(additional, DevReloadFiles.resolve(root, resource));
+        }
         List<Path> runtime = tiers.runtime();
         ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
         ClassLoader context = Thread.currentThread().getContextClassLoader();
@@ -133,13 +133,13 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
-        this.devDirectory = devDir;
-        RelaunchMarker.clear(devDir);
+        String marker = System.getenv(RELAUNCH_MARKER_ENV);
+        this.relaunchMarker = marker == null ? null : Path.of(marker);
         List<Path> buildDependencies;
         List<String> options;
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
         // options, as pyronaut test -t may run it for a launch of its own meanwhile
-        try (ProcessedOutputLock.Hold hold = ProcessedOutputLock.lock(classes, () -> { })) {
+        try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(classes, () -> { })) {
             // from here on the development runtime writes the processed classes: the next pyronaut process must not
             // take them for its own output, by its source fingerprint or its incremental state
             DevReloadFiles.forgetProcessorState(pyronautDir, MAIN_PASS);
@@ -154,8 +154,19 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> compileClasspath = DevReloadFiles.withNativeCompilerClasspath(runtime);
         Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options);
 
-        DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
-        Runtime.getRuntime().addShutdownHook(new Thread(devRuntime::close, "pyronaut-dev-shutdown"));
+        // the context class loader of the runtime's threads, and of those they start in turn, such as the event loop
+        // threads a stopping server starts as it closes its connections: the run command's own loader also holds the
+        // processed classes, so a request on such a thread would find the application's classes once more, read from there
+        // rather than from the generation that serves it
+        Thread launching = Thread.currentThread();
+        ClassLoader previous = launching.getContextClassLoader();
+        launching.setContextClassLoader(parent);
+        try {
+            DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
+            Runtime.getRuntime().addShutdownHook(new Thread(devRuntime::close, "pyronaut-dev-shutdown"));
+        } finally {
+            launching.setContextClassLoader(previous);
+        }
     }
 
     /**
@@ -223,7 +234,9 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest));
+        return StaticCompilationReportRefresh.refreshingAfterCompilation(DevReloadFiles.forgettingProcessorState(
+            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), MAIN_PASS));
     }
 
     @Override
@@ -238,7 +251,13 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
      */
     @Override
     protected void relaunch(DevRuntime runtime) {
-        RelaunchMarker.mark(devDirectory, "generation budget of " + runtime.manifest().maxGenerations() + " spent");
+        if (relaunchMarker != null) {
+            try {
+                Files.writeString(relaunchMarker, "generation budget of " + runtime.manifest().maxGenerations() + " spent\n", StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                System.err.println("Cannot mark the relaunch in " + relaunchMarker + ": " + e.getMessage());
+            }
+        }
         super.relaunch(runtime);
     }
 
@@ -262,6 +281,15 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         // the application's threads inherit the generation's loader, as the run command's do the project's
         Thread.currentThread().setContextClassLoader(classLoader);
         launcher.call();
+    }
+
+    private static List<Path> withDirectory(List<Path> paths, Path directory) {
+        if (paths.contains(directory)) {
+            return paths;
+        }
+        List<Path> result = new ArrayList<>(paths);
+        result.add(directory);
+        return result;
     }
 
     /**

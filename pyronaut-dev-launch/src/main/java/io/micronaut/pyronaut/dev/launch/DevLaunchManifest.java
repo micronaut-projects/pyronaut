@@ -113,7 +113,7 @@ public final class DevLaunchManifest {
      * @return this manifest
      */
     public DevLaunchManifest reloadable(List<Path> directories) {
-        return set("reloadable", String.join(",", directories.stream().map(Path::toString).toList()));
+        return classpath("reloadable", "reloadable.argfile", directories);
     }
 
     /**
@@ -144,7 +144,8 @@ public final class DevLaunchManifest {
 
     private DevLaunchManifest sources(String scope, String language, Path directory, Path output, String options) {
         if (Files.isDirectory(directory)) {
-            set(scope + "sources." + language, directory.toString());
+            String key = scope + "sources." + language;
+            classpath(key, key.replace('.', '-') + ".argfile", List.of(directory));
             set(scope + "compile." + language + ".output", output.toString());
             if (options != null) {
                 set(scope + "compile." + language + ".options", options);
@@ -161,14 +162,14 @@ public final class DevLaunchManifest {
      * @return this manifest
      */
     public DevLaunchManifest roots(String key, List<Path> directories) {
-        List<String> existing = new ArrayList<>();
+        List<Path> existing = new ArrayList<>();
         for (Path root : directories) {
             if (Files.isDirectory(root)) {
-                existing.add(root.toString());
+                existing.add(root);
             }
         }
         if (!existing.isEmpty()) {
-            set(key, String.join(",", existing));
+            classpath(key, key.replace('.', '-') + ".argfile", existing);
         }
         return this;
     }

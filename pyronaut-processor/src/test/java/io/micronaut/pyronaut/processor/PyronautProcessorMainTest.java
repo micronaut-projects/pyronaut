@@ -238,6 +238,22 @@ class PyronautProcessorMainTest {
     }
 
     @Test
+    void tellsASettingSwitchedOffFromOneLeftUnset() {
+        Path root = tempDir.resolve("project-switched-off");
+        PyronautProcessorMain unset = new PyronautProcessorMain();
+        ProcessorOptions.ProcessorSettings none = unset.resolveSettings(root, null, null);
+        assertFalse(none.typeCheckSwitchedOff());
+        assertFalse(none.staticCompilationSwitchedOff());
+
+        PyronautProcessorMain negated = new PyronautProcessorMain();
+        negated.noTypeCheck = true;
+        negated.compileStatic = "off";
+        ProcessorOptions.ProcessorSettings off = negated.resolveSettings(root, null, null);
+        assertTrue(off.typeCheckSwitchedOff());
+        assertTrue(off.staticCompilationSwitchedOff());
+    }
+
+    @Test
     void keepsTheStaticCompilationReportOfAnExternalProjectWithItsOtherOutputs() {
         Path root = tempDir.resolve("project-report").toAbsolutePath().normalize();
         ExternalProjectLayout layout = new ExternalProjectLayout(null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), false, List.of());
@@ -407,7 +423,17 @@ class PyronautProcessorMainTest {
         PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), new CapturingExecutor());
         command.projectDir = project;
 
-        assertEquals(PyronautProcessorExitCode.PRECONDITION_FAILED.code(), command.call());
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        PrintStream originalErr = System.err;
+        System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+        try {
+            assertEquals(PyronautProcessorExitCode.PRECONDITION_FAILED.code(), command.call());
+        } finally {
+            System.setErr(originalErr);
+        }
+
+        // Name the command users run, not the internal pyronaut-install tool.
+        assertTrue(stderr.toString(StandardCharsets.UTF_8).contains("Missing build scope cache. Run pyronaut install first"));
     }
 
     @Test
@@ -722,6 +748,64 @@ class PyronautProcessorMainTest {
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
         assertEquals(2, executor.requests.size());
+    }
+
+    @Test
+    void aBuildThatFindsTheSourcesUnchangedRendersAMissingStaticCompilationReportPageAgain() throws Exception {
+        Path project = tempDir.resolve("project-static-report-cache-hit");
+        setupProjectWithSourcesAndCaches(project);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject()
+            + "\n[tool.pyronaut.processor.static-compilation]\nmode = \"all\"\n");
+        DecisionsExecutor executor = new DecisionsExecutor(DECISIONS);
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        assertEquals(2, executor.requests.size());
+        Path main = project.resolve("__pyronaut__/reports/static-compilation/main/index.html");
+        Path test = project.resolve("__pyronaut__/reports/static-compilation/test/index.html");
+        assertTrue(Files.isRegularFile(main));
+        assertTrue(Files.isRegularFile(test));
+
+        // the pages were deleted, or their first write failed
+        Files.delete(main);
+        Files.delete(test);
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        assertEquals(2, executor.requests.size(), "the sources are unchanged");
+        assertTrue(Files.readString(main).contains("OwnerService.total"));
+        assertTrue(Files.readString(test).contains("OwnerService.total"));
+    }
+
+    @Test
+    void aStaticCompilationReportThatCannotBeRenderedIsReportedAndKeepsTheCompilation() throws Exception {
+        Path project = tempDir.resolve("project-static-report-truncated");
+        setupProjectWithSourcesAndCaches(project);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject()
+            + "\n[tool.pyronaut.processor.static-compilation]\nmode = \"all\"\n");
+        // a line the processor did not finish writing
+        DecisionsExecutor executor = new DecisionsExecutor("{\"record\":\"plan\",\"mode\":\"all\"}\n{\"record\":\"decision\",\"na");
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        int exitCode;
+        try {
+            System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+            exitCode = command.call();
+        } finally {
+            System.setErr(originalErr);
+        }
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), exitCode);
+        assertEquals(2, executor.requests.size());
+        assertTrue(Files.exists(project.resolve("__pyronaut__").resolve(ProcessorSourceCache.MAIN_HASH_FILE)), "the compilation is kept");
+        String output = stderr.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("Unable to render the static compilation report in "), output);
+        assertTrue(output.contains("is not valid JSON"), output);
+        assertFalse(Files.exists(project.resolve("__pyronaut__/reports/static-compilation/main/index.html")));
     }
 
     @Test
@@ -1050,6 +1134,38 @@ class PyronautProcessorMainTest {
                 Files.createDirectories(request.targetDir());
             } catch (Exception e) {
                 throw new RuntimeException(e);
+            }
+        }
+    }
+
+    private static final String DECISIONS = """
+        {"record":"plan","mode":"all","coverage":"full","written":"2026-09-28T09:15:30Z"}
+        {"record":"decision","name":"OwnerService.total","source":"src/owners.py","line":12,"column":4,"outcome":"COMPILED","scope":"MODE","reasons":[]}
+        """;
+
+    /**
+     * Writes the decisions of a static compilation to the report directory the options name, as the Python annotation
+     * processor does.
+     */
+    private static final class DecisionsExecutor implements PyronautCompilerExecutor {
+        private final List<CompileRequest> requests = new ArrayList<>();
+        private final String decisions;
+
+        private DecisionsExecutor(String decisions) {
+            this.decisions = decisions;
+        }
+
+        @Override
+        public void compile(CompileRequest request) {
+            requests.add(request);
+            try {
+                Files.createDirectories(request.targetDir());
+                Path report = ProcessorOptions.staticCompilationReport(request.options());
+                assertNotNull(report, request.options().toString());
+                Files.createDirectories(report);
+                Files.writeString(report.resolve("decisions.jsonl"), decisions, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
         }
     }

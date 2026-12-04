@@ -10,6 +10,7 @@ import io.micronaut.dev.test.TestSelection;
 import io.micronaut.dev.test.TestStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.platform.engine.UniqueId;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -75,10 +76,28 @@ class PyronautTestEventsListenerTest {
     @Test
     void aPytestTestGroupedUnderItsFileRelativeToTheTestsIsNamedFromTheProject() {
         PyronautTestEventsListener listener = new PyronautTestEventsListener(null, Path.of("/work/demo"), "tests", () -> "run");
-        TestId relative = new TestId("[engine:pyronaut-pytest]/[source:api/test_app.py]/[test:TestApi::test_get]",
+        TestId relative = new TestId(UniqueId.forEngine("pyronaut-pytest").append("source", "api/test_app.py").append("test", "TestApi::test_get").toString(),
             "api/test_app.py", "test_get", "test_get");
         assertEquals("tests/api/test_app.py::TestApi::test_get", listener.testId(relative));
         assertEquals("tests/test_app.py::test_hello", listener.testId(PYTEST));
+    }
+
+    @Test
+    void writesDistinctNodeIdsForParameterizedInvocations() throws Exception {
+        Path file = reports.resolve("events.ndjson");
+        PyronautTestEventsListener listener = new PyronautTestEventsListener(file, Path.of("/work/demo"), "tests", () -> "run");
+        listener.runStarted(new TestRunStarted("params", "pyronaut", TestSelection.all(), Instant.now()));
+        UniqueId parent = UniqueId.parse(PYTEST.uniqueId());
+        TestId passing = new TestId(parent.append("invocation", "test_app.py::test_hello[pass]").toString(),
+            PYTEST.className(), "test_hello", "pass");
+        TestId failing = new TestId(parent.append("invocation", "test_app.py::test_hello[fail]").toString(),
+            PYTEST.className(), "test_hello", "fail");
+        listener.testFinished(passing, new TestOutcome(TestStatus.PASSED, Duration.ZERO, null, null));
+        listener.testFinished(failing, new TestOutcome(TestStatus.FAILED, Duration.ZERO, null, null));
+
+        List<String> events = Files.readAllLines(file);
+        assertTrue(events.get(1).contains("tests/test_app.py::test_hello[pass]"));
+        assertTrue(events.get(2).contains("tests/test_app.py::test_hello[fail]"));
     }
 
     @Test

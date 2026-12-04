@@ -22,16 +22,25 @@ import io.micronaut.python.imports.ResolvedModule.Member;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.classfile.ClassFile;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 
+import static java.lang.constant.ConstantDescs.CD_void;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +66,32 @@ class PyronautFacadesTest {
     @AfterAll
     static void close() {
         index.close();
+    }
+
+    @Test
+    void indexesTheEffectiveEntryOfAMultiReleaseJar(@TempDir Path tempDir) throws IOException {
+        Path jar = tempDir.resolve("versions.jar");
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.MULTI_RELEASE, "true");
+        ClassDesc type = ClassDesc.of("fixture.Versioned");
+        try (var output = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            output.putNextEntry(new JarEntry("fixture/Versioned.class"));
+            output.write(classWithMethod(type, "base"));
+            output.closeEntry();
+            output.putNextEntry(new JarEntry("META-INF/versions/9/fixture/Versioned.class"));
+            output.write(classWithMethod(type, "versioned"));
+            output.closeEntry();
+        }
+        try (var classIndex = new ClasspathClassIndex(List.of(jar))) {
+            assertEquals(List.of("versioned"), classIndex.staticMethods("fixture.Versioned"));
+        }
+    }
+
+    private static byte[] classWithMethod(ClassDesc type, String methodName) {
+        return ClassFile.of().build(type, builder -> builder.withMethodBody(
+            methodName, MethodTypeDesc.of(CD_void), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
+            code -> code.return_()));
     }
 
     @Test
