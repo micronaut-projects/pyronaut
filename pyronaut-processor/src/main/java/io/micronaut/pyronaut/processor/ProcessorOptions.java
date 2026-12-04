@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.processor;
 
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -151,13 +152,7 @@ final class ProcessorOptions {
      * @return The directory the static compilation report is written to, or {@code null} when the pass writes none
      */
     static Path staticCompilationReport(List<String> options) {
-        String prefix = "-A" + STATIC_COMPILATION_REPORT + "=";
-        for (String option : options) {
-            if (option.startsWith(prefix) && option.length() > prefix.length()) {
-                return Path.of(option.substring(prefix.length()));
-            }
-        }
-        return null;
+        return StaticCompilationReportPage.reportDirectory(options);
     }
 
     private static Set<String> readSupported(Path cacheFile) {
