@@ -30,6 +30,7 @@ import io.micronaut.dev.test.TestRunStarted;
 import io.micronaut.dev.test.TestRunSummary;
 import io.micronaut.dev.test.TestRunner;
 import io.micronaut.dev.test.TestStatus;
+import io.micronaut.pyronaut.test.PyronautTestMain;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Source;
@@ -93,6 +94,7 @@ public final class PyronautTestRunner implements TestRunner {
                 return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
             roots = [normalized(root) for root in roots]
+            collected = {normalized(file) for file in getattr(sys, "_pyronaut_collected_test_files", ())}
             # what a test root may hold besides tests, as a root of "." does: the application's sources, whose modules
             # are patched in place, and the Python environment's
             kept = [normalized(root) for root in kept if root]
@@ -115,9 +117,13 @@ public final class PyronautTestRunner implements TestRunner {
                     if "site-packages" in path.split(os.sep):
                         continue
                     # the application's sources in the test root itself: only what pytest collects is a test module
-                    if root in kept and not _pyronaut_is_test_file(os.path.basename(path)):
+                    if root in kept and path not in collected and not _pyronaut_is_test_file(os.path.basename(path)):
                         continue
                     del sys.modules[name]
+                    parent_name, _, child = name.rpartition(".")
+                    parent = sys.modules.get(parent_name)
+                    if parent is not None and vars(parent).get(child) is module:
+                        delattr(parent, child)
                     purged.append(name)
                     break
             importlib.invalidate_caches()
@@ -287,7 +293,9 @@ public final class PyronautTestRunner implements TestRunner {
     }
 
     private static Context bootstrap(ClassLoader generation) {
-        String applicationMain = System.getProperty(PyronautTestReload.APPLICATION_MAIN_PROPERTY, GraalPyContextFactory.APPLICATION_MAIN);
+        String root = System.getProperty(PyronautTestReload.PROJECT_DIR_PROPERTY);
+        String applicationMain = root == null ? GraalPyContextFactory.APPLICATION_MAIN
+            : PyronautTestMain.applicationMain(Path.of(root).resolve(System.getProperty(PyronautTestReload.TESTS_ROOT_PROPERTY, "")));
         try {
             return GraalPyContextFactory.bootstrapReusableContext(generation, Map.of(), applicationMain);
         } catch (java.io.IOException e) {

@@ -37,6 +37,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.zip.ZipFile;
 import java.util.stream.Stream;
 
 /**
@@ -62,15 +63,15 @@ public final class ClasspathClassIndex implements ClassIndex, AutoCloseable {
      * @param classPath The jars and directories, in class path order
      */
     public ClasspathClassIndex(List<Path> classPath) {
-        for (Path entry : classPath) {
-            try {
-                if (Files.isDirectory(entry)) {
-                    indexDirectory(entry);
-                } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                    indexJar(entry);
-                }
-            } catch (IOException e) {
-                throw new UncheckedIOException("Unable to index the class path entry " + entry, e);
+        boolean indexed = false;
+        try {
+            for (Path entry : classPath) {
+                indexEntry(entry);
+            }
+            indexed = true;
+        } finally {
+            if (!indexed) {
+                close();
             }
         }
     }
@@ -173,6 +174,18 @@ public final class ClasspathClassIndex implements ClassIndex, AutoCloseable {
             .stream().anyMatch(annotation -> annotation.className().stringValue().equals(INTERNAL_DESCRIPTOR));
     }
 
+    private void indexEntry(Path entry) {
+        try {
+            if (Files.isDirectory(entry)) {
+                indexDirectory(entry);
+            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+                indexJar(entry);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to index the class path entry " + entry, e);
+        }
+    }
+
     private void indexDirectory(Path directory) throws IOException {
         try (Stream<Path> files = Files.walk(directory)) {
             files.filter(file -> file.getFileName().toString().endsWith(CLASS_SUFFIX)).forEach(file -> {
@@ -189,9 +202,11 @@ public final class ClasspathClassIndex implements ClassIndex, AutoCloseable {
     }
 
     private void indexJar(Path path) throws IOException {
-        JarFile jar = new JarFile(path.toFile());
+        JarFile jar = new JarFile(path.toFile(), true, ZipFile.OPEN_READ, JarFile.runtimeVersion());
         jars.add(jar);
-        jar.stream().filter(entry -> !entry.isDirectory() && entry.getName().endsWith(CLASS_SUFFIX)).forEach(entry -> register(entry.getName(), () -> read(jar, entry)));
+        jar.versionedStream()
+            .filter(entry -> !entry.isDirectory() && entry.getName().endsWith(CLASS_SUFFIX))
+            .forEach(entry -> register(entry.getName(), () -> read(jar, entry)));
     }
 
     private static byte[] read(JarFile jar, JarEntry entry) {

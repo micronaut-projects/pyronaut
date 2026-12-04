@@ -11,6 +11,7 @@ val coreVersion = providers.gradleProperty("pyronaut.micronaut.core.version").ge
 dependencies {
     compileOnly("io.micronaut:micronaut-dev:$coreVersion")
     implementation(mnLogging.slf4j.api)
+    implementation(mnTest.junit.platform.launcher)
 
     testImplementation("io.micronaut:micronaut-dev:$coreVersion")
     testImplementation(mnTest.junit.jupiter.api)
