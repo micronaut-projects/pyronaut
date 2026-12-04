@@ -80,7 +80,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "13";
+    private static final String GENERATOR_VERSION = "14";
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -107,13 +107,14 @@ final class PythonIdeStubGenerator {
     private static final String ELLIPSIS_BODY = ": ...\n";
     /**
      * Declares the {@code _M} return type variable of an annotation call and its default, the protocol of an applied
-     * annotation, which joins another with {@code &} ({@code NotBlank() & Size(max=50)}).
+     * annotation, which joins another with {@code &} ({@code NotBlank() & Size(max=50)}), from any package: each stub
+     * declares its own protocol, so the other side is not typed by it.
      */
     private static final String ANNOTATION_MARKER_DECLARATIONS = """
         class _Annotation(Protocol):
             \"""An annotation, applied with @ or as the default value of the parameter or attribute it marks.\"""
             def __call__(self, target: _T, /) -> _T: ...
-            def __and__(self, other: _Annotation, /) -> _M: ...
+            def __and__(self, other: object, /) -> _M: ...
 
         _M = _TypeVarWithDefault("_M", default=_Annotation)
         """;
