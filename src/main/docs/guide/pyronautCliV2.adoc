@@ -565,6 +565,35 @@ Behavior:
 - Uses the development runtime classpath manifest plus processed classes.
 - Includes the configured resources directory, any `additional-resources` directories, the configured test resources directory, and any `additional-test-resources` directories on the classpath when present.
 
+[[devReload]]
+==== Applying a change
+
+`tool.pyronaut.dev.reload` chooses how `pyronaut dev` applies an edit:
+
+[source,toml]
+----
+[tool.pyronaut.dev]
+reload = "restart" # the default on the JVM toolchain; "process" starts a new process for every change
+----
+
+- `restart`, the default: on the JVM toolchain the application runs in the reloading development runtime of Micronaut's `micronaut-dev`. It watches the Python and Java sources, the resources directories and the test resources directories, compiles a changed source in the running JVM with the Pyronaut compiler, and starts the application again in a new class loader. The JVM, the dependencies and the GraalPy engine stay loaded, so a reload is much faster than a new process. A configuration edit is read again in place.
+- `process`: every change stops the application and starts a new process, after install and process run again.
+
+Some changes need a new process even with `restart`, and `pyronaut dev` starts one for them:
+
+- a change to the dependencies: `pyproject.toml`, `uv.toml`, `uv.lock` (the project's or its uv workspace's), `requirements.txt` or `requirements-test.txt`;
+- a source, resources or test resources directory that did not exist when the application started;
+- a change to an annotation processor option set in the application configuration, such as `micronaut.openapi.enabled`. An edit to `application.yml` always counts as one, because `pyronaut dev` does not parse YAML.
+
+`pyronaut dev` restarts the process for every change, whatever `reload` says, when:
+
+- the native toolchain runs the application, since a native image cannot define the classes of a new generation;
+- the project uses a Micronaut version older than 5.3, whose development runtime has no `micronaut-dev`;
+- the project is a Gradle or Maven build;
+- a `restart-excludes` entry can match a file in a source, resources or test resources directory, including an entry naming one of those directories or a parent of one, and a pattern such as `*.log`. The development runtime watches each of those directories whole, so `pyronaut dev` watches them itself to honor the exclusion.
+
+The reloading launcher comes from the `pyronaut-dev` distribution that `pyronaut setup` installs, or from the jar that `PYRONAUT_DEV_JAR` names.
+
 === `pyronaut run`
 
 Runs the processed application via the production runtime image in runtime-only

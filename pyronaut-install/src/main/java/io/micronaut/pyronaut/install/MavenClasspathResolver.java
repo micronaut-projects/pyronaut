@@ -107,6 +107,7 @@ final class MavenClasspathResolver {
     private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
+    private static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
     private static final String MICRONAUT_CACHE_CAFFEINE_MODULE = "io.micronaut.cache:micronaut-cache-caffeine";
     private static final String CONTROL_PANEL_MANAGEMENT_MODULE = "io.micronaut.controlpanel:micronaut-control-panel-management";
     private static final String CONTROL_PANEL_UI_MODULE = "io.micronaut.controlpanel:micronaut-control-panel-ui";
@@ -708,6 +709,7 @@ final class MavenClasspathResolver {
             if (isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
             }
+            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
             addDefaultCacheImplementationIfMissing(runtime, managedVersions);
             if (!model.pyronaut().controlPanelConfigured() || controlPanelEnabled(model)) {
                 runtime.add(controlPanelManagementCoordinate());
@@ -1184,6 +1186,20 @@ final class MavenClasspathResolver {
      * exclusion keeps the module off the classpath rather than only removing it
      * as a transitive dependency.
      */
+    /**
+     * Adds the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on, for a
+     * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
+     * {@code [project]}, and that build's versions must not be mixed with the SDK's.
+     */
+    private static void addDevelopmentRuntimeModule(PyprojectModel model,
+                                                    Set<String> coordinates,
+                                                    PyprojectModel.Dependencies dependencies,
+                                                    Map<String, String> managedVersions) {
+        if (model.project() != null) {
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_MODULE, managedVersions);
+        }
+    }
+
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              PyprojectModel.Dependencies dependencies,
                                              String module,
