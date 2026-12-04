@@ -9708,7 +9708,7 @@ before using it.</p>
 </ul>
 </div>
 <div class="paragraph">
-<p>An existing <code>.venv</code> that GraalPy did not create fails the command, because the embedded runtime cannot use its packages. Remove it and run <code>pyronaut install</code> again.</p>
+<p>An existing <code>.venv</code> that GraalPy did not create fails the command, because the embedded runtime cannot use its packages. Remove it and run <code>pyronaut install</code> again, or, when uv created it, recreate it with GraalPy as described in <a href="#python-uv-run">Running Pyronaut with uv run</a>.</p>
 </div>
 <div class="sect3">
 <h4 id="python-uv-projects">uv projects</h4>
@@ -9727,6 +9727,25 @@ uv resolves <code>[tool.uv.sources]</code> (including <code>{ workspace = true }
 Pyronaut records the lock file&#8217;s hash and syncs again when it changes; <code>--refresh</code> always syncs and <code>--offline</code> skips the sync.
 uv installs only what the project declares (including its default dependency groups) and ignores <code>requirements.txt</code> and <code>requirements-test.txt</code>, so declare <code>pytest</code> and other test-only packages in a dependency group if the project has Python tests.
 Without <code>uv</code> on the <code>PATH</code>, Pyronaut falls back to <code>pip</code>.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="python-uv-run">Running Pyronaut with <code>uv run</code></h4>
+<div class="paragraph">
+<p><code>uv run</code> creates the project&#8217;s <code>.venv</code> before it starts Pyronaut when it does not exist, and it picks CPython for it unless told otherwise, which Pyronaut rejects.
+Removing <code>.venv</code> does not help, because the next <code>uv run</code> creates it with CPython again.
+Create <code>.venv</code> with the GraalPy interpreter that <code>pyronaut setup</code> provisioned instead:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">uv venv --clear --python &lt;path-to-graalpy&gt; .venv
+uv run pyronaut install</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>uv run</code> keeps a GraalPy <code>.venv</code> as long as it satisfies the project&#8217;s <code>requires-python</code> and any <code>.python-version</code> pin, so later <code>uv run pyronaut dev</code>, <code>run</code> and <code>test</code> commands use it too.
+When <code>pyronaut install</code> finds a <code>.venv</code> that uv created with another interpreter, or runs under <code>uv run</code>, its error message prints this command with the GraalPy path filled in; <code>pyronaut doctor</code> prints it as well.
+A project that starts with <code>pyronaut install</code> rather than <code>uv run</code> gets a GraalPy <code>.venv</code> from the start.</p>
 </div>
 </div>
 <div class="sect3">
