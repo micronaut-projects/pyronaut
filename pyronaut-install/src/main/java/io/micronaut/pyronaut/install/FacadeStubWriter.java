@@ -54,7 +54,6 @@ import java.util.regex.Pattern;
 final class FacadeStubWriter {
 
     static final String INDEX_FILE_NAME = "FACADES.md";
-    private static final Pattern TRIPLE_QUOTES = Pattern.compile("\"\"\"");
     private static final Pattern SENTENCE_END = Pattern.compile("(?<=[.!?])\\s");
 
     private FacadeStubWriter() {
@@ -112,7 +111,7 @@ final class FacadeStubWriter {
      * @param outputDir      The stub directory
      * @param facades        The facades
      * @param pythonModuleOf The Python module of a Java package, or null when the stubs do not cover it
-     * @param hasStub        Whether the stub of a Python module defines a name
+     * @param hasStub        Whether the stub of a Python module defines a binary type name
      * @param documentation  The documentation of a Java type, or null
      * @return The stub files written
      * @throws IOException when a file cannot be written
@@ -130,7 +129,7 @@ final class FacadeStubWriter {
             # Pyronaut facades
 
             Import one module per feature area instead of one per Java package: `from pyronaut import http`, then
-            `@http.Get`, `http.HttpResponse`, `http.ok(...)`, `http.CREATED`. Each name resolves to the Java type,
+            `@http.Get`, `http.HttpResponse`, `http.ok(...)`, `http.status.CREATED`. Each name resolves to the Java type,
             static method or constant listed here; the stubs of the Java packages document them.
 
             """);
@@ -175,7 +174,7 @@ final class FacadeStubWriter {
                     if (owner == null) {
                         body.add(member.name() + ": Any");
                     } else {
-                        body.add(member.name() + " = " + owner + "." + member.memberName());
+                        body.add(member.name() + " = " + owner + "." + PythonIdeStubGenerator.escapeKeyword(member.memberName()));
                     }
                     if (doc != null) {
                         body.add(docstring(doc, ""));
@@ -229,7 +228,7 @@ final class FacadeStubWriter {
         String javaPackage = binaryName.substring(0, lastDot);
         String[] nesting = binaryName.substring(lastDot + 1).split("\\$");
         String pythonModule = pythonModuleOf.apply(javaPackage);
-        if (pythonModule == null || !hasStub.apply(pythonModule, nesting[0])) {
+        if (pythonModule == null || !hasStub.apply(pythonModule, binaryName)) {
             return null;
         }
         if (nesting.length == 1) {
@@ -328,8 +327,12 @@ final class FacadeStubWriter {
         };
     }
 
+    static String escapeDocstring(String documentation) {
+        return documentation.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\0", "\\x00");
+    }
+
     private static String docstring(String documentation, String indent) {
-        String escaped = TRIPLE_QUOTES.matcher(documentation).replaceAll("\\\\\"\"\"");
+        String escaped = escapeDocstring(documentation);
         StringBuilder text = new StringBuilder(indent).append("\"\"\"");
         String[] lines = escaped.split("\n", -1);
         for (int i = 0; i < lines.length; i++) {

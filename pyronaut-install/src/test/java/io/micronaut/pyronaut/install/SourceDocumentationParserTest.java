@@ -10,6 +10,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SourceDocumentationParserTest {
 
     @Test
+    void readsDocumentationFromNestedEnum() {
+        var documentation = SourceDocumentationParser.parse("""
+            public interface Transaction {
+                enum Isolation {
+                    /** Reads committed rows. */
+                    READ_COMMITTED
+                }
+            }
+            """, "Transaction$Isolation");
+
+        assertEquals("Reads committed rows.", documentation.fieldDocumentation("READ_COMMITTED"));
+    }
+
+    @Test
     void parsesClassicJavadocIntoPythonFriendlyText() {
         SourceDocumentationParser.ParsedSourceDocumentation documentation = SourceDocumentationParser.parse("""
             package io.micronaut.http.client;

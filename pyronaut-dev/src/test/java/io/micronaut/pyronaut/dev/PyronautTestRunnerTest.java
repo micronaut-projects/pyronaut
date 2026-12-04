@@ -180,6 +180,8 @@ class PyronautTestRunnerTest {
         // a test root holding the application's sources, as python-test = "." does
         Path tests = project;
         java.nio.file.Files.writeString(tests.resolve("test_purged.py"), "value = 1\n");
+        Path helpers = java.nio.file.Files.createDirectory(tests.resolve("helpers"));
+        java.nio.file.Files.writeString(helpers.resolve("data.py"), "value = 1\n");
         Path app = java.nio.file.Files.createDirectories(project.resolve("src"));
         java.nio.file.Files.writeString(app.resolve("kept_app.py"), "value = 1\n");
         System.setProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY, app.toString());
@@ -199,7 +201,7 @@ class PyronautTestRunnerTest {
         PyronautTestRunner runner = new PyronautTestRunner(platform, loader -> {
             Context context = Context.newBuilder("python").allowAllAccess(true).build();
             contexts.add(context);
-            context.eval("python", "import sys\nsys.path[0:0] = [" + pythonString(tests) + ", " + pythonString(app) + "]\nimport test_purged\nimport kept_app\n");
+            context.eval("python", "import sys\nsys.path[0:0] = [" + pythonString(tests) + ", " + pythonString(app) + "]\nimport test_purged\nimport kept_app\nfrom helpers import data\n");
             return context;
         });
         try {
@@ -207,6 +209,7 @@ class PyronautTestRunnerTest {
             runner.run(request, new TestEventListener() { }, new Cancellation());
             Context context = contexts.get(0);
             assertFalse(context.eval("python", "'test_purged' in sys.modules").asBoolean());
+            assertFalse(context.eval("python", "hasattr(sys.modules['helpers'], 'data')").asBoolean());
             // the application's modules, patched in place, are never imported again
             assertTrue(context.eval("python", "'kept_app' in sys.modules").asBoolean());
         } finally {
@@ -220,7 +223,7 @@ class PyronautTestRunnerTest {
 
     @Test
     void whenTheApplicationAndTheTestsShareARootOnlyTheTestFilesAreImportedAgain(@org.junit.jupiter.api.io.TempDir Path project) throws Exception {
-        java.nio.file.Files.writeString(project.resolve("test_shared.py"), "value = 1\n");
+        java.nio.file.Files.writeString(project.resolve("checks.py"), "value = 1\n");
         java.nio.file.Files.writeString(project.resolve("shared_app.py"), "value = 1\n");
         System.setProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY, project.toString());
         TestRunRequest request = new TestRunRequest("run-2", generation, List.of(), List.of(new SourceRoot(SourceKind.PYTHON, project)), TestSelection.all(), Map.of());
@@ -239,14 +242,14 @@ class PyronautTestRunnerTest {
         PyronautTestRunner runner = new PyronautTestRunner(platform, loader -> {
             Context context = Context.newBuilder("python").allowAllAccess(true).build();
             contexts.add(context);
-            context.eval("python", "import sys\nsys.path[0:0] = [" + pythonString(project) + "]\nimport test_shared\nimport shared_app\n");
+            context.eval("python", "import sys\nsys.path[0:0] = [" + pythonString(project) + "]\nimport checks\nimport shared_app\nsys._pyronaut_collected_test_files = {checks.__file__}\n");
             return context;
         });
         try {
             runner.run(request, new TestEventListener() { }, new Cancellation());
             runner.run(request, new TestEventListener() { }, new Cancellation());
             Context context = contexts.get(0);
-            assertFalse(context.eval("python", "'test_shared' in sys.modules").asBoolean());
+            assertFalse(context.eval("python", "'checks' in sys.modules").asBoolean());
             assertTrue(context.eval("python", "'shared_app' in sys.modules").asBoolean());
         } finally {
             System.clearProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY);
