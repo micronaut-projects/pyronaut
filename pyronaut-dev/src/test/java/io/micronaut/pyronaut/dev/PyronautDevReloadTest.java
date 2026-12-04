@@ -19,7 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,18 +58,13 @@ class PyronautDevReloadTest {
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(classes.toUri().toURL()));
 
-        List<String> served = new CopyOnWriteArrayList<>();
-        List<ApplicationContext> contexts = new CopyOnWriteArrayList<>();
         ClassLoader previous = Thread.currentThread().getContextClassLoader();
         try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
             Thread.currentThread().setContextClassLoader(projectLoader);
             new PyronautDevReload().start(project, layout, model, List.of(), () -> {
                 // what the run command's application starter does: a context over the generation's loader
                 ClassLoader loader = Thread.currentThread().getContextClassLoader();
-                ApplicationContext context = ApplicationContext.builder().classLoader(loader).start();
-                contexts.add(context);
-                Class<?> type = context.getClassLoader().loadClass("demo.Greeting");
-                served.add((String) type.getMethod("text").invoke(type.getConstructor().newInstance()));
+                ApplicationContext.builder().classLoader(loader).start();
                 return true;
             });
         } finally {
@@ -78,7 +72,7 @@ class PyronautDevReloadTest {
         }
         DevRuntime runtime = DevRuntime.current();
         ApplicationContext first = runtime.awaitGeneration(1, Duration.ofSeconds(30));
-        assertEquals(List.of("hello"), served);
+        assertEquals("hello", readGreeting(first));
 
         Files.writeString(source, greeting("goodbye"));
 
@@ -86,8 +80,12 @@ class PyronautDevReloadTest {
         assertNotSame(first, second);
         assertFalse(first.isRunning());
         assertTrue(second.isRunning());
-        assertEquals(List.of("hello", "goodbye"), served);
-        assertEquals(2, contexts.size());
+        assertEquals("goodbye", readGreeting(second));
+    }
+
+    private static String readGreeting(ApplicationContext context) throws ReflectiveOperationException {
+        Class<?> type = context.getClassLoader().loadClass("demo.Greeting");
+        return (String) type.getMethod("text").invoke(type.getConstructor().newInstance());
     }
 
     private static String greeting(String text) {
