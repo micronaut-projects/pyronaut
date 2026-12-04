@@ -14,6 +14,7 @@ import java
 from typing import get_origin, get_args
 
 PytestFunctionInvoker = java.type("io.micronaut.test.pytest.execution.PytestFunctionInvoker")
+ServerErrorCapture = java.type("io.micronaut.test.pytest.execution.ServerErrorCapture")
 
 _INTERNAL_TRACE_MARKERS = (
     "com.oracle.truffle.",
@@ -190,6 +191,15 @@ class _SkippedTest:
         self.reason = reason or "Skipped"
 
 
+def _outcome_rank(result) -> int:
+    """Rank a phase outcome: a failure (2) outranks a skip or expected failure (1), which outranks a pass (0)."""
+    if result is None:
+        return 0
+    if isinstance(result, (_ExpectedFailure, _SkippedTest)):
+        return 1
+    return 2
+
+
 def _skip_reason(report) -> str:
     longrepr = getattr(report, "longrepr", None)
     if isinstance(longrepr, tuple) and len(longrepr) >= 3:
@@ -216,6 +226,7 @@ class MicronautPytestPlugin:
         self.test_results = {}  # Store test results by test id
         self.failure_messages = {}  # Store pytest-rendered failure details by test id
         self._failure_reported = set()  # Track tests for which failure block was forwarded
+        self._finishing_items = {}  # Items whose result is published once the teardown report exists
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -293,6 +304,10 @@ class MicronautPytestPlugin:
         Java lifecycle callbacks run for a test that will not execute.
         """
         test_id = self._get_test_id(item)
+        try:
+            ServerErrorCapture.begin()
+        except Exception:
+            pass
         outcome = yield
         setup_ok = getattr(outcome, 'excinfo', None) is None
         self.listener.beforeTest(test_id, item if setup_ok else None)
@@ -344,8 +359,17 @@ class MicronautPytestPlugin:
         """
         test_id = self._get_test_id(item)
         self._attach_console_output(item, call.when, test_id)
-        yield
-        self._record_call_result(test_id, call)
+        outcome = yield
+        report = outcome.get_result()
+        self._attach_server_errors(report)
+        if call.when == "teardown":
+            # Capture stays active until the teardown report is built so a
+            # fixture finalizer's server exception reaches its failure report.
+            try:
+                ServerErrorCapture.end()
+            except Exception:
+                pass
+        self._record_call_result(test_id, call, report)
 
     def _attach_console_output(self, item, when, test_id):
         for stream, key in (("stdout", "stdout"), ("stderr", "stderr")):
@@ -356,28 +380,77 @@ class MicronautPytestPlugin:
             if text:
                 item.add_report_section(when, key, str(text))
 
-    def _record_call_result(self, test_id, call):
+    def _attach_server_errors(self, report):
+        """Show the exceptions the application logged during a failing test
+        with its failure: an HTTP 500 is rarely enough to tell what went wrong
+        on the server."""
+        if not getattr(report, "failed", False):
+            return
+        try:
+            text = ServerErrorCapture.drain()
+        except Exception:
+            return
+        if not text:
+            return
+        title = "Server-side exceptions logged during the test"
+        text = str(text)
+        longrepr = getattr(report, "longrepr", None)
+        if hasattr(longrepr, "addsection"):
+            longrepr.addsection(title, text)
+            return
+        failure = report.longreprtext if longrepr is not None else ""
+        report.longrepr = f"{failure}\n{title}:\n{text}".lstrip("\n")
 
-        # Store the test result for later use in teardown
-        if call.excinfo is not None:
-            if call.excinfo.errisinstance(pytest.skip.Exception):
-                # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
-                self.test_results[test_id] = _SkippedTest(f"{call.excinfo.value}")
+    def _record_call_result(self, test_id, call, report):
+        """Store the outcome of a test phase for the result published after teardown.
+
+        The outcome is read from the phase report, so it is the one pytest reports: a
+        skip keeps pytest's reason, and an exception pytest's xfail handling turns into
+        an expected failure (in any phase) is not counted as a failure.
+        """
+        was_xfail = getattr(report, "wasxfail", None)
+        if getattr(report, "failed", False):
+            if was_xfail:
+                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
+                result = f"XPASS(strict): {was_xfail}"
+            elif call.excinfo is not None:
+                result = call.excinfo.value
             else:
-                # Test failed
-                self.test_results[test_id] = call.excinfo.value
+                result = getattr(report, "longreprtext", None) or "Test failed"
+        elif getattr(report, "skipped", False):
+            # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
+            result = _ExpectedFailure(str(was_xfail)) if was_xfail else _SkippedTest(_skip_reason(report))
         else:
-            # Test passed
-            self.test_results[test_id] = None
+            result = None
+        self._merge_result(test_id, result)
+
+    def _merge_result(self, test_id, result):
+        """Combine a phase outcome with those of the earlier setup, call and teardown phases.
+
+        A failure outranks a skip, which outranks a pass, and the first outcome of a rank
+        is kept: a teardown error turns a passing or skipped test into a failure, while a
+        finalizer that skips never hides an earlier setup or call failure.
+        """
+        if test_id not in self.test_results or _outcome_rank(result) > _outcome_rank(self.test_results[test_id]):
+            self.test_results[test_id] = result
 
     def pytest_runtest_logreport(self, report):
         """Forward captured stdout/stderr and framework-formatted failure details per test phase.
         Also handle -s (capture=no) by emitting wrap-captured buffers if pytest didn't capture.
+
+        The test result is published from the teardown report, so a failing fixture
+        finalizer fails the test exactly as it does in pytest's own reports.
         """
         test_id = getattr(report, "nodeid", None)
         if not test_id:
             return
+        try:
+            self._log_phase_report(test_id, report)
+        finally:
+            if getattr(report, "when", None) == "teardown":
+                self._finish_test(test_id)
 
+    def _log_phase_report(self, test_id, report):
         phase = getattr(report, "when", None)
         # Forward captured streams only for the call phase to avoid duplicates
         if phase == "call":
@@ -412,19 +485,6 @@ class MicronautPytestPlugin:
                     self._pending_wrap = None
 
         # On failure, forward framework-formatted details similar to terminal output (once per test)
-        was_xfail = getattr(report, "wasxfail", None)
-        if getattr(report, "skipped", False) and not was_xfail:
-            # Skipped tests (including skips raised during setup) are reported as aborted, not failed
-            self.test_results[test_id] = _SkippedTest(_skip_reason(report))
-            return
-        if phase == "call" and was_xfail:
-            if getattr(report, "skipped", False):
-                self.test_results[test_id] = _ExpectedFailure(str(was_xfail))
-                return
-            if getattr(report, "failed", False):
-                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
-                self.test_results[test_id] = f"XPASS(strict): {was_xfail}"
-
         if getattr(report, "failed", False) and test_id not in self._failure_reported:
             self._failure_reported.add(test_id)
             failure_text = getattr(report, "longreprtext", None)
@@ -455,9 +515,21 @@ class MicronautPytestPlugin:
             except Exception:
                 import traceback; traceback.print_exc()
 
+    @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
-        """Called after test teardown."""
+        """Run the Micronaut afterEach callbacks before fixture finalizers stop the context.
+
+        The test result itself is published once the teardown report exists.
+        """
         test_id = self._get_test_id(item)
+        self._finishing_items[test_id] = item
+        self.listener.beforeTeardown(test_id, item)
+
+    def _finish_test(self, test_id):
+        """Publish the test result combining the setup, call and teardown outcomes."""
+        if test_id not in self._finishing_items:
+            return
+        item = self._finishing_items.pop(test_id)
         exception = self.test_results.get(test_id)
 
         if isinstance(exception, (_ExpectedFailure, _SkippedTest)):
