@@ -119,6 +119,62 @@ class ProcessedOutputLockTest {
         }
     }
 
+    @Test
+    void theRootDirectoryHasNoLockFileBesideIt() {
+        Path root = project.getRoot();
+
+        assertThrows(IllegalArgumentException.class, () -> ProcessedOutputLock.lockFile(root));
+    }
+
+    @Test
+    void aLockFileThatCannotBeCreatedFailsAndReleasesTheLockWithinTheProcess() throws Exception {
+        // the lock file's directory is a file
+        Path blocker = java.nio.file.Files.writeString(project.resolve("__pyronaut__"), "");
+        Path classes = project.resolve("__pyronaut__/classes");
+
+        assertThrows(java.io.IOException.class, () -> ProcessedOutputLock.lock(classes, () -> { }));
+
+        java.nio.file.Files.delete(blocker);
+        assertTakenByAnotherThread(classes);
+    }
+
+    @Test
+    void aWaitThatFailsWhileAnotherProcessHoldsTheOutputReleasesTheLockFile() throws Exception {
+        Path classes = project.resolve("__pyronaut__/classes");
+        Path file = ProcessedOutputLock.lockFile(classes);
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Process holder = new ProcessBuilder(java.toString(), "-cp", System.getProperty("java.class.path"),
+            CoreStyleHolder.class.getName(), file.toString())
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .start();
+        try (BufferedReader out = new BufferedReader(new InputStreamReader(holder.getInputStream(), StandardCharsets.UTF_8));
+             OutputStream in = holder.getOutputStream()) {
+            assertEquals("locked", out.readLine());
+
+            IllegalStateException interrupted = assertThrows(IllegalStateException.class, () -> ProcessedOutputLock.lock(classes, () -> {
+                throw new IllegalStateException("interrupted while waiting");
+            }));
+            assertEquals("interrupted while waiting", interrupted.getMessage());
+
+            in.write('\n');
+            in.flush();
+            assertTakenByAnotherThread(classes);
+        } finally {
+            holder.destroy();
+            holder.waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void assertTakenByAnotherThread(Path classes) throws Exception {
+        CompletableFuture.runAsync(() -> {
+            try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(classes, () -> { })) {
+                // the lock within the process was released
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }).get(30, TimeUnit.SECONDS);
+    }
+
     private static void assertHeldByThisProcess(Path file) throws Exception {
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
             assertThrows(OverlappingFileLockException.class, channel::tryLock);

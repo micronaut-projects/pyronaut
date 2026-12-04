@@ -136,7 +136,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<String> options;
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
         // options, as pyronaut test -t may run it for a launch of its own meanwhile
-        try (ProcessedOutputLock.Hold hold = ProcessedOutputLock.lock(classes, () -> { })) {
+        try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(classes, () -> { })) {
             // from here on the development runtime writes the processed classes: the next pyronaut process must not
             // take them for its own output, by its source fingerprint or its incremental state
             DevReloadFiles.forgetProcessorState(pyronautDir, MAIN_PASS);
