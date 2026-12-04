@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.dev.DevRuntime;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.manifest.DevManifest;
+import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -20,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,18 +60,13 @@ class PyronautDevReloadTest {
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(classes.toUri().toURL()));
 
-        List<String> served = new CopyOnWriteArrayList<>();
-        List<ApplicationContext> contexts = new CopyOnWriteArrayList<>();
         ClassLoader previous = Thread.currentThread().getContextClassLoader();
         try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
             Thread.currentThread().setContextClassLoader(projectLoader);
             new PyronautDevReload().start(project, layout, model, List.of(), () -> {
                 // what the run command's application starter does: a context over the generation's loader
                 ClassLoader loader = Thread.currentThread().getContextClassLoader();
-                ApplicationContext context = ApplicationContext.builder().classLoader(loader).start();
-                contexts.add(context);
-                Class<?> type = context.getClassLoader().loadClass("demo.Greeting");
-                served.add((String) type.getMethod("text").invoke(type.getConstructor().newInstance()));
+                ApplicationContext.builder().classLoader(loader).start();
                 return true;
             });
         } finally {
@@ -79,7 +74,7 @@ class PyronautDevReloadTest {
         }
         DevRuntime runtime = DevRuntime.current();
         ApplicationContext first = runtime.awaitGeneration(1, Duration.ofSeconds(30));
-        assertEquals(List.of("hello"), served);
+        assertEquals("hello", readGreeting(first));
 
         Files.writeString(source, greeting("goodbye"));
 
@@ -87,8 +82,12 @@ class PyronautDevReloadTest {
         assertNotSame(first, second);
         assertFalse(first.isRunning());
         assertTrue(second.isRunning());
-        assertEquals(List.of("hello", "goodbye"), served);
-        assertEquals(2, contexts.size());
+        assertEquals("goodbye", readGreeting(second));
+    }
+
+    private static String readGreeting(ApplicationContext context) throws ReflectiveOperationException {
+        Class<?> type = context.getClassLoader().loadClass("demo.Greeting");
+        return (String) type.getMethod("text").invoke(type.getConstructor().newInstance());
     }
 
     private static String greeting(String text) {
@@ -149,18 +148,19 @@ class PyronautDevReloadTest {
             processors.resolve("acme-processor-1.0.jar"),
             processors.resolve("classes"));
         // outside a native launch the CLI names no provided artifact
-        assertEquals(path, DevReloadFiles.withoutNativeProvidedArtifacts("", path));
+        assertEquals(path, DevReloadFiles.withoutNativeProvidedArtifacts(List.of(), path, processors));
         // micronaut-inject is provided, micronaut-inject-java is not: only the jar of the artifact itself goes
         assertEquals(
             List.of(path.get(0), path.get(3), path.get(4)),
-            DevReloadFiles.withoutNativeProvidedArtifacts("io.micronaut:micronaut-inject, io.micronaut.data:micronaut-data-processor", path));
+            DevReloadFiles.withoutNativeProvidedArtifacts(List.of("io.micronaut:micronaut-inject", "io.micronaut.data:micronaut-data-processor"), path, processors));
         // the CLI names them in a manifest, one per line, to keep the command line short
         Path manifest = project.resolve("native-provided-classpath.txt");
         Files.writeString(manifest, "# provided\nio.micronaut:micronaut-inject\nio.micronaut.data:micronaut-data-processor\n");
         String previous = System.getProperty("pyronaut.dev.native.provided.artifacts");
         try {
             System.setProperty("pyronaut.dev.native.provided.artifacts", "@" + manifest);
-            assertEquals(List.of(path.get(0), path.get(3), path.get(4)), DevReloadFiles.withoutNativeProvidedArtifacts(path));
+            assertEquals(List.of(path.get(0), path.get(3), path.get(4)), DevReloadFiles.withoutNativeProvidedArtifacts(
+                NativeProvidedJarResolver.providedArtifactCoordinates(), path, processors));
         } finally {
             if (previous == null) {
                 System.clearProperty("pyronaut.dev.native.provided.artifacts");
