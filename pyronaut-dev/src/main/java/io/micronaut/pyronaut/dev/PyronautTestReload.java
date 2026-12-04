@@ -241,17 +241,18 @@ public final class PyronautTestReload extends MicronautDevMain {
         properties.setProperty(prefix + "mode", "test");
         properties.setProperty(prefix + "project-dir", layout.root().toString());
         properties.setProperty(prefix + "strategy", "restart");
-        properties.setProperty(prefix + "reloadable", layout.classes().toString());
+        // every path list is an argument file: see DevReloadFiles.pathList
+        properties.setProperty(prefix + "reloadable", DevReloadFiles.pathList(devDir, "reloadable", List.of(layout.classes())));
         properties.setProperty(prefix + "compile-classpath", "@compile.argfile");
         properties.setProperty(prefix + "processor-path", "@processor.argfile");
         properties.setProperty(prefix + "generations", devDir.resolve("generations").toString());
-        sources(properties, prefix, layout.python(), layout.java(), layout.classes(), "@options.argfile");
+        sources(properties, devDir, prefix, layout.python(), layout.java(), layout.classes(), "@options.argfile");
         // the tests compile into an output of their own, as the test pass does, against the processed classes
-        sources(properties, prefix + "test.", layout.pythonTests(), layout.javaTests(), layout.testClasses(), "@test-options.argfile");
+        sources(properties, devDir, prefix + "test.", layout.pythonTests(), layout.javaTests(), layout.testClasses(), "@test-options.argfile");
         properties.setProperty(prefix + "test.compile-classpath", "@test-compile.argfile");
-        roots(properties, prefix + "resources.config", layout.config());
-        roots(properties, prefix + "resources.other", layout.additional());
-        roots(properties, prefix + "test.resources.config", layout.testResources());
+        roots(properties, devDir, prefix + "resources.config", layout.config());
+        roots(properties, devDir, prefix + "resources.other", layout.additional());
+        roots(properties, devDir, prefix + "test.resources.config", layout.testResources());
         properties.setProperty(prefix + "test.runner", PyronautTestRunner.ID);
         properties.setProperty(prefix + "test.reports", layout.reports().resolve("junit").toString());
         properties.setProperty(prefix + "test.html-report", layout.reports().toString());
@@ -276,25 +277,33 @@ public final class PyronautTestReload extends MicronautDevMain {
         return manifest;
     }
 
-    private static void sources(Properties properties, String prefix, Path python, Path java, Path output, String options) {
+    private static void sources(Properties properties, Path devDir, String prefix, Path python, Path java, Path output,
+                                String options) throws IOException {
         if (Files.isDirectory(python)) {
-            properties.setProperty(prefix + "sources.python", python.toString());
+            properties.setProperty(prefix + "sources.python", DevReloadFiles.pathList(devDir, argfileName(prefix + "sources.python"), List.of(python)));
             properties.setProperty(prefix + "compile.python.output", output.toString());
             properties.setProperty(prefix + "compile.python.options", options);
         }
         if (Files.isDirectory(java)) {
             // compiled with the Python sources, into the same output
-            properties.setProperty(prefix + "sources.java", java.toString());
+            properties.setProperty(prefix + "sources.java", DevReloadFiles.pathList(devDir, argfileName(prefix + "sources.java"), List.of(java)));
             properties.setProperty(prefix + "compile.java.output", output.toString());
             properties.setProperty(prefix + "compile.java.options", options);
         }
     }
 
-    private static void roots(Properties properties, String key, List<Path> roots) {
-        List<String> existing = roots.stream().filter(Files::isDirectory).map(Path::toString).toList();
+    private static void roots(Properties properties, Path devDir, String key, List<Path> roots) throws IOException {
+        List<Path> existing = roots.stream().filter(Files::isDirectory).toList();
         if (!existing.isEmpty()) {
-            properties.setProperty(key, String.join(",", existing));
+            properties.setProperty(key, DevReloadFiles.pathList(devDir, argfileName(key), existing));
         }
+    }
+
+    /**
+     * The argument file of a manifest key, {@code micronaut.dev.test.sources.python} in {@code test-sources-python}.
+     */
+    private static String argfileName(String key) {
+        return key.substring("micronaut.dev.".length()).replace('.', '-');
     }
 
     /**

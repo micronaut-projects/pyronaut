@@ -182,6 +182,22 @@ final class DevReloadFiles {
      * @param lines The values
      * @throws IOException if the file cannot be written
      */
+    /**
+     * Writes a path list of a manifest to an argument file beside it, one path per line: an inline list is split on
+     * commas and the path separator, which a project directory may contain.
+     *
+     * @param devDir The directory of the manifest
+     * @param name The argument file's name, without its extension
+     * @param paths The paths
+     * @return The manifest value naming the file
+     * @throws IOException if the file cannot be written
+     */
+    static String pathList(Path devDir, String name, List<Path> paths) throws IOException {
+        String file = name + ".argfile";
+        writeLines(devDir.resolve(file), paths.stream().map(Path::toString).toList());
+        return "@" + file;
+    }
+
     static void writeLines(Path file, List<String> lines) throws IOException {
         Files.write(file, lines, StandardCharsets.UTF_8);
     }

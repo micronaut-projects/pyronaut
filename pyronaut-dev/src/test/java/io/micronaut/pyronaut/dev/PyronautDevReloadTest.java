@@ -1,22 +1,30 @@
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.context.ApplicationContext;
+import io.micronaut.dev.DevRuntime;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.run.PyronautRunMain;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,6 +32,93 @@ class PyronautDevReloadTest {
 
     @TempDir
     Path project;
+
+    @AfterEach
+    void closeTheDevelopmentRuntime() {
+        DevRuntime runtime = DevRuntime.current();
+        if (runtime != null) {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void anEditedSourceIsCompiledAndServedByTheNextGenerationInTheSameJvm() throws Exception {
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "app"
+            version = "0.1.0"
+            """);
+        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Path source = Files.createDirectories(project.resolve(model.pyronaut().sources().java()).resolve("demo"))
+            .resolve("Greeting.java");
+        Files.writeString(source, greeting("hello"));
+        // what pyronaut process compiled before dev mode started
+        JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
+        assertEquals(0, javac.run(null, null, null, "-proc:none", "-d", classes.toString(), source.toString()));
+        PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
+            classes, List.of(classes.toUri().toURL()));
+
+        List<String> served = new CopyOnWriteArrayList<>();
+        List<ApplicationContext> contexts = new CopyOnWriteArrayList<>();
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
+            Thread.currentThread().setContextClassLoader(projectLoader);
+            new PyronautDevReload().start(project, layout, model, List.of(), () -> {
+                // what the run command's application starter does: a context over the generation's loader
+                ClassLoader loader = Thread.currentThread().getContextClassLoader();
+                ApplicationContext context = ApplicationContext.builder().classLoader(loader).start();
+                contexts.add(context);
+                Class<?> type = context.getClassLoader().loadClass("demo.Greeting");
+                served.add((String) type.getMethod("text").invoke(type.getConstructor().newInstance()));
+                return true;
+            });
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+        DevRuntime runtime = DevRuntime.current();
+        ApplicationContext first = runtime.awaitGeneration(1, Duration.ofSeconds(30));
+        assertEquals(List.of("hello"), served);
+
+        Files.writeString(source, greeting("goodbye"));
+
+        ApplicationContext second = runtime.awaitGeneration(2, Duration.ofMinutes(2));
+        assertNotSame(first, second);
+        assertFalse(first.isRunning());
+        assertTrue(second.isRunning());
+        assertEquals(List.of("hello", "goodbye"), served);
+        assertEquals(2, contexts.size());
+    }
+
+    private static String greeting(String text) {
+        return """
+            package demo;
+
+            public class Greeting {
+                public String text() {
+                    return "%s";
+                }
+            }
+            """.formatted(text);
+    }
+
+    @Test
+    void theManifestKeepsAPathWithACommaWholeAndWatchesTheTestResources() throws Exception {
+        Path root = Files.createDirectories(project.resolve("demo,copy"));
+        Path classes = Files.createDirectories(root.resolve("__pyronaut__/classes"));
+        Path python = Files.createDirectories(root.resolve("src"));
+        Path config = Files.createDirectories(root.resolve("config"));
+        Path testConfig = Files.createDirectories(root.resolve("tests-config"));
+        Path devDir = Files.createDirectories(root.resolve("__pyronaut__/micronaut-dev"));
+
+        DevManifest manifest = DevManifest.load(PyronautDevReload.writeManifest(root, devDir, classes, python,
+            root.resolve("src-java"), List.of(config, testConfig), List.of(), List.of(), List.of(), List.of()));
+
+        assertEquals(List.of(classes), manifest.reloadableRoots());
+        assertEquals(List.of(python), manifest.sourceRoots(SourceKind.PYTHON).stream().map(r -> r.path()).toList());
+        assertTrue(manifest.resourceRoots().stream().anyMatch(r -> r.path().equals(config)));
+        assertTrue(manifest.resourceRoots().stream().anyMatch(r -> r.path().equals(testConfig)));
+    }
 
     @Test
     void theResourceDirectoriesTheRunCommandResolvedAreReloadableAndTheJarsAreTheParentTier() throws Exception {
@@ -129,6 +224,7 @@ class PyronautDevReloadTest {
         Path pyronautDir = project.resolve("__pyronaut__");
         Path classes = Files.createDirectories(pyronautDir.resolve("classes"));
         Path config = Files.createDirectories(project.resolve("config"));
+        Path testConfig = Files.createDirectories(project.resolve("tests-config"));
         Path jar = Files.createDirectories(project.resolve("lib")).resolve("micronaut-context.jar");
         Files.writeString(jar, "");
         Path processor = project.resolve("lib/micronaut-inject-python.jar");
@@ -171,5 +267,7 @@ class PyronautDevReloadTest {
         DevManifest manifest = DevManifest.load(devDir.resolve("dev.properties"));
         assertEquals(List.of(classes), manifest.reloadableRoots());
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
+        // the test resources, which the run command's layout leaves out
+        assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(testConfig)));
     }
 }
