@@ -214,6 +214,12 @@ final class DevReloadFiles {
         return withoutNativeProvidedArtifacts(NativeProvidedJarResolver.providedArtifactCoordinates(), paths, localRepository());
     }
 
+    private static boolean isJarOf(String jarName, String artifactId) {
+        int length = artifactId.length();
+        return jarName.length() > length + 1 && jarName.startsWith(artifactId) && jarName.charAt(length) == '-'
+            && Character.isDigit(jarName.charAt(length + 1));
+    }
+
     static List<Path> withoutNativeProvidedArtifacts(List<String> providedArtifacts, List<Path> paths, Path repository) {
         List<Path> artifacts = providedArtifacts.stream()
             .map(String::strip)
