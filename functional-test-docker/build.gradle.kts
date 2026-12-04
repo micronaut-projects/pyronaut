@@ -195,6 +195,7 @@ val stagedPyronautProjectPaths = listOf(
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-logback",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
 )
 
@@ -1656,6 +1657,23 @@ val verifyEditorSupport by tasks.registering {
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
             "def Inject() -> _M:",
+            "Jakarta inject stubs"
+        )
+        // as a decorator a call takes the default of _M, an annotation that returns what it decorates with its type
+        // intact; as a default value it takes the type expected of it, which the unbound _M leaves to the type checker
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "_M = _TypeVarWithDefault(\"_M\", default=_Annotation)",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def __call__(self, target: _T, /) -> _T: ...",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def Inject(target: _T, /) -> _T:",
             "Jakarta inject stubs"
         )
         requireFixtureFileContains(

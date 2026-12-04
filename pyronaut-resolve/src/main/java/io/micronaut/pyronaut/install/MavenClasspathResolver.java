@@ -719,16 +719,7 @@ final class MavenClasspathResolver {
             if (isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
             }
-            if (model.project() != null) {
-                // the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on,
-                // for a Pyronaut project only: the development support resolved for an external Maven or Gradle
-                // build has no [project], and that build's versions must not be mixed with the SDK's
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_DEV_MODULE, managedVersions);
-                // test mode, pyronaut test -t on the JVM toolchain, writes a live HTML report of the runs, which the LiveReload
-                // server serves and updates; dev mode on the JVM toolchain serves LiveReload to the browser with it
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_DEV_TEST_REPORT_MODULE, managedVersions);
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_DEV_LIVERELOAD_MODULE, managedVersions);
-            }
+            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
             addDefaultCacheImplementationIfMissing(runtime, managedVersions);
             if (!model.settings().controlPanelConfigured() || controlPanelEnabled(model)) {
                 runtime.add(controlPanelManagementCoordinate());
@@ -1208,6 +1199,24 @@ final class MavenClasspathResolver {
      * exclusion keeps the module off the classpath rather than only removing it
      * as a transitive dependency.
      */
+    /**
+     * Adds the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on, for a
+     * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
+     * {@code [project]}, and that build's versions must not be mixed with the SDK's.
+     */
+    private static void addDevelopmentRuntimeModule(ProjectModel model,
+                                                    Set<String> coordinates,
+                                                    ProjectModel.Dependencies dependencies,
+                                                    Map<String, String> managedVersions) {
+        if (model.project() != null) {
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_MODULE, managedVersions);
+            // test mode, pyronaut test -t on the JVM toolchain, writes a live HTML report of the runs, which the LiveReload
+            // server serves and updates; dev mode on the JVM toolchain serves LiveReload to the browser with it
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_TEST_REPORT_MODULE, managedVersions);
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_LIVERELOAD_MODULE, managedVersions);
+        }
+    }
+
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              ProjectModel.Dependencies dependencies,
                                              String module,
