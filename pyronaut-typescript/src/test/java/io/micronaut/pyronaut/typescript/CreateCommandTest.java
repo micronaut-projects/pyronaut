@@ -81,4 +81,20 @@ class CreateCommandTest {
         assertFalse(CreateCommand.older("5.3.0", "5.3.0"));
         assertFalse(CreateCommand.older("6.0.0", "5.9.9"));
     }
+
+    @Test
+    void aCreatedProjectSaysWhatACodingAgentHasToKnow(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
+        assertTrue(AgentsFile.write(directory));
+        String text = java.nio.file.Files.readString(directory.resolve("AGENTS.md"));
+        // the commands of the project, and the rules an agent that knows Node.js gets wrong
+        for (String said : java.util.List.of("npm run dev", "npm test", "npx micronaut generate", "java:io.micronaut.http.annotation",
+            "State is per event loop", "@OneObject", "@LoopLocal", "return provided();", "TaskExecutors.BLOCKING", "micronaut/test")) {
+            assertTrue(text.contains(said), said);
+        }
+        // a line of it fits a terminal, and a file that is there is kept
+        assertTrue(text.lines().allMatch(line -> line.length() <= 120));
+        java.nio.file.Files.writeString(directory.resolve("AGENTS.md"), "ours");
+        assertFalse(AgentsFile.write(directory));
+        assertEquals("ours", java.nio.file.Files.readString(directory.resolve("AGENTS.md")));
+    }
 }

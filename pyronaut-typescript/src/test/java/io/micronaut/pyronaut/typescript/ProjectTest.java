@@ -149,6 +149,15 @@ class ProjectTest {
         assertTrue(project.compilerOptions(true).contains(option), project.compilerOptions(true).toString());
         assertFalse(project.compilerOptions(false).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
 
+        // an option the project has for the processors is one for its sources and for those of its tests
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.4\", \"build\": { \"options\": [\"micronaut.typescript.loop.state.messages=false\"] } } }");
+        assertTrue(Project.load(directory).compilerOptions(true).contains("-Amicronaut.typescript.loop.state.messages=false"));
+        assertTrue(Project.load(directory).compilerOptions(false).contains("-Amicronaut.typescript.loop.state.messages=false"));
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"build\": { \"options\": [\"quiet\"] } } }");
+        Project unreadable = Project.load(directory);
+        assertTrue(assertThrows(IllegalStateException.class, () -> unreadable.compilerOptions(true)).getMessage().contains("[quiet]"));
+
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
         assertFalse(Project.load(directory).compilerOptions(true).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
         assertNull(Project.load(directory).web());

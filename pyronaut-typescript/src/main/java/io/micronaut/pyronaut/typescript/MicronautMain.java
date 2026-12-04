@@ -109,6 +109,9 @@ public final class MicronautMain {
                     the tests whose name matches, as vitest -t does. --coverage says which lines
                     of the sources the tests ran, and writes coverage/lcov.info
           clean     Removes what the command wrote
+          info      Says which command this is and what it finds on the machine and in the
+                    project: micronaut info --help. --version says the version alone
+          upgrade   Names the Micronaut of this command in the project: micronaut upgrade --help
 
           --project-dir <dir>        The project, the working directory by default
           --local-repository <dir>   The local Maven repository: MICRONAUT_LOCAL_REPOSITORY, or else
@@ -195,13 +198,15 @@ public final class MicronautMain {
     }
 
     static int run(String[] args) {
-        if (args.length > 0 && List.of("create", "generate", "g", "add").contains(args[0])) {
+        if (args.length > 0 && List.of("create", "generate", "g", "add", "info", "version", "--version", "-V", "upgrade").contains(args[0])) {
             // no project yet, or nothing of it to resolve: the options of these are their own
             List<String> rest = List.of(args).subList(1, args.length);
             try {
                 return switch (args[0]) {
                     case "create" -> CreateCommand.run(rest);
                     case "add" -> AddCommand.run(rest);
+                    case "info", "version", "--version", "-V" -> InfoCommand.run(List.of(args));
+                    case "upgrade" -> UpgradeCommand.run(rest);
                     default -> GenerateCommand.run(rest);
                 };
             } catch (IOException e) {
@@ -227,7 +232,7 @@ public final class MicronautMain {
         try {
             MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
             return switch (options.command()) {
-                case "sync" -> main.sync(true);
+                case "sync" -> main.syncAndPackages();
                 case "build" -> main.build();
                 case "run" -> main.runApplication();
                 case "dev" -> {
@@ -275,6 +280,17 @@ public final class MicronautMain {
 
     // Resolves the scopes of the project, unless the last resolution was of the same package.json, lock and
     // repository and the artifacts it listed are still the files they were. The class path of each scope is kept as a file with a path on each line.
+    // What an installation runs: the dependencies resolved and the declarations written, and then the npm packages
+    // of the application read, so that a package the run time cannot load is said where it was installed and not
+    // at the first build after it. What is read is kept: the build that follows finds it done.
+    private int syncAndPackages() throws IOException, InterruptedException {
+        int status = sync(true);
+        if (status == 0 && Files.isRegularFile(project.classpathFile("build"))) {
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
+        }
+        return status;
+    }
+
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
         Path lock = project.directory().resolve(LOCK_FILE);
@@ -1172,7 +1188,7 @@ public final class MicronautMain {
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
-        writeTestSources(sources);
+        TestSources.write(sources, project);
         List<String> properties = new ArrayList<>(List.of(
             "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
@@ -1187,7 +1203,7 @@ public final class MicronautMain {
         }
         properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
-        int ended = develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
+        int ended = develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> TestSources.write(sources, project) : null);
         if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
             coverage(counted);
         }
@@ -1345,77 +1361,6 @@ public final class MicronautMain {
             .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
     }
 
-    // The source file of the class the build writes for each test file, as lines of a properties file: the class is
-    // named after the file, in the package its directory is
-    private void writeTestSources(Path file) throws IOException {
-        String text = String.join("\n", testSources()) + "\n";
-        if (!Files.isRegularFile(file) || !Files.readString(file, StandardCharsets.ISO_8859_1).equals(text)) {
-            Files.createDirectories(file.getParent());
-            Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
-            try {
-                Files.writeString(temporary, text, StandardCharsets.ISO_8859_1);
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
-        }
-    }
-
-    /**
-     * @param text a key or a value of a properties file
-     * @param key  whether it is a key
-     * @return it as such a file has it, which is read in ISO 8859-1: what is not ASCII by its number, and what
-     *     would end a key or start a comment behind a backslash
-     */
-    static String property(String text, boolean key) {
-        StringBuilder written = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\\' || key && (c == ' ' || c == ':' || c == '=' || c == '#' || c == '!') || !key && i == 0 && c == ' ') {
-                written.append('\\').append(c);
-            } else if (c < 0x20 || c > 0x7e) {
-                written.append(String.format("\\u%04x", (int) c));
-            } else {
-                written.append(c);
-            }
-        }
-        return written.toString();
-    }
-
-    private List<String> testSources() throws IOException {
-        List<String> lines = new ArrayList<>();
-        if (!Files.isDirectory(project.tests())) {
-            return lines;
-        }
-        try (Stream<Path> files = Files.walk(project.tests())) {
-            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String name = file.getFileName().toString();
-                if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
-                    continue;
-                }
-                lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
-            }
-        }
-        return lines;
-    }
-
-    /**
-     * @param tests the directory of the tests
-     * @param file  a test file in it
-     * @return the name of the class the build writes for the file: that of the file, in the package its directory is
-     */
-    static String testClass(Path tests, Path file) {
-        Path directory = tests.relativize(file).getParent();
-        StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
-        String name = file.getFileName().toString();
-        String base = name.substring(0, name.length() - ".ts".length());
-        for (int i = 0; i < base.length(); i++) {
-            char c = base.charAt(i);
-            type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
-        }
-        return type.toString();
-    }
-
     /**
      * What selects the tests that were asked for, as the launcher matches a test: by its class, or by its class and
      * its name with a dot between them, with {@code *} for any text.
@@ -1440,7 +1385,7 @@ public final class MicronautMain {
                 String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
                 patterns.add(directory.isEmpty() ? "*" : directory + ".*");
             } else if (found != null && (named.endsWith(".test.ts") || named.endsWith(".spec.ts"))) {
-                patterns.add(testClass(project.tests(), found));
+                patterns.add(TestSources.testClass(project.tests(), found));
             } else {
                 patterns.add(named.contains("*") || named.contains(".") ? named : "*" + named + "*");
             }
@@ -1554,8 +1499,9 @@ public final class MicronautMain {
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
-                if (!line.startsWith("warning: ") || heard.contains(warned(line))) {
-                    System.err.println(line);
+                String shown = said(line, heard, System.getenv("MICRONAUT_TRACE") != null);
+                if (shown != null) {
+                    System.err.println(shown);
                 }
             }
             status = process.waitFor();
@@ -1584,6 +1530,35 @@ public final class MicronautMain {
      * @param line a warning of the tool that reads the npm packages
      * @return the package it is of: the tool names it first
      */
+    /**
+     * What the command says of a line of the tool that reads the npm packages. Of a package that needs modules of
+     * Node.js the run time does not have the tool says a line for the package, with what there is in their place,
+     * and a line for each file: the command says the first, and the others to whoever traces it. Of a package the
+     * project did not ask for it says neither.
+     *
+     * @param line   a line of the tool
+     * @param heard  the packages the project is told of: those it names, and what is installed for them
+     * @param traced whether the command is traced
+     * @return the line to say, or null for none
+     */
+    static String said(String line, Set<String> heard, boolean traced) {
+        if (line.startsWith("needs: ")) {
+            String text = line.substring("needs: ".length());
+            int end = text.indexOf(": ");
+            if (end < 0 || !heard.contains(text.substring(0, end))) {
+                return null;
+            }
+            return "[micronaut] The npm package " + text.substring(0, end) + text.substring(end + 1);
+        }
+        if (!line.startsWith("warning: ")) {
+            return line;
+        }
+        if (!heard.contains(warned(line))) {
+            return null;
+        }
+        return traced || !line.contains(" modules of Node.js the run time does not have") ? line : null;
+    }
+
     static String warned(String line) {
         String text = line.substring("warning: ".length());
         int end = text.indexOf(": ");
