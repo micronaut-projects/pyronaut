@@ -130,7 +130,6 @@ Exceptions raised from a route become `500 Internal Server Error` responses with
 
 [source,python]
 ----
-from micronaut.http.hateoas import JsonError
 from pyronaut import http
 
 
@@ -146,14 +145,14 @@ class BookController:
 
     @http.Error
     def on_not_found(self, request: http.HttpRequest, e: BookNotFound) -> http.HttpResponse:
-        return http.notFound().body(JsonError(f"No book {e}"))
+        return http.notFound().body(http.JsonError(f"No book {e}"))
 
     @http.Error(status=http.status.NOT_FOUND)
     def on_404(self, request: http.HttpRequest) -> http.HttpResponse:
-        return http.notFound().body(JsonError("Nothing here"))
+        return http.notFound().body(http.JsonError("Nothing here"))
 ----
 
-`JsonError` is not part of a facade, so it keeps its direct `micronaut.http.hateoas` import; both styles mix freely. The exception type of the second parameter selects which exceptions the handler receives, and `status=` selects a status code instead. For application-wide handling of one exception type, implement an `http.ExceptionHandler` bean as shown in the https://docs.micronaut.io/latest/guide/#exceptionHandler[Micronaut guide].
+The exception type of the second parameter selects which exceptions the handler receives, and `status=` selects a status code instead. For application-wide handling of one exception type, implement an `http.ExceptionHandler` bean as shown in the https://docs.micronaut.io/latest/guide/#exceptionHandler[Micronaut guide].
 
 == Calling other services
 
