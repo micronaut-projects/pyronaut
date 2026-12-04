@@ -19,15 +19,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable model for {@code pyproject.toml}.
+ * Immutable model of a project, as its project file describes it: the {@code pyproject.toml} of a Python project,
+ * the {@code package.json} of a TypeScript project. {@link ProjectFile} says where a kind of file has what.
+ *
+ * <p>The records here are the settings every project has. Those of the language a project is written in are an
+ * object of that language, which {@link Settings#language(Class)} has.</p>
  *
  * @param project project table
  * @param buildSystem build-system table
- * @param pyronaut tool.pyronaut table
+ * @param settings the settings of the tool
  */
-public record PyprojectModel(Project project,
+public record ProjectModel(Project project,
                              BuildSystem buildSystem,
-                             Pyronaut pyronaut) {
+                             Settings settings) {
 
     /**
      * Project table.
@@ -52,7 +56,7 @@ public record PyprojectModel(Project project,
     }
 
     /**
-     * tool.pyronaut table.
+     * The settings of the tool: the {@code [tool.pyronaut]} table of a {@code pyproject.toml}.
      *
      * @param coreVersion Micronaut Core BOM version
      * @param platformVersion Micronaut Platform BOM version
@@ -62,16 +66,16 @@ public record PyprojectModel(Project project,
      * @param run runtime execution settings
      * @param controlPanel control panel settings
      * @param build build defaults/settings
-     * @param processor processor execution settings
      * @param test test execution settings
      * @param sources project source/resource directory settings
      * @param toolchain toolchain resolution settings
-     * @param ideStubs IDE stub generation settings
      * @param validation validation settings
      * @param testResources test resources settings
      * @param controlPanelConfigured whether the control-panel section was explicitly configured
+     * @param language the settings of the language of the project, an object the language made of them: see
+     *     {@link #language(Class)}
      */
-    public record Pyronaut(String coreVersion,
+    public record Settings(String coreVersion,
                            String platformVersion,
                            List<String> repositories,
                            Packaging packaging,
@@ -79,20 +83,18 @@ public record PyprojectModel(Project project,
                            Run run,
                            ControlPanel controlPanel,
                            Build build,
-                           Processor processor,
                            Test test,
                            Sources sources,
                            Toolchain toolchain,
-                           IdeStubs ideStubs,
                            Validation validation,
                            TestResources testResources,
-                           boolean controlPanelConfigured) {
-        public Pyronaut {
+                           boolean controlPanelConfigured,
+                           Object language) {
+        public Settings {
             packaging = packaging == null ? new Packaging(null) : packaging;
             if (build != null && !packaging.format().legacyMode().equals(build.mode())) {
                 build = new Build(
                     packaging.format().legacyMode(),
-                    build.pythonBytecodeEnabled(),
                     build.nativeBase(),
                     build.metadata(),
                     build.docker()
@@ -101,50 +103,18 @@ public record PyprojectModel(Project project,
         }
 
         /**
-         * Compatibility constructor for callers compiled against the model before packaging formats were introduced.
+         * The settings of the language of the project.
          *
-         * @param coreVersion Micronaut Core BOM version
-         * @param platformVersion Micronaut Platform BOM version
-         * @param repositories configured repositories
-         * @param dependencies dependency scopes
-         * @param run runtime execution settings
-         * @param controlPanel control panel settings
-         * @param build build defaults/settings
-         * @param processor processor execution settings
-         * @param test test execution settings
-         * @param sources project source/resource directory settings
-         * @param toolchain toolchain resolution settings
-         * @param ideStubs IDE stub generation settings
-         * @param validation validation settings
-         * @param testResources test resources settings
-         * @param controlPanelConfigured whether the control-panel section was explicitly configured
-        */
-        @Deprecated(forRemoval = true)
-        @SuppressWarnings("checkstyle:ParameterNumber")
-        public Pyronaut(String coreVersion,
-                        String platformVersion,
-                        List<String> repositories,
-                        Dependencies dependencies,
-                        Run run,
-                        ControlPanel controlPanel,
-                        Build build,
-                        Processor processor,
-                        Test test,
-                        Sources sources,
-                        Toolchain toolchain,
-                        IdeStubs ideStubs,
-                        Validation validation,
-                        TestResources testResources,
-                        boolean controlPanelConfigured) {
-            this(coreVersion, platformVersion, repositories, packagingFromLegacyBuild(build), dependencies, run,
-                controlPanel, build, processor, test, sources, toolchain, ideStubs, validation, testResources,
-                controlPanelConfigured);
-        }
-
-        private static Packaging packagingFromLegacyBuild(Build build) {
-            return new Packaging(build != null && "native".equalsIgnoreCase(build.mode())
-                ? PackagingFormat.WHEEL_NATIVE
-                : PackagingFormat.WHEEL_JVM);
+         * @param type the class of the settings of a language
+         * @param <S> the type of them
+         * @return the settings of that language
+         * @throws IllegalStateException where the project is one of another language
+         */
+        public <S> S language(Class<S> type) {
+            if (!type.isInstance(language)) {
+                throw new IllegalStateException("The project has no " + type.getSimpleName() + ": it is not one of that language");
+            }
+            return type.cast(language);
         }
     }
 
@@ -211,125 +181,26 @@ public record PyprojectModel(Project project,
     }
 
     /**
-     * tool.pyronaut.processor table.
-     *
-     * @param mode processor execution mode (for example jvm or native)
-     * @param incremental whether incremental compilation is enabled
-     * @param pythonIncrementalMode handling of dynamic or unresolved Python relationships
-     * @param daemon whether the compiler daemon is enabled
-     * @param typeCheck the tool.pyronaut.processor.type-check table
-     * @param staticCompilation the tool.pyronaut.processor.static-compilation table
-     */
-    public record Processor(String mode,
-                            Boolean incremental,
-                            String pythonIncrementalMode,
-                            Boolean daemon,
-                            TypeCheck typeCheck,
-                            StaticCompilation staticCompilation) {
-        /**
-         * @param mode processor execution mode
-         * @param incremental whether incremental compilation is enabled
-         * @param pythonIncrementalMode handling of dynamic or unresolved Python relationships
-         * @param daemon whether the compiler daemon is enabled
-         */
-        public Processor(String mode, Boolean incremental, String pythonIncrementalMode, Boolean daemon) {
-            this(mode, incremental, pythonIncrementalMode, daemon, TypeCheck.DEFAULT, StaticCompilation.DEFAULT);
-        }
-
-        /**
-         * @param mode processor execution mode
-         */
-        public Processor(String mode) {
-            this(mode, Boolean.FALSE, "conservative", Boolean.FALSE);
-        }
-
-        /**
-         * @param mode processor execution mode
-         * @param incremental whether incremental compilation is enabled
-         */
-        public Processor(String mode, Boolean incremental) {
-            this(mode, incremental, "conservative", Boolean.FALSE);
-        }
-
-        /**
-         * @param mode processor execution mode
-         * @param incremental whether incremental compilation is enabled
-         * @param pythonIncrementalMode handling of dynamic or unresolved Python relationships
-         */
-        public Processor(String mode, Boolean incremental, String pythonIncrementalMode) {
-            this(mode, incremental, pythonIncrementalMode, Boolean.FALSE);
-        }
-    }
-
-    /**
-     * tool.pyronaut.processor.type-check table.
-     *
-     * @param mode how Python sources are checked against the Java types they use: off, warn or error
-     */
-    public record TypeCheck(String mode) {
-        /**
-         * The defaults: no checking.
-         */
-        public static final TypeCheck DEFAULT = new TypeCheck("off");
-    }
-
-    /**
-     * tool.pyronaut.processor.static-compilation table.
-     *
-     * @param mode which Python method bodies are compiled to Java: off, annotated or all
-     * @param report the directory the report is written to, relative to the project
-     * @param strict whether an explicit CompileStatic that cannot be honoured fails the build
-     */
-    public record StaticCompilation(String mode, String report, Boolean strict) {
-        /**
-         * The defaults: no compilation, the report under the project's pyronaut directory.
-         */
-        public static final StaticCompilation DEFAULT = new StaticCompilation("off", "__pyronaut__/reports/static-compilation", Boolean.FALSE);
-    }
-
-    /**
      * tool.pyronaut.test table.
      *
      * @param mode test execution mode (for example jvm or native)
-     * @param engine test engine selection
      * @param verbose whether application logs and test framework output stream to the console instead of the report
      * @param continuous how continuous testing runs the tests again on the JVM toolchain, restart or process
      * @param reportPath the path the live HTML report of continuous testing is served at, null for the default
      */
-    public record Test(String mode, TestEngine engine, Boolean verbose, String continuous, String reportPath) {
+    public record Test(String mode, Boolean verbose, String continuous, String reportPath) {
         /**
          * The path the live HTML report is served at by default.
          */
         public static final String DEFAULT_REPORT_PATH = "/tests/";
 
         /**
-         * Compatibility constructor with the default report path.
-         *
-         * @param mode test execution mode
-         * @param engine test engine selection
-         * @param verbose whether test output streams to the console
-         */
-        public Test(String mode, TestEngine engine, Boolean verbose) {
-            this(mode, engine, verbose, null, null);
-        }
-
-        /**
-         * Compatibility constructor using the default test engine.
+         * A table that gives the mode alone.
          *
          * @param mode test execution mode
          */
         public Test(String mode) {
-            this(mode, TestEngine.BOTH);
-        }
-
-        /**
-         * Compatibility constructor with captured (non-verbose) test output.
-         *
-         * @param mode test execution mode
-         * @param engine test engine selection
-         */
-        public Test(String mode, TestEngine engine) {
-            this(mode, engine, null);
+            this(mode, null, null, null);
         }
 
         /**
@@ -346,15 +217,6 @@ public record PyprojectModel(Project project,
         public String reportPathOrDefault() {
             return reportPath == null || reportPath.isBlank() ? DEFAULT_REPORT_PATH : reportPath.strip();
         }
-    }
-
-    /**
-     * Test engines supported by Pyronaut project test execution.
-     */
-    public enum TestEngine {
-        JUNIT,
-        PYTEST,
-        BOTH
     }
 
     /**
@@ -380,8 +242,6 @@ public record PyprojectModel(Project project,
     /**
      * tool.pyronaut.sources table.
      *
-     * @param python Python application sources directory
-     * @param pythonTest Python test sources directory
      * @param java Java application sources directory
      * @param javaTest Java test sources directory
      * @param resources application resources directory
@@ -389,9 +249,7 @@ public record PyprojectModel(Project project,
      * @param additionalResources additional application resources directories
      * @param additionalTestResources additional test resources directories
      */
-    public record Sources(String python,
-                          String pythonTest,
-                          String java,
+    public record Sources(String java,
                           String javaTest,
                           String resources,
                           String testResources,
@@ -402,13 +260,16 @@ public record PyprojectModel(Project project,
             additionalTestResources = additionalTestResources == null ? List.of() : List.copyOf(additionalTestResources);
         }
 
-        public Sources(String python,
-                       String pythonTest,
-                       String java,
-                       String javaTest,
-                       String resources,
-                       String testResources) {
-            this(python, pythonTest, java, javaTest, resources, testResources, List.of(), List.of());
+        /**
+         * The directories without additional ones.
+         *
+         * @param java Java application sources directory
+         * @param javaTest Java test sources directory
+         * @param resources application resources directory
+         * @param testResources test resources directory
+         */
+        public Sources(String java, String javaTest, String resources, String testResources) {
+            this(java, javaTest, resources, testResources, List.of(), List.of());
         }
     }
 
@@ -428,22 +289,6 @@ public record PyprojectModel(Project project,
                             Integer javaVersion,
                             String releaseTag,
                             String downloadUrl) {
-    }
-
-    /**
-     * tool.pyronaut.ide-stubs table.
-     *
-     * @param enabled whether IDE stub generation is enabled
-     * @param ide target IDE to configure for the generated stubs
-     * @param packages Java packages to render into Python stubs
-     * @param excludePatterns fully qualified Java type-name patterns excluded from stub generation
-     * @param destinationDir destination directory for generated stubs
-     */
-    public record IdeStubs(Boolean enabled,
-                           String ide,
-                           List<String> packages,
-                           List<String> excludePatterns,
-                           String destinationDir) {
     }
 
     /**
@@ -489,27 +334,21 @@ public record PyprojectModel(Project project,
      * tool.pyronaut.build table.
      *
      * @param mode legacy default build mode, derived from {@link Packaging#format()}
-     * @param pythonBytecodeEnabled whether generated Python resources include bytecode caches
      * @param nativeBase local reusable native runtime image path or URL
      * @param metadata native image metadata settings
      * @param docker container image build settings
      */
     public record Build(String mode,
-                        Boolean pythonBytecodeEnabled,
                         String nativeBase,
                         Metadata metadata,
                         Docker docker) {
-        public Build(String mode, Boolean pythonBytecodeEnabled, Metadata metadata, Docker docker) {
-            this(mode, pythonBytecodeEnabled, null, metadata, docker);
-        }
-
         public Build(String mode, Metadata metadata, Docker docker) {
-            this(mode, false, null, metadata, docker);
+            this(mode, null, metadata, docker);
         }
 
         /**
          * @return the legacy JVM/native build mode
-         * @deprecated Use {@link Pyronaut#packaging()} and {@link Packaging#format()}.
+         * @deprecated Use {@link Settings#packaging()} and {@link Packaging#format()}.
          */
         @Deprecated(forRemoval = true)
         @Override

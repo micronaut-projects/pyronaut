@@ -17,10 +17,11 @@ package io.micronaut.pyronaut.validateconfig;
 
 import io.micronaut.core.type.Argument;
 import io.micronaut.json.JsonMapper;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.LiveRegion;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
@@ -57,9 +58,9 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
     private static final String DEFAULT_SCENARIO = "production";
     private static final List<String> EXTERNAL_DEFAULT_SUPPRESSIONS = List.of("micronaut.config", "micronaut.graalvm", "micronaut.openapi", "micronaut.processing");
-    private static final PyprojectModel.ValidationScenario EMPTY_SCENARIO_CONFIG =
-        new PyprojectModel.ValidationScenario(null, List.of(), null, null, List.of(), List.of(), List.of(), null);
-    private static final PyprojectModel.Validation EMPTY_VALIDATION_CONFIG = new PyprojectModel.Validation(
+    private static final ProjectModel.ValidationScenario EMPTY_SCENARIO_CONFIG =
+        new ProjectModel.ValidationScenario(null, List.of(), null, null, List.of(), List.of(), List.of(), null);
+    private static final ProjectModel.Validation EMPTY_VALIDATION_CONFIG = new ProjectModel.Validation(
         null, null, null, null, null, null, List.of(), List.of(), null, List.of(),
         EMPTY_SCENARIO_CONFIG, EMPTY_SCENARIO_CONFIG, EMPTY_SCENARIO_CONFIG
     );
@@ -117,14 +118,14 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     @CommandLine.Option(names = "--no-cache", description = "Disable configuration validation cache")
     boolean noCache;
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final ConfigurationValidatorExecutor validatorExecutor;
 
     public PyronautValidateConfigMain() {
-        this(new PyprojectModelReader(), new MicronautConfigurationValidatorExecutor());
+        this(PythonProject.reader(), new MicronautConfigurationValidatorExecutor());
     }
 
-    PyronautValidateConfigMain(PyprojectModelReader modelReader,
+    PyronautValidateConfigMain(ProjectModelReader modelReader,
                                ConfigurationValidatorExecutor validatorExecutor) {
         this.modelReader = modelReader;
         this.validatorExecutor = validatorExecutor;
@@ -156,9 +157,9 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         Path root = projectDir.toAbsolutePath().normalize();
         try {
             String normalizedScenario = normalizeScenario(scenario);
-            PyprojectModel model = ExternalProjectLayout.isExternal(root)
+            ProjectModel model = ExternalProjectLayout.isExternal(root)
                 ? (Files.isRegularFile(root.resolve("project.toml"))
-                    ? modelReader.readProjectToml(root.resolve("project.toml")) : null)
+                    ? PythonProject.readProjectToml(root.resolve("project.toml")) : null)
                 : modelReader.readProjectDirectory(root);
             ValidationSettings settings = ExternalProjectLayout.isExternal(root)
                 ? resolveExternalSettings(root, normalizedScenario, model) : resolveSettings(root, model, normalizedScenario);
@@ -211,7 +212,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             }
             passed(System.nanoTime() - started, null);
             return SUCCESS;
-        } catch (PyprojectModelException e) {
+        } catch (ProjectModelException e) {
             System.err.println(e.getMessage());
             return PRECONDITION_FAILED;
         } catch (IllegalArgumentException e) {
@@ -301,7 +302,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         System.err.println(message);
     }
 
-    private ValidationSettings resolveExternalSettings(Path root, String normalizedScenario, PyprojectModel model) throws IOException {
+    private ValidationSettings resolveExternalSettings(Path root, String normalizedScenario, ProjectModel model) throws IOException {
         ExternalProjectLayout layout = ExternalProjectLayout.read(root);
         Path output = ExternalProjectLayout.outputDirectory(root);
         LinkedHashSet<String> classpath = new LinkedHashSet<>();
@@ -330,8 +331,8 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
         // Apply the same CLI-over-configuration precedence as pyproject projects, using an
         // empty configuration when the external project has no project.toml.
-        PyprojectModel.Validation validation = model == null ? EMPTY_VALIDATION_CONFIG : model.pyronaut().validation();
-        PyprojectModel.ValidationScenario scenarioConfig = scenarioConfig(validation, normalizedScenario);
+        ProjectModel.Validation validation = model == null ? EMPTY_VALIDATION_CONFIG : model.settings().validation();
+        ProjectModel.ValidationScenario scenarioConfig = scenarioConfig(validation, normalizedScenario);
         EffectiveOptions options = resolveEffectiveOptions(validation, scenarioConfig, model == null);
         List<String> effectiveEnvironments = model == null
             ? mergeEnvironments("dev".equals(normalizedScenario) ? List.of("dev") : "test".equals(normalizedScenario) ? List.of("test") : List.of())
@@ -355,7 +356,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             mergeSuppressInjectErrors(validation), normalizedScenario);
     }
 
-    private static PyprojectModel.ValidationScenario scenarioConfig(PyprojectModel.Validation validation, String normalizedScenario) {
+    private static ProjectModel.ValidationScenario scenarioConfig(ProjectModel.Validation validation, String normalizedScenario) {
         return switch (normalizedScenario) {
             case "dev", "run" -> validation.run();
             case "test" -> validation.test();
@@ -363,8 +364,8 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         };
     }
 
-    private EffectiveOptions resolveEffectiveOptions(PyprojectModel.Validation validation,
-                                                     PyprojectModel.ValidationScenario scenarioConfig,
+    private EffectiveOptions resolveEffectiveOptions(ProjectModel.Validation validation,
+                                                     ProjectModel.ValidationScenario scenarioConfig,
                                                      boolean defaultValidateDependencyInjection) {
         boolean enabled = valueOrDefault(validation.enabled(), true) && valueOrDefault(scenarioConfig.enabled(), true);
         boolean effectiveFailOnNotPresent = failOnNotPresent != null ? failOnNotPresent : valueOrDefault(validation.failOnNotPresent(), true);
@@ -389,7 +390,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         );
     }
 
-    private Path resolveProjectBaseDir(Path root, PyprojectModel.Validation validation) {
+    private Path resolveProjectBaseDir(Path root, ProjectModel.Validation validation) {
         if (projectBaseDir != null) {
             return root.resolve(projectBaseDir).normalize();
         }
@@ -402,10 +403,10 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     }
 
     private ValidationSettings resolveSettings(Path root,
-                                               PyprojectModel model,
+                                               ProjectModel model,
                                                String normalizedScenario) throws IOException {
-        PyprojectModel.Validation validation = model.pyronaut().validation();
-        PyprojectModel.ValidationScenario scenarioConfig = scenarioConfig(validation, normalizedScenario);
+        ProjectModel.Validation validation = model.settings().validation();
+        ProjectModel.ValidationScenario scenarioConfig = scenarioConfig(validation, normalizedScenario);
         EffectiveOptions options = resolveEffectiveOptions(validation, scenarioConfig, false);
 
         List<String> effectiveEnvironments = resolveEnvironments(scenarioConfig, normalizedScenario);
@@ -432,7 +433,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         );
     }
 
-    private List<String> resolveEnvironments(PyprojectModel.ValidationScenario scenarioConfig, String scenario) {
+    private List<String> resolveEnvironments(ProjectModel.ValidationScenario scenarioConfig, String scenario) {
         return mergeEnvironments("run".equals(scenario) ? List.of() : scenarioConfig.environments());
     }
 
@@ -446,7 +447,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
     private List<String> resolveClasspath(Path root,
                                           String normalizedScenario,
-                                          PyprojectModel.ValidationScenario scenarioConfig) throws IOException {
+                                          ProjectModel.ValidationScenario scenarioConfig) throws IOException {
         Set<String> resolved = new LinkedHashSet<>();
         if (!classpath.isEmpty()) {
             for (String entry : classpath) {
@@ -484,8 +485,8 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     }
 
     private List<Path> resolveResourcesDirs(Path root,
-                                            PyprojectModel.Validation validation,
-                                            PyprojectModel.ValidationScenario scenarioConfig) {
+                                            ProjectModel.Validation validation,
+                                            ProjectModel.ValidationScenario scenarioConfig) {
         List<String> configured = new ArrayList<>();
         if (!resourcesDirs.isEmpty()) {
             configured.addAll(resourcesDirs);
@@ -502,7 +503,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     }
 
     private Path resolveOutputDir(Path root,
-                                  PyprojectModel.ValidationScenario scenarioConfig,
+                                  ProjectModel.ValidationScenario scenarioConfig,
                                   String normalizedScenario) {
         if (out != null) {
             return root.resolve(out).normalize();
@@ -513,7 +514,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         return root.resolve("__pyronaut__/reports/config-validation").resolve(normalizedScenario).normalize();
     }
 
-    private List<String> mergeSuppressions(PyprojectModel.Validation validation) {
+    private List<String> mergeSuppressions(ProjectModel.Validation validation) {
         LinkedHashSet<String> merged = new LinkedHashSet<>();
         merged.add("micronaut.config");
         merged.add("micronaut.graalvm");
@@ -535,7 +536,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         }
     }
 
-    private List<String> mergeSuppressInjectErrors(PyprojectModel.Validation validation) {
+    private List<String> mergeSuppressInjectErrors(ProjectModel.Validation validation) {
         List<String> merged = new ArrayList<>();
         merged.addAll(validation.suppressInjectErrors());
         merged.addAll(suppressInjectErrors);
@@ -605,16 +606,16 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         return value == null ? fallback : value;
     }
 
-    private static void validateProductionControlPanelSecurity(PyprojectModel model,
+    private static void validateProductionControlPanelSecurity(ProjectModel model,
                                                                ValidationSettings settings) {
-        if (!"production".equals(settings.scenario()) || model.pyronaut() == null || model.pyronaut().controlPanel() == null) {
+        if (!"production".equals(settings.scenario()) || model.settings() == null || model.settings().controlPanel() == null) {
             return;
         }
-        if (!Boolean.TRUE.equals(model.pyronaut().controlPanel().productionEnabled())) {
+        if (!Boolean.TRUE.equals(model.settings().controlPanel().productionEnabled())) {
             return;
         }
         if (settings.classpathElements().stream().noneMatch(PyronautValidateConfigMain::isMicronautSecurityClasspathEntry)) {
-            throw new PyprojectModelException(
+            throw new ProjectModelException(
                 "tool.pyronaut.control-panel.production-enabled requires a Micronaut Security runtime dependency"
             );
         }

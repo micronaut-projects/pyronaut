@@ -15,7 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
@@ -181,7 +182,7 @@ public final class MicronautMain {
         if (System.getProperty("pyronaut.sonatype.snapshots.enabled") == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null) {
             System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
         }
-        for (String repository : project.model().pyronaut().repositories() == null ? List.<String>of() : project.model().pyronaut().repositories()) {
+        for (String repository : project.model().settings().repositories() == null ? List.<String>of() : project.model().settings().repositories()) {
             // a repository that is the local repository would be copied onto itself
             if (repository.startsWith("file:") && Path.of(java.net.URI.create(repository)).toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
                 throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
@@ -236,6 +237,13 @@ public final class MicronautMain {
         Path generated = project.work("main").resolve("tsconfig.editor.json");
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
             Files.writeString(file, "{\n  \"extends\": \"./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/') + "\"\n}\n");
+        }
+        // and the schema of the "micronaut" field, for an editor that is pointed at it
+        Path schema = project.state().resolve("schemas").resolve("package.schema.json");
+        String described = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
+        if (!Files.isRegularFile(schema) || !Files.readString(schema).equals(described)) {
+            Files.createDirectories(schema.getParent());
+            Files.writeString(schema, described);
         }
     }
 
@@ -578,7 +586,7 @@ public final class MicronautMain {
     // by this command or by Pyronaut, or one that is downloaded now. The command itself needs none to get here.
     private Jdk jdk() throws IOException {
         if (jdk == null) {
-            PyprojectModel.Toolchain named = project.model().pyronaut().toolchain();
+            ProjectModel.Toolchain named = project.model().settings().toolchain();
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
                 .require(JavaToolchain.JAVA_VERSION, named == null ? null : named.downloadUrl(), options.offline());
         }

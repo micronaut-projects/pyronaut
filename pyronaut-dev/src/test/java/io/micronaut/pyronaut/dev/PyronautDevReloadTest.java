@@ -10,8 +10,8 @@ import io.micronaut.openapi.visitor.Utils;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.DevReloadStrategy;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -57,9 +57,9 @@ class PyronautDevReloadTest {
             name = "app"
             version = "0.1.0"
             """);
-        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        ProjectModel model = PythonProject.reader().readFile(project.resolve("pyproject.toml"));
         Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
-        Path source = Files.createDirectories(project.resolve(model.pyronaut().sources().java()).resolve("demo"))
+        Path source = Files.createDirectories(project.resolve(model.settings().sources().java()).resolve("demo"))
             .resolve("Greeting.java");
         Files.writeString(source, greeting("hello"));
         // what pyronaut process compiled before dev mode started
@@ -212,7 +212,7 @@ class PyronautDevReloadTest {
         Files.writeString(pyronaut.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST), "");
         Files.writeString(pyronaut.resolve(DevReloadFiles.PROCESSOR_OPTIONS), "");
         Files.writeString(project.resolve("pyproject.toml"), "[project]\nname = 'demo'\nversion = '0.1.0'\n");
-        PyprojectModel model = new PyprojectModelReader().readProjectDirectory(project);
+        ProjectModel model = PythonProject.reader().readProjectDirectory(project);
         URL processed = classes.toUri().toURL();
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();
@@ -306,7 +306,7 @@ class PyronautDevReloadTest {
         Path hash = Files.writeString(pyronautDir.resolve("processor-main.sha256"), "stale");
         Path incremental = Files.createDirectories(pyronautDir.resolve("incremental/main/state"));
         Files.writeString(incremental.resolve("sources"), "stale");
-        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        ProjectModel model = PythonProject.reader().readFile(project.resolve("pyproject.toml"));
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(jar.toUri().toURL(), classes.toUri().toURL(), config.toUri().toURL()));
         // the compiler jar a native image names, which the CLI passes in a native launch

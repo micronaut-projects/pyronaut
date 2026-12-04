@@ -15,10 +15,10 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import org.eclipse.aether.artifact.Artifact;
@@ -86,7 +86,7 @@ final class MavenArtifactVerificationTest {
         assertEquals(List.of(jar.getPath()), resolver.resolveToolArtifacts(model(), List.of(new DefaultArtifact(jar.toString())), local, true, false));
 
         Files.writeString(jar.getPath(), "different release with the same coordinate");
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class,
+        ProjectModelException failure = assertThrows(ProjectModelException.class,
             () -> resolver.resolveToolArtifacts(model(), List.of(new DefaultArtifact(jar.toString())), local, true, false));
         assertTrue(failure.getMessage().contains("expected SHA-256"), failure.getMessage());
         assertTrue(Files.isRegularFile(jar.getPath()), "Verification must not delete the cached artifact");
@@ -100,12 +100,12 @@ final class MavenArtifactVerificationTest {
         MavenClasspathResolver resolver = resolver();
         resolver.resolveScopeDetails(model(), InstallScope.RUNTIME, local, true);
         Files.writeString(pom.getPath(), Files.readString(pom.getPath()).replace("</project>", "<name>other build</name></project>"));
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class,
+        ProjectModelException failure = assertThrows(ProjectModelException.class,
             () -> resolver.resolveScopeDetails(model(), InstallScope.RUNTIME, local, true));
         assertTrue(failure.getMessage().contains(":pom:1.0"), failure.getMessage());
 
         configure(List.of(entry(pom)));
-        failure = assertThrows(PyprojectModelException.class,
+        failure = assertThrows(ProjectModelException.class,
             () -> resolver.resolveToolArtifacts(model(), List.of(new DefaultArtifact(jar.toString())), local, true, false));
         assertTrue(failure.getMessage().contains("missing from the trusted bundle lock"), failure.getMessage());
     }
@@ -120,7 +120,7 @@ final class MavenArtifactVerificationTest {
         verification.verifyPom(jar);
         verification.check();
         verification.verifyArtifact(jar);
-        assertThrows(PyprojectModelException.class, verification::check);
+        assertThrows(ProjectModelException.class, verification::check);
     }
 
     @Test
@@ -147,7 +147,7 @@ final class MavenArtifactVerificationTest {
         assertEquals("new trusted source-built bundle", Files.readString(jar.getPath()));
 
         Files.writeString(remoteJar, "untrusted remote release");
-        assertThrows(PyprojectModelException.class,
+        assertThrows(ProjectModelException.class,
             () -> resolver.resolveScopeDetails(model(), InstallScope.RUNTIME, local, false, true));
     }
 
@@ -164,7 +164,7 @@ final class MavenArtifactVerificationTest {
         configure(List.of(entry(timestamped), entry(timestamped.setVersion("1.0-20261030.130000-2"))));
         verification = MavenRepositoryConfiguration.load().verification();
         verification.verifyArtifact(normalized);
-        assertThrows(PyprojectModelException.class, verification::check);
+        assertThrows(ProjectModelException.class, verification::check);
     }
 
     @Test
@@ -174,7 +174,7 @@ final class MavenArtifactVerificationTest {
         Files.createDirectories(path.getParent());
         Files.writeString(path, "executable content under a sources classifier");
         configure(List.of());
-        assertThrows(PyprojectModelException.class,
+        assertThrows(ProjectModelException.class,
             () -> resolver().resolveToolArtifacts(model(), List.of(source), local, true, false));
     }
 
@@ -206,7 +206,7 @@ final class MavenArtifactVerificationTest {
         Path current = installer.install(model(), local, true, false);
         assertEquals(current, installer.install(model(), local, true, false));
         Files.writeString(jar.getPath(), "changed");
-        assertThrows(PyprojectModelException.class, () -> installer.install(model(), local, true, false));
+        assertThrows(ProjectModelException.class, () -> installer.install(model(), local, true, false));
     }
 
     @Test
@@ -230,7 +230,7 @@ final class MavenArtifactVerificationTest {
         assertReportContainsPomAndJar(cache, jar, pom);
         assertFalse(resolver.resolveDetailed(cache, List.of(), List.of(MODULE + ":1.0"), List.of(), local, true, false, List.of()).cacheHit());
         Files.writeString(jar.getPath(), "changed");
-        assertThrows(PyprojectModelException.class,
+        assertThrows(ProjectModelException.class,
             () -> resolver.resolveDetailed(cache, List.of(), List.of(MODULE + ":1.0"), List.of(), local, true, false, List.of()));
     }
 
@@ -250,7 +250,7 @@ final class MavenArtifactVerificationTest {
             [tool.pyronaut.test-resources]
             enabled = false
             """.formatted(MODULE));
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver(),
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver(),
             new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver(),
             (model, repository, offline, refresh, listener) -> null);
         command.projectDir = project;
@@ -289,22 +289,22 @@ final class MavenArtifactVerificationTest {
         Artifact jar = artifact("jar");
         DependencyLock.Entry entry = entry(jar);
         configure(List.of(entry, entry));
-        assertTrue(assertThrows(PyprojectModelException.class, MavenRepositoryConfiguration::load)
+        assertTrue(assertThrows(ProjectModelException.class, MavenRepositoryConfiguration::load)
             .getMessage().contains("Duplicate"));
         configure(List.of(new DependencyLock.Entry("other:library:jar:1.0", entry.path(), "", "", entry.sha256())));
-        assertTrue(assertThrows(PyprojectModelException.class, MavenRepositoryConfiguration::load)
+        assertTrue(assertThrows(ProjectModelException.class, MavenRepositoryConfiguration::load)
             .getMessage().contains("coordinates do not match"));
         configure(List.of(entry));
         Files.writeString(bundleLock, Files.readString(bundleLock).replace("version = 1", "version = 1.5"));
-        assertThrows(PyprojectModelException.class, MavenRepositoryConfiguration::load);
+        assertThrows(ProjectModelException.class, MavenRepositoryConfiguration::load);
         for (String policy : List.of("groups=[]\nlock-file='bundle.lock'", "groups=['org.*.invalid']\nlock-file='bundle.lock'",
             "groups=['org.graalvm.*']", "lock-file='bundle.lock'", "groups=[1]\nlock-file='bundle.lock'")) {
             Files.writeString(settings, "[maven.verification]\n" + policy);
-            assertThrows(PyprojectModelException.class, MavenRepositoryConfiguration::load);
+            assertThrows(ProjectModelException.class, MavenRepositoryConfiguration::load);
         }
         configure(List.of(entry));
         Files.delete(bundleLock);
-        assertTrue(assertThrows(PyprojectModelException.class, MavenRepositoryConfiguration::load)
+        assertTrue(assertThrows(ProjectModelException.class, MavenRepositoryConfiguration::load)
             .getMessage().contains(bundleLock.toString()));
     }
 
@@ -336,9 +336,9 @@ final class MavenArtifactVerificationTest {
         return new MavenClasspathResolver(new ProxyConfigurationLoader(Map.of(), tempDir.resolve("no-proxy"), tempDir.resolve("no-maven")));
     }
 
-    private static PyprojectModel model() {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(null, null, List.of(), null,
-            new PyprojectModel.Dependencies(List.of(MODULE + ":1.0"), List.of(), List.of(), List.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+    private static ProjectModel model() {
+        return new ProjectModel(null, null, new ProjectModel.Settings(null, null, List.of(), null,
+            new ProjectModel.Dependencies(List.of(MODULE + ":1.0"), List.of(), List.of(), List.of()),
+            null, null, null, null, null, null, null, null, false, null));
     }
 }

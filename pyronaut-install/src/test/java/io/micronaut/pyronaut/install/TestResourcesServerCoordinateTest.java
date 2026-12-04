@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -44,26 +44,26 @@ class TestResourcesServerCoordinateTest {
 
     private static final String WITH_CLASSIFIER = "com.example:thing:jar:linux-amd64:1.0.0";
 
-    private static PyprojectModel modelWithRuntime(List<String> runtime, boolean inferClasspath) {
-        PyprojectModel.TestResources testResources = new PyprojectModel.TestResources(
+    private static ProjectModel modelWithRuntime(List<String> runtime, boolean inferClasspath) {
+        ProjectModel.TestResources testResources = new ProjectModel.TestResources(
             true, Boolean.TRUE, "2.9.0", null, inferClasspath, List.of(), null, null, null, null,
             null, Map.of(), Map.of(), null, null, null, List.of());
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(),
-            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of(),
+        return new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, testResources, false));
+            null, null, null, null, null, null, null, testResources, false, null));
     }
 
-    private static PyprojectModel modelWithAdditionalModules(List<String> additionalModules) {
-        PyprojectModel.TestResources testResources = new PyprojectModel.TestResources(
+    private static ProjectModel modelWithAdditionalModules(List<String> additionalModules) {
+        ProjectModel.TestResources testResources = new ProjectModel.TestResources(
             true, Boolean.TRUE, "2.9.0", null, false, additionalModules, null, null, null, null,
             null, Map.of(), Map.of(), null, null, null, List.of());
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(),
-            new PyprojectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
+        return new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, testResources, false));
+            null, null, null, null, null, null, null, testResources, false, null));
     }
 
     private static List<String> additionalModuleCoordinates(List<String> additionalModules,
@@ -114,7 +114,7 @@ class TestResourcesServerCoordinateTest {
     void resolvesAnEmptyServerScopeWithoutPyronautConfiguration() {
         MavenClasspathResolver resolver = new MavenClasspathResolver();
         List<Path> classpath = resolver.resolveScopeDetails(
-            new PyprojectModel(null, null, null),
+            new ProjectModel(null, null, null),
             InstallScope.TEST_RESOURCES_SERVER,
             tempDir.resolve("repository"),
             true

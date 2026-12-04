@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,8 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code "micronaut"} field of a {@code package.json} is read into the model Pyronaut reads the
- * {@code [tool.pyronaut]} tables of a {@code pyproject.toml} into.
+ * The {@code "micronaut"} field of a {@code package.json} is read into the model the {@code [tool.pyronaut]} tables
+ * of a {@code pyproject.toml} are read into.
  */
 class ProjectTest {
 
@@ -40,7 +40,7 @@ class ProjectTest {
     Path directory;
 
     @Test
-    void theFieldIsReadAsTheTablesOfPyronaut() throws IOException {
+    void theFieldIsReadIntoTheProjectModel() throws IOException {
         Files.writeString(directory.resolve("package.json"), """
             {
               "name": "@acme/shop",
@@ -48,7 +48,7 @@ class ProjectTest {
               "dependencies": { "zod": "^4.1.0" },
               "devDependencies": { "vitest": "^5.1.0", "typescript": "7.1.0" },
               "micronaut": {
-                "core": "5.3.0",
+                "core": { "version": "5.3.0" },
                 "platform": "5.2.4",
                 "repositories": ["mavenCentral"],
                 "dependencies": {
@@ -73,7 +73,7 @@ class ProjectTest {
         assertEquals(List.of("vitest", "typescript"), project.npmDevelopment());
         assertEquals(directory.toAbsolutePath().normalize().resolve("app"), project.sources());
         assertEquals(directory.toAbsolutePath().normalize().resolve("spec"), project.tests());
-        PyprojectModel.Pyronaut configuration = project.model().pyronaut();
+        ProjectModel.Settings configuration = project.model().settings();
         assertEquals("5.3.0", configuration.coreVersion());
         assertEquals("5.2.4", configuration.platformVersion());
         assertEquals(List.of("mavenCentral"), configuration.repositories());
@@ -85,8 +85,8 @@ class ProjectTest {
         assertFalse(configuration.controlPanel().enabled());
         assertTrue(configuration.testResources().enabled());
         assertEquals("3.0.1", configuration.testResources().version());
-        // a name of npm is no name of a project as Pyronaut has them
-        assertEquals("-acme-shop", project.model().project().name());
+        assertEquals("@acme/shop", project.model().project().name());
+        assertEquals(directory.toAbsolutePath().normalize().resolve("resources"), project.resources());
     }
 
     @Test
@@ -96,6 +96,13 @@ class ProjectTest {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("\"micronaut\""));
         Files.writeString(directory.resolve("package.json"), "{ \"name\": ");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("Not JSON"));
+        // what the model refuses is said of the file, by the name the setting has in it
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"dependencies\": { \"development-runtime\": [] } } }");
+        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Unknown setting 'micronaut.dependencies.development-runtime': it is written 'micronaut.dependencies.developmentRuntime'",
+            assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"conf\" }, \"toolchain\": { \"javaVersion\": \"25\" } } }");
+        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Invalid type for 'micronaut.toolchain.javaVersion': expected integer",
+            assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
     }
 
     @Test

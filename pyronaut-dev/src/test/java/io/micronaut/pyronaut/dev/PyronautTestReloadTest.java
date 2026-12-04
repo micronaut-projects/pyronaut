@@ -6,8 +6,9 @@ import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.DevMode;
 import io.micronaut.dev.manifest.TestSettings;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,7 +48,7 @@ class PyronautTestReloadTest {
         for (String directory : List.of("src", "tests", "config", "tests-config", "__pyronaut__/classes")) {
             Files.createDirectories(project.resolve(directory));
         }
-        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        ProjectModel model = PythonProject.reader().readFile(project.resolve("pyproject.toml"));
         return PyronautTestReload.Layout.of(project.toAbsolutePath().normalize(), model);
     }
 
@@ -279,8 +280,8 @@ class PyronautTestReloadTest {
     @Test
     void theEnginesTheProjectSelects() {
         // the engines of the test command, not any other on the classpath
-        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestReload.engines(PyprojectModel.TestEngine.BOTH));
-        assertEquals(List.of("junit-jupiter"), PyronautTestReload.engines(PyprojectModel.TestEngine.JUNIT));
-        assertEquals(List.of("pyronaut-pytest"), PyronautTestReload.engines(PyprojectModel.TestEngine.PYTEST));
+        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestReload.engines(PythonSettings.TestEngine.BOTH));
+        assertEquals(List.of("junit-jupiter"), PyronautTestReload.engines(PythonSettings.TestEngine.JUNIT));
+        assertEquals(List.of("pyronaut-pytest"), PyronautTestReload.engines(PythonSettings.TestEngine.PYTEST));
     }
 }

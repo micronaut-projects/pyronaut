@@ -15,68 +15,71 @@
  */
 package io.micronaut.pyronaut.config.model;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Generates a JSON schema for {@code pyproject.toml} with a strict {@code [tool.pyronaut]} subtree.
+ * Generates the JSON schema of a kind of project file, with a strict subtree for the settings of the tool.
  */
-public final class PyprojectJsonSchemaGenerator {
-    public static final String SCHEMA_FILE_NAME = "pyronaut-pyproject.schema.json";
-    public static final String PROJECT_SCHEMA_FILE_NAME = "pyronaut-project.schema.json";
-
-    public String generate() {
-        return generate("Pyronaut pyproject.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in pyproject.toml.");
+public final class ProjectJsonSchemaGenerator {
+    /**
+     * The schema of a kind of project file.
+     *
+     * @param file a kind of project file
+     * @return the schema of the settings as that kind of file has them, in a file that is otherwise free
+     */
+    public String generate(ProjectFile file) {
+        return generate(file, "Micronaut " + file.name() + " schema", "Schema for the Micronaut settings under '" + file.settings() + "' in " + file.name() + ".");
     }
 
-    public String generateProject() {
-        return generate("Pyronaut project.toml schema", "Schema for Pyronaut configuration under [tool.pyronaut] in project.toml.");
-    }
-
-    private String generate(String title, String description) {
+    /**
+     * The schema of a kind of project file, under a title of its own.
+     *
+     * @param file a kind of project file
+     * @param title the title of the schema
+     * @param description what the schema says it describes
+     * @return the schema
+     */
+    public String generate(ProjectFile file, String title, String description) {
         ObjectSchema root = objectSchema(true);
         root.put("$schema", "http://json-schema.org/draft-07/schema#");
         root.put("title", title);
         root.put("description", description);
 
-        for (PyprojectConfigSpec.FieldSpec field : PyprojectConfigSpec.FIELDS) {
-            insertField(root, field.canonicalPath(), fieldSchema(field, false));
-            for (String aliasPath : field.aliasPaths()) {
-                insertField(root, aliasPath, fieldSchema(field, true));
+        for (ProjectConfigSpec.FieldSpec field : file.fields()) {
+            // the path a setting is specified at first, and what is left of its other paths in this kind of file after it
+            List<String> paths = file.paths(field);
+            for (int i = 0; i < paths.size(); i++) {
+                insertField(root, paths.get(i), fieldSchema(file, field, i > 0));
             }
         }
-        for (PyprojectConfigSpec.SectionSpec section : PyprojectConfigSpec.STRICT_SECTIONS) {
-            markSection(root, section.canonicalPath(), section.strict());
-            for (String aliasPath : section.aliasPaths()) {
-                markSection(root, aliasPath, section.strict());
+        for (ProjectConfigSpec.SectionSpec section : file.sections()) {
+            for (String path : file.paths(section)) {
+                markSection(root, path, section.strict());
             }
         }
-        ensureObject(root, "project");
-        ensureObject(root, "build-system");
-        ensureObject(root, "tool");
+        for (ProjectConfigSpec.FieldSpec field : file.fields()) {
+            if (file.shorthand(field)) {
+                // "platform": "5.2.4" for a section that has a version alone
+                String path = file.path(field.canonicalPath());
+                ensureObject(root, path.substring(0, path.lastIndexOf('.'))).put("type", List.of("object", "string"));
+            }
+        }
+        if (!file.path("project").isEmpty()) {
+            ensureObject(root, file.path("project"));
+        }
+        if (file.has(ProjectConfigSpec.BUILD_SYSTEM_REQUIRES)) {
+            // the table of a pyproject.toml that names what builds the project
+            ensureObject(root, file.path("build-system"));
+        }
+        ensureObject(root, file.settings());
 
         return JsonWriter.write(root.values);
     }
 
-    public Path write(Path schemaFile) throws IOException {
-        Files.createDirectories(schemaFile.getParent());
-        Files.writeString(schemaFile, generate(), StandardCharsets.UTF_8);
-        return schemaFile;
-    }
-
-    public Path writeProject(Path schemaFile) throws IOException {
-        Files.createDirectories(schemaFile.getParent());
-        Files.writeString(schemaFile, generateProject(), StandardCharsets.UTF_8);
-        return schemaFile;
-    }
-
-    private static Object fieldSchema(PyprojectConfigSpec.FieldSpec field, boolean alias) {
+    private static Object fieldSchema(ProjectFile file, ProjectConfigSpec.FieldSpec field, boolean alias) {
         LinkedHashMap<String, Object> schema = new LinkedHashMap<>();
         switch (field.type()) {
             case STRING -> schema.put("type", "string");
@@ -99,15 +102,15 @@ public final class PyprojectJsonSchemaGenerator {
         if (field.description() != null && !field.description().isBlank()) {
             String description = field.description();
             if (alias) {
-                description = description + " Deprecated alias for '" + leafName(field.canonicalPath()) + "'.";
+                description = description + " Deprecated alias for '" + leafName(file.path(field.canonicalPath())) + "'.";
             }
             schema.put("description", description);
         }
         if (!field.enumValues().isEmpty()) {
-            schema.put("enum", field.enumValues());
+            schema.put("enum", file.values(field));
         }
-        if (field.defaultValue() != null) {
-            schema.put("default", field.defaultValue());
+        if (file.defaultValue(field) != null) {
+            schema.put("default", file.defaultValue(field));
         }
         if (alias) {
             schema.put("deprecated", Boolean.TRUE);

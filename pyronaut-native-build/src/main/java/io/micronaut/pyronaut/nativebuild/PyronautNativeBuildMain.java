@@ -15,9 +15,10 @@
  */
 package io.micronaut.pyronaut.nativebuild;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -154,18 +155,18 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     @CommandLine.Unmatched
     List<String> passthroughNativeImageArgs = new ArrayList<>();
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final NativeImageInvoker nativeImageInvoker;
     private final MetadataRepositoryDownloader metadataRepositoryDownloader;
     private PhaseReporter progress;
     private PhaseReporter.Phase nativeImagePhase;
 
     public PyronautNativeBuildMain() {
-        this(new PyprojectModelReader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
+        this(PythonProject.reader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
     }
 
     PyronautNativeBuildMain(
-        PyprojectModelReader modelReader,
+        ProjectModelReader modelReader,
         NativeImageInvoker nativeImageInvoker,
         MetadataRepositoryDownloader metadataRepositoryDownloader
     ) {
@@ -249,7 +250,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 Files.createDirectories(outputParent);
             }
 
-            PyprojectModel model = modelReader.readProjectDirectory(root);
+            ProjectModel model = modelReader.readProjectDirectory(root);
             MetadataOptions metadataOptions = metadataOptions(model);
             MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, metadataOptions);
             List<Path> configurationDirs = new ArrayList<>();
@@ -292,7 +293,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             builder.verbose(verbose);
             builder.addNativeImageArguments(passthroughNativeImageArgs);
             return buildNativeImage(builder, root, outputPath);
-        } catch (PyprojectModelException | IllegalStateException e) {
+        } catch (ProjectModelException | IllegalStateException e) {
             progress.error(e.getMessage());
             return PRECONDITION_FAILED;
         } catch (Exception e) {
@@ -405,7 +406,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         List<Path> configurationDirs = new ArrayList<>();
         if (!bundledOnly) {
             Path pyproject = root.resolve("pyproject.toml");
-            PyprojectModel model = Files.isRegularFile(pyproject) ? modelReader.readProjectDirectory(root) : null;
+            ProjectModel model = Files.isRegularFile(pyproject) ? modelReader.readProjectDirectory(root) : null;
             MetadataOptions metadataOptions = model == null
                 ? new MetadataOptions(true, null, null, List.of())
                 : metadataOptions(model);
@@ -570,7 +571,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     }
 
     private MetadataSelection resolveMetadataDirectories(Path root,
-                                                         PyprojectModel model,
+                                                         ProjectModel model,
                                                          List<Path> runtimeClasspath,
                                                          MetadataOptions metadataOptions) throws IOException {
         if (!metadataOptions.enabled) {
@@ -617,7 +618,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
     }
 
-    private static MetadataSelection selectMetadata(PyprojectModel model,
+    private static MetadataSelection selectMetadata(ProjectModel model,
                                                     List<Path> runtimeClasspath,
                                                     MetadataOptions metadataOptions,
                                                     Path extractedRoot) throws IOException {
@@ -841,8 +842,8 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         return builder.toString();
     }
 
-    private static MetadataOptions metadataOptions(PyprojectModel model) {
-        PyprojectModel.Metadata metadata = model.pyronaut().build().metadata();
+    private static MetadataOptions metadataOptions(ProjectModel model) {
+        ProjectModel.Metadata metadata = model.settings().build().metadata();
         if (metadata == null) {
             return new MetadataOptions(true, null, null, List.of());
         }
@@ -899,7 +900,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         throw new IllegalStateException("Reachability metadata repository is missing schemas directory: " + extractedRoot);
     }
 
-    private static Set<String> runtimeArtifacts(PyprojectModel model, List<Path> runtimeClasspath, Set<String> excludedModules) {
+    private static Set<String> runtimeArtifacts(ProjectModel model, List<Path> runtimeClasspath, Set<String> excludedModules) {
         Set<String> artifacts = new LinkedHashSet<>();
         for (Path entry : runtimeClasspath) {
             String gav = gavFromClasspathEntry(entry);
@@ -915,7 +916,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         if (model == null) {
             return artifacts;
         }
-        for (String coordinate : model.pyronaut().dependencies().runtime()) {
+        for (String coordinate : model.settings().dependencies().runtime()) {
             if (coordinate == null || coordinate.isBlank()) {
                 continue;
             }

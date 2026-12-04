@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.repository.Authentication;
 import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
@@ -47,7 +47,7 @@ final class MavenRepositoryCredentials {
             return List.of();
         }
         if (!configured.isArray()) {
-            throw new PyprojectModelException(CONFIGURATION + " must be an array of tables");
+            throw new ProjectModelException(CONFIGURATION + " must be an array of tables");
         }
         List<MavenRepositoryCredentials> credentials = new ArrayList<>();
         Set<URI> urls = new HashSet<>();
@@ -55,10 +55,10 @@ final class MavenRepositoryCredentials {
             String value = stringValue(entry, "url");
             URI url = value == null ? null : repositoryUrl(value.trim());
             if (url == null) {
-                throw new PyprojectModelException(CONFIGURATION + " requires an HTTP(S) 'url' without user info, query, or fragment");
+                throw new ProjectModelException(CONFIGURATION + " requires an HTTP(S) 'url' without user info, query, or fragment");
             }
             if (!urls.add(url)) {
-                throw new PyprojectModelException(CONFIGURATION + " contains duplicate repository URLs");
+                throw new ProjectModelException(CONFIGURATION + " contains duplicate repository URLs");
             }
             credentials.add(new MavenRepositoryCredentials(url, SecretValue.read(entry, "username"), SecretValue.read(entry, "password")));
         }
@@ -94,14 +94,14 @@ final class MavenRepositoryCredentials {
 
     private static String stringValue(JsonNode entry, String key) {
         if (!entry.isObject()) {
-            throw new PyprojectModelException(CONFIGURATION + " entries must be tables");
+            throw new ProjectModelException(CONFIGURATION + " entries must be tables");
         }
         JsonNode value = entry.get(key);
         if (value == null) {
             return null;
         }
         if (!value.isString()) {
-            throw new PyprojectModelException(CONFIGURATION + " '" + key + "' must be a string");
+            throw new ProjectModelException(CONFIGURATION + " '" + key + "' must be a string");
         }
         return value.getStringValue();
     }
@@ -111,10 +111,10 @@ final class MavenRepositoryCredentials {
             String value = stringValue(entry, key);
             String variable = stringValue(entry, key + "-env");
             if ((value == null) == (variable == null)) {
-                throw new PyprojectModelException(CONFIGURATION + " requires exactly one of '" + key + "' and '" + key + "-env'");
+                throw new ProjectModelException(CONFIGURATION + " requires exactly one of '" + key + "' and '" + key + "-env'");
             }
             if (variable != null && variable.isBlank()) {
-                throw new PyprojectModelException(CONFIGURATION + " '" + key + "-env' must name an environment variable");
+                throw new ProjectModelException(CONFIGURATION + " '" + key + "-env' must name an environment variable");
             }
             return new SecretValue(value, variable == null ? null : variable.trim());
         }
@@ -125,7 +125,7 @@ final class MavenRepositoryCredentials {
             }
             String resolved = environment.apply(variable);
             if (resolved == null) {
-                throw new PyprojectModelException("Environment variable '" + variable + "' configured by " + CONFIGURATION + " is not set");
+                throw new ProjectModelException("Environment variable '" + variable + "' configured by " + CONFIGURATION + " is not set");
             }
             return resolved;
         }

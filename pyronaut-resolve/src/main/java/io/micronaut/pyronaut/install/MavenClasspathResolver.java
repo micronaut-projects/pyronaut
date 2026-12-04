@@ -16,8 +16,8 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ControlPanelFeature;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import io.micronaut.testresources.buildtools.MavenDependency;
@@ -182,7 +182,7 @@ final class MavenClasspathResolver {
         return this;
     }
 
-    List<Path> resolveScope(PyprojectModel model,
+    List<Path> resolveScope(ProjectModel model,
                             InstallScope scope,
                             Path localRepositoryPath,
                             boolean offline) {
@@ -211,35 +211,34 @@ final class MavenClasspathResolver {
         List<String> features = ControlPanelFeature.detectClasspath(applicationRuntime).stream()
             .map(feature -> controlPanelCoordinate(feature.moduleKey()))
             .toList();
-        PyprojectModel.Pyronaut pyronaut = new PyprojectModel.Pyronaut(
+        ProjectModel.Settings pyronaut = new ProjectModel.Settings(
             null,
             PyronautManagedVersions.micronautPlatformVersion(),
             List.of(),
             null,
-            new PyprojectModel.Dependencies(List.of(), features, List.of(), List.of()),
+            new ProjectModel.Dependencies(List.of(), features, List.of(), List.of()),
             null,
-            new PyprojectModel.ControlPanel(enabled, "/control-panel", false),
-            null,
-            null,
+            new ProjectModel.ControlPanel(enabled, "/control-panel", false),
             null,
             null,
             null,
             null,
             null,
             null,
-            false
+            false,
+            null
         );
-        return resolveScope(new PyprojectModel(null, null, pyronaut), InstallScope.DEVELOPMENT_RUNTIME, localRepositoryPath, offline);
+        return resolveScope(new ProjectModel(null, null, pyronaut), InstallScope.DEVELOPMENT_RUNTIME, localRepositoryPath, offline);
     }
 
-    ResolvedScopeDetails resolveScopeDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveScopeDetails(ProjectModel model,
                                              InstallScope scope,
                                              Path localRepositoryPath,
                                              boolean offline) {
         return resolveScopeDetails(model, scope, localRepositoryPath, offline, false);
     }
 
-    ResolvedScopeDetails resolveScopeDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveScopeDetails(ProjectModel model,
                                              InstallScope scope,
                                              Path localRepositoryPath,
                                              boolean offline,
@@ -247,7 +246,7 @@ final class MavenClasspathResolver {
         return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, null);
     }
 
-    ResolvedScopeDetails resolveScopeDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveScopeDetails(ProjectModel model,
                                              InstallScope scope,
                                              Path localRepositoryPath,
                                              boolean offline,
@@ -261,7 +260,7 @@ final class MavenClasspathResolver {
      * file based repositories configured in {@code pyproject.toml} are resolved
      * against that directory rather than the JVM working directory.
      */
-    ResolvedScopeDetails resolveScopeDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveScopeDetails(ProjectModel model,
                                              InstallScope scope,
                                              Path localRepositoryPath,
                                              boolean offline,
@@ -271,14 +270,14 @@ final class MavenClasspathResolver {
         return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true);
     }
 
-    ResolvedScopeDetails resolveTestResourcesProviderDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveTestResourcesProviderDetails(ProjectModel model,
                                                              Path localRepositoryPath,
                                                              boolean offline,
                                                              boolean forceUpdates) {
         return resolveTestResourcesProviderDetails(model, localRepositoryPath, offline, forceUpdates, null);
     }
 
-    ResolvedScopeDetails resolveTestResourcesProviderDetails(PyprojectModel model,
+    ResolvedScopeDetails resolveTestResourcesProviderDetails(ProjectModel model,
                                                              Path localRepositoryPath,
                                                              boolean offline,
                                                              boolean forceUpdates,
@@ -295,7 +294,7 @@ final class MavenClasspathResolver {
         );
     }
 
-    List<Path> resolveToolArtifacts(PyprojectModel model,
+    List<Path> resolveToolArtifacts(ProjectModel model,
                                     List<Artifact> artifacts,
                                     Path localRepositoryPath,
                                     boolean offline,
@@ -303,7 +302,7 @@ final class MavenClasspathResolver {
         return resolveToolArtifacts(model, artifacts, localRepositoryPath, offline, forceUpdates, null);
     }
 
-    List<Path> resolveToolArtifacts(PyprojectModel model,
+    List<Path> resolveToolArtifacts(ProjectModel model,
                                     List<Artifact> artifacts,
                                     Path localRepositoryPath,
                                     boolean offline,
@@ -312,7 +311,7 @@ final class MavenClasspathResolver {
         return resolveToolArtifacts(model, artifacts, localRepositoryPath, offline, forceUpdates, progressListener, null);
     }
 
-    List<Path> resolveToolArtifacts(PyprojectModel model,
+    List<Path> resolveToolArtifacts(ProjectModel model,
                                     List<Artifact> artifacts,
                                     Path localRepositoryPath,
                                     boolean offline,
@@ -378,11 +377,11 @@ final class MavenClasspathResolver {
                 details += " (proxy " + proxyConfiguration.summary() + ")";
             }
             details += lock.resolutionHint();
-            throw new PyprojectModelException("Failed to resolve required Pyronaut tool runtime artifacts" + mode + details, e);
+            throw new ProjectModelException("Failed to resolve required Pyronaut tool runtime artifacts" + mode + details, e);
         }
     }
 
-    private ResolvedScopeDetails resolveScopeDetails(PyprojectModel model,
+    private ResolvedScopeDetails resolveScopeDetails(ProjectModel model,
                                                      InstallScope scope,
                                                      Path localRepositoryPath,
                                                      boolean offline,
@@ -416,7 +415,7 @@ final class MavenClasspathResolver {
             if (scope == InstallScope.TEST_RESOURCES_SERVER) {
                 List<MavenDependency> appDependencies = List.of();
                 if (resolvesTestResourcesServer(model)
-                    && !Boolean.FALSE.equals(model.pyronaut().testResources().inferClasspath())) {
+                    && !Boolean.FALSE.equals(model.settings().testResources().inferClasspath())) {
                     appDependencies = appDependenciesForServerInference(
                         model,
                         repositories,
@@ -459,7 +458,7 @@ final class MavenClasspathResolver {
             // the fixed progress denominator is used by resolution.
             collected = repositorySystem.collectDependencies(session, collectRequest);
             if (progressListener != null) progressListener.begin();
-            if (progressListener != null && model.pyronaut() != null && requiresPyronautManagedDependencies(model)) {
+            if (progressListener != null && model.settings() != null && requiresPyronautManagedDependencies(model)) {
                 String toolVersion = normalizedVersion(pyronautVersionProvider.get());
                 if (toolVersion != null) progressListener.artifactPlanned(PYRONAUT_GROUP + ":" + PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
             }
@@ -550,7 +549,7 @@ final class MavenClasspathResolver {
                 message = message + " (proxy " + proxyConfiguration.summary() + ")";
             }
             message = message + lock.resolutionHint();
-            throw new PyprojectModelException(message, e);
+            throw new ProjectModelException(message, e);
         }
     }
 
@@ -633,7 +632,7 @@ final class MavenClasspathResolver {
             return Files.readAllLines(remoteRepositories).stream()
                 .anyMatch(line -> line.equals(localInstallMarker));
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading local dependency provenance: " + remoteRepositories, e);
+            throw new ProjectModelException("Failed reading local dependency provenance: " + remoteRepositories, e);
         }
     }
 
@@ -645,7 +644,7 @@ final class MavenClasspathResolver {
             deleted |= Files.deleteIfExists(artifactPath.resolveSibling(artifactPath.getFileName() + ".md5"));
             deleted |= Files.deleteIfExists(artifactPath.resolveSibling(artifactPath.getFileName() + ".lastUpdated"));
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed refreshing local dependency artifact: " + artifactPath, e);
+            throw new ProjectModelException("Failed refreshing local dependency artifact: " + artifactPath, e);
         }
         return deleted;
     }
@@ -658,26 +657,26 @@ final class MavenClasspathResolver {
      * @param managedVersions the versions the platform BOM manages
      * @return the coordinates, in the order they are added
      */
-    List<String> coordinatesForScope(PyprojectModel model,
+    List<String> coordinatesForScope(ProjectModel model,
                                      InstallScope scope,
                                      Map<String, String> managedVersions) {
         return coordinatesForScope(model, scope, managedVersions, true);
     }
 
-    private List<String> coordinatesForScope(PyprojectModel model,
+    private List<String> coordinatesForScope(ProjectModel model,
                                              InstallScope scope,
                                              Map<String, String> managedVersions,
                                              boolean includeDefaultDependencies) {
-        if (model.pyronaut() == null) {
+        if (model.settings() == null) {
             return List.of();
         }
         if (scope == InstallScope.TEST_RESOURCES_SERVER) {
             return testResourcesServerCoordinates(model, managedVersions, includeDefaultDependencies);
         }
-        if (model.pyronaut().dependencies() == null) {
+        if (model.settings().dependencies() == null) {
             return List.of();
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         if (scope == InstallScope.BUILD) {
             LinkedHashSet<String> build = new LinkedHashSet<>();
             if (dependencies.build() != null) {
@@ -722,7 +721,7 @@ final class MavenClasspathResolver {
             }
             addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
             addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-            if (!model.pyronaut().controlPanelConfigured() || controlPanelEnabled(model)) {
+            if (!model.settings().controlPanelConfigured() || controlPanelEnabled(model)) {
                 runtime.add(controlPanelManagementCoordinate());
                 runtime.add(controlPanelUiCoordinate());
             }
@@ -741,7 +740,7 @@ final class MavenClasspathResolver {
         return List.copyOf(merged);
     }
 
-    private List<String> testResourcesServerCoordinates(PyprojectModel model,
+    private List<String> testResourcesServerCoordinates(ProjectModel model,
                                                         Map<String, String> managedVersions,
                                                         boolean includeDefaultDependencies) {
         return testResourcesServerCoordinates(
@@ -752,14 +751,14 @@ final class MavenClasspathResolver {
         );
     }
 
-    private List<String> testResourcesServerCoordinates(PyprojectModel model,
+    private List<String> testResourcesServerCoordinates(ProjectModel model,
                                                         Map<String, String> managedVersions,
                                                         boolean includeDefaultDependencies,
                                                         List<MavenDependency> appDependencies) {
         if (!resolvesTestResourcesServer(model)) {
             return List.of();
         }
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        ProjectModel.TestResources testResources = model.settings().testResources();
 
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
@@ -795,22 +794,22 @@ final class MavenClasspathResolver {
         return List.copyOf(resolvedCoordinates);
     }
 
-    boolean resolvesTestResourcesServer(PyprojectModel model) {
+    boolean resolvesTestResourcesServer(ProjectModel model) {
         if (isTestResourcesDisabledViaEnvironment()
-            || model.pyronaut() == null
-            || model.pyronaut().testResources() == null) {
+            || model.settings() == null
+            || model.settings().testResources() == null) {
             return false;
         }
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        ProjectModel.TestResources testResources = model.settings().testResources();
         return Boolean.TRUE.equals(testResources.enabled())
             && (testResources.configured() || supportsDefaultTestResourcesResolution(model, testResources));
     }
 
-    private List<MavenDependency> appDependenciesForServerInference(PyprojectModel model) {
-        if (model.pyronaut() == null || model.pyronaut().dependencies() == null) {
+    private List<MavenDependency> appDependenciesForServerInference(ProjectModel model) {
+        if (model.settings() == null || model.settings().dependencies() == null) {
             return List.of();
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         LinkedHashSet<MavenDependency> appCoordinates = new LinkedHashSet<>();
         if (dependencies.runtime() != null) {
             dependencies.runtime().stream()
@@ -827,17 +826,17 @@ final class MavenClasspathResolver {
         return List.copyOf(appCoordinates);
     }
 
-    private List<MavenDependency> appDependenciesForServerInference(PyprojectModel model,
+    private List<MavenDependency> appDependenciesForServerInference(ProjectModel model,
                                                                     List<RemoteRepository> repositories,
                                                                     List<Dependency> managedDependencies,
                                                                     Map<String, String> managedVersions,
                                                                     Map<String, String> versionOverrides,
                                                                     CloseableSession session)
         throws DependencyCollectionException {
-        if (model.pyronaut() == null || model.pyronaut().dependencies() == null) {
+        if (model.settings() == null || model.settings().dependencies() == null) {
             return List.of();
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         LinkedHashSet<MavenDependency> appCoordinates = new LinkedHashSet<>();
         CollectRequest request = new CollectRequest();
         request.setRepositories(repositories);
@@ -921,7 +920,7 @@ final class MavenClasspathResolver {
             if (parts.length == 3) {
                 return new MavenDependency(parts[0], parts[1], parts[2]);
             }
-            throw new PyprojectModelException("Invalid dependency coordinate: '" + trimmed + "'. Expected group:artifact[:version]");
+            throw new ProjectModelException("Invalid dependency coordinate: '" + trimmed + "'. Expected group:artifact[:version]");
         }
 
         String artifactId = trimmed.startsWith("micronaut-test-resources-")
@@ -970,7 +969,7 @@ final class MavenClasspathResolver {
             // anywhere in runtime or test failed the whole test-resources-server scope.
             return new MavenDependency(parts[0], parts[1], parts[parts.length - 1]);
         }
-        throw new PyprojectModelException("Invalid dependency coordinate: '" + coordinate
+        throw new ProjectModelException("Invalid dependency coordinate: '" + coordinate
             + "'. Expected group:artifact[:version], group:artifact:extension:version"
             + " or group:artifact:extension:classifier:version");
     }
@@ -979,16 +978,16 @@ final class MavenClasspathResolver {
         return dependency.getGroup() + ":" + dependency.getArtifact();
     }
 
-    private static boolean controlPanelEnabled(PyprojectModel model) {
-        return model.pyronaut() != null
-            && model.pyronaut().controlPanel() != null
-            && Boolean.TRUE.equals(model.pyronaut().controlPanel().enabled());
+    private static boolean controlPanelEnabled(ProjectModel model) {
+        return model.settings() != null
+            && model.settings().controlPanel() != null
+            && Boolean.TRUE.equals(model.settings().controlPanel().enabled());
     }
 
-    private static boolean controlPanelProductionEnabled(PyprojectModel model) {
-        return model.pyronaut() != null
-            && model.pyronaut().controlPanel() != null
-            && Boolean.TRUE.equals(model.pyronaut().controlPanel().productionEnabled());
+    private static boolean controlPanelProductionEnabled(ProjectModel model) {
+        return model.settings() != null
+            && model.settings().controlPanel() != null
+            && Boolean.TRUE.equals(model.settings().controlPanel().productionEnabled());
     }
 
     /**
@@ -996,8 +995,8 @@ final class MavenClasspathResolver {
      * Development defaults injected by Pyronaut, such as the fallback Caffeine
      * cache, are not application dependencies and do not enable a panel.
      */
-    private static List<String> controlPanelFeatureCoordinates(PyprojectModel model, DependencyResult result) {
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+    private static List<String> controlPanelFeatureCoordinates(ProjectModel model, DependencyResult result) {
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         Set<String> declared = new LinkedHashSet<>();
         dependencies.runtime().forEach(coordinate -> declared.add(moduleKey(coordinate)));
         dependencies.developmentRuntime().forEach(coordinate -> declared.add(moduleKey(coordinate)));
@@ -1051,12 +1050,12 @@ final class MavenClasspathResolver {
     private static String controlPanelCoordinate(String module) {
         String version = normalizedVersion(PyronautManagedVersions.micronautControlPanelVersion());
         if (version == null) {
-            throw new PyprojectModelException("Missing bundled Micronaut Control Panel version");
+            throw new ProjectModelException("Missing bundled Micronaut Control Panel version");
         }
         return module + ":" + version;
     }
 
-    private static void validateProductionControlPanelSecurity(PyprojectModel model,
+    private static void validateProductionControlPanelSecurity(ProjectModel model,
                                                                InstallScope scope,
                                                                DependencyResult result) {
         if (!controlPanelProductionEnabled(model)) {
@@ -1070,7 +1069,7 @@ final class MavenClasspathResolver {
             .filter(Objects::nonNull)
             .anyMatch(MavenClasspathResolver::isMicronautSecurityArtifact);
         if (!hasSecurity) {
-            throw new PyprojectModelException(
+            throw new ProjectModelException(
                 "tool.pyronaut.control-panel.production-enabled requires a Micronaut Security runtime dependency"
             );
         }
@@ -1102,11 +1101,11 @@ final class MavenClasspathResolver {
         return pkg.getImplementationVersion();
     }
 
-    private static boolean requiresPyronautManagedDependencies(PyprojectModel model) {
-        if (model.pyronaut() == null || model.pyronaut().dependencies() == null) {
+    private static boolean requiresPyronautManagedDependencies(ProjectModel model) {
+        if (model.settings() == null || model.settings().dependencies() == null) {
             return false;
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         return containsVersionlessPyronautDependency(dependencies.runtime())
             || containsVersionlessPyronautDependency(dependencies.developmentRuntime())
             || containsVersionlessPyronautDependency(dependencies.build())
@@ -1133,15 +1132,15 @@ final class MavenClasspathResolver {
         return false;
     }
 
-    private String testResourcesClientCoordinate(PyprojectModel model,
+    private String testResourcesClientCoordinate(ProjectModel model,
                                                  Map<String, String> managedVersions) {
         if (isTestResourcesDisabledViaEnvironment()) {
             return null;
         }
-        if (model.pyronaut() == null || model.pyronaut().testResources() == null) {
+        if (model.settings() == null || model.settings().testResources() == null) {
             return null;
         }
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        ProjectModel.TestResources testResources = model.settings().testResources();
         if (!Boolean.TRUE.equals(testResources.enabled())) {
             return null;
         }
@@ -1151,20 +1150,20 @@ final class MavenClasspathResolver {
         return TEST_RESOURCES_CLIENT_MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
     }
 
-    private boolean supportsDefaultTestResourcesResolution(PyprojectModel model,
-                                                           PyprojectModel.TestResources testResources) {
+    private boolean supportsDefaultTestResourcesResolution(ProjectModel model,
+                                                           ProjectModel.TestResources testResources) {
         if (testResources.version() != null && !testResources.version().isBlank()) {
             return true;
         }
-        if (model.pyronaut() == null
-            || (model.pyronaut().coreVersion() == null && model.pyronaut().platformVersion() == null)) {
+        if (model.settings() == null
+            || (model.settings().coreVersion() == null && model.settings().platformVersion() == null)) {
             return false;
         }
-        return normalizedVersion(model.pyronaut().coreVersion()) != null
-            || normalizedVersion(model.pyronaut().platformVersion()) != null;
+        return normalizedVersion(model.settings().coreVersion()) != null
+            || normalizedVersion(model.settings().platformVersion()) != null;
     }
 
-    private static String defaultTestResourcesVersion(PyprojectModel.TestResources testResources,
+    private static String defaultTestResourcesVersion(ProjectModel.TestResources testResources,
                                                       Map<String, String> managedVersions) {
         String configured = normalizedVersion(testResources.version());
         if (configured != null) {
@@ -1205,9 +1204,9 @@ final class MavenClasspathResolver {
      * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
      * {@code [project]}, and that build's versions must not be mixed with the SDK's.
      */
-    private static void addDevelopmentRuntimeModule(PyprojectModel model,
+    private static void addDevelopmentRuntimeModule(ProjectModel model,
                                                     Set<String> coordinates,
-                                                    PyprojectModel.Dependencies dependencies,
+                                                    ProjectModel.Dependencies dependencies,
                                                     Map<String, String> managedVersions) {
         if (model.project() != null) {
             addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_MODULE, managedVersions);
@@ -1219,7 +1218,7 @@ final class MavenClasspathResolver {
     }
 
     private static void addDefaultCoordinate(Set<String> coordinates,
-                                             PyprojectModel.Dependencies dependencies,
+                                             ProjectModel.Dependencies dependencies,
                                              String module,
                                              Map<String, String> managedVersions) {
         if (dependencies.exclusions() != null && dependencies.exclusions().contains(module)) {
@@ -1272,20 +1271,20 @@ final class MavenClasspathResolver {
             || normalized.equals("on");
     }
 
-    private List<Dependency> managedDependencies(PyprojectModel model,
+    private List<Dependency> managedDependencies(ProjectModel model,
                                                  List<RemoteRepository> repositories,
                                                  CloseableSession session) {
-        if (model.pyronaut() == null) {
+        if (model.settings() == null) {
             return List.of();
         }
-        String coreVersion = normalizedVersion(model.pyronaut().coreVersion());
-        String platformVersion = normalizedVersion(model.pyronaut().platformVersion());
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        String coreVersion = normalizedVersion(model.settings().coreVersion());
+        String platformVersion = normalizedVersion(model.settings().platformVersion());
+        ProjectModel.TestResources testResources = model.settings().testResources();
         String testResourcesVersion = !isTestResourcesDisabledViaEnvironment()
             && testResources != null && Boolean.TRUE.equals(testResources.enabled())
             ? normalizedVersion(testResources.version())
             : null;
-        PyprojectModel.Dependencies configured = model.pyronaut().dependencies();
+        ProjectModel.Dependencies configured = model.settings().dependencies();
         if (coreVersion == null && platformVersion == null && testResourcesVersion == null
             && (configured == null || configured.boms() == null || configured.boms().isEmpty())) {
             return List.of();
@@ -1328,7 +1327,7 @@ final class MavenClasspathResolver {
         if (requiresPyronautManagedDependencies(model)) {
             String toolVersion = normalizedVersion(pyronautVersionProvider.get());
             if (toolVersion == null) {
-                throw new PyprojectModelException(
+                throw new ProjectModelException(
                     "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
                 );
             }
@@ -1340,7 +1339,7 @@ final class MavenClasspathResolver {
                     visitedBoms,
                     managed
                 );
-            } catch (PyprojectModelException ignored) {
+            } catch (ProjectModelException ignored) {
                 // Every Pyronaut module is published with the tool version. The
                 // BOM is useful for custom management, but a source checkout or
                 // an incomplete local repository must not make direct-source
@@ -1351,10 +1350,10 @@ final class MavenClasspathResolver {
         return List.copyOf(managed.values());
     }
 
-    private static void addFallbackPyronautManagedDependencies(PyprojectModel model,
+    private static void addFallbackPyronautManagedDependencies(ProjectModel model,
                                                                String toolVersion,
                                                                Map<String, Dependency> managedDependencies) {
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         List<List<String>> scopes = List.of(
             dependencies.runtime(),
             dependencies.developmentRuntime(),
@@ -1386,7 +1385,7 @@ final class MavenClasspathResolver {
                                                Map<String, Dependency> managedDependencies) {
         String bomKey = bomArtifact.getGroupId() + ":" + bomArtifact.getArtifactId() + ":" + bomArtifact.getVersion();
         if (normalizedVersion(bomArtifact.getVersion()) == null) {
-            throw new PyprojectModelException("Cannot read managed dependency BOM "
+            throw new ProjectModelException("Cannot read managed dependency BOM "
                 + bomArtifact.getGroupId() + ":" + bomArtifact.getArtifactId() + ": version is missing");
         }
         if (!visitedBoms.add(bomKey)) {
@@ -1401,7 +1400,7 @@ final class MavenClasspathResolver {
             result = repositorySystem.readArtifactDescriptor(session, request);
         } catch (ArtifactDescriptorException | RuntimeException e) {
             Throwable reason = e.getCause() == null ? e : e.getCause();
-            throw new PyprojectModelException("Failed to read managed dependency BOM: " + bomArtifact
+            throw new ProjectModelException("Failed to read managed dependency BOM: " + bomArtifact
                 + ": " + reason.getMessage(), e);
         }
         for (Dependency dependency : result.getManagedDependencies()) {
@@ -1440,7 +1439,7 @@ final class MavenClasspathResolver {
                                                        Map<String, Dependency> managedDependencies) {
         try {
             addManagedDependenciesFromBom(bomArtifact, repositories, session, visitedBoms, managedDependencies);
-        } catch (PyprojectModelException ignored) {
+        } catch (ProjectModelException ignored) {
             // Some managed artifacts use a *-bom name without being published as a Maven BOM.
         }
     }
@@ -1450,7 +1449,7 @@ final class MavenClasspathResolver {
         return artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getExtension() + ":" + classifier;
     }
 
-    private static Dependency toDependency(PyprojectModel model,
+    private static Dependency toDependency(ProjectModel model,
                                            InstallScope scope,
                                            String coordinate,
                                            Map<String, String> managedVersions,
@@ -1472,14 +1471,14 @@ final class MavenClasspathResolver {
         if (parts.length == 2) {
             String managedVersion = managedVersions.get(parts[0] + ":" + parts[1]);
             if (managedVersion == null || managedVersion.isBlank()) {
-                throw new PyprojectModelException(
+                throw new ProjectModelException(
                     "No managed version is available for dependency '" + coordinate
                         + "'. Configure a Micronaut platform or BOM that manages it."
                 );
             }
             return new Dependency(new DefaultArtifact(parts[0], parts[1], "jar", managedVersion), JavaScopes.RUNTIME, false, exclusions);
         }
-        throw new PyprojectModelException("Invalid dependency coordinate: '" + coordinate
+        throw new ProjectModelException("Invalid dependency coordinate: '" + coordinate
             + "'. Expected group:artifact[:version], group:artifact:extension:version"
             + " or group:artifact:extension:classifier:version");
     }
@@ -1500,19 +1499,19 @@ final class MavenClasspathResolver {
         return coordinate;
     }
 
-    private static List<Exclusion> exclusions(PyprojectModel model, InstallScope scope, String coordinate) {
+    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate) {
         String module = moduleKey(coordinate);
         LinkedHashSet<String> values = new LinkedHashSet<>();
         if (scope == InstallScope.TEST_RESOURCES_SERVER && TEST_RESOURCES_CONTROL_PANEL_MODULE.equals(module)) {
             values.add(NASHORN_MODULE);
         }
-        if (model.pyronaut() == null || model.pyronaut().dependencies() == null) {
+        if (model.settings() == null || model.settings().dependencies() == null) {
             return values.stream().map(value -> {
                 String[] parts = splitCoordinate(value, 2, "exclusion");
                 return new Exclusion(parts[0], parts[1], "*", "*");
             }).toList();
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
         if (dependencies.exclusions() != null) {
             values.addAll(dependencies.exclusions());
         }
@@ -1530,11 +1529,11 @@ final class MavenClasspathResolver {
 
     private static String[] splitCoordinate(String value, int expected, String kind) {
         if (value == null) {
-            throw new PyprojectModelException("Invalid " + kind + " coordinate: 'null'");
+            throw new ProjectModelException("Invalid " + kind + " coordinate: 'null'");
         }
         String[] parts = value.trim().split(":");
         if (parts.length != expected || java.util.Arrays.stream(parts).anyMatch(String::isBlank)) {
-            throw new PyprojectModelException("Invalid " + kind + " coordinate: '" + value + "'. Expected group:artifact" + (expected == 3 ? ":version" : ""));
+            throw new ProjectModelException("Invalid " + kind + " coordinate: '" + value + "'. Expected group:artifact" + (expected == 3 ? ":version" : ""));
         }
         return parts;
     }
@@ -1781,16 +1780,16 @@ final class MavenClasspathResolver {
         return path.toAbsolutePath().normalize();
     }
 
-    private List<String> repositoriesForModel(PyprojectModel model, MavenRepositoryConfiguration configuration) {
-        List<String> repositories = model.pyronaut() == null || model.pyronaut().repositories() == null
-            ? List.of() : model.pyronaut().repositories();
+    private List<String> repositoriesForModel(ProjectModel model, MavenRepositoryConfiguration configuration) {
+        List<String> repositories = model.settings() == null || model.settings().repositories() == null
+            ? List.of() : model.settings().repositories();
         if (repositories.isEmpty() && !configuration.repositories().isEmpty()) {
             return configuration.repositories();
         }
         if (repositories.isEmpty()) {
             repositories = List.of(MAVEN_CENTRAL);
         }
-        if (model.pyronaut() == null || !snapshotRepositoryRequired(model) || !snapshotRepositoryEnabled()) {
+        if (model.settings() == null || !snapshotRepositoryRequired(model) || !snapshotRepositoryEnabled()) {
             return repositories;
         }
         List<String> withSnapshots = new ArrayList<>(repositories.size() + 2);
@@ -1804,7 +1803,7 @@ final class MavenClasspathResolver {
         return withSnapshots;
     }
 
-    private List<RemoteRepository> repositoriesForResolution(PyprojectModel model,
+    private List<RemoteRepository> repositoriesForResolution(ProjectModel model,
                                                            MavenRepositoryConfiguration configuration,
                                                            boolean forceUpdates,
                                                            Path projectDirectory) {
@@ -1829,8 +1828,8 @@ final class MavenClasspathResolver {
         return List.copyOf(ordered.values());
     }
 
-    private boolean snapshotRepositoryRequired(PyprojectModel model) {
-        String coreVersion = normalizedVersion(model.pyronaut().coreVersion());
+    private boolean snapshotRepositoryRequired(ProjectModel model) {
+        String coreVersion = normalizedVersion(model.settings().coreVersion());
         if (coreVersion != null && coreVersion.endsWith("-SNAPSHOT")) {
             return true;
         }
