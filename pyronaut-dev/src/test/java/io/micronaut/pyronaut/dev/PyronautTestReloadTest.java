@@ -67,7 +67,8 @@ class PyronautTestReloadTest {
 
         assertEquals(DevMode.TEST, manifest.mode());
         Path classes = pyronaut.resolve("classes");
-        Path testClasses = pyronaut.resolve("test-classes");
+        // test mode's own output, which no pyronaut process writes
+        Path testClasses = pyronaut.resolve("micronaut-dev/test/test-classes");
         // the tests load ahead of the classes under test, from one generation
         assertEquals(List.of(testClasses, classes), manifest.reloadableRoots());
         assertEquals(project.resolve("src").toAbsolutePath().normalize(), manifest.sourceRoots(SourceKind.PYTHON).getFirst().path());
@@ -138,10 +139,15 @@ class PyronautTestReloadTest {
     void preparingTakesTheProcessedTestsOverFromThePyronautProcessor() throws Exception {
         PyronautTestReload.Layout layout = layout("");
         Path pyronaut = project.resolve("__pyronaut__");
-        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests
-        Path stale = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        // what an earlier run of test mode left in its own output
+        Path stale = layout.testClasses().resolve("META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
         Files.createDirectories(stale.getParent());
         Files.writeString(stale, "def hello(): return 'old'\n");
+        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests into its own
+        // output, which test mode neither reads nor needs to delete
+        Path processorTests = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        Files.createDirectories(processorTests.getParent());
+        Files.writeString(processorTests, "def hello(): return 'old'\n");
         Files.createDirectories(pyronaut.resolve("test-sources"));
         Files.createDirectories(pyronaut.resolve("incremental/test"));
         Files.createDirectories(pyronaut.resolve("incremental/main"));
@@ -149,11 +155,28 @@ class PyronautTestReloadTest {
         Files.writeString(pyronaut.resolve("processor-main.sha256"), "x");
         Files.writeString(pyronaut.resolve("resolved-processor-options"), "-Amain=true\n");
         Files.writeString(pyronaut.resolve("resolved-test-processor-options"), "-Atest=true\n");
+        Path runtimeJar = project.resolve("lib/micronaut-context.jar");
+        Path testJar = project.resolve("lib/micronaut-pyronaut-pytest.jar");
+        Files.writeString(pyronaut.resolve("resolved-runtime-dependencies"), runtimeJar + "\n");
+        Files.writeString(pyronaut.resolve("resolved-test-dependencies"), runtimeJar + "\n" + testJar + "\n");
+        // the compiler jar a native image names, which the CLI passes in a native launch
+        Path image = project.resolve("image/micronaut-sourcegen-annotations-2.2.4.jar");
 
-        Path file = PyronautTestReload.prepare(layout, List.of());
+        String previousCompilerClasspath = System.getProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
+        Path file;
+        try {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, image.toString());
+            file = PyronautTestReload.prepare(layout, List.of());
+        } finally {
+            PyronautDevReloadTest.restoreCompilerClasspath(previousCompilerClasspath);
+        }
 
-        assertFalse(Files.exists(pyronaut.resolve("test-classes")));
+        assertFalse(Files.exists(layout.testClasses()));
         assertFalse(Files.exists(pyronaut.resolve("test-sources")));
+        // a test pass of pyronaut process, run before or after this, writes elsewhere: the runtime compiles the tests
+        // into an output of its own when it starts
+        assertTrue(Files.exists(processorTests));
+        assertFalse(layout.testClasses().startsWith(pyronaut.resolve("test-classes")));
         assertFalse(Files.exists(pyronaut.resolve("processor-test.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("incremental/test")));
@@ -163,6 +186,9 @@ class PyronautTestReloadTest {
         // the application compiles with the bytecode setting pyronaut process compiled it with, so that both write the same files
         assertEquals(List.of("-Amain=true", "-Amicronaut.python.bytecode=true"), manifest.compileOptions(SourceKind.PYTHON));
         assertEquals(List.of("-Atest=true"), manifest.testView().compileOptions(SourceKind.PYTHON));
+        // the application and the tests compile against the image's compiler jar, after the project's
+        PyronautDevReloadTest.assertCompilerJarAfter(manifest.compileClasspath(), runtimeJar, image);
+        PyronautDevReloadTest.assertCompilerJarAfter(manifest.testView().compileClasspath(), testJar, image);
     }
 
     @Test
@@ -226,16 +252,15 @@ class PyronautTestReloadTest {
 
     @Test
     void pytestSelectorsMatchByFileAndOtherSelectorsAsPatterns() {
+        char separator = java.io.File.separatorChar;
+        String absolutePath = separator == '\\' ? "C:/work/tests/test_app.py" : "/work/tests/test_app.py";
         assertEquals(List.of("*/tests/test_app.py.test_hello", "*/test_app.py", "*/test_other.py.test", "com.example.*Test",
-                "*/tests/test_*.py", "/work/tests/test_app.py"),
+                "*/tests/test_*.py", absolutePath, "test_bare", "*/test_bare.py").stream()
+                .map(pattern -> pattern.replace('/', separator))
+                .toList(),
             PyronautTestReload.filterPatterns(List.of(
-                "tests/test_app.py::test_hello",
-                "./test_app.py",
-                "test_other::test",
-                "com.example.*Test",
-                "tests/test_*.py",
-                "/work/tests/test_app.py",
-                " ")));
+                "tests/test_app.py::test_hello", "./test_app.py", "test_other::test", "com.example.*Test",
+                "tests\\test_*.py", absolutePath, "test_bare", " ")));
     }
 
     @Test
