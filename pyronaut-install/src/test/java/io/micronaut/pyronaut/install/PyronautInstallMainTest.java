@@ -3368,7 +3368,7 @@ class PyronautInstallMainTest {
         assertTrue(annotationStub.contains("@overload\ndef Header(value: str = ..., *, defaultValue: str = ..., name: str = ...) -> _M: ..."));
         // an annotation call takes the type expected of it (a marked parameter's), else the type of an applied annotation
         assertTrue(annotationStub.contains("_M = _TypeVarWithDefault(\"_M\", default=_Annotation)"));
-        assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: _Annotation, /) -> _M: ..."));
+        assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: object, /) -> _M: ..."));
         assertTrue(annotationStub.contains("@overload\ndef Headers(value: Callable[..., Any] | list[Callable[..., Any]] = ...) -> _M: ..."));
         assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> _M: ..."));
         assertFalse(annotationStub.contains("type[Any][Any]"));
