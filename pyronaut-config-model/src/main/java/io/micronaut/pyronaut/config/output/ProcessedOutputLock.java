@@ -19,7 +19,6 @@ import io.micronaut.core.annotation.Internal;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -79,47 +78,60 @@ public final class ProcessedOutputLock {
     public static Hold lock(Path output, Runnable onWait) throws IOException {
         Path file = lockFile(output);
         ReentrantLock local = LOCKS.computeIfAbsent(file, path -> new ReentrantLock());
-        local.lock();
+        // held by the returned hold, which its close releases
+        local.lock(); // NOSONAR
         if (local.getHoldCount() > 1) {
             return local::unlock;
         }
-        FileChannel channel;
         try {
-            Path parent = file.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            return FileHold.take(file, local, onWait);
         } catch (IOException | RuntimeException e) {
             local.unlock();
             throw e;
         }
-        try {
-            FileLock taken = channel.tryLock();
-            if (taken == null) {
-                onWait.run();
-                channel.lock();
+    }
+
+    /**
+     * The hold of the process's first holder: the file lock, with the lock within the process.
+     *
+     * @param channel The channel of the lock file, whose lock closing it releases
+     * @param local The lock within the process
+     */
+    private record FileHold(FileChannel channel, ReentrantLock local) implements Hold {
+
+        static FileHold take(Path file, ReentrantLock local, Runnable onWait) throws IOException {
+            Path parent = file.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
             }
-        } catch (IOException | RuntimeException e) {
+            FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             try {
-                channel.close();
-            } catch (IOException suppressed) {
-                e.addSuppressed(suppressed);
-            } finally {
-                local.unlock();
+                if (channel.tryLock() == null) {
+                    onWait.run();
+                    channel.lock();
+                }
+            } catch (IOException | RuntimeException e) {
+                try {
+                    channel.close();
+                } catch (IOException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
             }
-            throw e;
+            return new FileHold(channel, local);
         }
-        return () -> {
+
+        @Override
+        public void close() {
             try {
                 // closing the channel releases its lock
                 channel.close();
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // the process releases the lock when it exits
             } finally {
                 local.unlock();
             }
-        };
+        }
     }
 
     /**
