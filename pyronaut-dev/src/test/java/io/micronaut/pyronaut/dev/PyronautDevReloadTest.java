@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
+import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -177,6 +178,33 @@ class PyronautDevReloadTest {
     }
 
     @Test
+    void aNativeLaunchCompilesAgainstTheCompilerJarsOfTheImageAfterTheProjectsOwn() {
+        Path repository = project.resolve("repository");
+        List<Path> runtime = List.of(
+            repository.resolve("micronaut-sourcegen-annotations-2.1.0.jar"),
+            repository.resolve("micronaut-runtime-5.1.0.jar"));
+        Path annotations = project.resolve("lib").resolve("micronaut-sourcegen-annotations-2.2.4.jar");
+        // outside a native launch the CLI names no compiler jar
+        assertEquals(runtime, DevReloadFiles.withCompilerClasspath(runtime, ""));
+        // the image's sourcegen annotations hold @GeneratedSource, which the project's 2.1.0 does not
+        String compiler = String.join(File.pathSeparator, annotations.toString(), runtime.get(1).toString(), "");
+        assertEquals(
+            List.of(runtime.get(0), runtime.get(1), annotations),
+            DevReloadFiles.withCompilerClasspath(runtime, compiler));
+        String previous = System.getProperty("pyronaut.dev.compiler.class.path");
+        try {
+            System.setProperty("pyronaut.dev.compiler.class.path", compiler);
+            assertEquals(List.of(runtime.get(0), runtime.get(1), annotations), DevReloadFiles.withNativeCompilerClasspath(runtime));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pyronaut.dev.compiler.class.path");
+            } else {
+                System.setProperty("pyronaut.dev.compiler.class.path", previous);
+            }
+        }
+    }
+
+    @Test
     void theNativeRunCommandCreatesTheDevelopmentRuntimeOnlyWhenTheCliAsksForIt() {
         String previous = System.getProperty("pyronaut.dev.reload");
         try {
@@ -243,12 +271,16 @@ class PyronautDevReloadTest {
         PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(jar.toUri().toURL(), classes.toUri().toURL(), config.toUri().toURL()));
+        // the compiler jar a native image names, which the CLI passes in a native launch
+        Path image = project.resolve("image").resolve("micronaut-sourcegen-annotations-2.2.4.jar");
 
         ClassLoader launcherLoader = getClass().getClassLoader();
         ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        String previousCompilerClasspath = System.getProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
         AtomicReference<ClassLoader> generation = new AtomicReference<>();
         // the run command's project loader, whose parent is the launcher's
         try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], launcherLoader)) {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, image.toString());
             Thread.currentThread().setContextClassLoader(projectLoader);
             PyronautDevReload reload = new PyronautDevReload();
             reload.start(project, layout, model, List.of(), () -> {
@@ -263,6 +295,7 @@ class PyronautDevReloadTest {
             assertEquals(List.of(jar.toUri().toURL()), List.of(((URLClassLoader) runtime).getURLs()));
         } finally {
             Thread.currentThread().setContextClassLoader(previous);
+            restoreCompilerClasspath(previousCompilerClasspath);
         }
 
         assertFalse(Files.exists(hash));
@@ -276,6 +309,23 @@ class PyronautDevReloadTest {
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
         // the test resources, which the run command's layout leaves out
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(testConfig)));
+        // changed sources compile against the image's compiler jar, after the project's
+        assertCompilerJarAfter(manifest.compileClasspath(), jar, image);
+    }
+
+    static void assertCompilerJarAfter(List<Path> classpath, Path projectJar, Path compilerJar) {
+        int project = classpath.indexOf(projectJar.toAbsolutePath().normalize());
+        int compiler = classpath.indexOf(compilerJar.toAbsolutePath().normalize());
+        assertTrue(project >= 0, () -> projectJar + " is not on " + classpath);
+        assertTrue(compiler > project, () -> compilerJar + " is not after " + projectJar + " on " + classpath);
+    }
+
+    static void restoreCompilerClasspath(String previous) {
+        if (previous == null) {
+            System.clearProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
+        } else {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, previous);
+        }
     }
 
     @Test
