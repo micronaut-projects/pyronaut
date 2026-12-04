@@ -7,7 +7,7 @@ const { spawn } = require("node:child_process");
 
 let launcher;
 try {
-    launcher = require.resolve("@micronaut/cli/bin/micronaut.js");
+    launcher = require.resolve("@micronaut-projects/cli/bin/micronaut.js");
 } catch (e) {
     console.error("create-micronaut: the micronaut command is not installed with this package: " + e.message);
     process.exit(9);

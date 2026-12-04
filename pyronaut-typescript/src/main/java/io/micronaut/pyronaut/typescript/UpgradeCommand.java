@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
  * {@code micronaut upgrade}: brings the Micronaut Core and the platform a project names up to those of the command
  * that runs. A project is created for the command that created it, and keeps the versions it was created with when
  * a newer command is installed: the command then compiles for one Micronaut and the application runs on another.
- * After {@code npm install --save-dev @micronaut/cli@latest}, this names the Micronaut of the new command.
+ * After {@code npm install --save-dev @micronaut-projects/cli@latest}, this names the Micronaut of the new command.
  *
  * <p>A version is only ever raised. A project that names a newer Micronaut than the command, as one that tries a
  * snapshot does, is left as it is, and so is the rest of the file: only the two versions are rewritten, where they
@@ -41,7 +41,7 @@ final class UpgradeCommand {
 
           Names the Micronaut Core and the platform of this command in package.json, where the
           project names older ones. Install the newer command first:
-          npm install --save-dev @micronaut/cli@latest. Then run npm install, which resolves the
+          npm install --save-dev @micronaut-projects/cli@latest. Then run npm install, which resolves the
           Java dependencies again.
 
           --dry-run   Says what would change, and writes nothing

@@ -41,8 +41,8 @@ class InfoCommandTest {
 
     @Test
     void theVersionIsTheOneOfThePackageTheCommandIsInstalledFrom() throws IOException {
-        Path home = Files.createDirectories(directory.resolve("node_modules/@micronaut/cli-darwin-arm64"));
-        Files.writeString(home.resolve("package.json"), "{ \"name\": \"@micronaut/cli-darwin-arm64\", \"version\": \"1.4.2\" }");
+        Path home = Files.createDirectories(directory.resolve("node_modules/@micronaut-projects/cli-darwin-arm64"));
+        Files.writeString(home.resolve("package.json"), "{ \"name\": \"@micronaut-projects/cli-darwin-arm64\", \"version\": \"1.4.2\" }");
         InfoCommand.Installed installed = InfoCommand.installed(home, true);
         assertEquals("micronaut 1.4.2", InfoCommand.versionLine(installed));
         assertEquals(home, installed.home());

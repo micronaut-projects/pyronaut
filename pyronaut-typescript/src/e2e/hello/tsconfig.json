@@ -1,0 +1,3 @@
+{
+  "extends": "./.micronaut/work/main/tsconfig.editor.json"
+}
