@@ -4767,7 +4767,11 @@ type = "{toolchain}"
                 cli,
                 "_bundled_native_executable",
                 side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
-            ), patch.object(cli, "_setup_is_required", return_value=False), patch("pathlib.Path.home", return_value=home):
+            ), patch.object(cli, "_setup_is_required", return_value=False), patch(
+                "pathlib.Path.home", return_value=home
+            ), patch.dict(os.environ, {}, clear=False):
+                # the default repository, not one the environment names, which may hold another copy of the jar
+                os.environ.pop(cli.LOCAL_REPOSITORY_ENV, None)
                 reloading, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
                     args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None, reload_in_process=True,
                 )

@@ -168,12 +168,16 @@ class PyronautDevReloadTest {
         PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(jar.toUri().toURL(), classes.toUri().toURL(), config.toUri().toURL()));
+        // the compiler jar a native image names, which the CLI passes in a native launch
+        Path image = project.resolve("image").resolve("micronaut-sourcegen-annotations-2.2.4.jar");
 
         ClassLoader launcherLoader = getClass().getClassLoader();
         ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        String previousCompilerClasspath = System.getProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
         AtomicReference<ClassLoader> generation = new AtomicReference<>();
         // the run command's project loader, whose parent is the launcher's
         try (URLClassLoader projectLoader = new URLClassLoader(new URL[0], launcherLoader)) {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, image.toString());
             Thread.currentThread().setContextClassLoader(projectLoader);
             PyronautDevReload reload = new PyronautDevReload();
             reload.start(project, layout, model, List.of(), () -> {
@@ -188,6 +192,7 @@ class PyronautDevReloadTest {
             assertEquals(List.of(jar.toUri().toURL()), List.of(((URLClassLoader) runtime).getURLs()));
         } finally {
             Thread.currentThread().setContextClassLoader(previous);
+            restoreCompilerClasspath(previousCompilerClasspath);
         }
 
         assertFalse(Files.exists(hash));
@@ -199,6 +204,23 @@ class PyronautDevReloadTest {
         DevManifest manifest = DevManifest.load(devDir.resolve("dev.properties"));
         assertEquals(List.of(classes), manifest.reloadableRoots());
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
+        // changed sources compile against the image's compiler jar, after the project's
+        assertCompilerJarAfter(manifest.compileClasspath(), jar, image);
+    }
+
+    static void assertCompilerJarAfter(List<Path> classpath, Path projectJar, Path compilerJar) {
+        int project = classpath.indexOf(projectJar.toAbsolutePath().normalize());
+        int compiler = classpath.indexOf(compilerJar.toAbsolutePath().normalize());
+        assertTrue(project >= 0, () -> projectJar + " is not on " + classpath);
+        assertTrue(compiler > project, () -> compilerJar + " is not after " + projectJar + " on " + classpath);
+    }
+
+    static void restoreCompilerClasspath(String previous) {
+        if (previous == null) {
+            System.clearProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
+        } else {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, previous);
+        }
     }
 
     @Test

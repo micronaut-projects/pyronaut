@@ -148,8 +148,21 @@ class PyronautTestReloadTest {
         Files.writeString(pyronaut.resolve("processor-main.sha256"), "x");
         Files.writeString(pyronaut.resolve("resolved-processor-options"), "-Amain=true\n");
         Files.writeString(pyronaut.resolve("resolved-test-processor-options"), "-Atest=true\n");
+        Path runtimeJar = project.resolve("lib/micronaut-context.jar");
+        Path testJar = project.resolve("lib/micronaut-pyronaut-pytest.jar");
+        Files.writeString(pyronaut.resolve("resolved-runtime-dependencies"), runtimeJar + "\n");
+        Files.writeString(pyronaut.resolve("resolved-test-dependencies"), runtimeJar + "\n" + testJar + "\n");
+        // the compiler jar a native image names, which the CLI passes in a native launch
+        Path image = project.resolve("image/micronaut-sourcegen-annotations-2.2.4.jar");
 
-        Path file = PyronautTestReload.prepare(layout, List.of());
+        String previousCompilerClasspath = System.getProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY);
+        Path file;
+        try {
+            System.setProperty(DevReloadFiles.COMPILER_CLASSPATH_PROPERTY, image.toString());
+            file = PyronautTestReload.prepare(layout, List.of());
+        } finally {
+            PyronautDevReloadTest.restoreCompilerClasspath(previousCompilerClasspath);
+        }
 
         assertFalse(Files.exists(pyronaut.resolve("test-classes")));
         assertFalse(Files.exists(pyronaut.resolve("test-sources")));
@@ -162,6 +175,9 @@ class PyronautTestReloadTest {
         // the application compiles with the bytecode setting pyronaut process compiled it with, so that both write the same files
         assertEquals(List.of("-Amain=true", "-Amicronaut.python.bytecode=true"), manifest.compileOptions(SourceKind.PYTHON));
         assertEquals(List.of("-Atest=true"), manifest.testView().compileOptions(SourceKind.PYTHON));
+        // the application and the tests compile against the image's compiler jar, after the project's
+        PyronautDevReloadTest.assertCompilerJarAfter(manifest.compileClasspath(), runtimeJar, image);
+        PyronautDevReloadTest.assertCompilerJarAfter(manifest.testView().compileClasspath(), testJar, image);
     }
 
     @Test
