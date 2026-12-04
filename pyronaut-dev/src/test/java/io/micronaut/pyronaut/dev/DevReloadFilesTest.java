@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class DevReloadFilesTest {
 
-    private static final Path INJECT = Path.of("/repo/micronaut-inject-5.3.0.jar");
+    private static final Path INJECT = Path.of("/repo/io/micronaut/micronaut-inject/5.3.0/micronaut-inject-5.3.0.jar");
     private static final Path INJECT_JAVA = Path.of("/repo/micronaut-inject-java-5.3.0.jar");
     private static final Path CORE = Path.of("/repo/micronaut-core-5.3.0.jar");
     private static final Path CLASSES = Path.of("/repo/micronaut-inject");
@@ -35,13 +35,14 @@ class DevReloadFilesTest {
     }
 
     @Test
-    void theJarsOfTheArtifactsTheImageHoldsAreDroppedByArtifactIdAndVersion() {
+    void theJarsOfTheArtifactsTheImageHoldsAreDroppedByGroupAndArtifact() {
+        Path otherGroup = Path.of("/repo/com/acme/micronaut-inject/5.3.0/micronaut-inject-5.3.0.jar");
         List<Path> kept = DevReloadFiles.withoutNativeProvidedArtifacts(
             "io.micronaut:micronaut-inject, io.micronaut:micronaut-core-processor",
-            List.of(INJECT, INJECT_JAVA, CORE, CLASSES, ROOT));
+            List.of(INJECT, otherGroup, INJECT_JAVA, CORE, CLASSES, ROOT));
 
         // micronaut-inject-java is another artifact, and a directory or a root is no jar
-        assertEquals(List.of(INJECT_JAVA, CORE, CLASSES, ROOT), kept);
+        assertEquals(List.of(otherGroup, INJECT_JAVA, CORE, CLASSES, ROOT), kept);
     }
 
     @Test
