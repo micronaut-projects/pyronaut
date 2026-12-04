@@ -1,0 +1,75 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DotEnvTest {
+
+    @Test
+    void aLineIsAVariableAndAnythingElseSaysNothing() {
+        Map<String, String> variables = DotEnv.parse("""
+            # where the database is
+            DATASOURCES_DEFAULT_URL=jdbc:postgresql://localhost/library
+
+            export  API_KEY = abc123   # the key of the sandbox
+            EMPTY=
+            HASH=a#b
+            not a variable
+            =nothing
+            """);
+        assertEquals(List.of("DATASOURCES_DEFAULT_URL", "API_KEY", "EMPTY", "HASH"), List.copyOf(variables.keySet()));
+        assertEquals("jdbc:postgresql://localhost/library", variables.get("DATASOURCES_DEFAULT_URL"));
+        assertEquals("abc123", variables.get("API_KEY"));
+        assertEquals("", variables.get("EMPTY"));
+        assertEquals("a#b", variables.get("HASH"));
+    }
+
+    @Test
+    void aQuotedValueIsTakenWholeAndOneInDoubleQuotesHasItsEscapes() {
+        Map<String, String> variables = DotEnv.parse("""
+            GREETING="Hello, \\"Ada\\"\\nand all" # said twice
+            PATTERN='a\\nb # not a comment'
+            KEY="-----BEGIN
+            line two
+            -----END"
+            AFTER=still read
+            OPEN="never closed
+            """);
+        assertEquals("Hello, \"Ada\"\nand all", variables.get("GREETING"));
+        assertEquals("a\\nb # not a comment", variables.get("PATTERN"));
+        assertEquals("-----BEGIN\nline two\n-----END", variables.get("KEY"));
+        assertEquals("still read", variables.get("AFTER"));
+        assertEquals("\"never closed", variables.get("OPEN"));
+    }
+
+    @Test
+    void aProjectWithoutTheFileHasNoVariables(@TempDir Path directory) throws IOException {
+        assertTrue(DotEnv.read(directory).isEmpty());
+        Files.writeString(directory.resolve(".env"), "﻿MICRONAUT_SERVER_PORT=8090\r\nNAME=value\r\n");
+        assertEquals(Map.of("MICRONAUT_SERVER_PORT", "8090", "NAME", "value"), DotEnv.read(directory));
+    }
+}

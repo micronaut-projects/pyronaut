@@ -1,0 +1,84 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CreateCommandTest {
+
+    @Test
+    void aProjectIsNamedAndItsFeaturesAreListsOfNames() {
+        CreateCommand.Request request = CreateCommand.Request.parse(List.of("library", "--features", "data-jdbc, postgres", "-f", "flyway"));
+        assertEquals("library", request.name());
+        assertEquals(List.of("data-jdbc", "postgres", "flyway"), request.features());
+        assertFalse(request.listFeatures());
+
+        assertEquals(List.of("flyway", "typescript-minimal"), CreateCommand.Request.parse(List.of("try", "--minimal", "-f", "flyway")).features());
+        assertEquals(List.of("typescript-minimal"), CreateCommand.Request.parse(List.of("try", "--minimal", "-f", "typescript-minimal")).features());
+        assertTrue(CreateCommand.Request.parse(List.of("--list-features")).listFeatures());
+        assertTrue(CreateCommand.Request.parse(List.of("--help")).help());
+        assertEquals("No name for the project", assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of())).getMessage());
+        assertEquals("Unknown argument: other", assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("library", "other"))).getMessage());
+        // the name becomes a directory and the name of an npm package
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("../elsewhere")));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("--features")));
+    }
+
+    @Test
+    void theProjectIsOneForTheCommandThatCreatedIt() {
+        String written = """
+            {
+              "name": "library",
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1",
+                "vitest": "5.1.0"
+              },
+              "micronaut": {
+                "core": "5.2.1",
+                "platform": "5.2.4"
+              }
+            }
+            """;
+
+        String aligned = CreateCommand.align(written, "0.3.0", "5.3.0-SNAPSHOT");
+        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"core\": \"5.3.0-SNAPSHOT\""), aligned);
+        // and nothing else of it is other than it was
+        assertEquals(written.replace("0.0.1", "0.3.0").replace("5.2.1", "5.3.0-SNAPSHOT"), aligned);
+
+        // a command that is not installed from npm leaves the name of the package, and a Core that Launch wrote
+        // newer than the command's stays
+        assertEquals(written, CreateCommand.align(written, null, "5.2.0"));
+        assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+    }
+
+    @Test
+    void aVersionComesBeforeANewerOneAndASnapshotBeforeItsRelease() {
+        assertTrue(CreateCommand.older("5.2.1", "5.3.0-SNAPSHOT"));
+        assertTrue(CreateCommand.older("5.3.0-SNAPSHOT", "5.3.0"));
+        assertTrue(CreateCommand.older("5.2.9", "5.10.0"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0-SNAPSHOT"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0"));
+        assertFalse(CreateCommand.older("6.0.0", "5.9.9"));
+    }
+}

@@ -1,0 +1,87 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ConfigurationSchemaTest {
+
+    @Test
+    void aConfigurationInJsonIsGivenAFirstEntryThatNamesItsSchema() {
+        assertEquals("{\n  \"$schema\": \"../s.json\",\n  \"micronaut\": {}\n}\n", ConfigurationSchema.named("{\n  \"micronaut\": {}\n}\n", "../s.json"));
+        assertEquals("{\n  \"$schema\": \"../s.json\"\n}\n", ConfigurationSchema.named("{}\n", "../s.json"));
+        assertEquals("{\n  \"$schema\": \"../s.json\",\"a\":1}", ConfigurationSchema.named("{\"a\":1}", "../s.json"));
+        // "$schema" as a value, or as a key of an object within, names no schema of the file
+        assertEquals("{\n  \"$schema\": \"../s.json\",\"message\":\"$schema\"}", ConfigurationSchema.named("{\"message\":\"$schema\"}", "../s.json"));
+        assertEquals("{\n  \"$schema\": \"../s.json\",\"a\":{\"$schema\":1}}", ConfigurationSchema.named("{\"a\":{\"$schema\":1}}", "../s.json"));
+    }
+
+    @Test
+    void aConfigurationThatNamesASchemaOrIsNoObjectIsLeftAsItIs() {
+        String named = "{ \"$schema\": \"./mine.json\", \"a\": 1 }";
+        assertEquals(named, ConfigurationSchema.named(named, "../s.json"));
+        assertEquals("[1, 2]", ConfigurationSchema.named("[1, 2]", "../s.json"));
+        assertEquals("", ConfigurationSchema.named("", "../s.json"));
+        assertEquals("{ not json", ConfigurationSchema.named("{ not json", "../s.json"));
+    }
+
+    @Test
+    void theSchemaIsBundledFromTheJarsAndNamedInTheFilesOfTheApplication(@TempDir Path directory) throws IOException {
+        Path jar = directory.resolve("module.jar");
+        try (OutputStream out = Files.newOutputStream(jar); ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("META-INF/micronaut-configuration-schemas/greeting.json"));
+            zip.write("""
+                {"x-micronaut": {"prefix": "greeting"}, "type": "object", "properties": {"word": {"type": "string", "description": "What is said"}}}
+                """.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        Path resources = Files.createDirectories(directory.resolve("resources"));
+        Files.writeString(resources.resolve("application.json"), "{\n  \"greeting\": { \"word\": \"Howdy\" }\n}\n");
+        Files.writeString(resources.resolve("application-test.json"), "{}\n");
+        Files.writeString(resources.resolve("other.json"), "{}\n");
+
+        Path schema = ConfigurationSchema.write(directory.resolve(".micronaut/schemas"), List.of(jar));
+        assertEquals(directory.resolve(".micronaut/schemas/micronaut-application.schema.json"), schema);
+        String written = Files.readString(schema);
+        assertTrue(written.contains("\"greeting\"") && written.contains("What is said"), written);
+
+        assertEquals(List.of(resources.resolve("application-test.json"), resources.resolve("application.json")), ConfigurationSchema.name(resources, schema));
+        assertTrue(Files.readString(resources.resolve("application.json")).startsWith("{\n  \"$schema\": \"../.micronaut/schemas/micronaut-application.schema.json\",\n  \"greeting\""));
+        assertEquals("{}\n", Files.readString(resources.resolve("other.json")));
+        // a second time there is nothing to name, and the schema is the one that was written
+        assertEquals(List.of(), ConfigurationSchema.name(resources, schema));
+        assertEquals(schema, ConfigurationSchema.write(directory.resolve(".micronaut/schemas"), List.of(jar)));
+    }
+
+    @Test
+    void aClassPathThatDescribesNoConfigurationHasNoSchema(@TempDir Path directory) throws IOException {
+        assertNull(ConfigurationSchema.write(directory.resolve("schemas"), List.of()));
+    }
+}
