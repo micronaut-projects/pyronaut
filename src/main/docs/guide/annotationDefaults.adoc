@@ -4,7 +4,9 @@ and buries the type. Pyronaut accepts two shorter forms that type checkers under
 == Annotations as default values
 
 Call the annotation as the default value of the parameter it applies to. The parameter keeps its declared type, and
-the default only marks it, so a route still binds the value from the request:
+the default only marks it, so a route still binds the value from the request. Pyronaut reads these markers from
+positional parameters only: a keyword-only parameter, one declared after `*`, keeps its default as a plain value, so
+mark it with `Annotated[...]` instead:
 
 [source,python]
 ----
@@ -16,7 +18,7 @@ class BookController:
     @http.Get("/search")
     def search(self,
                q: str = validation.NotBlank() & validation.Size(max=50),
-               trace: str | None = http.Header("X-Trace")) -> str:
+               trace: str = http.Header("X-Trace")) -> str:
         return f"{q}:{trace}"
 ----
 
@@ -27,7 +29,7 @@ This is equivalent to:
     @http.Get("/search")
     def search(self,
                q: Annotated[str, validation.NotBlank, validation.Size(max=50)],
-               trace: Annotated[str | None, http.Header("X-Trace")]) -> str:
+               trace: Annotated[str, http.Header("X-Trace")]) -> str:
         return f"{q}:{trace}"
 ----
 
@@ -36,7 +38,7 @@ Pyronaut reports an annotation used as a default value without a call as a compi
 pass the annotation itself to a direct caller.
 
 A marked parameter is required, like an unannotated one: Micronaut answers a request that lacks the `X-Trace` header
-with `400 Bad Request`. A Python caller that calls the method directly and leaves the parameter out receives the
+with `400 Bad Request`. Declare the parameter as `str | None` to receive `None` instead. A Python caller that calls the method directly and leaves the parameter out receives the
 annotation as the value, as in FastAPI, so pass every marked parameter when calling such a method from Python.
 
 === Injecting beans into route parameters
@@ -86,26 +88,26 @@ from typing import Annotated, TypeAlias
 from pyronaut import serde, validation
 
 type PersonName = Annotated[str, validation.NotBlank(), validation.Size(min=1, max=30)]
-Nickname: TypeAlias = Annotated[str, validation.Size(max=10)]
+Nickname: TypeAlias = Annotated[str | None, validation.Size(max=10)]
 
 
 @serde.Serdeable
 @dataclass
 class Person:
     name: PersonName
-    nickname: Nickname | None = None
+    nickname: Nickname = None
 ----
 
 An alias is a declaration, not a module attribute: Pyronaut reads it where the module is compiled, so rebinding the name
-later in the module, or using it as a value, does not change the annotations it applies.
+later in the module, or using it as a value, does not change the annotations it applies. Use the alias as the whole
+annotation: Pyronaut does not look inside a union that contains it, so put `| None` in the alias, as `Nickname` does.
 
 == Type checking
 
 The annotation stubs that `pyronaut install` writes (see <<ideSetup,IDE Setup for VS Code and PyCharm>>) type an
 annotation call by the type expected of it. As a decorator, `@http.Get("/x")` returns the function it decorates with its
-signature intact. As the default of `trace: str | None`, `http.Header("X-Trace")` takes the type `str | None`, so
-Pylance and Pyright accept the marker in their standard and strict modes, and completion and hover on `trace` show a
-`str | None`. Wrong arguments to the method are still reported:
+signature intact. As the default of `trace: str`, `http.Header("X-Trace")` takes the type `str`, so Pylance and
+Pyright accept the marker in their standard and strict modes, and completion and hover on `trace` show a `str`. Wrong arguments to the method are still reported:
 
 [source,python]
 ----
