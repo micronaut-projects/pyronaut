@@ -1664,6 +1664,13 @@ val installApp by tasks.registering {
     }
 }
 
+val pyrightPackage = "pyright@1.1.406"
+val stubCheckSource = layout.projectDirectory.file("stub-check/markers.py")
+val stubCheckBuildDir = layout.buildDirectory.dir("stub-check").get()
+
+fun npxExecutable(): String =
+    if (System.getProperty("os.name").lowercase().contains("windows")) "npx.cmd" else "npx"
+
 val verifyEditorSupport by tasks.registering {
     group = "verification"
     description = "Verifies that pyronaut-install generated IDE stubs and VS Code settings for the fixture app."
@@ -1676,7 +1683,10 @@ val verifyEditorSupport by tasks.registering {
         fixtureIdeStubsDir.file("pyronaut/test/__init__.pyi"),
         fixtureSchemasDir.file("micronaut-application.schema.json"),
         fixtureAppDir.file(".vscode/settings.json"),
+        stubCheckSource,
     )
+    inputs.dir(fixtureIdeStubsDir)
+    inputs.property("pyright", pyrightPackage)
     doLast {
         requireFixtureFileContains(
             fixtureResolvedEditorArtifacts.asFile,
@@ -1715,7 +1725,24 @@ val verifyEditorSupport by tasks.registering {
         )
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
-            "def Inject() -> Callable[[_T], _T]:",
+            "def Inject() -> _M:",
+            "Jakarta inject stubs"
+        )
+        // as a decorator a call takes the default of _M, an annotation that returns what it decorates with its type
+        // intact; as a default value it takes the type expected of it, which the unbound _M leaves to the type checker
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "_M = _TypeVarWithDefault(\"_M\", default=_Annotation)",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def __call__(self, target: _T, /) -> _T: ...",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def Inject(target: _T, /) -> _T:",
             "Jakarta inject stubs"
         )
         requireFixtureFileContains(
@@ -1727,6 +1754,28 @@ val verifyEditorSupport by tasks.registering {
             fixtureIdeStubsDir.file("pyronaut/test/__init__.pyi").asFile,
             "def micronaut_test_fixture(request: Any, micronaut_test: MicronautTest | None = ...)",
             "Pyronaut pytest support stubs"
+        )
+        // the substring checks above say what the stubs hold, Pyright says that a type checker reads them as meant
+        val stubCheckDir = stubCheckBuildDir.asFile
+        stubCheckDir.mkdirs()
+        val stubs = fixtureIdeStubsDir.asFile.absolutePath.replace("\\", "/")
+        // Pyright ignores an absolute include path, and checks nothing without a complaint
+        stubCheckSource.asFile.copyTo(stubCheckDir.resolve("markers.py"), overwrite = true)
+        stubCheckDir.resolve("pyrightconfig.json").writeText(
+            """
+            {
+              "include": ["markers.py"],
+              "stubPath": "$stubs",
+              "extraPaths": ["$stubs"],
+              "typeCheckingMode": "strict",
+              "reportMissingModuleSource": "none",
+              "reportUnnecessaryTypeIgnoreComment": "error",
+              "enableTypeIgnoreComments": true
+            }
+            """.trimIndent()
+        )
+        project.runFixtureCommand(
+            listOf(npxExecutable(), "--yes", pyrightPackage, "--project", stubCheckDir.resolve("pyrightconfig.json").absolutePath)
         )
     }
 }
