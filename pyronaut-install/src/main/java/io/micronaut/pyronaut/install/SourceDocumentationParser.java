@@ -95,10 +95,18 @@ final class SourceDocumentationParser {
             }
             compilationUnit = parseResult.getResult().get();
         }
+        String[] nesting = simpleName.split("\\$");
         Optional<TypeDeclaration<?>> matchedType = compilationUnit.getTypes().stream()
-            .filter(type -> type.getNameAsString().equals(simpleName))
+            .filter(type -> type.getNameAsString().equals(nesting[0]))
             .findFirst()
             .map(type -> (TypeDeclaration<?>) type);
+        for (int i = 1; i < nesting.length; i++) {
+            String name = nesting[i];
+            matchedType = matchedType.flatMap(parent -> parent.getMembers().stream()
+                .filter(member -> member instanceof TypeDeclaration<?> declaration && declaration.getNameAsString().equals(name))
+                .map(member -> (TypeDeclaration<?>) member)
+                .findFirst());
+        }
         if (matchedType.isEmpty()) {
             return ParsedSourceDocumentation.empty();
         }

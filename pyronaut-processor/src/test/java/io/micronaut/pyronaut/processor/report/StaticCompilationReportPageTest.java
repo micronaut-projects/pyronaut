@@ -2,9 +2,11 @@ package io.micronaut.pyronaut.processor.report;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.List;
 
@@ -12,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StaticCompilationReportPageTest {
@@ -127,7 +130,9 @@ class StaticCompilationReportPageTest {
         assertTrue(html.contains("aria-label=\"Candidate: 2\""));
         assertTrue(html.contains("data-filter=\"candidate\" aria-pressed=\"false\">Candidate<span class=\"count\">2</span>"));
         assertTrue(html.contains("<span class=\"candidate\" style=\"flex:2\"></span>"));
-        assertTrue(html.contains("100%<small>compile rate</small>"));
+        // nothing was compiled: the rate is that of the functions that would compile
+        assertTrue(html.contains("100%<small>would compile</small>"));
+        assertFalse(html.contains("<small>compile rate</small>"));
         assertTrue(html.contains(": the body would compile"));
 
         String one = render("annotated", List.of(decision("only", "CANDIDATE")));
@@ -149,6 +154,65 @@ class StaticCompilationReportPageTest {
         assertTrue(html.contains("aria-label=\"Total: 1\""));
         assertTrue(html.contains("aria-label=\"Skipped: 0\""));
         assertFalse(html.contains("<span class=\"pill skipped\">"));
+    }
+
+    @Test
+    void theRateIsTheCompileRateOnceAFunctionCompiled() {
+        String html = render("all", List.of(decision("first", "COMPILED"), decision("second", "SKIPPED")));
+
+        assertTrue(html.contains("50%<small>compile rate</small>"));
+    }
+
+    @Test
+    void rendersThePageAgainOnlyWhenItIsMissingOrOlderThanTheDecisions() throws Exception {
+        Path directory = reportDirectory();
+        Path page = directory.resolve(StaticCompilationReportPage.PAGE_FILE);
+        Path decisions = directory.resolve(StaticCompilationDecisions.DECISIONS_FILE);
+
+        // the first write of the page failed, or it was deleted
+        assertEquals(page, StaticCompilationReportPage.writeIfStale(directory));
+        assertTrue(Files.isRegularFile(page));
+
+        // the page is newer than the decisions
+        Files.setLastModifiedTime(page, FileTime.fromMillis(Files.getLastModifiedTime(decisions).toMillis() + 2000));
+        assertNull(StaticCompilationReportPage.writeIfStale(directory));
+
+        // the decisions were written after the page
+        Files.writeString(page, "stale");
+        Files.setLastModifiedTime(page, FileTime.fromMillis(Files.getLastModifiedTime(decisions).toMillis() - 2000));
+        assertEquals(page, StaticCompilationReportPage.writeIfStale(directory));
+        assertTrue(Files.readString(page).contains("OwnerService.total"));
+
+        assertNull(StaticCompilationReportPage.writeIfStale(Files.createTempDirectory("static-compilation-none")));
+    }
+
+    @Test
+    void aMalformedLineIsReportedAsAnIoException() throws Exception {
+        Path directory = Files.createTempDirectory("static-compilation-truncated");
+        // a line the processor did not finish writing
+        Files.writeString(directory.resolve(StaticCompilationDecisions.DECISIONS_FILE),
+            "{\"record\":\"plan\",\"mode\":\"all\"}\n{\"record\":\"decision\",\"name\":\"Own");
+
+        IOException error = assertThrows(IOException.class, () -> StaticCompilationReportPage.write(directory));
+        assertTrue(error.getMessage().contains("Line 2 of "), error.getMessage());
+        assertFalse(Files.exists(directory.resolve(StaticCompilationReportPage.PAGE_FILE)));
+    }
+
+    @Test
+    void theReportDirectoryIsTheLastTheOptionsName() {
+        assertNull(StaticCompilationReportPage.reportDirectory(List.of("-Amicronaut.python.compile.static=all", "-Amicronaut.python.compile.static.report=")));
+        assertEquals(Path.of("/second"), StaticCompilationReportPage.reportDirectory(List.of(
+            "-Amicronaut.python.compile.static.report=/first", "-Aother=1", "-Amicronaut.python.compile.static.report=/second")));
+    }
+
+    @Test
+    void theOverridesOfSkippedAreThoseOfThePage() {
+        String html = render("all", List.of(decision("only", "SKIPPED")));
+
+        assertTrue(html.contains("<body class=\"static-compilation\">"));
+        // the stylesheet the pytest report shares keeps a skipped test amber
+        assertFalse(html.contains("\n.test.skipped { --tone: var(--failed)"));
+        assertTrue(html.contains("\n.static-compilation .test.skipped { --tone: var(--failed)"));
     }
 
     private static String render(String mode, List<StaticCompilationDecisions.Decision> decisions) {
