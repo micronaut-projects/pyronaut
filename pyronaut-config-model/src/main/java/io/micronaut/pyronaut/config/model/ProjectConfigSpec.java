@@ -174,8 +174,9 @@ public final class ProjectConfigSpec {
     public static final FieldSpec PYRONAUT_PACKAGING_FORMAT = enumString(
         "tool.pyronaut.packaging.format",
         "Default production packaging format.",
-        "wheel-jvm",
-        List.of("fat-jar", "wheel-jvm", "wheel-native", "wheel-crema", "docker-jvm", "docker-native", "docker-crema")
+        // the formats every language has: a language adds its own, and gives its default, in its ProjectFile
+        ProjectModel.PackagingFormat.FAT_JAR.value(),
+        ProjectModel.PackagingFormat.SHARED.stream().map(ProjectModel.PackagingFormat::value).toList()
     );
     public static final FieldSpec PYRONAUT_BUILD_NATIVE_BASE = string(
         "tool.pyronaut.build.native-base",

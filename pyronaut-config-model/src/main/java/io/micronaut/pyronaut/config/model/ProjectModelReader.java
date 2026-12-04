@@ -263,7 +263,7 @@ public final class ProjectModelReader {
                 );
             }
         }
-        return new ProjectModel.Packaging(ProjectModel.PackagingFormat.fromValue(value));
+        return new ProjectModel.Packaging(kind.format(value));
     }
 
     private ProjectModel.Metadata resolveBuildMetadata(JsonNode parsed) {
@@ -660,6 +660,9 @@ public final class ProjectModelReader {
         String respelled = path + "." + ProjectFile.Keys.CAMEL.of(key.replace('_', '-'));
         if (fields.contains(respelled) || sections.contains(respelled)) {
             return ": it is written '" + respelled + "'";
+        }
+        if (kind.leftOut(path + "." + key)) {
+            return ": a project that is described in " + kind.name() + " does not have it";
         }
         return kind.elsewhere(path + "." + key) ? ": it is a setting of the projects of another language" : "";
     }

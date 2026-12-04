@@ -16,7 +16,6 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
-import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
@@ -32,8 +31,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -43,6 +44,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -69,8 +71,8 @@ public final class MicronautMain {
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
-          sync    Resolves the Java dependencies, writes micronaut.lock where there is none, and the
-                  declarations of the Java API with the tsconfig.json an editor reads
+          sync    Resolves the Java dependencies, brings micronaut.lock up to date with them, and writes
+                  the declarations of the Java API with the tsconfig.json an editor reads
           build   Compiles the sources and writes dist/<name>-<version>.jar
           run     Compiles the sources and runs the application
           dev     Runs the application in development mode: an edit is compiled and served
@@ -81,8 +83,9 @@ public final class MicronautMain {
           --local-repository <dir>   The local Maven repository: MICRONAUT_LOCAL_REPOSITORY, or else
                                      ~/.m2/repository
           --offline                  Resolves from the local Maven repository alone
-          --update                   Resolves again and writes micronaut.lock anew
-          --locked                   Fails if an artifact is not in micronaut.lock
+          --update                   Resolves again and writes micronaut.lock anew, whatever it lists
+          --locked                   Fails if an artifact is not in micronaut.lock, and leaves the file
+                                     as it is
           --timings                  Says how long each step took
         """;
 
@@ -126,17 +129,17 @@ public final class MicronautMain {
                 case "build" -> main.build();
                 case "run" -> main.runApplication();
                 case "dev" -> {
-                    int ended = main.dev();
+                    int ended = main.dev(false);
                     while (ended == RESTART) {
                         // the project file changed: read again, resolved again, and a process with the new class path
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev();
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev(true);
                     }
                     yield ended;
                 }
                 case "test" -> {
-                    int ended = main.test();
+                    int ended = main.test(false);
                     while (ended == RESTART) {
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test();
+                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test(true);
                     }
                     yield ended;
                 }
@@ -168,13 +171,10 @@ public final class MicronautMain {
     }
 
     // Resolves the scopes of the project, unless the last resolution was of the same package.json, lock and
-    // repository. The class path of each scope is kept as a file with a path on each line.
+    // repository and the artifacts it listed are still the files they were. The class path of each scope is kept as a file with a path on each line.
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
         Path lock = project.directory().resolve(LOCK_FILE);
-        if (options.update()) {
-            Files.deleteIfExists(lock);
-        }
         Path localRepository = localRepository();
         // The resolver adds the snapshot repository of Sonatype, and Maven's local repository as a repository, for a
         // snapshot of Micronaut Core. A project of this command resolves from the repositories it names and no
@@ -183,38 +183,172 @@ public final class MicronautMain {
             System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
         }
         for (String repository : project.model().settings().repositories() == null ? List.<String>of() : project.model().settings().repositories()) {
-            // a repository that is the local repository would be copied onto itself
-            if (repository.startsWith("file:") && Path.of(java.net.URI.create(repository)).toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
+            // a repository that is the local repository would be copied onto itself: one that is a directory is
+            // named by a file: address or by its path, which is the project's where it is relative
+            Path directory = repository.startsWith("file:") ? Path.of(java.net.URI.create(repository))
+                : repository.contains("://") ? null : project.directory().resolve(repository);
+            if (directory != null && directory.toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
                 throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
             }
         }
         List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        String inputs = digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
-        boolean resolved = !options.update() && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)
-            && scopes.stream().allMatch(scope -> Files.isRegularFile(project.classpathFile(scope.cliValue())));
+        List<Path> lists = scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList();
+        // With --locked nothing is taken as resolved before: every artifact is checked against the lock each time,
+        // which is what the option promises. Otherwise what was resolved stands while the class paths list the
+        // files they listed: an artifact that was deleted from the local repository, or replaced there, is
+        // resolved again, and checked against the lock where there is one. Nor is anything taken as resolved
+        // where the settings of the user have every artifact verified: that is done by a resolution.
+        boolean resolved = !options.update() && !options.locked() && !ProjectDependencies.verifies() && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
+            && Files.readString(stamp).equals(digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         if (!resolved) {
+            // The lock is of what the project resolves: an edit of the dependencies adds to it and takes out of
+            // it, so that the next run checks what this one resolved. With --locked nothing is written, and an
+            // artifact that is not listed fails the run.
             ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                : Files.isRegularFile(lock) ? ProjectDependencies.Lock.VERIFY : ProjectDependencies.Lock.RECORD;
-            Map<InstallScope, List<Path>> classpaths = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
-                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode));
+                : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+            boolean locked = Files.isRegularFile(lock);
+            ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
+                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
+                    "Micronaut", "micronaut sync", "micronaut sync --update"));
+            lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println("[micronaut] " + change));
             Files.createDirectories(stamp.getParent());
-            for (Map.Entry<InstallScope, List<Path>> scope : classpaths.entrySet()) {
-                Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
+            for (Map.Entry<InstallScope, List<Path>> scope : dependencies.classpaths().entrySet()) {
+                write(project.classpathFile(scope.getKey().cliValue()), String.join("\n", scope.getValue().stream().map(Path::toString).toList()) + "\n");
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            Files.writeString(stamp, digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-                + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT));
+            write(stamp, digest(inputs(lock, localRepository) + "\n" + artifacts(lists)));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (declarations) {
-            // the declarations of the Java API are written by a compilation, which also says what does not compile
+            // The declarations of the Java API are written by a compilation, which also says what does not compile.
+            // That the sources do not compile is said and does not fail this step: it is the one npm runs when a
+            // project is installed, and a project is installed to be worked on, with the errors it has.
             int compiled = compile("main", project.sources(), classpath("runtime"));
             writeEditorConfiguration();
+            if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
+                System.err.println("[micronaut] The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+                return 0;
+            }
             return compiled;
         }
         return 0;
+    }
+
+    /**
+     * @param dependencies what was resolved
+     * @param locked       whether there was a lock file that the resolution checked
+     * @return what to tell of the lock file, if the resolution wrote it
+     */
+    static Optional<String> lockChanged(ProjectDependencies.Resolved dependencies, boolean locked) {
+        if (dependencies.lockUnchanged()) {
+            return Optional.empty();
+        }
+        if (!locked) {
+            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), "artifact"));
+        }
+        List<String> changes = new ArrayList<>();
+        if (!dependencies.added().isEmpty()) {
+            changes.add(counted(dependencies.added().size(), "artifact") + " added");
+        }
+        if (!dependencies.removed().isEmpty()) {
+            changes.add(counted(dependencies.removed().size(), "artifact") + " removed");
+        }
+        if (!dependencies.republished().isEmpty()) {
+            changes.add(counted(dependencies.republished().size(), "snapshot") + " published again");
+        }
+        return Optional.of(LOCK_FILE + " updated: " + String.join(", ", changes));
+    }
+
+    private static String counted(int count, String what) {
+        return count + " " + what + (count == 1 ? "" : "s");
+    }
+
+    // What a resolution was made from: what the project file says of the project, and not its scripts or how it
+    // is laid out; the lock, the repository and how it was asked for; and what no project file says, the settings of
+    // Maven the user has, the platform, and this command, another version of which may give a scope other modules
+    private String inputs(Path lock, Path localRepository) throws IOException {
+        return project.described() + "\n"
+            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
+            + "\n" + ProjectDependencies.environment() + "\n" + installed();
+    }
+
+    /**
+     * @return what tells this command from another build of it: the executable, or the jars it runs from, by their
+     *     sizes and times
+     */
+    static String installed() {
+        List<Path> files = new ArrayList<>();
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+            ProcessHandle.current().info().command().map(Path::of).ifPresent(files::add);
+        } else {
+            for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
+                if (!entry.isBlank()) {
+                    files.add(Path.of(entry));
+                }
+            }
+        }
+        StringBuilder installed = new StringBuilder();
+        for (Path file : files) {
+            installed.append(file.getFileName()).append(' ');
+            try {
+                installed.append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis());
+            } catch (IOException e) {
+                installed.append("missing");
+            }
+            installed.append('\n');
+        }
+        return installed.toString();
+    }
+
+    /**
+     * Writes a file whole or not at all: a command that runs beside this one reads what was there or what is
+     * written, and a write that fails leaves what was there.
+     *
+     * @param file the file
+     * @param text what it holds
+     * @throws IOException if it cannot be written
+     */
+    static void write(Path file, String text) throws IOException {
+        Files.createDirectories(file.getParent());
+        Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
+        try {
+            Files.writeString(temporary, text);
+            try {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    /**
+     * @param lists the files that list the class path of a scope each, a path on each line
+     * @return what tells the artifacts they list from others at the same paths: the size and the time of each, and
+     *     that it is missing where it is
+     * @throws IOException if a list cannot be read
+     */
+    static String artifacts(List<Path> lists) throws IOException {
+        StringBuilder artifacts = new StringBuilder();
+        Set<String> told = new LinkedHashSet<>();
+        for (Path list : lists) {
+            for (String line : Files.readAllLines(list)) {
+                if (line.isBlank() || !told.add(line)) {
+                    continue;
+                }
+                artifacts.append(line).append(' ');
+                try {
+                    Path artifact = Path.of(line);
+                    artifacts.append(Files.size(artifact)).append(' ').append(Files.getLastModifiedTime(artifact).toMillis());
+                } catch (IOException | RuntimeException e) {
+                    artifacts.append("missing");
+                }
+                artifacts.append('\n');
+            }
+        }
+        return artifacts.toString();
     }
 
     // The local Maven repository: the option, or else what a script of package.json can be given without one, the
@@ -235,8 +369,12 @@ public final class MicronautMain {
     private void writeEditorConfiguration() throws IOException {
         Path file = project.directory().resolve("tsconfig.json");
         Path generated = project.work("main").resolve("tsconfig.editor.json");
+        String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
-            Files.writeString(file, "{\n  \"extends\": \"./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/') + "\"\n}\n");
+            Files.writeString(file, "{\n  \"extends\": \"" + extended + "\"\n}\n");
+        } else if (Files.isRegularFile(file) && Files.isRegularFile(generated) && !Files.readString(file).contains(generated.getFileName().toString())) {
+            // the project's own file is left as it is, and is said to lack what an editor finds the Java API by
+            System.err.println("[micronaut] tsconfig.json does not extend " + extended + ": an editor finds the declarations of the Java API once it has \"extends\": \"" + extended + "\"");
         }
         // and the schema of the "micronaut" field, for an editor that is pointed at it
         Path schema = project.state().resolve("schemas").resolve("package.schema.json");
@@ -253,20 +391,18 @@ public final class MicronautMain {
             status = compile("main", project.sources(), classpath("runtime"));
         }
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
         }
         long started = System.nanoTime();
-        Path jar = project.directory().resolve("dist").resolve(project.name().replaceAll("[^A-Za-z0-9._-]", "-") + "-" + project.version() + ".jar");
+        Path jar = project.directory().resolve("dist").resolve(project.jarName());
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        if (Files.isDirectory(project.resources())) {
-            resources.add(project.resources());
-        }
+        resources.addAll(project.resourceRoots());
         Path packager = packagerLibraries();
         if (packager != null) {
             // The packager copies its launcher from the jar it is loaded from, which a native executable is not: it
@@ -276,10 +412,12 @@ public final class MicronautMain {
                 jars = files.filter(file -> file.toString().endsWith(".jar")).sorted().toList();
             }
             List<String> command = java(jars);
-            command.addAll(List.of(JAR_TOOL, "--output", jar.toString(), "--classes-dir", project.classes("main").toString(),
-                "--classpath-file", project.classpathFile("runtime").toString(), "--name", project.name(), "--version", project.version(), "--main-class", Project.MAIN_CLASS));
+            // Each value with its option, as one argument: the packager reads an argument that starts with @ as
+            // the name of a file of arguments, and the name of an npm package may start so.
+            command.addAll(List.of(JAR_TOOL, "--output=" + jar, "--classes-dir=" + project.classes("main"),
+                "--classpath-file=" + project.classpathFile("runtime"), "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
             for (Path directory : resources) {
-                command.addAll(List.of("--resource-dir", directory.toString()));
+                command.add("--resource-dir=" + directory);
             }
             status = execute(command);
             if (status != 0) {
@@ -339,7 +477,7 @@ public final class MicronautMain {
             status = compile("main", project.sources(), classpath("runtime"));
         }
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
@@ -355,10 +493,11 @@ public final class MicronautMain {
     // Development mode: the launcher is told of the project by a manifest, and from there on watches the sources,
     // compiles what changed and patches or restarts the application by itself. The manifest is written, and the
     // launcher started, as Pyronaut does for a Python project: by what the two share.
-    private int dev() throws IOException, InterruptedException {
-        int status = sync(false);
+    private int dev(boolean restarted) throws IOException, InterruptedException {
+        // started again for a project file that changed: what an editor reads of the dependencies is written anew
+        int status = sync(restarted);
         if (status == 0) {
-            status = npmModules("main", project.npmDependencies());
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
         if (status != 0) {
             return status;
@@ -371,29 +510,36 @@ public final class MicronautMain {
         }
         classpath.addAll(classpath("development-runtime"));
         // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, List.of(), manifest));
+        return develop(directory, launcher(classpath, List.of(), manifest), null);
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
-    private int test() throws IOException, InterruptedException {
-        int status = sync(false);
+    private int test(boolean restarted) throws IOException, InterruptedException {
+        int status = sync(restarted);
         if (status != 0) {
             return status;
         }
-        Set<String> packages = new LinkedHashSet<>(project.npmDependencies());
+        // what the application needs, and the development dependencies a test imports
+        List<String> needed = project.testPackages();
+        Set<String> packages = new LinkedHashSet<>(needed);
         if (Files.isDirectory(project.nodeModules().resolve("vitest"))) {
             packages.add("vitest");
         }
-        status = npmModules("test", List.copyOf(packages));
+        status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals("vitest")).toList());
         if (status != 0) {
             return status;
         }
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
-        DevLaunchManifest described = manifest(directory, "test");
+        // The application is compiled against what it runs with, as development mode and a build compile it and
+        // into the output development mode has: a source of it that imports what only the tests have does not
+        // compile here either. The tests are compiled against what they have beside.
+        DevLaunchManifest described = manifest(directory, "runtime");
         described.testMode()
+            .classpath("test.compile-classpath", "test-compile.argfile", classpath("test"))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
-            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("options.argfile", compilerOptions()))
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", compilerOptions()))
+            .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
             .set("test.runner", "junit-platform")
             .set("test.selection", "all")
@@ -411,12 +557,13 @@ public final class MicronautMain {
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
-        Files.write(sources, testSources());
+        writeTestSources(sources);
         List<String> properties = List.of(
             "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
             "-Dpyronaut.dev.test.sources=" + sources);
-        return develop(directory, launcher(classpath, properties, manifest));
+        // a test file that is added while the tests are watched is one the listener is told the source of as well
+        return develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
     }
 
     // What the launcher is told of the project in either mode
@@ -424,15 +571,16 @@ public final class MicronautMain {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        if (Files.isDirectory(project.resources())) {
-            reloadable.add(project.resources());
-        }
+        List<Path> resources = project.resourceRoots();
+        reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", classpath(scope))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions()))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
-            .roots("resources.config", List.of(project.resources()));
+            .roots("resources.config", List.of(project.resources()))
+            // the directories the project adds to its resources hold no configuration
+            .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
     }
 
     // The arguments of the compile tool that development mode passes on: the compiler and the npm packages
@@ -446,6 +594,41 @@ public final class MicronautMain {
 
     // The source file of the class the build writes for each test file, as lines of a properties file: the class is
     // named after the file, in the package its directory is
+    private void writeTestSources(Path file) throws IOException {
+        String text = String.join("\n", testSources()) + "\n";
+        if (!Files.isRegularFile(file) || !Files.readString(file, StandardCharsets.ISO_8859_1).equals(text)) {
+            Files.createDirectories(file.getParent());
+            Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
+            try {
+                Files.writeString(temporary, text, StandardCharsets.ISO_8859_1);
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        }
+    }
+
+    /**
+     * @param text a key or a value of a properties file
+     * @param key  whether it is a key
+     * @return it as such a file has it, which is read in ISO 8859-1: what is not ASCII by its number, and what
+     *     would end a key or start a comment behind a backslash
+     */
+    static String property(String text, boolean key) {
+        StringBuilder written = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\' || key && (c == ' ' || c == ':' || c == '=' || c == '#' || c == '!') || !key && i == 0 && c == ' ') {
+                written.append('\\').append(c);
+            } else if (c < 0x20 || c > 0x7e) {
+                written.append(String.format("\\u%04x", (int) c));
+            } else {
+                written.append(c);
+            }
+        }
+        return written.toString();
+    }
+
     private List<String> testSources() throws IOException {
         List<String> lines = new ArrayList<>();
         if (!Files.isDirectory(project.tests())) {
@@ -464,7 +647,7 @@ public final class MicronautMain {
                     char c = base.charAt(i);
                     type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
                 }
-                lines.add(type + "=" + project.directory().relativize(file).toString().replace(File.separatorChar, '/'));
+                lines.add(property(type.toString(), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
             }
         }
         return lines;
@@ -515,50 +698,99 @@ public final class MicronautMain {
     }
 
     // Writes the modules of npm packages where the run time loads them from
-    private int npmModules(String kind, List<String> packages) throws IOException, InterruptedException {
+    private int npmModules(String kind, List<String> packages, List<String> told) throws IOException, InterruptedException {
         Path output = project.npmModules(kind);
         if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
             deleteRecursively(output);
             return 0;
         }
         long started = System.nanoTime();
-        // as the compile tool tells one installation from another: the description of each package
-        StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
-        for (String name : packages) {
-            Path description = project.nodeModules().resolve(name).resolve("package.json");
-            if (Files.isRegularFile(description)) {
-                installed.append(name).append(' ').append(Files.size(description)).append(' ').append(Files.getLastModifiedTime(description).toMillis()).append('\n');
-            }
-        }
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
-        String inputs = digest(installed.toString());
-        if (Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
+        String inputs = digest(installedPackages(packages));
+        // a package that is a link is one that is worked on beside the project: nothing here tells what changed in it
+        boolean linked = packages.stream().anyMatch(name -> Files.isSymbolicLink(project.nodeModules().resolve(name)));
+        if (!linked && Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             return 0;
         }
-        deleteRecursively(output);
+        // Written beside what is there, and put in its place when it is whole. A run that fails leaves what was
+        // there, and development mode that runs meanwhile has the directory on its class path for all but the
+        // time of two renames.
+        Path staged = output.resolveSibling(output.getFileName() + ".new");
+        Path replaced = output.resolveSibling(output.getFileName() + ".old");
+        deleteRecursively(staged);
+        deleteRecursively(replaced);
         List<String> command = java(classpath("build"));
         command.add(NPM_TOOL);
         command.add(project.nodeModules().toString());
-        command.add(output.toString());
+        command.add(staged.toString());
         command.addAll(packages);
         // The tool warns of every file of a package that asks for a module of Node.js the run time lacks. Of a
-        // package the project depends on that is worth saying; of Vitest, which the command adds for the tests and
-        // whose files for Node.js are never loaded, it is forty lines about nothing the project can change.
+        // package the project names, and of what is installed for one, that is worth saying; of Vitest, which the
+        // command adds for the tests and whose files for Node.js are never loaded, it is forty lines about nothing
+        // the project can change.
+        Set<String> heard = project.installedFor(told);
         Process process = process(command).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        Thread ending = new Thread(process::destroy, "micronaut-child");
+        Runtime.getRuntime().addShutdownHook(ending);
+        int status;
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
-                if (!line.startsWith("warning: ") || project.npmDependencies().stream().anyMatch(line.substring("warning: ".length())::startsWith)) {
+                if (!line.startsWith("warning: ") || heard.contains(warned(line))) {
                     System.err.println(line);
                 }
             }
+            status = process.waitFor();
+        } finally {
+            try {
+                Runtime.getRuntime().removeShutdownHook(ending);
+            } catch (IllegalStateException e) {
+                // the JVM is shutting down, and the hook runs
+            }
         }
-        int status = process.waitFor();
         if (status == 0) {
-            Files.writeString(stamp, inputs);
+            if (Files.exists(output)) {
+                Files.move(output, replaced);
+            }
+            Files.move(staged, output);
+            deleteRecursively(replaced);
+            write(stamp, inputs);
+        } else {
+            deleteRecursively(staged);
         }
         timed("npm packages read", started);
         return status;
+    }
+
+    /**
+     * @param line a warning of the tool that reads the npm packages
+     * @return the package it is of: the tool names it first
+     */
+    static String warned(String line) {
+        String text = line.substring("warning: ".length());
+        int end = text.indexOf(": ");
+        return end < 0 ? text : text.substring(0, end);
+    }
+
+    // What tells the packages that are installed from others. The description of each named package, as the compile
+    // tool tells one installation from another; what the package manager wrote when it last installed anything,
+    // since a package the named ones depend on is installed without their descriptions changing; and the class
+    // path of the tool that reads them, which another version of the command changes.
+    private String installedPackages(List<String> packages) throws IOException {
+        StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
+        List<Path> files = new ArrayList<>();
+        for (String name : packages) {
+            files.add(project.nodeModules().resolve(name).resolve("package.json"));
+        }
+        for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
+            files.add(project.nodeModules().resolve(written));
+        }
+        for (Path file : files) {
+            if (Files.isRegularFile(file)) {
+                installed.append(project.nodeModules().relativize(file)).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+            }
+        }
+        return installed.append(Files.readString(project.classpathFile("build"))).toString();
     }
 
     // The directories of the application on its class path: its classes, its npm packages, its resources
@@ -568,9 +800,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        if (Files.isDirectory(project.resources())) {
-            roots.add(project.resources());
-        }
+        roots.addAll(project.resourceRoots());
         return roots;
     }
 
@@ -586,9 +816,10 @@ public final class MicronautMain {
     // by this command or by Pyronaut, or one that is downloaded now. The command itself needs none to get here.
     private Jdk jdk() throws IOException {
         if (jdk == null) {
-            ProjectModel.Toolchain named = project.model().settings().toolchain();
+            // Where a JDK is downloaded from is for the user of the machine to say, in the environment, and not for
+            // a project: what is downloaded is run, and is kept for every project of the machine.
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
-                .require(JavaToolchain.JAVA_VERSION, named == null ? null : named.downloadUrl(), options.offline());
+                .require(JavaToolchain.JAVA_VERSION, System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), options.offline());
         }
         return jdk;
     }
@@ -602,10 +833,13 @@ public final class MicronautMain {
 
     // The start of a command line of the JVM with a class path, which is written to an argument file
     private List<String> java(List<Path> classpath) throws IOException {
-        Path arguments = Files.createTempFile(Files.createDirectories(project.state().resolve("tmp")), "java", ".args");
-        arguments.toFile().deleteOnExit();
         String joined = String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList());
-        Files.writeString(arguments, "-cp\n\"" + joined.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n");
+        String text = "-cp\n\"" + joined.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n";
+        // named by what it holds: the class paths of a project are few, and a file of each is all that is kept
+        Path arguments = project.state().resolve("tmp").resolve("java-" + digest(text).substring(0, 16) + ".args");
+        if (!Files.isRegularFile(arguments)) {
+            write(arguments, text);
+        }
         List<String> command = new ArrayList<>();
         command.add(jdk().java().toString());
         command.add("--enable-native-access=ALL-UNNAMED");
@@ -617,7 +851,7 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(Path directory, List<String> command) throws IOException, InterruptedException {
+    private int develop(Path directory, List<String> command, Step whileRunning) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
@@ -630,11 +864,18 @@ public final class MicronautMain {
             boolean changed = false;
             try {
                 while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written) {
-                        changed = true;
-                        System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
-                        process.destroy();
-                        process.waitFor();
+                    if (whileRunning != null) {
+                        whileRunning.run();
+                    }
+                    long now = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : written;
+                    if (now != written) {
+                        written = now;
+                        if (restartFor()) {
+                            changed = true;
+                            System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                            process.destroy();
+                            process.waitFor();
+                        }
                     }
                 }
             } finally {
@@ -650,6 +891,18 @@ public final class MicronautMain {
             if (!RelaunchMarker.taken(directory, process.exitValue())) {
                 return process.exitValue();
             }
+        }
+    }
+
+    // Whether the project file, which was written, is one to start again for: one that says other dependencies or
+    // settings than the command runs with. One that only has other scripts is not, and one that cannot be read is
+    // said and waited for: it is a file somebody is in the middle of editing.
+    private boolean restartFor() {
+        try {
+            return !Project.load(project.directory()).described().equals(project.described());
+        } catch (IOException | RuntimeException e) {
+            System.err.println("[micronaut] " + Project.FILE_NAME + " changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            return false;
         }
     }
 
@@ -695,6 +948,12 @@ public final class MicronautMain {
                 Files.delete(file);
             }
         }
+    }
+
+    // What is done every half second while the launcher runs
+    @FunctionalInterface
+    private interface Step {
+        void run() throws IOException;
     }
 
     /**
@@ -748,6 +1007,9 @@ public final class MicronautMain {
             }
             if (command == null) {
                 throw new IllegalArgumentException("No command");
+            }
+            if (update && locked) {
+                throw new IllegalArgumentException("--update writes micronaut.lock anew and --locked leaves it as it is: name one of them");
             }
             return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, List.copyOf(applicationArguments));
         }

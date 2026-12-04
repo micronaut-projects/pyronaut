@@ -49,7 +49,7 @@ class PyprojectReaderTest {
         assertEquals(Boolean.FALSE, model.settings().controlPanel().enabled());
         assertEquals("/control-panel", model.settings().controlPanel().path());
         assertEquals(Boolean.FALSE, model.settings().controlPanel().productionEnabled());
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
+        assertEquals(PythonProject.WHEEL_JVM, model.settings().packaging().format());
         assertEquals("jvm", model.settings().build().mode());
         assertEquals(Boolean.TRUE, PythonSettings.of(model).bytecodeEnabled());
         assertEquals("jvm", PythonSettings.of(model).processor().mode());
@@ -132,13 +132,13 @@ class PyprojectReaderTest {
 
         ProjectModel model = reader.readFile(file);
 
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
+        assertEquals(PythonProject.WHEEL_JVM, model.settings().packaging().format());
         assertEquals("jvm", model.settings().build().mode());
     }
 
     @Test
     void parsesEveryPackagingFormat() throws IOException {
-        for (ProjectModel.PackagingFormat format : ProjectModel.PackagingFormat.values()) {
+        for (ProjectModel.PackagingFormat format : PythonProject.PYPROJECT.formats()) {
             Path file = tempDir.resolve("pyproject.toml");
             Files.writeString(file, """
                 [project]
@@ -182,8 +182,11 @@ class PyprojectReaderTest {
             defaults.sources(), defaults.toolchain(), defaults.validation(),
             defaults.testResources(), defaults.controlPanelConfigured(), defaults.language()
         );
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, unpackaged.packaging().format());
+        // a model that was made by hand and names no format has the one every language has: the wheel is what
+        // a pyproject.toml has where it names none
+        assertEquals(ProjectModel.PackagingFormat.FAT_JAR, unpackaged.packaging().format());
         assertEquals("jvm", unpackaged.build().mode());
+        assertEquals(PythonProject.WHEEL_JVM, defaults.packaging().format());
     }
 
     @Test

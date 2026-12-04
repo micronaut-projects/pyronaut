@@ -59,6 +59,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * locked files. {@code pyronaut lock} records what was resolved
  * ({@link Mode#RECORD}).</p>
  *
+ * <p>A tool that keeps the lock itself opens it with {@link #keep}: what the lock lists is checked, what is
+ * resolved and not listed is added, and what is listed and no longer resolved is taken out ({@link Mode#UPDATE}).</p>
+ *
  * <p>The lock is process wide because the installers each create their own
  * {@link MavenClasspathResolver}; {@link PyronautInstallMain} activates it
  * once per invocation.</p>
@@ -78,7 +81,7 @@ final class DependencyLock {
     private static final String PYRONAUT_GROUP = "io.micronaut.pyronaut";
     private static final int MAX_REPORTED_VIOLATIONS = 20;
     private static final Set<String> UNLOCKED_CLASSIFIERS = Set.of("sources", "javadoc");
-    private static final DependencyLock OFF = new DependencyLock(null, Mode.OFF, Map.of(), null);
+    private static final DependencyLock OFF = new DependencyLock(null, Mode.OFF, Map.of(), null, Tool.PYRONAUT);
     private static final AtomicReference<DependencyLock> CURRENT = new AtomicReference<>(OFF);
 
     private final Path file;
@@ -88,12 +91,17 @@ final class DependencyLock {
     private final SortedMap<String, Entry> recorded = new ConcurrentSkipListMap<>();
     private final Set<String> violations = new ConcurrentSkipListSet<>();
     private final Map<Path, String> checksums = new ConcurrentHashMap<>();
+    private final Tool tool;
+    // whether an artifact has another checksum than the lock lists, and whether one that has is a snapshot
+    private volatile boolean mismatched;
+    private volatile boolean snapshotMismatched;
 
-    private DependencyLock(Path file, Mode mode, Map<String, Entry> locked, Path repository) {
+    private DependencyLock(Path file, Mode mode, Map<String, Entry> locked, Path repository, Tool tool) {
         this.file = file;
         this.mode = mode;
         this.locked = locked;
         this.repository = repository;
+        this.tool = tool;
     }
 
     /**
@@ -107,7 +115,36 @@ final class DependencyLock {
         /** Every artifact must be listed in the lock and match its checksum. */
         LOCKED,
         /** Resolved artifacts are recorded into the lock file. */
-        RECORD
+        RECORD,
+        /**
+         * The lock file is kept up to date: an artifact it lists must match its checksum, unless it is a snapshot,
+         * which is published again under the version it has; what is resolved is what the file lists afterwards.
+         */
+        UPDATE
+    }
+
+    /**
+     * The tool that keeps a lock, as the lock file and what a user reads tell of it.
+     *
+     * @param name   the name of the tool
+     * @param update the command that brings the lock up to date with the dependencies of the project
+     * @param renew  the command that writes the lock anew from what is resolved, whatever it lists
+     */
+    record Tool(String name, String update, String renew) {
+        static final Tool PYRONAUT = new Tool("Pyronaut", "pyronaut lock", "pyronaut lock");
+    }
+
+    /**
+     * What a resolution changed in the lock, in the coordinates of the artifacts.
+     *
+     * @param added       what was resolved and the lock did not list
+     * @param removed     what the lock listed and was not resolved
+     * @param republished the snapshots that are other files than the lock listed
+     */
+    record Change(List<String> added, List<String> removed, List<String> republished) {
+        boolean none() {
+            return added.isEmpty() && removed.isEmpty() && republished.isEmpty();
+        }
     }
 
     /**
@@ -153,11 +190,11 @@ final class DependencyLock {
             if (locked || repository != null) {
                 throw new IllegalArgumentException("--write-lock cannot be combined with --locked or --lock-repository");
             }
-            DependencyLock lock = new DependencyLock(normalized, Mode.RECORD, Map.of(), null);
+            DependencyLock lock = new DependencyLock(normalized, Mode.RECORD, Map.of(), null, Tool.PYRONAUT);
             // Several installer invocations (SDK setup and the project) record
             // into one lock file, so the entries already written are kept.
             if (Files.isRegularFile(normalized)) {
-                read(normalized).forEach(entry -> lock.recorded.put(entry.path(), entry));
+                lock.recorded.putAll(byPath(normalized, read(normalized)));
             }
             return lock;
         }
@@ -169,8 +206,7 @@ final class DependencyLock {
             }
             return OFF;
         }
-        Map<String, Entry> entries = new ConcurrentHashMap<>();
-        read(normalized).forEach(entry -> entries.put(entry.path(), entry));
+        Map<String, Entry> entries = byPath(normalized, read(normalized));
         Path lockRepository = null;
         if (repository != null) {
             lockRepository = repository.toAbsolutePath().normalize();
@@ -178,7 +214,37 @@ final class DependencyLock {
                 throw new IllegalArgumentException("Lock repository " + lockRepository + " is not a directory");
             }
         }
-        return new DependencyLock(normalized, enforced ? Mode.LOCKED : Mode.VERIFY, Map.copyOf(entries), lockRepository);
+        return new DependencyLock(normalized, enforced ? Mode.LOCKED : Mode.VERIFY, Map.copyOf(entries), lockRepository, Tool.PYRONAUT);
+    }
+
+    /**
+     * Opens the lock of a project whose tool keeps it up to date with each resolution, and has no command that
+     * writes it.
+     *
+     * @param file   the lock file
+     * @param tool   the tool
+     * @param locked whether every artifact must be listed in the lock, which is then left as it is
+     * @param renew  whether the lock is written anew from what is resolved, whatever it lists
+     * @return the lock
+     * @throws IOException if the lock file cannot be read
+     */
+    static DependencyLock keep(Path file, Tool tool, boolean locked, boolean renew) throws IOException {
+        Path normalized = file.toAbsolutePath().normalize();
+        if (locked && renew) {
+            throw new IllegalArgumentException("A lock that is written anew cannot be required to list every artifact");
+        }
+        if (renew) {
+            return new DependencyLock(normalized, Mode.RECORD, Map.of(), null, tool);
+        }
+        if (!Files.isRegularFile(normalized)) {
+            if (locked) {
+                throw new IllegalArgumentException("Locked resolution requires " + normalized
+                    + ", which does not exist. Run `" + tool.update() + "` to create it.");
+            }
+            return new DependencyLock(normalized, Mode.UPDATE, Map.of(), null, tool);
+        }
+        Map<String, Entry> entries = byPath(normalized, read(normalized, Files.readAllBytes(normalized), tool));
+        return new DependencyLock(normalized, locked ? Mode.LOCKED : Mode.UPDATE, Map.copyOf(entries), null, tool);
     }
 
     Mode mode() {
@@ -194,7 +260,7 @@ final class DependencyLock {
      * cached from an earlier invocation cannot be reused unchecked.
      */
     boolean requiresResolution() {
-        return mode == Mode.RECORD || mode == Mode.LOCKED;
+        return mode == Mode.RECORD || mode == Mode.LOCKED || mode == Mode.UPDATE;
     }
 
     Path repository() {
@@ -261,8 +327,23 @@ final class DependencyLock {
         }
         if (mode == Mode.RECORD) {
             record(artifact, origin, path, checksum);
+        } else if (mode == Mode.UPDATE) {
+            update(artifact, origin, path, file, checksum);
         } else {
             verify(artifact, path, file, checksum);
+        }
+    }
+
+    // What the lock lists and is the file it listed stays as it was written, with the origin it had then: a later
+    // resolution finds it in the local repository. A snapshot is another file when it was published again.
+    private void update(Artifact artifact, ArtifactRepository origin, String path, Path resolved, String checksum) {
+        Entry entry = locked.get(path);
+        if (entry != null && entry.sha256().equalsIgnoreCase(checksum)) {
+            recorded.put(path, entry);
+        } else if (entry == null || artifact.isSnapshot()) {
+            record(artifact, origin, path, checksum);
+        } else {
+            verify(artifact, path, resolved, checksum);
         }
     }
 
@@ -281,18 +362,45 @@ final class DependencyLock {
         recorded.put(path, new Entry(coordinates(artifact), path, repository, "", checksum));
     }
 
-    private void verify(Artifact artifact, String path, Path file, String checksum) {
+    private void verify(Artifact artifact, String path, Path resolved, String checksum) {
         Entry entry = locked.get(path);
         if (entry == null) {
             if (mode == Mode.LOCKED) {
-                violations.add(coordinates(artifact) + " is not in " + FILE_NAME);
+                violations.add(coordinates(artifact) + " is not in " + file.getFileName());
             }
             return;
         }
         if (!entry.sha256().equalsIgnoreCase(checksum)) {
-            violations.add(coordinates(artifact) + " does not match " + FILE_NAME + ": expected sha256 "
-                + entry.sha256() + " but " + file + " has " + checksum);
+            mismatched = true;
+            if (artifact.isSnapshot()) {
+                snapshotMismatched = true;
+            }
+            violations.add(coordinates(artifact) + " does not match " + file.getFileName() + ": expected sha256 "
+                + entry.sha256() + " but " + resolved + " has " + checksum);
         }
+    }
+
+    /**
+     * @return what the resolutions so far change in the lock that is kept up to date or written anew; nothing for
+     *     a lock that is only read
+     */
+    Change change() {
+        if (mode != Mode.RECORD && mode != Mode.UPDATE) {
+            return new Change(List.of(), List.of(), List.of());
+        }
+        List<String> added = new ArrayList<>();
+        List<String> removed = new ArrayList<>();
+        List<String> republished = new ArrayList<>();
+        for (Entry entry : recorded.values()) {
+            Entry listed = locked.get(entry.path());
+            if (listed == null) {
+                added.add(entry.coordinates());
+            } else if (!listed.sha256().equalsIgnoreCase(entry.sha256())) {
+                republished.add(entry.coordinates());
+            }
+        }
+        locked.values().stream().filter(entry -> !recorded.containsKey(entry.path())).map(Entry::coordinates).sorted().forEach(removed::add);
+        return new Change(List.copyOf(added), List.copyOf(removed), List.copyOf(republished));
     }
 
     /**
@@ -310,9 +418,14 @@ final class DependencyLock {
         if (reported.size() > MAX_REPORTED_VIOLATIONS) {
             message.append("\n  (+").append(reported.size() - MAX_REPORTED_VIOLATIONS).append(" more)");
         }
-        message.append("\nIf the dependencies changed intentionally, run `pyronaut lock` to update ")
-            .append(FILE_NAME)
+        // an artifact that is not listed is added by the command that brings the lock up to date, and one that
+        // is another file than the lock lists only by the command that writes the lock anew
+        message.append("\nIf the dependencies changed intentionally, run `").append(mismatched ? tool.renew() : tool.update()).append("` to update ")
+            .append(file.getFileName())
             .append(". A checksum mismatch can also mean a corrupted or tampered local repository entry.");
+        if (snapshotMismatched) {
+            message.append(" A snapshot that was published again under its version is another file than the one that was locked.");
+        }
         throw new ProjectModelException(message.toString());
     }
 
@@ -324,7 +437,7 @@ final class DependencyLock {
             return ". Locked resolution only uses the lock repository " + repository
                 + "; make sure it contains every artifact listed in " + file
                 + " (artifacts recorded as bundled or local are taken from the local Maven repository instead)"
-                + ", or run `pyronaut lock` if the dependencies changed";
+                + ", or run `" + tool.update() + "` if the dependencies changed";
         }
         return "";
     }
@@ -333,24 +446,37 @@ final class DependencyLock {
      * Writes the recorded artifacts to the lock file.
      */
     void write() throws IOException {
-        if (mode != Mode.RECORD) {
+        if (mode != Mode.RECORD && mode != Mode.UPDATE) {
             return;
         }
         check();
+        if (mode == Mode.UPDATE && Files.isRegularFile(file) && recorded.equals(locked)) {
+            // nothing changed: the file is left as it is, with the time it has
+            return;
+        }
         Files.createDirectories(file.getParent());
         Path temporary = file.resolveSibling(file.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
-        Files.writeString(temporary, render(recorded.values()), StandardCharsets.UTF_8);
         try {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(temporary, render(recorded.values(), tool), StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            // what a write that failed left beside the lock
+            Files.deleteIfExists(temporary);
         }
     }
 
     static String render(Collection<Entry> entries) {
+        return render(entries, Tool.PYRONAUT);
+    }
+
+    static String render(Collection<Entry> entries, Tool tool) {
         StringBuilder toml = new StringBuilder()
-            .append("# This file is generated by `pyronaut lock`. Do not edit it by hand.\n")
-            .append("# It lists every Maven artifact Pyronaut resolves, with its SHA-256 checksum.\n")
+            .append("# This file is generated by `").append(tool.update()).append("`. Do not edit it by hand.\n")
+            .append("# It lists every Maven artifact ").append(tool.name()).append(" resolves, with its SHA-256 checksum.\n")
             .append("version = ").append(FORMAT_VERSION).append('\n');
         entries.stream()
             .sorted(java.util.Comparator.comparing(Entry::path))
@@ -363,11 +489,27 @@ final class DependencyLock {
         return toml.toString();
     }
 
+    // The entries of a lock by their paths. A path that is listed twice is refused: the last of them would be the
+    // one that is checked, and a second entry is how a merge leaves a file.
+    private static Map<String, Entry> byPath(Path file, List<Entry> entries) {
+        Map<String, Entry> listed = new ConcurrentHashMap<>();
+        for (Entry entry : entries) {
+            if (listed.putIfAbsent(entry.path(), entry) != null) {
+                throw new IllegalArgumentException("Invalid " + file + ": artifact path " + entry.path() + " is listed twice");
+            }
+        }
+        return listed;
+    }
+
     static List<Entry> read(Path file) throws IOException {
         return read(file, Files.readAllBytes(file));
     }
 
     static List<Entry> read(Path file, byte[] contents) throws IOException {
+        return read(file, contents, Tool.PYRONAUT);
+    }
+
+    static List<Entry> read(Path file, byte[] contents, Tool tool) throws IOException {
         JsonNode parsed;
         try {
             parsed = Parser.parse(new String(contents, StandardCharsets.UTF_8));
@@ -377,7 +519,7 @@ final class DependencyLock {
         JsonNode version = parsed.get("version");
         if (version == null || !version.isNumber() || !Integer.toString(FORMAT_VERSION).equals(version.getNumberValue().toString())) {
             throw new IllegalArgumentException("Unsupported " + file + " format version; expected version = "
-                + FORMAT_VERSION + ". Run `pyronaut lock` to regenerate it.");
+                + FORMAT_VERSION + ". Run `" + tool.renew() + "` to regenerate it.");
         }
         JsonNode artifacts = parsed.get("artifact");
         if (artifacts == null) {

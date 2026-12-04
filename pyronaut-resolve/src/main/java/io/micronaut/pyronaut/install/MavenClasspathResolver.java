@@ -133,6 +133,10 @@ final class MavenClasspathResolver {
     private final Supplier<String> pyronautVersionProvider;
     // what the language of the project adds to its scopes: Python unless another is named
     private GuestLanguage language = GuestLanguage.PYTHON;
+    // whether a scope is given what it has on any platform, and not only what it has on this one
+    private boolean everyPlatform;
+    // whether the sources of the artifacts are resolved beside them, for an editor that shows them
+    private boolean editorArtifacts = true;
 
     MavenClasspathResolver() {
         this(newRepositorySystem(), new ProxyConfigurationLoader(), System::getenv, MavenClasspathResolver::resolvePyronautVersion);
@@ -180,6 +184,36 @@ final class MavenClasspathResolver {
     MavenClasspathResolver language(GuestLanguage language) {
         this.language = language;
         return this;
+    }
+
+    /**
+     * Has a scope resolve what it has on any platform. What comes of it is not a class path to run on: it is what
+     * a lock lists, which is one file for the machines of every platform.
+     *
+     * @return this resolver
+     */
+    MavenClasspathResolver everyPlatform() {
+        this.everyPlatform = true;
+        return this;
+    }
+
+    /**
+     * Leaves the sources of the artifacts where they are: nothing of what this resolver is asked for shows them.
+     * Each is a download of its own otherwise, for every scope.
+     *
+     * @return this resolver
+     */
+    MavenClasspathResolver withoutEditorArtifacts() {
+        this.editorArtifacts = false;
+        return this;
+    }
+
+    /**
+     * @param scope a scope
+     * @return whether what this machine resolves for the scope is what a machine of any platform does
+     */
+    static boolean samePlatforms(InstallScope scope) {
+        return scope != InstallScope.DEVELOPMENT_RUNTIME || isMacOs();
     }
 
     List<Path> resolveScope(ProjectModel model,
@@ -455,8 +489,11 @@ final class MavenClasspathResolver {
             CollectResult collected = repositorySystem.collectDependencies(session, collectRequest);
             // Collection can materialize managed/BOM edges during its first pass;
             // repeat once so those newly materialized artifacts are included before
-            // the fixed progress denominator is used by resolution.
-            collected = repositorySystem.collectDependencies(session, collectRequest);
+            // the fixed progress denominator is used by resolution. Where no progress is shown there is no
+            // denominator to fix, and the graph is collected once.
+            if (progressListener != null) {
+                collected = repositorySystem.collectDependencies(session, collectRequest);
+            }
             if (progressListener != null) progressListener.begin();
             if (progressListener != null && model.settings() != null && requiresPyronautManagedDependencies(model)) {
                 String toolVersion = normalizedVersion(pyronautVersionProvider.get());
@@ -536,7 +573,7 @@ final class MavenClasspathResolver {
                 .filter(Objects::nonNull)
                 .toList();
             editorBinaries.forEach(configuration.verification()::verifyArtifact);
-            List<ResolvedEditorArtifact> editorArtifacts = resolveEditorArtifacts(editorBinaries, repositories, session);
+            List<ResolvedEditorArtifact> editorArtifacts = this.editorArtifacts ? resolveEditorArtifacts(editorBinaries, repositories, session) : List.of();
             validateProductionControlPanelSecurity(model, scope, result);
             lock.check();
             configuration.verification().check();
@@ -716,7 +753,7 @@ final class MavenClasspathResolver {
                 addDefaultCoordinate(runtime, dependencies, module, managedVersions);
             }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-            if (isMacOs()) {
+            if (everyPlatform || isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
             }
             addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
