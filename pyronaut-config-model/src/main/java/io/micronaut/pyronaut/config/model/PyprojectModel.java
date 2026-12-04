@@ -217,8 +217,25 @@ public record PyprojectModel(Project project,
      * @param incremental whether incremental compilation is enabled
      * @param pythonIncrementalMode handling of dynamic or unresolved Python relationships
      * @param daemon whether the compiler daemon is enabled
+     * @param typeCheck the tool.pyronaut.processor.type-check table
+     * @param staticCompilation the tool.pyronaut.processor.static-compilation table
      */
-    public record Processor(String mode, Boolean incremental, String pythonIncrementalMode, Boolean daemon) {
+    public record Processor(String mode,
+                            Boolean incremental,
+                            String pythonIncrementalMode,
+                            Boolean daemon,
+                            TypeCheck typeCheck,
+                            StaticCompilation staticCompilation) {
+        /**
+         * @param mode processor execution mode
+         * @param incremental whether incremental compilation is enabled
+         * @param pythonIncrementalMode handling of dynamic or unresolved Python relationships
+         * @param daemon whether the compiler daemon is enabled
+         */
+        public Processor(String mode, Boolean incremental, String pythonIncrementalMode, Boolean daemon) {
+            this(mode, incremental, pythonIncrementalMode, daemon, TypeCheck.DEFAULT, StaticCompilation.DEFAULT);
+        }
+
         /**
          * @param mode processor execution mode
          */
@@ -245,13 +262,57 @@ public record PyprojectModel(Project project,
     }
 
     /**
+     * tool.pyronaut.processor.type-check table.
+     *
+     * @param mode how Python sources are checked against the Java types they use: off, warn or error
+     */
+    public record TypeCheck(String mode) {
+        /**
+         * The defaults: no checking.
+         */
+        public static final TypeCheck DEFAULT = new TypeCheck("off");
+    }
+
+    /**
+     * tool.pyronaut.processor.static-compilation table.
+     *
+     * @param mode which Python method bodies are compiled to Java: off, annotated or all
+     * @param report the directory the report is written to, relative to the project
+     * @param strict whether an explicit CompileStatic that cannot be honoured fails the build
+     */
+    public record StaticCompilation(String mode, String report, Boolean strict) {
+        /**
+         * The defaults: no compilation, the report under the project's pyronaut directory.
+         */
+        public static final StaticCompilation DEFAULT = new StaticCompilation("off", "__pyronaut__/reports/static-compilation", Boolean.FALSE);
+    }
+
+    /**
      * tool.pyronaut.test table.
      *
      * @param mode test execution mode (for example jvm or native)
      * @param engine test engine selection
      * @param verbose whether application logs and test framework output stream to the console instead of the report
+     * @param continuous how continuous testing runs the tests again on the JVM toolchain, restart or process
+     * @param reportPath the path the live HTML report of continuous testing is served at, null for the default
      */
-    public record Test(String mode, TestEngine engine, Boolean verbose) {
+    public record Test(String mode, TestEngine engine, Boolean verbose, String continuous, String reportPath) {
+        /**
+         * The path the live HTML report is served at by default.
+         */
+        public static final String DEFAULT_REPORT_PATH = "/tests/";
+
+        /**
+         * Compatibility constructor with the default report path.
+         *
+         * @param mode test execution mode
+         * @param engine test engine selection
+         * @param verbose whether test output streams to the console
+         */
+        public Test(String mode, TestEngine engine, Boolean verbose) {
+            this(mode, engine, verbose, null, null);
+        }
+
         /**
          * Compatibility constructor using the default test engine.
          *
@@ -277,6 +338,13 @@ public record PyprojectModel(Project project,
          */
         public boolean verboseEnabled() {
             return Boolean.TRUE.equals(verbose);
+        }
+
+        /**
+         * @return the path the live HTML report of continuous testing is served at
+         */
+        public String reportPathOrDefault() {
+            return reportPath == null || reportPath.isBlank() ? DEFAULT_REPORT_PATH : reportPath.strip();
         }
     }
 

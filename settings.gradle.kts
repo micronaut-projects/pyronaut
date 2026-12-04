@@ -37,6 +37,7 @@ rootProject.name = "pyronaut-parent"
 include("pyronaut")
 include("pyronaut-config-model")
 include("pyronaut-build-annotations")
+include("pyronaut-imports")
 include("pyronaut-direct-source")
 include("pyronaut-install")
 include("pyronaut-processor")
@@ -51,6 +52,7 @@ include("pyronaut-test-resources-server")
 include("pyronaut-tui")
 include("pyronaut-vscode")
 include("pyronaut-pytest")
+include("pyronaut-report")
 include("pyronaut-bom")
 include("pyronaut-logging")
 include("pyronaut-logback")
@@ -89,5 +91,25 @@ dependencyResolutionManagement {
     }
     repositories {
         mavenCentral()
+    }
+}
+
+if (micronautVersion.endsWith("-SNAPSHOT")) {
+    // An unreleased core is built from source: including a checkout of the core branch of the snapshot
+    // substitutes its projects for every io.micronaut core module the build resolves.
+    // pyronaut.micronaut.core.checkout names the checkout, by default micronaut-core in this repository.
+    val micronautCoreCheckout = providers.gradleProperty("pyronaut.micronaut.core.checkout").orNull.takeIfNotBlank()
+        ?.let { file(it) }
+        ?: file("micronaut-core")
+    if (!micronautCoreCheckout.resolve("settings.gradle").isFile) {
+        throw GradleException(
+            "Micronaut core $micronautVersion is built from source, but ${micronautCoreCheckout.absolutePath} " +
+                "is not a core checkout: set pyronaut.micronaut.core.checkout to a checkout of " +
+                "the core branch of that snapshot"
+        )
+    }
+    gradle.extra["pyronaut.micronaut.core.checkout"] = micronautCoreCheckout
+    includeBuild(micronautCoreCheckout) {
+        name = "micronaut-core"
     }
 }

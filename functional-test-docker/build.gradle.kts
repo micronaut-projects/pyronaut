@@ -196,6 +196,7 @@ val stagedPyronautProjectPaths = listOf(
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-logback",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
 )
 
@@ -1578,6 +1579,9 @@ val installApp by tasks.registering {
     // Resolves through the test home's Maven repository, so not while it is being published to
     mustRunAfter(":publishToTestHomeRepository")
     dependsOn(publishFixtureArtifactsToMavenLocal, installFixtureLaunchers, installPytest)
+    // the app resolves through ~/.m2: wait for a core snapshot built from source to be published there, and
+    // for the download markers that would hide it to be dropped
+    mustRunAfter(":micronaut-pyronaut:prepareSdkMavenLocalEnvironment")
     inputs.files(
         fixtureAppDir.file("pyproject.toml"),
         fixtureAppDir.file("setup.py"),
@@ -1671,7 +1675,24 @@ val verifyEditorSupport by tasks.registering {
         )
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
-            "def Inject() -> Callable[[_T], _T]:",
+            "def Inject() -> _M:",
+            "Jakarta inject stubs"
+        )
+        // as a decorator a call takes the default of _M, an annotation that returns what it decorates with its type
+        // intact; as a default value it takes the type expected of it, which the unbound _M leaves to the type checker
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "_M = _TypeVarWithDefault(\"_M\", default=_Annotation)",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def __call__(self, target: _T, /) -> _T: ...",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def Inject(target: _T, /) -> _T:",
             "Jakarta inject stubs"
         )
         requireFixtureFileContains(

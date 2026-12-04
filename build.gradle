@@ -194,8 +194,11 @@ subprojects {
                 // can hold other artifacts of the group that this build does not publish
                 doFirst {
                     def coordinates = publishTask.publication
-                    new File(testHomeRepository,
-                        "${coordinates.groupId.replace('.', '/')}/${coordinates.artifactId}/${coordinates.version}").deleteDir()
+                    def versionDir = new File(testHomeRepository,
+                        "${coordinates.groupId.replace('.', '/')}/${coordinates.artifactId}/${coordinates.version}")
+                    if (!versionDir.deleteDir()) {
+                        throw new GradleException("Cannot remove stale TestHome publication at ${versionDir.absolutePath}")
+                    }
                 }
             }
         }
