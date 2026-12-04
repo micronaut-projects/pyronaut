@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.test.PyronautTestMain;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -68,7 +69,6 @@ public final class PyronautTestReload extends MicronautDevMain {
     /**
      * The Python source the GraalPy context of a run evaluates after the generated launcher.
      */
-    static final String APPLICATION_MAIN_PROPERTY = "pyronaut.dev.test.application-main";
     /**
      * The test engines that run, by identifier, separated by commas: {@code tool.pyronaut.test.engine}.
      */
@@ -125,7 +125,6 @@ public final class PyronautTestReload extends MicronautDevMain {
         System.setProperty(EVENTS_PROPERTY, layout.reports().resolve("events.ndjson").toString());
         System.setProperty(PROJECT_DIR_PROPERTY, root.toString());
         System.setProperty(TESTS_ROOT_PROPERTY, relative(root, layout.pythonTests()));
-        System.setProperty(APPLICATION_MAIN_PROPERTY, PyronautTestMain.applicationMain(layout.pythonTests()));
         System.setProperty(ENGINES_PROPERTY, String.join(",", engines(model.pyronaut().test().engine())));
         int status = new PyronautTestReload().runForStatus(new String[] {MANIFEST_OPTION, manifest.toString()});
         return status == 0 ? 0 : TESTS_FAILED;
@@ -282,10 +281,13 @@ public final class PyronautTestReload extends MicronautDevMain {
                     path = path + ".py";
                 }
                 // the engine names the file by its absolute path, with the platform's separator
-                String pattern = (Path.of(path).isAbsolute() ? path : "*/" + path).replace('/', java.io.File.separatorChar);
+                String pattern = (absoluteSelector(path) ? path : "*/" + path).replace('/', File.separatorChar);
                 patterns.add(node >= 0 ? pattern + "." + value.substring(node + 2) : pattern);
             } else {
                 patterns.add(value);
+                if (value.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
+                    patterns.add("*" + File.separator + value + ".py");
+                }
             }
         }
         return List.copyOf(patterns);
@@ -301,6 +303,13 @@ public final class PyronautTestReload extends MicronautDevMain {
 
     private static String relative(Path root, Path path) {
         return path.startsWith(root) ? root.relativize(path).toString().replace('\\', '/') : path.toString();
+    }
+
+    private static boolean absoluteSelector(String path) {
+        if (File.separatorChar == '\\') {
+            return path.startsWith("//") || path.matches("[a-zA-Z]:/.*");
+        }
+        return path.startsWith("/");
     }
 
     private static List<String> strings(List<Path> paths) {
