@@ -5537,6 +5537,19 @@ enabled = false
                 self.assertEqual(0, cli.run(["test", "-t", "--project-dir", str(project_dir)], resolver=resolver))
                 in_process.assert_called_once()
 
+    def test_continuous_cli_leaves_invalid_values_to_the_model_reader(self):
+        for invalid in ('["process"]', '{mode = "process"}'):
+            with self.subTest(value=invalid), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._continuous_test_project(temp_dir, continuous="process")
+                manifest = project / "pyproject.toml"
+                config = manifest.read_text(encoding="utf-8")
+                manifest.write_text(config.replace('continuous = "process"', f"continuous = {invalid}"), encoding="utf-8")
+                resolver, _ = self._continuous_test_resolver(temp_dir)
+                with patch.object(cli, "_run_preflight", return_value=cli.PRECONDITION_FAILED) as preflight:
+                    code = cli.run(["test", "-t", "--no-install", "--project-dir", str(project)], resolver=resolver)
+                self.assertEqual(cli.PRECONDITION_FAILED, code)
+                preflight.assert_called_once()
+
     def test_continuous_tests_without_a_terminal_run_once_in_test_mode(self):
         executed: list[list[str]] = []
         with tempfile.TemporaryDirectory() as temp_dir:
