@@ -157,8 +157,15 @@ class E2EFlowTest(unittest.TestCase):
     def test_jvm_dev_recompiles_a_facade_import_after_edit(self):
         with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
             project = Path(temp_dir)
+            import tomllib
+
+            fixture = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+            with (fixture / "pyproject.toml").open("rb") as manifest:
+                repositories = tomllib.load(manifest)["tool"]["pyronaut"]["repositories"]
+            repositories = [repo for repo in repositories if Path(repo).is_absolute() or repo == "mavenCentral"]
             (project / "pyproject.toml").write_text(
                 '[project]\nname = "facade-reload"\nversion = "1.0.0"\n'
+                f'[tool.pyronaut]\nrepositories = {json.dumps(repositories)}\n'
                 '[tool.pyronaut.test-resources]\nenabled = false\n',
                 encoding="utf-8",
             )
@@ -177,7 +184,8 @@ class ReloadController:
             port = self._allocate_port()
             process = subprocess.Popen(
                 self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
-                stdout=output, stderr=subprocess.STDOUT, env=self._env(), cwd=project, start_new_session=True,
+                stdout=output, stderr=subprocess.STDOUT, env=self._env({"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}),
+                cwd=project, start_new_session=True,
             )
             try:
                 pid = self._wait_for_http(f"http://127.0.0.1:{port}/before", timeout_seconds=120)
