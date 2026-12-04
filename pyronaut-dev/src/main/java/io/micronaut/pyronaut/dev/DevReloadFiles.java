@@ -15,6 +15,10 @@
  */
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.CompilationRequest;
+import io.micronaut.dev.compile.CompilationResult;
+import io.micronaut.dev.compile.SourceCompiler;
+import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
@@ -29,7 +33,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * The files the launchers of the development runtime share: the project's paths, the classpath
@@ -255,6 +263,59 @@ final class DevReloadFiles {
     }
 
     /**
+     * Makes the next {@code pyronaut process} compile the passes again, from here on written by the development
+     * runtime: their source fingerprints and incremental state describe the output as the processor left it.
+     *
+     * @param pyronautDir The {@code __pyronaut__} directory
+     * @param passes The passes, {@code main} or {@code test}
+     * @throws IOException if a file cannot be deleted
+     */
+    static void forgetProcessorState(Path pyronautDir, String... passes) throws IOException {
+        for (String pass : passes) {
+            Files.deleteIfExists(pyronautDir.resolve("processor-" + pass + ".sha256"));
+            deleteRecursively(pyronautDir.resolve("incremental").resolve(pass));
+        }
+    }
+
+    /**
+     * The compilers, each forgetting the processor's state of the passes before it compiles, under the lock of its
+     * output the development runtime holds across a compilation: a {@code pyronaut process} that ran meanwhile recorded
+     * the fingerprint of the sources it compiled, which the classes would no longer match, so that it would take a
+     * later return to those sources for a cache hit.
+     *
+     * @param compilers The compilers by language
+     * @param pyronautDir The {@code __pyronaut__} directory
+     * @param passes The passes whose output the compilers write
+     * @return The compilers to use
+     */
+    static Map<SourceKind, SourceCompiler> forgettingProcessorState(Map<SourceKind, SourceCompiler> compilers,
+                                                                    Path pyronautDir,
+                                                                    String... passes) {
+        Map<SourceKind, SourceCompiler> forgetting = new LinkedHashMap<>();
+        // a compiler handling several languages is one compiler, wrapped once
+        Map<SourceCompiler, SourceCompiler> wrapped = new IdentityHashMap<>();
+        Runnable forget = () -> forgetProcessorStateUnchecked(pyronautDir, passes);
+        compilers.forEach((kind, compiler) -> forgetting.put(kind,
+            wrapped.computeIfAbsent(compiler, delegate -> new ForgettingProcessorState(delegate, forget))));
+        return forgetting;
+    }
+
+    /**
+     * {@link #forgetProcessorState(Path, String...)} as the development runtime takes the outputs over, under its
+     * lock of them.
+     *
+     * @param pyronautDir The {@code __pyronaut__} directory
+     * @param passes The passes
+     */
+    static void forgetProcessorStateUnchecked(Path pyronautDir, String... passes) {
+        try {
+            forgetProcessorState(pyronautDir, passes);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot take the processed outputs over from pyronaut process", e);
+        }
+    }
+
+    /**
      * Deletes a directory and what it holds, if it exists.
      *
      * @param directory The directory
@@ -268,6 +329,41 @@ final class DevReloadFiles {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(file);
             }
+        }
+    }
+
+    /**
+     * A compiler that forgets the processor's state before each compilation.
+     *
+     * @param delegate The compiler
+     * @param forget What forgets it
+     */
+    private record ForgettingProcessorState(SourceCompiler delegate, Runnable forget) implements SourceCompiler {
+
+        @Override
+        public Set<SourceKind> kinds() {
+            return delegate.kinds();
+        }
+
+        @Override
+        public Set<SourceKind> jointKinds() {
+            return delegate.jointKinds();
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return delegate.isAvailable();
+        }
+
+        @Override
+        public CompilationResult compile(CompilationRequest request) {
+            forget.run();
+            return delegate.compile(request);
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
         }
     }
 }

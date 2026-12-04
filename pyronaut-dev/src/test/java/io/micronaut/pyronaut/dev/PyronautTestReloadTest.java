@@ -1,11 +1,14 @@
 package io.micronaut.pyronaut.dev;
 
 import io.micronaut.dev.compile.SourceKind;
+import io.micronaut.dev.livereload.LiveReloadScript;
+import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.DevMode;
 import io.micronaut.dev.manifest.TestSettings;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,9 +16,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,7 +66,8 @@ class PyronautTestReloadTest {
 
         assertEquals(DevMode.TEST, manifest.mode());
         Path classes = pyronaut.resolve("classes");
-        Path testClasses = pyronaut.resolve("test-classes");
+        // test mode's own output, which no pyronaut process writes
+        Path testClasses = pyronaut.resolve("micronaut-dev/test/test-classes");
         // the tests load ahead of the classes under test, from one generation
         assertEquals(List.of(testClasses, classes), manifest.reloadableRoots());
         assertEquals(project.resolve("src").toAbsolutePath().normalize(), manifest.sourceRoots(SourceKind.PYTHON).getFirst().path());
@@ -129,10 +138,15 @@ class PyronautTestReloadTest {
     void preparingTakesTheProcessedTestsOverFromThePyronautProcessor() throws Exception {
         PyronautTestReload.Layout layout = layout("");
         Path pyronaut = project.resolve("__pyronaut__");
-        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests
-        Path stale = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        // what an earlier run of test mode left in its own output
+        Path stale = layout.testClasses().resolve("META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
         Files.createDirectories(stale.getParent());
         Files.writeString(stale, "def hello(): return 'old'\n");
+        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests into its own
+        // output, which test mode neither reads nor needs to delete
+        Path processorTests = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        Files.createDirectories(processorTests.getParent());
+        Files.writeString(processorTests, "def hello(): return 'old'\n");
         Files.createDirectories(pyronaut.resolve("test-sources"));
         Files.createDirectories(pyronaut.resolve("incremental/test"));
         Files.createDirectories(pyronaut.resolve("incremental/main"));
@@ -143,8 +157,12 @@ class PyronautTestReloadTest {
 
         Path file = PyronautTestReload.prepare(layout, List.of());
 
-        assertFalse(Files.exists(pyronaut.resolve("test-classes")));
+        assertFalse(Files.exists(layout.testClasses()));
         assertFalse(Files.exists(pyronaut.resolve("test-sources")));
+        // a test pass of pyronaut process, run before or after this, writes elsewhere: the runtime compiles the tests
+        // into an output of its own when it starts
+        assertTrue(Files.exists(processorTests));
+        assertFalse(layout.testClasses().startsWith(pyronaut.resolve("test-classes")));
         assertFalse(Files.exists(pyronaut.resolve("processor-test.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("incremental/test")));
@@ -154,6 +172,65 @@ class PyronautTestReloadTest {
         // the application compiles with the bytecode setting pyronaut process compiled it with, so that both write the same files
         assertEquals(List.of("-Amain=true", "-Amicronaut.python.bytecode=true"), manifest.compileOptions(SourceKind.PYTHON));
         assertEquals(List.of("-Atest=true"), manifest.testView().compileOptions(SourceKind.PYTHON));
+    }
+
+    @Test
+    void theLiveReportIsServedOnAPortOtherThanThatOfDevelopmentMode() throws Exception {
+        PyronautTestReload.Layout layout = layout("");
+        Path pyronaut = project.resolve("__pyronaut__").toAbsolutePath().normalize();
+        Path testDir = Files.createDirectories(pyronaut.resolve("micronaut-dev/test"));
+        Path devDir = pyronaut.resolve("micronaut-dev");
+
+        DevManifest tests = DevManifest.load(PyronautTestReload.writeManifest(layout, testDir, List.of(), List.of(), List.of(), List.of(), List.of(), List.of()));
+        DevManifest dev = DevManifest.load(PyronautDevReload.writeManifest(project, devDir, layout.classes(), layout.python(), layout.java(),
+            List.of(), List.of(), List.of(), List.of(), List.of()));
+
+        // pyronaut dev keeps the default port; the report of pyronaut test -t is served beside it
+        assertEquals(LiveReloadScript.DEFAULT_PORT, dev.liveReload().port());
+        assertEquals(PyronautTestReload.LIVERELOAD_PORT, tests.liveReload().port());
+        assertNotEquals(dev.liveReload().port(), tests.liveReload().port());
+        // and both compile into the processed classes, under the same lock, each with generations of its own
+        assertEquals(dev.classOutput(SourceKind.PYTHON), tests.classOutput(SourceKind.PYTHON));
+        assertEquals(pyronaut.resolve("micronaut-dev/test/generations"), tests.generations());
+    }
+
+    @Test
+    void preparingWaitsForAProcessWritingTheProcessedClasses() throws Exception {
+        PyronautTestReload.Layout layout = layout("");
+        Path hash = project.resolve("__pyronaut__/processor-main.sha256");
+        Files.writeString(hash, "x");
+
+        CompletableFuture<Path> prepared;
+        // as pyronaut process holds it, run by pyronaut dev for its launch
+        try (ProcessedOutputLock.Hold hold = ProcessedOutputLock.lock(layout.classes(), () -> { })) {
+            prepared = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return PyronautTestReload.prepare(layout, List.of());
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            assertThrows(TimeoutException.class, () -> prepared.get(300, TimeUnit.MILLISECONDS));
+            assertTrue(Files.exists(hash));
+        }
+        prepared.get(10, TimeUnit.SECONDS);
+        assertFalse(Files.exists(hash));
+    }
+
+    @Test
+    void theRuntimeForgetsTheProcessorStateAgainUnderItsOwnLock() throws Exception {
+        PyronautTestReload.Layout layout = layout("");
+        Path pyronaut = project.resolve("__pyronaut__");
+        Path manifest = PyronautTestReload.prepare(layout, List.of());
+        // a pyronaut process run between prepare and the runtime's launch, as pyronaut dev's
+        Files.writeString(pyronaut.resolve("processor-main.sha256"), "x");
+        Files.createDirectories(pyronaut.resolve("incremental/main"));
+
+        DevClassLoader loader = new PyronautTestReload().createClassLoader(DevManifest.load(manifest));
+
+        assertNotNull(loader);
+        assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
+        assertFalse(Files.exists(pyronaut.resolve("incremental/main")));
     }
 
     @Test

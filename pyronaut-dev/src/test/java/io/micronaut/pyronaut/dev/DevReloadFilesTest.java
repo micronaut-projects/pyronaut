@@ -1,11 +1,21 @@
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.CompilationRequest;
+import io.micronaut.dev.compile.CompilationResult;
+import io.micronaut.dev.compile.SourceCompiler;
+import io.micronaut.dev.compile.SourceKind;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class DevReloadFilesTest {
@@ -42,5 +52,42 @@ class DevReloadFilesTest {
 
         assertEquals(List.of(unversioned, bare),
             DevReloadFiles.withoutNativeProvidedArtifacts(List.of("micronaut-inject"), List.of(unversioned, bare), Path.of("/repo")));
+    }
+
+    @TempDir
+    Path project;
+
+    @Test
+    void everyCompilationOfTheRuntimeForgetsTheStateAPyronautProcessRecordedMeanwhile() throws Exception {
+        Path pyronautDir = project.resolve("__pyronaut__");
+        Path fingerprint = pyronautDir.resolve("processor-main.sha256");
+        Path incremental = pyronautDir.resolve("incremental/main");
+        List<Boolean> seen = new ArrayList<>();
+        SourceCompiler compiler = new SourceCompiler() {
+            @Override
+            public Set<SourceKind> kinds() {
+                return Set.of(SourceKind.PYTHON, SourceKind.JAVA);
+            }
+
+            @Override
+            public CompilationResult compile(CompilationRequest request) {
+                seen.add(Files.exists(fingerprint) || Files.exists(incremental));
+                return null;
+            }
+        };
+        Map<SourceKind, SourceCompiler> compilers = DevReloadFiles.forgettingProcessorState(
+            Map.of(SourceKind.PYTHON, compiler, SourceKind.JAVA, compiler), pyronautDir, "main");
+        // one compiler for both languages stays one compiler
+        assertSame(compilers.get(SourceKind.PYTHON), compilers.get(SourceKind.JAVA));
+
+        for (int i = 0; i < 2; i++) {
+            // pyronaut process ran between two compilations of the runtime and recorded its fingerprint
+            Files.createDirectories(incremental);
+            Files.writeString(fingerprint, "revision A");
+            compilers.get(SourceKind.PYTHON).compile(null);
+            assertFalse(Files.exists(fingerprint));
+            assertFalse(Files.exists(incremental));
+        }
+        assertEquals(List.of(false, false), seen);
     }
 }
