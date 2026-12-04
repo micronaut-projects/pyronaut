@@ -6888,11 +6888,12 @@ def _build_test_reload_invocation(
     )
     command_line[command_line.index(JAVA_MAIN_BY_COMMAND["test"])] = TEST_RELOAD_MAIN
     cache_dir = _pyronaut_output_dir(project_dir)
-    dev_jar = _pyronaut_dev_jar(resolver)
-    if dev_jar is None:
+    dev_entries = _pyronaut_dev_entries(resolver)
+    if dev_entries is None:
         raise RuntimeError(
-            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, "
-            "or set tool.pyronaut.test.continuous = 'process' to start a new test process for every run."
+            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, set "
+            f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.test.continuous = 'process' to start a new "
+            "test process for every run."
         )
     runtime = _test_mode_runtime_entries(
         _read_manifest_entries(cache_dir / "resolved-development-runtime-dependencies")
@@ -6907,7 +6908,7 @@ def _build_test_reload_invocation(
     build_entries = _read_manifest_entries(cache_dir / "resolved-build-dependencies")
     compiler = _dev_compiler_classpath(build_entries, resolver)
     command_line[classpath_index] = os.pathsep.join(
-        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, dev_jar])
+        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, *dev_entries])
     )
     command_line[classpath_index - 1:classpath_index - 1] = properties
     return command_line, env
@@ -7184,11 +7185,12 @@ def _build_dev_delegate_invocation(
         build_entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-build-dependencies")
         # The reloading launcher itself lives in pyronaut-dev: only its own jar
         # joins, the rest of that distribution stays out of the application.
-        dev_jar = _pyronaut_dev_jar(resolver)
-        if dev_jar is None:
+        dev_entries = _pyronaut_dev_entries(resolver)
+        if dev_entries is None:
             raise RuntimeError(
-                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, "
-                "or set tool.pyronaut.dev.reload = 'process' to restart the process for every change."
+                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, set "
+                f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.dev.reload = 'process' to "
+                "restart the process for every change."
             )
         classpath_index = command_line.index("-cp") + 1
         compiler = _dev_compiler_classpath(build_entries, resolver)
@@ -7196,7 +7198,7 @@ def _build_dev_delegate_invocation(
             dict.fromkeys([
                 *_without_other_versions(command_line[classpath_index].split(os.pathsep), compiler),
                 *compiler,
-                dev_jar,
+                *dev_entries,
             ])
         )
         command_line.insert(command_line.index("-cp"), f"-D{DEV_RELOAD_PROPERTY}=true")
@@ -7390,14 +7392,24 @@ _DEV_COMPILER_JAR = re.compile(
 _PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev-\d[^/\\]*\.jar$")
 
 
-def _pyronaut_dev_jar(resolver: Callable[[str], str | None]) -> str | None:
-    """The jar of the pyronaut-dev JVM launcher, which holds the reloading launcher."""
+def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | None:
+    """
+    Where the reloading launcher of pyronaut-dev comes from: the jar named in
+    PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else the jar of
+    the pyronaut-dev distribution. An override that names no pyronaut-dev jar,
+    such as a module's class directories, joins whole.
+    """
+    override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
+    if override:
+        entries = [value for value in override.split(os.pathsep) if value]
+        jars = [entry for entry in entries if _PYRONAUT_DEV_JAR.match(Path(entry).name)]
+        return jars or entries or None
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
         return None
     for entry in _delegate_lib_entries(executable, include_control_panel=False):
         if _PYRONAUT_DEV_JAR.match(Path(entry).name):
-            return entry
+            return [entry]
     return None
 
 
@@ -7480,43 +7492,98 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     was started with and a directory created later must be added to them.
     """
     entries: list[tuple[str, int, int]] = []
-    for name in ("pyproject.toml", "requirements.txt"):
-        file_path = project_dir / name
+    for file_path in _dependency_state_files(project_dir):
         try:
-            stat = file_path.stat()
+            entries.append(_file_stamp(project_dir, file_path))
         except OSError:
             continue
-        entries.append((name, stat.st_mtime_ns, stat.st_size))
-    layout = _read_pyproject_sources(project_dir)
-    for root_name in (
-        layout.python_source_dir,
-        layout.java_source_dir,
-        layout.resources_dir,
-        *layout.additional_resources_dirs,
-    ):
-        root = _resolve_layout_dir(project_dir, root_name)
+    for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
     return tuple(entries)
 
 
+def _dependency_state_files(project_dir: Path) -> list[Path]:
+    """
+    The files declaring the dependencies the next process resolves: the
+    project's own, the uv lockfile of the project or of its workspace, and
+    what the Python dependency plan of pyronaut install records.
+    """
+    files = [
+        project_dir / name
+        for name in ("pyproject.toml", "uv.toml", *_REQUIREMENT_FILE_NAMES)
+    ]
+    lock_file = _uv_lock_file(project_dir)
+    if lock_file is not None:
+        files.append(lock_file)
+    try:
+        plan = _python_dependency_plan(project_dir)
+    except (RuntimeError, ValueError):
+        plan = None
+    if plan is not None:
+        files.extend(plan.state_files)
+    return list(dict.fromkeys(path.resolve() for path in files))
+
+
+def _dev_reload_watched_roots(project_dir: Path, *, tests: bool = False) -> list[Path]:
+    """
+    The source and resource roots the development runtime watches, test
+    resources included, and the test source roots with ``tests``.
+    """
+    layout = _read_pyproject_sources(project_dir)
+    root_names = [
+        layout.python_source_dir,
+        layout.java_source_dir,
+        layout.resources_dir,
+        *layout.additional_resources_dirs,
+        layout.test_resources_dir,
+        *layout.additional_test_resources_dirs,
+    ]
+    if tests:
+        root_names.extend((layout.python_test_dir, layout.java_test_dir))
+    return [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
+
+
+_GLOB_CHARACTERS = "*?["
+
+
 def _restart_excludes_under_watched_roots(project_dir: Path, *, tests: bool = False) -> bool:
-    """Whether a restart exclusion lies inside a source or configuration root, or a test root with ``tests``."""
+    """
+    Whether a restart exclusion can match a file the development runtime
+    watches: one inside a source or resource root, or a test root with
+    ``tests``; one that excludes a root by naming it or an ancestor; or a
+    pattern that can match below one.
+    """
     excludes = _read_dev_restart_excludes(project_dir)
     if not excludes:
         return False
-    layout = _read_pyproject_sources(project_dir)
-    root_names = [layout.python_source_dir, layout.java_source_dir, layout.resources_dir]
-    if tests:
-        # test mode watches every resource root whole, the additional ones included
-        root_names.extend((layout.python_test_dir, layout.java_test_dir, layout.test_resources_dir))
-        root_names.extend((*layout.additional_resources_dirs, *layout.additional_test_resources_dirs))
-    roots = [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
-    for exclude in excludes:
-        excluded = (project_dir / exclude).resolve()
-        if any(excluded == root or root in excluded.parents for root in roots):
-            return True
+    project_root = project_dir.resolve()
+    for root in _dev_reload_watched_roots(project_dir, tests=tests):
+        try:
+            relative = root.relative_to(project_root).as_posix()
+        except ValueError:
+            # outside the project, where no exclusion applies
+            continue
+        for exclude in excludes:
+            if _restart_exclude_reaches(relative, exclude):
+                return True
     return False
+
+
+def _restart_exclude_reaches(root: str, exclude: str) -> bool:
+    """
+    Whether an exclusion, as _is_restart_excluded matches it, can match the
+    root or a path below it. A pattern is judged by its literal prefix, since
+    fnmatch's wildcards match across directories.
+    """
+    if _is_restart_excluded(root, (exclude,)):
+        return True
+    wildcard = min((exclude.find(char) for char in _GLOB_CHARACTERS if char in exclude), default=-1)
+    literal = exclude if wildcard < 0 else exclude[:wildcard]
+    if wildcard < 0:
+        # a plain path below the root
+        return literal.startswith(root + "/")
+    return literal.startswith(root + "/") or (root + "/").startswith(literal)
 
 
 def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
@@ -7555,13 +7622,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     properties_file = config_dir / "application.properties"
     if properties_file.is_file():
         try:
-            for line in properties_file.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                if not stripped or stripped[0] in "#!":
-                    continue
-                separator = min((index for index in (stripped.find("="), stripped.find(":")) if index > 0), default=-1)
-                if separator > 0:
-                    values[stripped[:separator].strip()] = stripped[separator + 1:].strip()
+            values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
         except OSError:
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
@@ -7573,6 +7634,69 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
         if key in values:
             entries.append((f"option:{key}={values[key]}", 0, 0))
     return entries
+
+
+def _parse_java_properties(text: str) -> dict[str, str]:
+    """
+    Reads properties as java.util.Properties.load does: a key ends at the first
+    unescaped '=', ':' or whitespace, a line ending in an odd number of
+    backslashes continues on the next, and escapes, \\uXXXX included, are
+    decoded.
+    """
+    values: dict[str, str] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        logical = lines[index].lstrip(" \t\f")
+        index += 1
+        if not logical or logical[0] in "#!":
+            continue
+        while _ends_with_continuation(logical) and index < len(lines):
+            logical = logical[:-1] + lines[index].lstrip(" \t\f")
+            index += 1
+        if _ends_with_continuation(logical):
+            logical = logical[:-1]
+        position = 0
+        while position < len(logical) and logical[position] not in "=: \t\f":
+            position += 2 if logical[position] == "\\" else 1
+        key = logical[:position]
+        while position < len(logical) and logical[position] in " \t\f":
+            position += 1
+        if position < len(logical) and logical[position] in "=:":
+            position += 1
+            while position < len(logical) and logical[position] in " \t\f":
+                position += 1
+        values[_unescape_java_property(key)] = _unescape_java_property(logical[position:])
+    return values
+
+
+def _ends_with_continuation(line: str) -> bool:
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+_JAVA_PROPERTY_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "f": "\f"}
+
+
+def _unescape_java_property(value: str) -> str:
+    result: list[str] = []
+    position = 0
+    while position < len(value):
+        char = value[position]
+        if char != "\\" or position + 1 >= len(value):
+            result.append(char)
+            position += 1
+            continue
+        escaped = value[position + 1]
+        if escaped == "u" and position + 6 <= len(value):
+            try:
+                result.append(chr(int(value[position + 2:position + 6], 16)))
+                position += 6
+                continue
+            except ValueError:
+                pass
+        result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
+        position += 2
+    return "".join(result)
 
 
 def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]) -> None:
