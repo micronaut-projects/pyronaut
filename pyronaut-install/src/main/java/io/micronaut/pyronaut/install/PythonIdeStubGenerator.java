@@ -66,6 +66,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipException;
@@ -78,7 +79,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "12";
+    private static final String GENERATOR_VERSION = "13";
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -89,8 +90,12 @@ final class PythonIdeStubGenerator {
     );
     private static final Set<String> EXCLUDED_PACKAGE_SEGMENTS = Set.of(".internal.", ".impl.");
     private static final String INTERNAL_ANNOTATION_NAME = "io.micronaut.core.annotation.Internal";
-    private static final Pattern TRIPLE_QUOTES = Pattern.compile("\"\"\"");
     private static final Pattern SYNTHETIC_PARAMETER_NAME = Pattern.compile("arg\\d*");
+    private static final Set<String> PYTHON_KEYWORDS = Set.of(
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+        "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+        "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"
+    );
 
     WriteResult write(Path projectDir,
                       PyprojectModel.IdeStubs ideStubs,
@@ -101,7 +106,11 @@ final class PythonIdeStubGenerator {
         Path outputDir = resolveOutputDirectory(projectDir, ideStubs.destinationDir());
         validateOutputDirectory(projectDir, outputDir);
         List<ResolvedArtifact> jars = normalizedArtifacts(artifacts);
-        String state = hashClasspath(jars, packageMappings, excludePatterns);
+        // the curated modules (from pyronaut import http): their members' packages are stubbed whatever the
+        // configured packages, so every name a facade exports resolves in the editor
+        FacadeStubWriter.Facades facades = FacadeStubWriter.resolve(jars.stream().map(ResolvedArtifact::binaryJar).toList(), warnings);
+        packageMappings = withFacadePackages(packageMappings, facades.packages());
+        String state = hashClasspath(jars, packageMappings, excludePatterns, facades.fingerprint());
         Path stateFile = outputDir.resolve(STATE_FILE_NAME);
         if (Files.exists(stateFile) && Files.exists(outputDir.resolve(".generated")) && Files.readString(stateFile, StandardCharsets.UTF_8).trim().equals(state)) {
             return new WriteResult(Status.CACHED, 0, 0, List.of());
@@ -116,9 +125,10 @@ final class PythonIdeStubGenerator {
             return new WriteResult(Status.CACHED, 0, 0, List.of());
         }
 
-        Map<String, Map<String, TypeDescriptor>> packages = collectPackages(jars, packageMappings, excludePatterns, warnings);
+        Map<String, PendingType> types = collectTypes(jars, packageMappings, excludePatterns, warnings);
+        Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
-        if (packages.isEmpty() && !hasPythonVfsSources(jars)) {
+        if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
             deleteDirectoryIfExists(outputDir);
             Files.createDirectories(outputDir);
             Files.writeString(outputDir.resolve(GENERATED_MARKER_FILE_NAME), "generated\n", StandardCharsets.UTF_8);
@@ -136,11 +146,34 @@ final class PythonIdeStubGenerator {
             packageFiles.add(packageFile);
             symbolCount += entry.getValue().size();
         }
+        List<PackageMapping> mappings = packageMappings;
+        try (ClassDocumentation documentation = new ClassDocumentation(jars, warnings)) {
+            packageFiles.addAll(FacadeStubWriter.write(
+                sharedOutputDir,
+                facades,
+                javaPackage -> mapPackage(javaPackage, mappings),
+                (module, name) -> hasFacadeTarget(packages, types, module, name),
+                documentation::of
+            ));
+        }
         ensureParentPackages(sharedOutputDir, packageFiles);
         Files.writeString(sharedOutputDir.resolve(".generated"), "generated\n", StandardCharsets.UTF_8);
         Files.writeString(sharedStateFile, state, StandardCharsets.UTF_8);
         replaceDirectory(outputDir, sharedOutputDir);
         return new WriteResult(Status.GENERATED, packages.size(), symbolCount, warnings);
+    }
+
+    private static boolean hasFacadeTarget(Map<String, Map<String, TypeDescriptor>> packages,
+                                           Map<String, PendingType> types,
+                                           String module,
+                                           String binaryName) {
+        String outer = binaryName.split("\\$", 2)[0];
+        for (String name = binaryName; !name.equals(outer); name = enclosingBinaryName(name)) {
+            if (!types.containsKey(name)) {
+                return false;
+            }
+        }
+        return packages.getOrDefault(module, Map.of()).containsKey(simpleName(outer));
     }
 
     private static List<ResolvedArtifact> normalizedArtifacts(List<EditorArtifactManifest.Entry> artifacts) {
@@ -220,10 +253,12 @@ final class PythonIdeStubGenerator {
 
     private static String hashClasspath(List<ResolvedArtifact> jars,
                                         List<PackageMapping> packageMappings,
-                                        List<Pattern> excludePatterns) throws IOException {
+                                        List<Pattern> excludePatterns,
+                                        String facadesFingerprint) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update(("generator-version=" + GENERATOR_VERSION + "\n").getBytes(StandardCharsets.UTF_8));
+            digest.update(("facades=" + facadesFingerprint + "\n").getBytes(StandardCharsets.UTF_8));
             digest.update("scopes=runtime,test\n".getBytes(StandardCharsets.UTF_8));
             for (PackageMapping mapping : packageMappings) {
                 digest.update(("package-mapping=" + mapping.javaPrefix() + "->" + mapping.pythonPrefix() + "\n")
@@ -275,10 +310,10 @@ final class PythonIdeStubGenerator {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static Map<String, Map<String, TypeDescriptor>> collectPackages(List<ResolvedArtifact> jars,
-                                                                            List<PackageMapping> packageMappings,
-                                                                            List<Pattern> excludePatterns,
-                                                                            List<WarningDetail> warnings) throws IOException {
+    private static Map<String, PendingType> collectTypes(List<ResolvedArtifact> jars,
+                                                        List<PackageMapping> packageMappings,
+                                                        List<Pattern> excludePatterns,
+                                                        List<WarningDetail> warnings) throws IOException {
         // Two passes, because a nested type is emitted inside its enclosing type and the two arrive
         // independently -- one .class entry each, in an order that puts `Mapper$Mapping` before
         // `Mapper`, since '$' sorts below '.'. So collect everything first, then resolve nesting.
@@ -287,7 +322,7 @@ final class PythonIdeStubGenerator {
         for (ResolvedArtifact artifact : jars) {
             collectJarClassModels(artifact, packageMappings, excludePatterns, seen, pending, warnings);
         }
-        return assemblePackages(pending);
+        return pending;
     }
 
     /**
@@ -360,8 +395,7 @@ final class PythonIdeStubGenerator {
                         continue;
                     }
                     String module = mapPackage(packageName(className), packageMappings);
-                    String simpleName = simpleName(className);
-                    SourceDocumentationParser.ParsedSourceDocumentation documentation = sourceDocumentation(source, className, simpleName, warnings);
+                    SourceDocumentationParser.ParsedSourceDocumentation documentation = sourceDocumentation(source, className, warnings);
                     if (module == null || isInternalType(model, documentation)) {
                         continue;
                     }
@@ -550,18 +584,18 @@ final class PythonIdeStubGenerator {
 
     private static SourceDocumentationParser.ParsedSourceDocumentation sourceDocumentation(ZipFile sourceZip,
                                                                                            String className,
-                                                                                           String simpleName,
                                                                                            List<WarningDetail> warnings) {
         if (sourceZip == null) {
             return SourceDocumentationParser.ParsedSourceDocumentation.empty();
         }
-        ZipEntry sourceEntry = sourceZip.getEntry(className.replace('.', '/') + ".java");
+        String outer = className.split("\\$", 2)[0];
+        ZipEntry sourceEntry = sourceZip.getEntry(outer.replace('.', '/') + ".java");
         if (sourceEntry == null) {
             return SourceDocumentationParser.ParsedSourceDocumentation.empty();
         }
         try (InputStream inputStream = sourceZip.getInputStream(sourceEntry)) {
             String source = new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
-            return SourceDocumentationParser.parse(source, simpleName);
+            return SourceDocumentationParser.parse(source, className.substring(className.lastIndexOf('.') + 1));
         } catch (Exception e) {
             warnings.add(WarningDetail.fromThrowable("Skipped source documentation for " + className, e));
             return SourceDocumentationParser.ParsedSourceDocumentation.empty();
@@ -805,9 +839,9 @@ final class PythonIdeStubGenerator {
                     stub.append("    @overload\n");
                 }
                 if (key.isStatic()) {
-                    stub.append("    @staticmethod\n    def ").append(key.name()).append("(").append(parameters).append(") -> ").append(returnType);
+                    stub.append("    @staticmethod\n    def ").append(escapeKeyword(key.name())).append("(").append(parameters).append(") -> ").append(returnType);
                 } else {
-                    stub.append("    def ").append(key.name()).append("(self");
+                    stub.append("    def ").append(escapeKeyword(key.name())).append("(self");
                     if (!parameters.isEmpty()) {
                         stub.append(", ").append(parameters);
                     }
@@ -1683,7 +1717,7 @@ final class PythonIdeStubGenerator {
                 if (entry.getKey().isStatic()) {
                     builder.append("    @staticmethod\n");
                     builder.append("    def ")
-                        .append(method.getName())
+                        .append(escapeKeyword(method.getName()))
                         .append("(")
                         .append(renderedParameters)
                         .append(") -> ")
@@ -1695,7 +1729,7 @@ final class PythonIdeStubGenerator {
                     }
                 } else {
                     builder.append("    def ")
-                        .append(method.getName())
+                        .append(escapeKeyword(method.getName()))
                         .append("(self");
                     if (!renderedParameters.isEmpty()) {
                         builder.append(", ").append(renderedParameters);
@@ -1725,14 +1759,14 @@ final class PythonIdeStubGenerator {
         if (key.isStatic()) {
             builder.append("    @staticmethod\n");
             builder.append("    def ")
-                .append(key.name())
+                .append(escapeKeyword(key.name()))
                 .append("(*args: Any, **kwargs: Any) -> ")
                 .append(returnType);
             appendCallableBody(builder, documentation, "    ");
             return;
         }
         builder.append("    def ")
-            .append(key.name())
+            .append(escapeKeyword(key.name()))
             .append("(self, *args: Any, **kwargs: Any) -> ")
             .append(returnType);
         appendCallableBody(builder, documentation, "    ");
@@ -2048,6 +2082,95 @@ final class PythonIdeStubGenerator {
         return MappedType.any();
     }
 
+    /**
+     * Adds the packages of the facades' members the configured packages do not cover, each under the module
+     * the runtime serves it as: without a leading {@code io.}, keyword segments suffixed by an underscore.
+     */
+    private static List<PackageMapping> withFacadePackages(List<PackageMapping> packageMappings, Set<String> facadePackages) {
+        List<PackageMapping> mappings = new ArrayList<>(packageMappings);
+        for (String javaPackage : facadePackages) {
+            if (mapPackage(javaPackage, mappings) == null) {
+                String pythonName = javaPackage.startsWith("io.") ? javaPackage.substring(3) : javaPackage;
+                mappings.add(new PackageMapping(javaPackage, pythonName));
+            }
+        }
+        return List.copyOf(mappings);
+    }
+
+    /**
+     * The documentation of the Java types the facades export, read from the sources jar of the jar declaring each.
+     */
+    private static final class ClassDocumentation implements AutoCloseable {
+        private final List<ResolvedArtifact> jars;
+        private final List<WarningDetail> warnings;
+        private final Map<ResolvedArtifact, ZipFile> binaryZips = new HashMap<>();
+        private final Map<ResolvedArtifact, ZipFile> sourceZips = new HashMap<>();
+        private final Map<String, SourceDocumentationParser.ParsedSourceDocumentation> parsed = new HashMap<>();
+
+        ClassDocumentation(List<ResolvedArtifact> jars, List<WarningDetail> warnings) {
+            this.jars = jars;
+            this.warnings = warnings;
+        }
+
+        SourceDocumentationParser.ParsedSourceDocumentation of(String binaryName) {
+            return parsed.computeIfAbsent(binaryName, this::read);
+        }
+
+        private SourceDocumentationParser.ParsedSourceDocumentation read(String binaryName) {
+            String entry = binaryName.replace('.', '/') + ".class";
+            for (ResolvedArtifact jar : jars) {
+                if (jar.sourceJar() == null) {
+                    continue;
+                }
+                try {
+                    ZipFile binary = binaryZips.computeIfAbsent(jar, this::open);
+                    if (binary == null || binary.getEntry(entry) == null) {
+                        continue;
+                    }
+                    ZipFile source = sourceZips.computeIfAbsent(jar, artifact -> open(artifact.sourceJar()));
+                    return sourceDocumentation(source, binaryName, warnings);
+                } catch (RuntimeException e) {
+                    warnings.add(WarningDetail.fromThrowable("Skipped the documentation of " + binaryName, e));
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        private ZipFile open(ResolvedArtifact artifact) {
+            return open(artifact.binaryJar());
+        }
+
+        private ZipFile open(Path path) {
+            try {
+                return new ZipFile(path.toFile());
+            } catch (IOException e) {
+                warnings.add(WarningDetail.fromThrowable("Skipped " + path + " for the facade documentation", e));
+                return null;
+            }
+        }
+
+        @Override
+        public void close() {
+            for (ZipFile zip : binaryZips.values()) {
+                closeQuietly(zip);
+            }
+            for (ZipFile zip : sourceZips.values()) {
+                closeQuietly(zip);
+            }
+        }
+
+        private static void closeQuietly(ZipFile zip) {
+            if (zip != null) {
+                try {
+                    zip.close();
+                } catch (IOException ignored) {
+                    // read only
+                }
+            }
+        }
+    }
+
     private static String mappedPackage(Class<?> type, List<PackageMapping> packageMappings) {
         return mapPackage(type.getPackageName(), packageMappings);
     }
@@ -2055,13 +2178,23 @@ final class PythonIdeStubGenerator {
     private static String mapPackage(String javaPackage, List<PackageMapping> packageMappings) {
         for (PackageMapping mapping : packageMappings) {
             if (javaPackage.equals(mapping.javaPrefix())) {
-                return mapping.pythonPrefix();
+                return escapePackageKeywords(mapping.pythonPrefix());
             }
             if (javaPackage.startsWith(mapping.javaPrefix() + ".")) {
-                return mapping.pythonPrefix() + javaPackage.substring(mapping.javaPrefix().length());
+                return escapePackageKeywords(mapping.pythonPrefix() + javaPackage.substring(mapping.javaPrefix().length()));
             }
         }
         return null;
+    }
+
+    private static String escapePackageKeywords(String module) {
+        return Arrays.stream(module.split("\\."))
+            .map(PythonIdeStubGenerator::escapeKeyword)
+            .collect(Collectors.joining("."));
+    }
+
+    static String escapeKeyword(String name) {
+        return PYTHON_KEYWORDS.contains(name) ? name + "_" : name;
     }
 
     private static Path writePackage(Path outputDir,
@@ -2390,7 +2523,7 @@ final class PythonIdeStubGenerator {
             return;
         }
         builder.append(indent).append("\"\"\"\n");
-        String escaped = TRIPLE_QUOTES.matcher(documentation).replaceAll("\\\"\\\"\\\"");
+        String escaped = FacadeStubWriter.escapeDocstring(documentation);
         for (String line : escaped.split("\n", -1)) {
             builder.append(indent).append(line).append("\n");
         }
