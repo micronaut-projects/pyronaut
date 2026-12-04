@@ -50,6 +50,11 @@ public final class StaticCompilationReportPage {
      */
     public static final String PAGE_FILE = "index.html";
 
+    /**
+     * The annotation processor option naming the directory the static compilation report of a pass is written to.
+     */
+    public static final String REPORT_OPTION = "micronaut.python.compile.static.report";
+
     private static final String DEFAULT_GROUP = "Functions";
     private static final String SECTION_END = "</section>\n";
     private static final String SPAN_END = "</span>";
@@ -86,6 +91,45 @@ public final class StaticCompilationReportPage {
     }
 
     /**
+     * Renders the page of a report directory again when it is missing or older than the decisions, as after a build
+     * that found its sources unchanged and did not compile them: an earlier page may have been deleted, or its
+     * write may have failed.
+     *
+     * @param directory The report directory the annotation processor wrote
+     * @return The page written, or {@code null} when it is up to date or the directory holds no decisions
+     * @throws IOException When the decisions cannot be read or the page cannot be written
+     */
+    public static Path writeIfStale(Path directory) throws IOException {
+        Path decisions = directory.resolve(StaticCompilationDecisions.DECISIONS_FILE);
+        if (!Files.isRegularFile(decisions)) {
+            return null;
+        }
+        Path page = directory.resolve(PAGE_FILE);
+        if (Files.isRegularFile(page) && Files.getLastModifiedTime(page).compareTo(Files.getLastModifiedTime(decisions)) >= 0) {
+            return null;
+        }
+        return write(directory);
+    }
+
+    /**
+     * The report directory the annotation processor options of a compilation name.
+     *
+     * @param options The options of a compilation, as {@code -Aname=value}
+     * @return The directory, or {@code null} when the options name none
+     */
+    public static Path reportDirectory(List<String> options) {
+        String prefix = "-A" + REPORT_OPTION + "=";
+        Path directory = null;
+        for (String option : options) {
+            // the last value of the option wins, as for javac
+            if (option.startsWith(prefix) && option.length() > prefix.length()) {
+                directory = Path.of(option.substring(prefix.length()));
+            }
+        }
+        return directory;
+    }
+
+    /**
      * Renders the page.
      *
      * @param report The decisions of the compilation
@@ -116,7 +160,7 @@ public final class StaticCompilationReportPage {
             .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
             .append("<link rel=\"icon\" href=\"").append(ReportAssets.FAVICON).append("\">\n")
             .append("<style>\n").append(ReportAssets.stylesheet()).append("</style>\n")
-            .append("</head><body>\n");
+            .append("</head><body class=\"static-compilation\">\n");
     }
 
     private static void appendHero(StringBuilder html, String mode, boolean incremental, Instant written, Summary summary) {
@@ -183,7 +227,8 @@ public final class StaticCompilationReportPage {
         for (Outcome outcome : Outcome.values()) {
             appendBarSegment(html, outcome.key, summary.count(outcome));
         }
-        html.append("</div><span class=\"rate\">").append(summary.compileRate()).append("<small>compile rate</small></span></div>\n")
+        html.append("</div><span class=\"rate\">").append(summary.compileRate()).append("<small>")
+            .append(summary.rateLabel()).append("</small></span></div>\n")
             .append(SECTION_END);
     }
 
@@ -475,6 +520,14 @@ public final class StaticCompilationReportPage {
             return showCandidates
                 ? List.of(Outcome.COMPILED, Outcome.SKIPPED, Outcome.CANDIDATE, Outcome.EXCLUDED, Outcome.NOT_CANDIDATE)
                 : List.of(Outcome.COMPILED, Outcome.SKIPPED, Outcome.EXCLUDED, Outcome.NOT_CANDIDATE);
+        }
+
+        /**
+         * @return What the rate is: the share of the attempted functions that compiled, or, when none was compiled
+         * because the compilation only analysed them, the share that would compile
+         */
+        String rateLabel() {
+            return count(Outcome.COMPILED) == 0 && count(Outcome.CANDIDATE) > 0 ? "would compile" : "compile rate";
         }
 
         String compileRate() {

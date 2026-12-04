@@ -165,7 +165,8 @@ public final class PyronautTestReload extends MicronautDevMain {
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest));
+        return StaticCompilationReportRefresh.refreshingAfterCompilation(
+            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)));
     }
 
     @Override
@@ -216,7 +217,7 @@ public final class PyronautTestReload extends MicronautDevMain {
         Files.deleteIfExists(devDir.resolve(PyronautDevReload.RELAUNCH_MARKER));
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
         // options, as pyronaut dev may run it for a launch of its own meanwhile
-        try (ProcessedOutputLock.Hold hold = ProcessedOutputLock.lock(layout.classes(), () -> { })) {
+        try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(layout.classes(), () -> { })) {
             // from here on the development runtime writes the processed classes and the tests': the next pyronaut
             // process must not take them for its own output, by its source fingerprint or its incremental state
             DevReloadFiles.forgetProcessorState(pyronautDir, PASSES);
