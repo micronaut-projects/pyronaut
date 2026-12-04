@@ -89,6 +89,7 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-dev",
     ":micronaut-pyronaut-direct-source",
+    ":micronaut-pyronaut-imports",
     ":micronaut-pyronaut-install",
     ":micronaut-pyronaut-jar-build",
     ":micronaut-pyronaut-logback",

@@ -7385,7 +7385,7 @@ def _dev_reload_in_process(
 
 _DEV_COMPILER_JAR = re.compile(
     r"^(micronaut-inject-python|micronaut-inject-java|micronaut-core-processor|micronaut-sourcegen-[a-z-]+"
-    r"|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
+    r"|micronaut-pyronaut-imports|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
 )
 
 
