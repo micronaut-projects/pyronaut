@@ -4836,6 +4836,7 @@ type = "{toolchain}"
                 "micronaut-inject-python-5.3.0.jar",
                 "micronaut-sourcegen-bytecode-writer-2.2.3.jar",
                 "micronaut-sourcegen-bytecode-writer-core-2.2.3.jar",
+                "micronaut-pyronaut-imports-0.0.7.jar",
                 "micronaut-serde-processor-3.2.4.jar",
             ]
             for jar in jars:
@@ -4850,7 +4851,7 @@ type = "{toolchain}"
             # no annotation processor joins
             self.assertEqual(build[0], classpath[0])
             self.assertEqual(
-                [str((tool / "lib" / jar).resolve()) for jar in jars[2:4]],
+                [str((tool / "lib" / jar).resolve()) for jar in jars[2:5]],
                 [str(Path(entry).resolve()) for entry in classpath[1:]],
             )
         # without that launcher, the build scope's
