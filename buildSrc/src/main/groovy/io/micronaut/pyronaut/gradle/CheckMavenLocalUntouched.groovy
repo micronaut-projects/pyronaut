@@ -55,7 +55,8 @@ abstract class CheckMavenLocalUntouched extends DefaultTask {
         if (!Files.isDirectory(repository)) {
             return changed
         }
-        Files.walkFileTree(repository, new SimpleFileVisitor<Path>() {
+        // The walk visits a symbolic link as a file and does not descend into it, so start from its target
+        Files.walkFileTree(repository.toRealPath(), new SimpleFileVisitor<Path>() {
             @Override
             FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
                 if (changeTime(file, attributes) >= since) {

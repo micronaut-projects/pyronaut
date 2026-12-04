@@ -146,16 +146,6 @@ def testHomeEnvironment = PyronautTestHome.environment(project)
 def testHomeRepository = PyronautTestHome.mavenRepository(project)
 def testHomePublicationsTask = "publishToTestHomeRepository"
 
-tasks.register("cleanTestHomePublications", Delete) {
-    group = "build setup"
-    description = "Removes this version's snapshots of an earlier build from the test home's Maven repository."
-    def groupDirectory = new File(testHomeRepository, providers.gradleProperty("projectGroup").get().replace('.', '/'))
-    def version = providers.gradleProperty("projectVersion").get()
-    delete(fileTree(groupDirectory) {
-        include("*/$version/**")
-    })
-}
-
 tasks.register(testHomePublicationsTask) {
     group = "build setup"
     description = "Publishes this build's modules to the test home's Maven repository."
@@ -197,9 +187,15 @@ subprojects {
             name = "TestHome"
             url = testHomeRepository.toURI()
         }
-        tasks.withType(PublishToMavenRepository).configureEach {
+        tasks.withType(PublishToMavenRepository).configureEach { publishTask ->
             if (name.endsWith("ToTestHomeRepository")) {
-                dependsOn(":cleanTestHomePublications")
+                // Removes the snapshots of an earlier build of this publication only: a prepared test home
+                // can hold other artifacts of the group that this build does not publish
+                doFirst {
+                    def coordinates = publishTask.publication
+                    new File(testHomeRepository,
+                        "${coordinates.groupId.replace('.', '/')}/${coordinates.artifactId}/${coordinates.version}").deleteDir()
+                }
             }
         }
     }
