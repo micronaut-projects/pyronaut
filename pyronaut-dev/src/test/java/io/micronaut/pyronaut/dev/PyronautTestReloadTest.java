@@ -66,7 +66,8 @@ class PyronautTestReloadTest {
 
         assertEquals(DevMode.TEST, manifest.mode());
         Path classes = pyronaut.resolve("classes");
-        Path testClasses = pyronaut.resolve("test-classes");
+        // test mode's own output, which no pyronaut process writes
+        Path testClasses = pyronaut.resolve("micronaut-dev/test/test-classes");
         // the tests load ahead of the classes under test, from one generation
         assertEquals(List.of(testClasses, classes), manifest.reloadableRoots());
         assertEquals(project.resolve("src").toAbsolutePath().normalize(), manifest.sourceRoots(SourceKind.PYTHON).getFirst().path());
@@ -137,10 +138,15 @@ class PyronautTestReloadTest {
     void preparingTakesTheProcessedTestsOverFromThePyronautProcessor() throws Exception {
         PyronautTestReload.Layout layout = layout("");
         Path pyronaut = project.resolve("__pyronaut__");
-        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests
-        Path stale = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        // what an earlier run of test mode left in its own output
+        Path stale = layout.testClasses().resolve("META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
         Files.createDirectories(stale.getParent());
         Files.writeString(stale, "def hello(): return 'old'\n");
+        // what pyronaut process --pass all leaves: the test pass compiles the application with the tests into its own
+        // output, which test mode neither reads nor needs to delete
+        Path processorTests = pyronaut.resolve("test-classes/META-INF/GRAALPY-VFS/micronaut-application/src/demo/hello.py");
+        Files.createDirectories(processorTests.getParent());
+        Files.writeString(processorTests, "def hello(): return 'old'\n");
         Files.createDirectories(pyronaut.resolve("test-sources"));
         Files.createDirectories(pyronaut.resolve("incremental/test"));
         Files.createDirectories(pyronaut.resolve("incremental/main"));
@@ -164,8 +170,12 @@ class PyronautTestReloadTest {
             PyronautDevReloadTest.restoreCompilerClasspath(previousCompilerClasspath);
         }
 
-        assertFalse(Files.exists(pyronaut.resolve("test-classes")));
+        assertFalse(Files.exists(layout.testClasses()));
         assertFalse(Files.exists(pyronaut.resolve("test-sources")));
+        // a test pass of pyronaut process, run before or after this, writes elsewhere: the runtime compiles the tests
+        // into an output of its own when it starts
+        assertTrue(Files.exists(processorTests));
+        assertFalse(layout.testClasses().startsWith(pyronaut.resolve("test-classes")));
         assertFalse(Files.exists(pyronaut.resolve("processor-test.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
         assertFalse(Files.exists(pyronaut.resolve("incremental/test")));

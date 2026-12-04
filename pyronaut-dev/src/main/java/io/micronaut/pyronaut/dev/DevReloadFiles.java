@@ -15,6 +15,10 @@
  */
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.CompilationRequest;
+import io.micronaut.dev.compile.CompilationResult;
+import io.micronaut.dev.compile.SourceCompiler;
+import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
@@ -29,8 +33,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -189,6 +196,22 @@ final class DevReloadFiles {
      * @param lines The values
      * @throws IOException if the file cannot be written
      */
+    /**
+     * Writes a path list of a manifest to an argument file beside it, one path per line: an inline list is split on
+     * commas and the path separator, which a project directory may contain.
+     *
+     * @param devDir The directory of the manifest
+     * @param name The argument file's name, without its extension
+     * @param paths The paths
+     * @return The manifest value naming the file
+     * @throws IOException if the file cannot be written
+     */
+    static String pathList(Path devDir, String name, List<Path> paths) throws IOException {
+        String file = name + ".argfile";
+        writeLines(devDir.resolve(file), paths.stream().map(Path::toString).toList());
+        return "@" + file;
+    }
+
     static void writeLines(Path file, List<String> lines) throws IOException {
         Files.write(file, lines, StandardCharsets.UTF_8);
     }
@@ -282,6 +305,29 @@ final class DevReloadFiles {
     }
 
     /**
+     * The compilers, each forgetting the processor's state of the passes before it compiles, under the lock of its
+     * output the development runtime holds across a compilation: a {@code pyronaut process} that ran meanwhile recorded
+     * the fingerprint of the sources it compiled, which the classes would no longer match, so that it would take a
+     * later return to those sources for a cache hit.
+     *
+     * @param compilers The compilers by language
+     * @param pyronautDir The {@code __pyronaut__} directory
+     * @param passes The passes whose output the compilers write
+     * @return The compilers to use
+     */
+    static Map<SourceKind, SourceCompiler> forgettingProcessorState(Map<SourceKind, SourceCompiler> compilers,
+                                                                    Path pyronautDir,
+                                                                    String... passes) {
+        Map<SourceKind, SourceCompiler> forgetting = new LinkedHashMap<>();
+        // a compiler handling several languages is one compiler, wrapped once
+        Map<SourceCompiler, SourceCompiler> wrapped = new IdentityHashMap<>();
+        Runnable forget = () -> forgetProcessorStateUnchecked(pyronautDir, passes);
+        compilers.forEach((kind, compiler) -> forgetting.put(kind,
+            wrapped.computeIfAbsent(compiler, delegate -> new ForgettingProcessorState(delegate, forget))));
+        return forgetting;
+    }
+
+    /**
      * {@link #forgetProcessorState(Path, String...)} as the development runtime takes the outputs over, under its
      * lock of them.
      *
@@ -310,6 +356,41 @@ final class DevReloadFiles {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(file);
             }
+        }
+    }
+
+    /**
+     * A compiler that forgets the processor's state before each compilation.
+     *
+     * @param delegate The compiler
+     * @param forget What forgets it
+     */
+    private record ForgettingProcessorState(SourceCompiler delegate, Runnable forget) implements SourceCompiler {
+
+        @Override
+        public Set<SourceKind> kinds() {
+            return delegate.kinds();
+        }
+
+        @Override
+        public Set<SourceKind> jointKinds() {
+            return delegate.jointKinds();
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return delegate.isAvailable();
+        }
+
+        @Override
+        public CompilationResult compile(CompilationRequest request) {
+            forget.run();
+            return delegate.compile(request);
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
         }
     }
 }

@@ -444,6 +444,15 @@ def run(
     except ValueError as exc:
         return _usage_error(str(exc))
     forwarded_args = _remove_debug_vm(forwarded_args)
+    # --type-check and --compile-static (and their negations) are processor
+    # settings: they reach processing, not the application, the test runner or
+    # the packager. Take them out before anything reads the arguments, so a
+    # mode after a flag is not taken for a source or an application argument.
+    processor_args: list[str] = []
+    if command in {"dev", "run", "test", "build"}:
+        processor_args, forwarded_args = _partition_processor_flags(forwarded_args)
+    # direct-source compilation reads them as micronaut.processing.* properties
+    direct_source_args = [*_processor_flags_as_properties(processor_args), *forwarded_args]
 
     if command not in SUPPORTED_COMMANDS:
         if _looks_like_direct_source_invocation(argv):
@@ -502,6 +511,7 @@ def run(
         default_source = _default_dev_source(forwarded_args)
         if default_source is not None:
             forwarded_args.append(default_source)
+            direct_source_args.append(default_source)
 
     if command in {"dev", "run"} and _looks_like_direct_source_invocation(forwarded_args):
         direct_source_java_home_provider = java_home_provider or _default_java_home_provider(
@@ -513,7 +523,7 @@ def run(
         if command == "dev":
             return _run_direct_source(
                 command,
-                forwarded_args,
+                direct_source_args,
                 execute,
                 process_runner or _spawn_subprocess,
                 locate,
@@ -526,7 +536,7 @@ def run(
             )
         return _delegate_direct_source(
             command,
-            forwarded_args,
+            direct_source_args,
             execute,
             locate,
             java_home_provider=direct_source_java_home_provider,
@@ -540,7 +550,7 @@ def run(
             process_runner=process_runner,
             project_dir=Path.cwd(),
         )
-        direct_args = ["test", *forwarded_args]
+        direct_args = ["test", *direct_source_args]
         if continuous:
             return _run_direct_source(
                 command,
@@ -588,12 +598,6 @@ def run(
         if command in {"dev", "run", "test"}
         else delegated_args
     )
-    # --type-check and --compile-static (and their negations) are processor
-    # settings: they reach the preflight's process invocations, not the
-    # application, the test runner or the packager.
-    processor_args = _extract_processor_flags(forwarded_args) if command in {"dev", "run", "test", "build"} else []
-    delegated_args = _strip_processor_flags(delegated_args) if command in {"dev", "run", "test"} else delegated_args
-    forwarded_args = _strip_processor_flags(forwarded_args) if command == "build" else forwarded_args
     # Keep the dev process under the Python auto-restart loop for both managed
     # and external builds. The native pyronaut-dev launcher runs one
     # application instance; it does not watch Gradle/Maven source trees.
@@ -704,6 +708,23 @@ def run(
                     locate,
                     install=False,
                     process_pass="main",
+                    java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
+                )
+                if preflight_code != SUCCESS:
+                    return preflight_code
+            elif processor_args:
+                # The restart loop starts from this pass, so an external project's
+                # processing runs here when the flags ask for checks: a failing
+                # check stops the launch, as it does for a managed project.
+                preflight_code = _run_preflight(
+                    project_dir,
+                    no_cache,
+                    local_repository,
+                    execute,
+                    locate,
+                    install=False,
+                    process_pass=None,
                     java_home_provider=effective_java_home_provider,
                     processor_args=processor_args,
                 )
@@ -6929,11 +6950,12 @@ def _build_test_reload_invocation(
     )
     command_line[command_line.index(JAVA_MAIN_BY_COMMAND["test"])] = TEST_RELOAD_MAIN
     cache_dir = _pyronaut_output_dir(project_dir)
-    dev_jar = _pyronaut_dev_jar(resolver)
-    if dev_jar is None:
+    dev_entries = _pyronaut_dev_entries(resolver)
+    if dev_entries is None:
         raise RuntimeError(
-            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, "
-            "or set tool.pyronaut.test.continuous = 'process' to start a new test process for every run."
+            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, set "
+            f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.test.continuous = 'process' to start a new "
+            "test process for every run."
         )
     runtime = _test_mode_runtime_entries(
         _read_manifest_entries(cache_dir / "resolved-development-runtime-dependencies")
@@ -6948,7 +6970,7 @@ def _build_test_reload_invocation(
     build_entries = _read_manifest_entries(cache_dir / "resolved-build-dependencies")
     compiler = _dev_compiler_classpath(build_entries, resolver)
     command_line[classpath_index] = os.pathsep.join(
-        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, dev_jar])
+        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, *dev_entries])
     )
     command_line[classpath_index - 1:classpath_index - 1] = properties
     return command_line, env
@@ -7245,11 +7267,12 @@ def _build_dev_delegate_invocation(
         build_entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-build-dependencies")
         # The reloading launcher itself lives in pyronaut-dev: only its own jar
         # joins, the rest of that distribution stays out of the application.
-        dev_jar = _pyronaut_dev_jar(resolver)
-        if dev_jar is None:
+        dev_entries = _pyronaut_dev_entries(resolver)
+        if dev_entries is None:
             raise RuntimeError(
-                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, "
-                "or set tool.pyronaut.dev.reload = 'process' to restart the process for every change."
+                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, set "
+                f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.dev.reload = 'process' to "
+                "restart the process for every change."
             )
         classpath_index = command_line.index("-cp") + 1
         compiler = _dev_compiler_classpath(build_entries, resolver)
@@ -7257,7 +7280,7 @@ def _build_dev_delegate_invocation(
             dict.fromkeys([
                 *_without_other_versions(command_line[classpath_index].split(os.pathsep), compiler),
                 *compiler,
-                dev_jar,
+                *dev_entries,
             ])
         )
         command_line.insert(command_line.index("-cp"), f"-D{DEV_RELOAD_PROPERTY}=true")
@@ -7451,14 +7474,24 @@ _DEV_COMPILER_JAR = re.compile(
 _PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev-\d[^/\\]*\.jar$")
 
 
-def _pyronaut_dev_jar(resolver: Callable[[str], str | None]) -> str | None:
-    """The jar of the pyronaut-dev JVM launcher, which holds the reloading launcher."""
+def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | None:
+    """
+    Where the reloading launcher of pyronaut-dev comes from: the jar named in
+    PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else the jar of
+    the pyronaut-dev distribution. An override that names no pyronaut-dev jar,
+    such as a module's class directories, joins whole.
+    """
+    override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
+    if override:
+        entries = [value for value in override.split(os.pathsep) if value]
+        jars = [entry for entry in entries if _PYRONAUT_DEV_JAR.match(Path(entry).name)]
+        return jars or entries or None
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
         return None
     for entry in _delegate_lib_entries(executable, include_control_panel=False):
         if _PYRONAUT_DEV_JAR.match(Path(entry).name):
-            return entry
+            return [entry]
     return None
 
 
@@ -7541,43 +7574,98 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     was started with and a directory created later must be added to them.
     """
     entries: list[tuple[str, int, int]] = []
-    for name in ("pyproject.toml", "requirements.txt"):
-        file_path = project_dir / name
+    for file_path in _dependency_state_files(project_dir):
         try:
-            stat = file_path.stat()
+            entries.append(_file_stamp(project_dir, file_path))
         except OSError:
             continue
-        entries.append((name, stat.st_mtime_ns, stat.st_size))
-    layout = _read_pyproject_sources(project_dir)
-    for root_name in (
-        layout.python_source_dir,
-        layout.java_source_dir,
-        layout.resources_dir,
-        *layout.additional_resources_dirs,
-    ):
-        root = _resolve_layout_dir(project_dir, root_name)
+    for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
     return tuple(entries)
 
 
+def _dependency_state_files(project_dir: Path) -> list[Path]:
+    """
+    The files declaring the dependencies the next process resolves: the
+    project's own, the uv lockfile of the project or of its workspace, and
+    what the Python dependency plan of pyronaut install records.
+    """
+    files = [
+        project_dir / name
+        for name in ("pyproject.toml", "uv.toml", *_REQUIREMENT_FILE_NAMES)
+    ]
+    lock_file = _uv_lock_file(project_dir)
+    if lock_file is not None:
+        files.append(lock_file)
+    try:
+        plan = _python_dependency_plan(project_dir)
+    except (RuntimeError, ValueError):
+        plan = None
+    if plan is not None:
+        files.extend(plan.state_files)
+    return list(dict.fromkeys(path.resolve() for path in files))
+
+
+def _dev_reload_watched_roots(project_dir: Path, *, tests: bool = False) -> list[Path]:
+    """
+    The source and resource roots the development runtime watches, test
+    resources included, and the test source roots with ``tests``.
+    """
+    layout = _read_pyproject_sources(project_dir)
+    root_names = [
+        layout.python_source_dir,
+        layout.java_source_dir,
+        layout.resources_dir,
+        *layout.additional_resources_dirs,
+        layout.test_resources_dir,
+        *layout.additional_test_resources_dirs,
+    ]
+    if tests:
+        root_names.extend((layout.python_test_dir, layout.java_test_dir))
+    return [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
+
+
+_GLOB_CHARACTERS = "*?["
+
+
 def _restart_excludes_under_watched_roots(project_dir: Path, *, tests: bool = False) -> bool:
-    """Whether a restart exclusion lies inside a source or configuration root, or a test root with ``tests``."""
+    """
+    Whether a restart exclusion can match a file the development runtime
+    watches: one inside a source or resource root, or a test root with
+    ``tests``; one that excludes a root by naming it or an ancestor; or a
+    pattern that can match below one.
+    """
     excludes = _read_dev_restart_excludes(project_dir)
     if not excludes:
         return False
-    layout = _read_pyproject_sources(project_dir)
-    root_names = [layout.python_source_dir, layout.java_source_dir, layout.resources_dir]
-    if tests:
-        # test mode watches every resource root whole, the additional ones included
-        root_names.extend((layout.python_test_dir, layout.java_test_dir, layout.test_resources_dir))
-        root_names.extend((*layout.additional_resources_dirs, *layout.additional_test_resources_dirs))
-    roots = [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
-    for exclude in excludes:
-        excluded = (project_dir / exclude).resolve()
-        if any(excluded == root or root in excluded.parents for root in roots):
-            return True
+    project_root = project_dir.resolve()
+    for root in _dev_reload_watched_roots(project_dir, tests=tests):
+        try:
+            relative = root.relative_to(project_root).as_posix()
+        except ValueError:
+            # outside the project, where no exclusion applies
+            continue
+        for exclude in excludes:
+            if _restart_exclude_reaches(relative, exclude):
+                return True
     return False
+
+
+def _restart_exclude_reaches(root: str, exclude: str) -> bool:
+    """
+    Whether an exclusion, as _is_restart_excluded matches it, can match the
+    root or a path below it. A pattern is judged by its literal prefix, since
+    fnmatch's wildcards match across directories.
+    """
+    if _is_restart_excluded(root, (exclude,)):
+        return True
+    wildcard = min((exclude.find(char) for char in _GLOB_CHARACTERS if char in exclude), default=-1)
+    literal = exclude if wildcard < 0 else exclude[:wildcard]
+    if wildcard < 0:
+        # a plain path below the root
+        return literal.startswith(root + "/")
+    return literal.startswith(root + "/") or (root + "/").startswith(literal)
 
 
 def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
@@ -7616,13 +7704,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     properties_file = config_dir / "application.properties"
     if properties_file.is_file():
         try:
-            for line in properties_file.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                if not stripped or stripped[0] in "#!":
-                    continue
-                separator = min((index for index in (stripped.find("="), stripped.find(":")) if index > 0), default=-1)
-                if separator > 0:
-                    values[stripped[:separator].strip()] = stripped[separator + 1:].strip()
+            values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
         except OSError:
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
@@ -7634,6 +7716,69 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
         if key in values:
             entries.append((f"option:{key}={values[key]}", 0, 0))
     return entries
+
+
+def _parse_java_properties(text: str) -> dict[str, str]:
+    """
+    Reads properties as java.util.Properties.load does: a key ends at the first
+    unescaped '=', ':' or whitespace, a line ending in an odd number of
+    backslashes continues on the next, and escapes, \\uXXXX included, are
+    decoded.
+    """
+    values: dict[str, str] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        logical = lines[index].lstrip(" \t\f")
+        index += 1
+        if not logical or logical[0] in "#!":
+            continue
+        while _ends_with_continuation(logical) and index < len(lines):
+            logical = logical[:-1] + lines[index].lstrip(" \t\f")
+            index += 1
+        if _ends_with_continuation(logical):
+            logical = logical[:-1]
+        position = 0
+        while position < len(logical) and logical[position] not in "=: \t\f":
+            position += 2 if logical[position] == "\\" else 1
+        key = logical[:position]
+        while position < len(logical) and logical[position] in " \t\f":
+            position += 1
+        if position < len(logical) and logical[position] in "=:":
+            position += 1
+            while position < len(logical) and logical[position] in " \t\f":
+                position += 1
+        values[_unescape_java_property(key)] = _unescape_java_property(logical[position:])
+    return values
+
+
+def _ends_with_continuation(line: str) -> bool:
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+_JAVA_PROPERTY_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "f": "\f"}
+
+
+def _unescape_java_property(value: str) -> str:
+    result: list[str] = []
+    position = 0
+    while position < len(value):
+        char = value[position]
+        if char != "\\" or position + 1 >= len(value):
+            result.append(char)
+            position += 1
+            continue
+        escaped = value[position + 1]
+        if escaped == "u" and position + 6 <= len(value):
+            try:
+                result.append(chr(int(value[position + 2:position + 6], 16)))
+                position += 6
+                continue
+            except ValueError:
+                pass
+        result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
+        position += 2
+    return "".join(result)
 
 
 def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]) -> None:
@@ -9738,41 +9883,65 @@ def _strip_local_repository_args(args: Sequence[str]) -> list[str]:
 
 
 _PROCESSOR_SETTING_FLAGS = ("--type-check", "--no-type-check", "--compile-static", "--no-compile-static", "--compile-static-report", "--compile-static-strict")
-_PROCESSOR_SETTING_VALUE_FLAGS = ("--compile-static-report",)
+# the modes a flag takes as its next argument; any other next argument is not the flag's
+_PROCESSOR_SETTING_MODES = {
+    "--type-check": ("off", "warn", "error"),
+    "--compile-static": ("off", "annotated", "all"),
+}
+
+
+def _partition_processor_flags(args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split the type checking and static compilation flags from the other arguments in one pass.
+
+    A mode given as the next argument joins its flag, as ``--type-check=error``. A bare
+    ``--compile-static-report`` takes no value, so a source selector after it stays a source: only
+    ``--compile-static-report=<dir>`` names a directory.
+    """
+    option_args, application_args = _split_application_args(args)
+    processor: list[str] = []
+    remaining: list[str] = []
+    index = 0
+    while index < len(option_args):
+        token = option_args[index]
+        name = token.split("=", 1)[0]
+        if name not in _PROCESSOR_SETTING_FLAGS:
+            remaining.append(token)
+        elif "=" not in token and index + 1 < len(option_args) and option_args[index + 1] in _PROCESSOR_SETTING_MODES.get(name, ()):
+            index += 1
+            processor.append(f"{token}={option_args[index]}")
+        else:
+            processor.append(token)
+        index += 1
+    return processor, remaining + application_args
 
 
 def _extract_processor_flags(args: Sequence[str]) -> list[str]:
-    """The type checking and static compilation flags among the orchestrator arguments, as given."""
-    extracted: list[str] = []
-    tokens = _orchestrator_args(args)
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        name = token.split("=", 1)[0]
-        if name in _PROCESSOR_SETTING_FLAGS:
-            extracted.append(token)
-            if name in _PROCESSOR_SETTING_VALUE_FLAGS and "=" not in token and index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
-                index += 1
-                extracted.append(tokens[index])
-        index += 1
-    return extracted
+    """The type checking and static compilation flags among the orchestrator arguments."""
+    return _partition_processor_flags(args)[0]
 
 
 def _strip_processor_flags(args: Sequence[str]) -> list[str]:
-    option_args, application_args = _split_application_args(args)
-    filtered: list[str] = []
-    skip_next = False
-    for token in option_args:
-        if skip_next:
-            skip_next = False
-            continue
-        name = token.split("=", 1)[0]
-        if name in _PROCESSOR_SETTING_FLAGS:
-            following = option_args[option_args.index(token) + 1] if option_args.index(token) + 1 < len(option_args) else None
-            skip_next = name in _PROCESSOR_SETTING_VALUE_FLAGS and "=" not in token and following is not None and not following.startswith("-")
-            continue
-        filtered.append(token)
-    return filtered + application_args
+    return _partition_processor_flags(args)[1]
+
+
+def _processor_flags_as_properties(flags: Sequence[str]) -> list[str]:
+    """The flags as the ``micronaut.processing.*`` system properties direct-source compilation reads."""
+    properties: dict[str, str] = {}
+    for flag in flags:
+        name, _, value = flag.partition("=")
+        if name == "--type-check":
+            properties["micronaut.python.typecheck"] = value or "warn"
+        elif name == "--no-type-check":
+            properties["micronaut.python.typecheck"] = "off"
+        elif name == "--compile-static":
+            properties["micronaut.python.compile.static"] = value or "annotated"
+        elif name == "--no-compile-static":
+            properties["micronaut.python.compile.static"] = "off"
+        elif name == "--compile-static-report" and value:
+            properties["micronaut.python.compile.static.report"] = str(Path(value).resolve())
+        elif name == "--compile-static-strict":
+            properties["micronaut.python.compile.static.strict"] = "true"
+    return [f"-Dmicronaut.processing.{key}={value}" for key, value in properties.items()]
 
 
 def _strip_orchestrator_only_args(args: Sequence[str]) -> list[str]:

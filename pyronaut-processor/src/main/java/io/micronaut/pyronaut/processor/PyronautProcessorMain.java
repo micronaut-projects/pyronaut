@@ -211,7 +211,14 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
         Path report = staticCompilationReport(root, externalLayout, configuredStatic);
         boolean strict = compileStaticStrict || Boolean.TRUE.equals(configuredStatic.strict());
-        return new ProcessorOptions.ProcessorSettings(typeCheckMode, staticMode, report.toAbsolutePath().normalize(), strict);
+        return new ProcessorOptions.ProcessorSettings(
+            typeCheckMode,
+            staticMode,
+            report.toAbsolutePath().normalize(),
+            strict,
+            noTypeCheck || "off".equals(typeCheck),
+            noCompileStatic || "off".equals(compileStatic)
+        );
     }
 
     private static void noteTheSilentTypeChecker(ProcessorOptions.ProcessorSettings settings) {
@@ -305,6 +312,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false, settings);
             writeDevelopmentOptions(root, externalLayout, mainOptions);
             List<String> testOptions = ProcessorOptions.resolve(root, model, options, true, settings);
+            ProcessorOptions.ProcessorSettings mainSettings = ProcessorOptions.ProcessorSettings.ofPass(mainOptions);
+            ProcessorOptions.ProcessorSettings testSettings = ProcessorOptions.ProcessorSettings.ofPass(testOptions);
             if (externalLayout == null) {
                 // and test mode compiles the tests in process with the options of the test pass
                 writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_TEST_PROCESSOR_OPTIONS), testOptions);
@@ -401,7 +410,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         effectiveClasspath = appendDistinct(effectiveClasspath, pyronautProcessorSupport);
                     }
 
-                    progressReporter.startPass("main", incrementalCompilation, settings.describe());
+                    progressReporter.startPass("main", incrementalCompilation, mainSettings.describe());
                     long mainSourceCount;
 
                     String mainFingerprint = null;
@@ -476,7 +485,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             );
                         }
                         progressReporter.finishPass("main", mainSourceCount);
-                        StaticCompilationSummary.report(progressReporter, settings.reportDirectory(false));
+                        StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
                         renderStaticCompilationReport(mainOptions, progressReporter, false);
                         mainStatus = "processed";
                     }
@@ -515,7 +524,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mergeSourceTrees(resolvedTestJavaSrc, mergedTestJavaSrc);
                     }
 
-                    progressReporter.startPass("test", incrementalCompilation, settings.describe());
+                    progressReporter.startPass("test", incrementalCompilation, testSettings.describe());
                     long testSourceCount;
                     ProcessorSourceCache.InputSnapshot testSnapshot = null;
                     if (!noCache && (Files.isDirectory(mergedTestPythonSrc) || Files.isDirectory(mergedTestJavaSrc))) {
@@ -601,7 +610,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.finishPass("test", testSourceCount);
-                            StaticCompilationSummary.report(progressReporter, settings.reportDirectory(true));
+                            StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
                             renderStaticCompilationReport(testOptions, progressReporter, false);
                             testStatus = "processed";
                         }
@@ -655,7 +664,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     /**
      * Takes the lock of the processed classes, which the development runtime holds while it compiles into them: that of
      * {@code __pyronaut__/classes}, which also guards the processor's state beside it, the fingerprints, incremental
-     * state and resolved options, and that of a {@code --target-dir} elsewhere too.
+     * state and resolved options, and that of a {@code --target-dir} elsewhere too. Both are taken in the order of their
+     * lock files' paths, as every Pyronaut process takes them, so that two projects each processing into the other's
+     * classes never wait for each other.
      *
      * @param root The project directory
      * @param target The main pass's output
@@ -665,29 +676,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     static ProcessedOutputLock.Hold lockOutputs(Path root, Path target) throws IOException {
         Path standard = root.resolve(DEFAULT_TARGET_DIR).toAbsolutePath().normalize();
         Path output = target.toAbsolutePath().normalize();
-        ProcessedOutputLock.Hold project = lockOutput(standard);
-        if (output.equals(standard)) {
-            return project;
-        }
-        try {
-            ProcessedOutputLock.Hold custom = lockOutput(output);
-            return () -> {
-                try {
-                    custom.close();
-                } finally {
-                    project.close();
-                }
-            };
-        } catch (IOException | RuntimeException e) {
-            project.close();
-            throw e;
-        }
-    }
-
-    private static ProcessedOutputLock.Hold lockOutput(Path output) throws IOException {
-        return ProcessedOutputLock.lock(output, () -> System.err.println(
-            "Another Pyronaut process of the project, pyronaut dev or pyronaut test -t, is compiling into "
-                + output + ": waiting for it"));
+        return ProcessedOutputLock.lockAll(List.of(standard, output), () -> System.err.println(
+            "Another Pyronaut process, pyronaut dev, pyronaut test -t or pyronaut process, is compiling into the "
+                + "processed classes: waiting for it"));
     }
 
     static List<Path> filterNativeProvidedArtifacts(List<Path> paths) {
