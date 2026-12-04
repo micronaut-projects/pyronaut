@@ -262,7 +262,8 @@ class PyronautDevReloadTest {
         assertFalse(Files.exists(pyronautDir.resolve("incremental/main")));
         Path devDir = pyronautDir.resolve("micronaut-dev");
         assertEquals(List.of(processor.toString()), Files.readAllLines(devDir.resolve("processor.argfile")));
-        assertEquals(List.of("-Amicronaut.openapi.enabled=true"), Files.readAllLines(devDir.resolve("options.argfile")));
+        // the options of the main pass, with the settings the development runtime adds to them
+        assertTrue(Files.readAllLines(devDir.resolve("options.argfile")).contains("-Amicronaut.openapi.enabled=true"));
         DevManifest manifest = DevManifest.load(devDir.resolve("dev.properties"));
         assertEquals(List.of(classes), manifest.reloadableRoots());
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));

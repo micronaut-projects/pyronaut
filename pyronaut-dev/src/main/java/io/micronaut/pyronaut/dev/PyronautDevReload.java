@@ -134,10 +134,12 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         this.generations = devDir.resolve("generations");
         String marker = System.getenv(RELAUNCH_MARKER_ENV);
         this.relaunchMarker = marker == null ? null : Path.of(marker);
-        List<String> options = DevReloadFiles.readStrings(pyronautDir.resolve(DevReloadFiles.PROCESSOR_OPTIONS));
+        List<Path> buildDependencies = DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST));
+        List<String> options = DevReloadFiles.withOpenApiAdoc(
+            DevReloadFiles.withPythonBytecode(DevReloadFiles.readStrings(pyronautDir.resolve(DevReloadFiles.PROCESSOR_OPTIONS)), model),
+            buildDependencies);
         // in a native image the processors the image holds run from it, as pyronaut process runs them there
-        List<Path> processorPath = DevReloadFiles.withoutNativeProvidedArtifacts(
-            DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST)));
+        List<Path> processorPath = DevReloadFiles.withoutNativeProvidedArtifacts(buildDependencies);
         Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, runtime, processorPath, options);
 
         DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));

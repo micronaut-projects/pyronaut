@@ -292,6 +292,10 @@ class MicronautPytestPlugin:
         pytest.fail(_format_call_failure(result), pytrace=False)
         return True
 
+    def pytest_collection_finish(self, session):
+        files = vars(sys).setdefault("_pyronaut_collected_test_files", set())
+        files.update(str(item.path) for item in session.items)
+
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):
         """Notify Java that a test started once its setup phase completes.
