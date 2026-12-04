@@ -7,6 +7,7 @@ import fnmatch
 from functools import lru_cache
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import shlex
 import shutil
@@ -20,6 +21,7 @@ import platform
 import re
 import tarfile
 import tempfile
+import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 import threading
@@ -93,7 +95,7 @@ PACKAGING_FORMATS = {
 }
 DEFAULT_PACKAGING_FORMAT = "wheel-jvm"
 _DEFAULT_JDK_VERSION = "25"
-_DEFAULT_GRAALVM_DOWNLOAD_VERSION = f"{_DEFAULT_JDK_VERSION}i4"
+_DEFAULT_GRAALVM_DOWNLOAD_VERSION = f"{_DEFAULT_JDK_VERSION}i6"
 _GDS_DOWNLOAD_URL = "https://gds.oracle.com/download/graal"
 _SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/"
 _NATIVE_IMAGE_BASE_URL = "https://github.com/micronaut-projects/pyronaut/releases"
@@ -284,7 +286,19 @@ def main() -> None:
     # the resolved config, cache and data directories are handed to every
     # child process explicitly. setup --xdg re-exports them.
     _export_pyronaut_home()
-    code = run(sys.argv[1:])
+    # SIGTERM reaches only this process, unlike a terminal's Ctrl-C, which
+    # the whole foreground process group receives. Route it through the
+    # interrupt path so launchers, the Test Resources server and atexit
+    # cleanup are stopped instead of being re-parented to init.
+    try:
+        with _sigterm_as_keyboard_interrupt():
+            code = run(sys.argv[1:])
+    except KeyboardInterrupt:
+        if _terminating_signal is None:
+            raise
+        code = 130
+    if _terminating_signal is not None and code == 130:
+        code = 128 + int(_terminating_signal)
     raise SystemExit(code)
 
 
@@ -342,6 +356,10 @@ def run(
         return SUCCESS
 
     command = argv[0]
+    # The CLI draws its own progress (launch indicators of delegated tools,
+    # Docker and download steps) besides what it forwards with --progress, so
+    # the selection applies here before anything is delegated.
+    _progress_console().configure(_progress_option(option_argv[1:]))
     _aot_cache_project_dir = _aot_cache_project(argv[1:])
     if command == "setup":
         setup_args = list(argv[1:])
@@ -427,6 +445,15 @@ def run(
     except ValueError as exc:
         return _usage_error(str(exc))
     forwarded_args = _remove_debug_vm(forwarded_args)
+    # --type-check and --compile-static (and their negations) are processor
+    # settings: they reach processing, not the application, the test runner or
+    # the packager. Take them out before anything reads the arguments, so a
+    # mode after a flag is not taken for a source or an application argument.
+    processor_args: list[str] = []
+    if command in {"dev", "run", "test", "build"}:
+        processor_args, forwarded_args = _partition_processor_flags(forwarded_args)
+    # direct-source compilation reads them as micronaut.processing.* properties
+    direct_source_args = [*_processor_flags_as_properties(processor_args), *forwarded_args]
 
     if command not in SUPPORTED_COMMANDS:
         if _looks_like_direct_source_invocation(argv):
@@ -485,6 +512,7 @@ def run(
         default_source = _default_dev_source(forwarded_args)
         if default_source is not None:
             forwarded_args.append(default_source)
+            direct_source_args.append(default_source)
 
     if command in {"dev", "run"} and _looks_like_direct_source_invocation(forwarded_args):
         direct_source_java_home_provider = java_home_provider or _default_java_home_provider(
@@ -496,7 +524,7 @@ def run(
         if command == "dev":
             return _run_direct_source(
                 command,
-                forwarded_args,
+                direct_source_args,
                 execute,
                 process_runner or _spawn_subprocess,
                 locate,
@@ -509,7 +537,7 @@ def run(
             )
         return _delegate_direct_source(
             command,
-            forwarded_args,
+            direct_source_args,
             execute,
             locate,
             java_home_provider=direct_source_java_home_provider,
@@ -523,7 +551,7 @@ def run(
             process_runner=process_runner,
             project_dir=Path.cwd(),
         )
-        direct_args = ["test", *forwarded_args]
+        direct_args = ["test", *direct_source_args]
         if continuous:
             return _run_direct_source(
                 command,
@@ -571,12 +599,6 @@ def run(
         if command in {"dev", "run", "test"}
         else delegated_args
     )
-    # --type-check and --compile-static (and their negations) are processor
-    # settings: they reach the preflight's process invocations, not the
-    # application, the test runner or the packager.
-    processor_args = _extract_processor_flags(forwarded_args) if command in {"dev", "run", "test", "build"} else []
-    delegated_args = _strip_processor_flags(delegated_args) if command in {"dev", "run", "test"} else delegated_args
-    forwarded_args = _strip_processor_flags(forwarded_args) if command == "build" else forwarded_args
     # Keep the dev process under the Python auto-restart loop for both managed
     # and external builds. The native pyronaut-dev launcher runs one
     # application instance; it does not watch Gradle/Maven source trees.
@@ -687,6 +709,23 @@ def run(
                     locate,
                     install=False,
                     process_pass="main",
+                    java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
+                )
+                if preflight_code != SUCCESS:
+                    return preflight_code
+            elif processor_args:
+                # The restart loop starts from this pass, so an external project's
+                # processing runs here when the flags ask for checks: a failing
+                # check stops the launch, as it does for a managed project.
+                preflight_code = _run_preflight(
+                    project_dir,
+                    no_cache,
+                    local_repository,
+                    execute,
+                    locate,
+                    install=False,
+                    process_pass=None,
                     java_home_provider=effective_java_home_provider,
                     processor_args=processor_args,
                 )
@@ -1120,7 +1159,9 @@ def _delegate_direct_source(
         [value for value in args if value not in {"--jvm", "--native"}]
     )
     try:
-        executable_path = _resolve_direct_source_dev_executable(forwarded_args, resolver, debug_vm=debug_vm)
+        # Select the launcher from the original arguments: forwarded_args no
+        # longer carries --jvm/--native, which would silently pick native.
+        executable_path = _resolve_direct_source_dev_executable(args, resolver, debug_vm=debug_vm)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
@@ -1135,25 +1176,53 @@ def _delegate_direct_source(
     if debug_vm:
         env = _apply_debug_vm_env(env)
     env = _apply_direct_source_jvm_options(env, executable_path, command, args, debug_vm=debug_vm)
-    jvm_args = _build_direct_source_native_jvm_args(
-        executable_path,
-        env,
-        command=command,
-        environment=_default_environment(command, forwarded_args),
-        # Keep orchestration flags available while constructing JVM
-        # properties. In particular, --control-panel is stripped from the
-        # delegated argument list below but must still enable its classpath.
-        args=args,
-    )
+    try:
+        jvm_args = _build_direct_source_native_jvm_args(
+            executable_path,
+            env,
+            command=command,
+            environment=_default_environment(command, forwarded_args),
+            # Keep orchestration flags available while constructing JVM
+            # properties. In particular, --control-panel is stripped from the
+            # delegated argument list below but must still enable its classpath.
+            args=args,
+        )
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return PRECONDITION_FAILED
     forwarded_args = [
         "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
         for value in forwarded_args
         if value not in {"--jvm", "--native"}
     ]
-    command_line = [executable_path, *jvm_args, *forwarded_args]
+    command_line = _direct_source_command_line(executable_path, jvm_args, forwarded_args)
     if _delegation_trace_enabled():
         print(shlex.join(command_line), file=sys.stderr)
     return runner(command_line, env)
+
+
+def _direct_source_command_line(
+    executable_path: str,
+    jvm_args: Sequence[str],
+    forwarded_args: Sequence[str],
+) -> list[str]:
+    if forwarded_args[:1] == ["test"] and _is_launcher_script(executable_path):
+        # A JVM launcher script hands leading -D arguments to main as
+        # application arguments, and pyronaut-dev recognizes a direct-source
+        # test only by its leading "test"; it applies the -D arguments that
+        # follow as system properties.
+        return [executable_path, "test", *jvm_args, *forwarded_args[1:]]
+    return [executable_path, *jvm_args, *forwarded_args]
+
+
+def _is_launcher_script(executable_path: str) -> bool:
+    if Path(executable_path).suffix.lower() in {".bat", ".cmd"}:
+        return True
+    try:
+        with open(executable_path, "rb") as executable:
+            return executable.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def _run_direct_source(
@@ -1228,8 +1297,9 @@ def _resolve_direct_source_dev_executable(
 ) -> str | None:
     """Select the direct-source launcher, honoring the command-line override."""
     if _direct_source_uses_jvm(args, debug_vm=debug_vm):
-        bundled = _bundled_executable(DEV_NATIVE_EXECUTABLE)
-        return str(bundled) if bundled is not None and bundled.exists() else resolver(DEV_NATIVE_EXECUTABLE)
+        # The resolver prefers the launcher whose libraries setup resolved;
+        # the wheel's own copy omits the Maven-provided jars such as JUnit.
+        return resolver(DEV_NATIVE_EXECUTABLE)
     return _resolve_pyronaut_dev_native_executable(resolver) or resolver(DEV_NATIVE_EXECUTABLE)
 
 
@@ -1263,19 +1333,35 @@ def _apply_debug_vm_env(env: dict[str, str] | None) -> dict[str, str]:
     return updated
 
 
+# The signal that is stopping this process, when it is SIGTERM rather than
+# a terminal's Ctrl-C. Child processes did not receive it, so whoever stops
+# them on the interrupt path has to pass it on.
+_terminating_signal: int | None = None
+# Time a launcher gets to stop the application and its own children after
+# SIGTERM is passed on, before it is killed.
+_SIGTERM_STOP_TIMEOUT_SECONDS = 15.0
+
+
 @contextlib.contextmanager
 def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
     """Route SIGTERM through the Ctrl-C path so child processes and atexit cleanup run.
 
     The default SIGTERM action terminates the interpreter without running atexit
-    handlers, which leaks the Test Resources server retained across direct-source
-    restarts when an IDE, process manager or ``kill`` stops ``pyronaut dev``.
+    handlers, which leaks the Test Resources server and leaves launchers running
+    when an IDE, process manager or ``kill`` stops a Pyronaut command.
     """
+    global _terminating_signal
     if threading.current_thread() is not threading.main_thread():
         yield
         return
+    _terminating_signal = None
 
     def _interrupt(signum, frame):  # noqa: ARG001
+        global _terminating_signal
+        if _terminating_signal is not None:
+            # Already stopping; let the cleanup in progress finish.
+            return
+        _terminating_signal = signum
         raise KeyboardInterrupt
 
     previous = signal.signal(signal.SIGTERM, _interrupt)
@@ -1355,19 +1441,23 @@ def _run_direct_source_with_auto_restart(
         for value in direct_args
         if value not in {"--jvm", "--native"}
     ]
-    command_line = [
-        executable_path,
-        *_build_direct_source_native_jvm_args(
+    try:
+        command_line = _direct_source_command_line(
             executable_path,
-            env,
-            command=command,
-            environment=_default_environment(command, direct_args),
-            # --control-panel is removed from direct_args before delegation;
-            # retain the original flags for JVM-property construction.
-            args=args,
-        ),
-        *forwarded_args,
-    ]
+            _build_direct_source_native_jvm_args(
+                executable_path,
+                env,
+                command=command,
+                environment=_default_environment(command, direct_args),
+                # --control-panel is removed from direct_args before delegation;
+                # retain the original flags for JVM-property construction.
+                args=args,
+            ),
+            forwarded_args,
+        )
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return PRECONDITION_FAILED
 
     cleanup = lambda: _stop_direct_source_test_resources_server(
         project_dir=Path.cwd().resolve(),
@@ -2284,9 +2374,16 @@ def _native_launcher_compile_classpath_entries(
             library_root = library_root.resolve()
             if library_root not in library_roots:
                 library_roots.append(library_root)
+        # The installed wheel's own JARs come first: a repository can hold another build of the core snapshot
+        # they bundle, which pyronaut setup does not resolve either.
+        bundled_artifacts = _packaged_bundled_artifacts() if _setup_is_required() else {}
         resolved = []
         for entry in entries:
             fields = entry.split("\t")
+            bundled = bundled_artifacts.get(fields[6])
+            if bundled is not None and bundled.is_file():
+                resolved.append(bundled)
+                continue
             filenames = [fields[6]]
             if fields[3].endswith("-SNAPSHOT"):
                 # Maven Resolver normalizes timestamped snapshots in its local cache.
@@ -2319,14 +2416,54 @@ def _native_launcher_compile_classpath_entries(
             else _packaged_native_compile_descriptor_entries(image_name)
         )
         if image["descriptorSha256"] != _native_descriptor_hash(entries):
+            if launcher_executable and image["descriptorSha256"] == _native_descriptor_hash(
+                _packaged_native_compile_descriptor_entries(image_name)
+            ):
+                # Setup resolved the classpath this Pyronaut release ships, so
+                # running setup again cannot help: the launcher itself is from
+                # another release, typically through a settings override.
+                raise _NativeLauncherMismatch(_native_launcher_mismatch_message(launcher_executable, image_name))
             raise ValueError("native descriptor changed")
         resolved = image["classpath"]
         if len(resolved) != len(entries) or not all(isinstance(path, str) and Path(path).is_file() for path in resolved):
             raise ValueError("native classpath is incomplete")
         _verify_descriptor_paths(entries, resolved)
         return list(resolved)
+    except _NativeLauncherMismatch:
+        raise
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         raise RuntimeError(_SETUP_REQUIRED_MESSAGE) from exc
+
+
+def _packaged_bundled_artifacts() -> dict[str, Path]:
+    """The JARs the installed wheel bundles for its tools, by filename."""
+    packaged_tools = Path(__file__).resolve().parent / "tools"
+    bundled: dict[str, Path] = {}
+    for descriptor in sorted(packaged_tools.glob("*/bin/pyronaut-tool-classpath.tsv")):
+        try:
+            lines = descriptor.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[0] == "bundled" and Path(fields[1]).name == fields[1]:
+                bundled.setdefault(fields[1], packaged_tools / "shared" / "lib" / fields[1])
+    return bundled
+
+
+class _NativeLauncherMismatch(RuntimeError):
+    """A native launcher whose compiler classpath is not the one setup resolved."""
+
+
+def _native_launcher_mismatch_message(launcher_executable: str, image_name: str) -> str:
+    version = _installed_pyronaut_version()
+    env_key = image_name.upper().replace("-", "_") + "_NATIVE_EXECUTABLE"
+    return (
+        f"The {image_name} native launcher at {launcher_executable} was not built for Pyronaut {version}: "
+        f"its compiler classpath differs from the one pyronaut setup resolved. "
+        f"Use the launcher released with Pyronaut {version} by removing the [{_NATIVE_IMAGE_SETTINGS_TABLE}] "
+        f"version and base-url overrides in {_settings_label()} (and unsetting {env_key}), or run with --jvm."
+    )
 
 
 def _native_launcher_provided_jar_entries(launcher_executable: str | None) -> list[str]:
@@ -3361,6 +3498,9 @@ def _run_build(
                 if not output_binary.exists():
                     print(f"Native build reported success but no binary was produced at: {output_binary}", file=sys.stderr)
                     return PRECONDITION_FAILED
+                _stage_native_base_python_environment(
+                    project_dir, output_dir, native_base=default_native_base or configured_base is not None,
+                )
                 with tempfile.TemporaryDirectory(prefix="pyronaut-build-native-") as staging_root:
                     staging_dir = Path(staging_root) / "stage"
                     wheel_exit = _build_wheel(
@@ -4468,6 +4608,26 @@ def _prepare_packaged_python_dependencies(project_dir: Path, *, offline: bool) -
         python_packages.package(root / "venv", classes)
 
 
+def _stage_native_base_python_environment(project_dir: Path, native_dir: Path, *, native_base: bool) -> None:
+    """Keep the packaged environment beside a staged native base executable.
+
+    A native base executable embeds no application resources: it loads the
+    processed classes of the directory it runs in, and the packaged
+    environment is removed from the project's classes once the build ends so
+    that development keeps using the project environment. The launcher selects
+    ``venv`` beside the executable instead. The wheel does not need the copy;
+    its classes carry the environment.
+    """
+    from . import python_packages
+
+    target = native_dir / "venv"
+    if (target / python_packages.PACKAGED_MARKER).is_file():
+        shutil.rmtree(target)
+    source = _pyronaut_output_dir(project_dir) / "classes" / python_packages.PACKAGED_VENV
+    if native_base and (source / python_packages.PACKAGED_MARKER).is_file() and not target.exists():
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+
+
 def _add_docker_python_dependencies(project_dir: Path, context_dir: Path, dockerfile: Path, *, static_native: bool) -> None:
     """Install Python packages for Linux before copying them into generated images."""
     data = _read_pyproject_data(project_dir) or {}
@@ -5283,11 +5443,59 @@ def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
             wheel.unlink()
 
 
+# Shared by the wheel launchers. A plain subprocess.run would leave the
+# application running, re-parented to init, when a process manager or
+# ``kill`` sends SIGTERM to the console script: the signal reaches only the
+# launcher, whose default action ends it without stopping the child.
+_BUILD_LAUNCHER_PROCESS_CODE = """\
+
+
+def _run_application(command_line, env=None):
+    started = []
+    pending = []
+
+    def forward(signum, frame):
+        if not started:
+            pending.append(signum)
+            return
+        try:
+            started[0].send_signal(signum)
+        except OSError:
+            pass
+
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            try:
+                signal.signal(signum, forward)
+            except (OSError, ValueError):
+                pass
+    process = subprocess.Popen(command_line, env=env)
+    started.append(process)
+    for signum in pending:
+        forward(signum, None)
+    interrupted = False
+    while True:
+        try:
+            code = process.wait()
+            break
+        except KeyboardInterrupt:
+            # The application got the same Ctrl-C; wait for it to stop,
+            # and stop waiting on a second one.
+            if interrupted:
+                process.kill()
+            interrupted = True
+    # Report a child ended by a signal the way a shell does.
+    return 128 - code if code < 0 else code
+"""
+
+
 def _jvm_build_launcher_code(main_class: str) -> str:
     return f"""\
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -5325,14 +5533,15 @@ def main() -> None:
     java = pyronaut_cli._resolve_java_executable(env)
     command_line = [java, "-cp", os.pathsep.join(dict.fromkeys(entries)), MAIN_CLASS,
                     "--project-dir", str(PROJECT_DIR), *sys.argv[1:]]
-    raise SystemExit(subprocess.run(command_line, env=env).returncode)
-"""
+    raise SystemExit(_run_application(command_line, env))
+""" + _BUILD_LAUNCHER_PROCESS_CODE
 
 
 def _native_build_launcher_code(binary_name: str) -> str:
     return f"""\
 from __future__ import annotations
 
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -5344,8 +5553,8 @@ BINARY = PROJECT_DIR / "__pyronaut__" / "native" / {binary_name!r}
 def main() -> None:
     if not BINARY.exists():
         raise SystemExit(f"Error: binary '{{BINARY.name}}' not found")
-    raise SystemExit(subprocess.run([str(BINARY), "--project-dir", str(PROJECT_DIR), *sys.argv[1:]]).returncode)
-"""
+    raise SystemExit(_run_application([str(BINARY), "--project-dir", str(PROJECT_DIR), *sys.argv[1:]]))
+""" + _BUILD_LAUNCHER_PROCESS_CODE
 
 
 def _run_lifecycle_validation(
@@ -6114,6 +6323,7 @@ def _run_with_auto_restart(
                 env_overrides=env_overrides,
                 java_home_provider=java_home_provider,
                 reload_in_process=reload_in_process,
+                local_repository=local_repository,
             )
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
@@ -6122,8 +6332,10 @@ def _run_with_auto_restart(
         if _delegation_trace_enabled():
             print(shlex.join(command_line), file=sys.stderr)
 
-        relaunch_marker = _pyronaut_output_dir(project_root).joinpath(*_DEV_RELAUNCH_MARKER)
-        relaunch_marker.unlink(missing_ok=True)
+        relaunch_marker = None
+        if reload_in_process:
+            relaunch_marker = _pyronaut_output_dir(project_root) / "micronaut-dev" / f"relaunch-{uuid.uuid4().hex}"
+            env = {**env, _DEV_RELAUNCH_MARKER_ENV: str(relaunch_marker)}
         try:
             process = process_runner(command_line, env)
         except OSError as exception:
@@ -6136,12 +6348,26 @@ def _run_with_auto_restart(
             while True:
                 code = process.poll()
                 if code is not None:
-                    if reload_in_process and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
+                    if relaunch_marker is not None and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
                         relaunch_marker.unlink(missing_ok=True)
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        snapshot = snapshotter(project_root)
+                        next_snapshot = snapshotter(project_root)
+                        if next_snapshot != snapshot:
+                            install_code = _ensure_install_current(
+                                project_root,
+                                "relaunching",
+                                no_install=no_install,
+                                no_cache=no_cache,
+                                local_repository=local_repository,
+                                runner=execute,
+                                resolver=resolver,
+                                java_home_provider=java_home_provider,
+                            )
+                            if install_code != SUCCESS:
+                                return install_code
+                        snapshot = next_snapshot
                         initial_preflight_done = False
                         break
                     return int(code)
@@ -6240,6 +6466,9 @@ def _run_with_auto_restart(
         except KeyboardInterrupt:
             _stop_managed_process(process, interrupted=True)
             return 130
+        finally:
+            if relaunch_marker is not None:
+                relaunch_marker.unlink(missing_ok=True)
 
 
 def _run_test_cycle(
@@ -6258,6 +6487,7 @@ def _run_test_cycle(
     external_install_done: bool = False,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     prepare_code, test_resources_env_overrides = _prepare_test_cycle(
         project_dir=project_dir,
@@ -6272,6 +6502,7 @@ def _run_test_cycle(
         external_install_done=external_install_done,
         no_install=no_install,
         processor_args=processor_args,
+        install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
         return prepare_code, test_resources_env_overrides
@@ -6304,6 +6535,7 @@ def _prepare_test_cycle(
     process_pass: str = "all",
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     """
     What a test run needs before its tests run: the processing of the project
@@ -6326,18 +6558,19 @@ def _prepare_test_cycle(
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
     else:
-        install_code = _ensure_install_current(
-            project_dir.resolve(),
-            "test",
-            no_install=no_install,
-            no_cache=no_cache,
-            local_repository=local_repository,
-            runner=execute,
-            resolver=resolver,
-            java_home_provider=java_home_provider,
-        )
-        if install_code != SUCCESS:
-            return install_code, test_resources_env_overrides
+        if not install_checked:
+            install_code = _ensure_install_current(
+                project_dir.resolve(),
+                "test",
+                no_install=no_install,
+                no_cache=no_cache,
+                local_repository=local_repository,
+                runner=execute,
+                resolver=resolver,
+                java_home_provider=java_home_provider,
+            )
+            if install_code != SUCCESS:
+                return install_code, test_resources_env_overrides
         # The validator reads the configuration metadata processing generates:
         # validating first checks the configuration against the previous pass.
         preflight_code = _run_preflight(
@@ -6400,6 +6633,20 @@ def _run_test_continuously(
     processor_args: Sequence[str] = (),
 ) -> int:
     project_root = project_dir.resolve()
+    install_checked = not no_install and not external_install_done
+    if install_checked:
+        install_code = _ensure_install_current(
+            project_root,
+            "test",
+            no_install=False,
+            no_cache=no_cache,
+            local_repository=local_repository,
+            runner=execute,
+            resolver=resolver,
+            java_home_provider=java_home_provider,
+        )
+        if install_code != SUCCESS:
+            return install_code
     if _test_reload_in_process(project_root, delegated_args, debug_vm=debug_vm, resolver=resolver):
         return _run_tests_in_process(
             project_dir=project_root,
@@ -6417,6 +6664,7 @@ def _run_test_continuously(
             once=input_reader is None and not _stdin_is_terminal(),
             no_install=no_install,
             processor_args=processor_args,
+            install_checked=install_checked,
         )
     snapshot = snapshotter(project_root)
     watch_mode = False
@@ -6468,9 +6716,11 @@ def _run_test_continuously(
                     external_install_done=external_install_done,
                     no_install=no_install,
                     processor_args=processor_args,
+                    install_checked=install_checked,
                 )
                 # Only the first cycle can reuse the install performed by run().
                 external_install_done = False
+                install_checked = False
                 snapshot = snapshotter(project_root)
                 _print_continuous_test_banner()
                 if not interactive:
@@ -6524,7 +6774,7 @@ def _read_test_continuous(project_dir: Path) -> str:
     for key in ("pyronaut", "test"):
         section = section.get(key, {}) if isinstance(section, dict) else {}
     value = section.get("continuous", TEST_CONTINUOUS_RESTART) if isinstance(section, dict) else TEST_CONTINUOUS_RESTART
-    return value if value in {TEST_CONTINUOUS_RESTART, TEST_CONTINUOUS_PROCESS} else TEST_CONTINUOUS_RESTART
+    return value if isinstance(value, str) and value in {TEST_CONTINUOUS_RESTART, TEST_CONTINUOUS_PROCESS} else TEST_CONTINUOUS_RESTART
 
 
 def _test_reload_supports_args(args: Sequence[str]) -> bool:
@@ -6621,6 +6871,7 @@ def _run_tests_in_process(
     once: bool = False,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> int:
     """
     Continuous testing in one JVM: validate and process the project once, then
@@ -6644,6 +6895,7 @@ def _run_tests_in_process(
         process_pass="main",
         no_install=no_install,
         processor_args=processor_args,
+        install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
         return prepare_code
@@ -6654,6 +6906,7 @@ def _run_tests_in_process(
             debug_vm=debug_vm,
             env_overrides=test_resources_env_overrides,
             java_home_provider=java_home_provider,
+            local_repository=local_repository,
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
@@ -6701,6 +6954,7 @@ def _build_test_reload_invocation(
     debug_vm: bool,
     env_overrides: dict[str, str] | None,
     java_home_provider: JavaHomeProvider | None,
+    local_repository: str | None = None,
 ) -> tuple[list[str], dict[str, str] | None]:
     """
     The test command's JVM invocation, its classpath and options, running the
@@ -6722,7 +6976,10 @@ def _build_test_reload_invocation(
     if native is not None:
         command_line, env = _native_test_reload_invocation(native, project_dir, env_overrides, java_home_provider)
         index = command_line.index("test")
-        command_line[index:index] = [*_native_reload_compiler_properties(command_line[0], args), *properties]
+        command_line[index:index] = [
+            *_native_reload_compiler_properties(command_line[0], args, local_repository),
+            *properties,
+        ]
         return command_line, env
     command_line, env = _build_java_delegate_invocation(
         "test",
@@ -6736,11 +6993,12 @@ def _build_test_reload_invocation(
     )
     command_line[command_line.index(JAVA_MAIN_BY_COMMAND["test"])] = TEST_RELOAD_MAIN
     cache_dir = _pyronaut_output_dir(project_dir)
-    dev_jar = _pyronaut_dev_jar(resolver)
-    if dev_jar is None:
+    dev_entries = _pyronaut_dev_entries(resolver)
+    if dev_entries is None:
         raise RuntimeError(
-            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, "
-            "or set tool.pyronaut.test.continuous = 'process' to start a new test process for every run."
+            "Continuous testing in one JVM needs the pyronaut-dev launcher. Run pyronaut setup, set "
+            f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.test.continuous = 'process' to start a new "
+            "test process for every run."
         )
     runtime = _test_mode_runtime_entries(
         _read_manifest_entries(cache_dir / "resolved-development-runtime-dependencies")
@@ -6755,7 +7013,7 @@ def _build_test_reload_invocation(
     build_entries = _read_manifest_entries(cache_dir / "resolved-build-dependencies")
     compiler = _dev_compiler_classpath(build_entries, resolver)
     command_line[classpath_index] = os.pathsep.join(
-        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, dev_jar])
+        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, *dev_entries])
     )
     command_line[classpath_index - 1:classpath_index - 1] = properties
     return command_line, env
@@ -6804,16 +7062,20 @@ def _native_parent_tier_class_path(command_line: Sequence[str]) -> list[str]:
     return command_line
 
 
-def _native_reload_compiler_properties(executable: str, args: Sequence[str]) -> list[str]:
+def _native_reload_compiler_properties(
+    executable: str, args: Sequence[str], local_repository: str | None = None
+) -> list[str]:
     """
     The system property naming the compiler jars of a native pyronaut-dev
     image, which the development runtime compiles changed sources against in
     process, as pyronaut process does: javac cannot read the classes the image
     holds, and what its processors generate refers to their versions, such as
-    sourcegen's @GeneratedSource, which the project's may not have.
+    sourcegen's @GeneratedSource, which the project's may not have. The
+    orchestrator strips --local-repository from the arguments it delegates, so
+    it passes the repository it read from them.
     """
     compiler_classpath = os.pathsep.join(
-        _native_launcher_compile_classpath_entries(executable, _extract_local_repository(args))
+        _native_launcher_compile_classpath_entries(executable, local_repository or _extract_local_repository(args))
     )
     return [f"-Dpyronaut.dev.compiler.class.path={compiler_classpath}"] if compiler_classpath else []
 
@@ -6843,12 +7105,7 @@ def _native_test_reload_invocation(
 
 
 def _test_mode_runtime_entries(development_entries: Sequence[str]) -> list[str]:
-    """
-    micronaut-dev, micronaut-dev-test-report and micronaut-dev-livereload from
-    the development runtime; a module it lacks, as after an install by an older
-    Pyronaut, is taken from the Maven repository micronaut-dev comes from, at
-    its version, when it is there.
-    """
+    """Use only the Micronaut dev modules recorded in the resolved development manifest."""
     by_module: dict[str, str] = {}
     for entry in development_entries:
         name = Path(entry).name
@@ -6861,17 +7118,7 @@ def _test_mode_runtime_entries(development_entries: Sequence[str]) -> list[str]:
             "Continuous testing in one JVM needs micronaut-dev (Micronaut 5.3 or later) in the development runtime. "
             "Run pyronaut install, or set tool.pyronaut.test.continuous = 'process'."
         )
-    dev_path = Path(dev)
-    version = dev_path.parent.name
-    entries = [dev]
-    for module in _MICRONAUT_DEV_MODULES[1:]:
-        entry = by_module.get(module)
-        if entry is None:
-            sibling = dev_path.parent.parent.parent / module / version / f"{module}-{version}.jar"
-            entry = str(sibling) if sibling.is_file() else None
-        if entry is not None:
-            entries.append(entry)
-    return entries
+    return [by_module[module] for module in _MICRONAUT_DEV_MODULES if module in by_module]
 
 
 def _print_continuous_test_banner() -> None:
@@ -6935,6 +7182,7 @@ def _build_dev_delegate_invocation(
     env_overrides: dict[str, str] | None,
     java_home_provider: JavaHomeProvider | None,
     reload_in_process: bool = False,
+    local_repository: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     project_dir = Path(_extract_project_dir(args)).resolve()
     delegate_args, dev_jvm_args = _split_dev_delegate_options(args)
@@ -6974,7 +7222,7 @@ def _build_dev_delegate_invocation(
             # The processed classes and the resource directories are the
             # reloadable tier, read through each generation's loader.
             dev_command_line = _native_parent_tier_class_path(dev_command_line)
-            native_properties.extend(_native_reload_compiler_properties(dev_command_line[0], args))
+            native_properties.extend(_native_reload_compiler_properties(dev_command_line[0], args, local_repository))
         dev_command_line[command_index:command_index] = native_properties
         env = _build_non_test_resources_env("dev", java_home_provider)
         if dev_jvm_args:
@@ -7047,11 +7295,12 @@ def _build_dev_delegate_invocation(
         build_entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-build-dependencies")
         # The reloading launcher itself lives in pyronaut-dev: only its own jar
         # joins, the rest of that distribution stays out of the application.
-        dev_jar = _pyronaut_dev_jar(resolver)
-        if dev_jar is None:
+        dev_entries = _pyronaut_dev_entries(resolver)
+        if dev_entries is None:
             raise RuntimeError(
-                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, "
-                "or set tool.pyronaut.dev.reload = 'process' to restart the process for every change."
+                "Reloading in dev mode needs the pyronaut-dev launcher. Run pyronaut setup, set "
+                f"{JAVA_DELEGATE_JAR_ENV['dev']}, or set tool.pyronaut.dev.reload = 'process' to "
+                "restart the process for every change."
             )
         classpath_index = command_line.index("-cp") + 1
         compiler = _dev_compiler_classpath(build_entries, resolver)
@@ -7059,7 +7308,7 @@ def _build_dev_delegate_invocation(
             dict.fromkeys([
                 *_without_other_versions(command_line[classpath_index].split(os.pathsep), compiler),
                 *compiler,
-                dev_jar,
+                *dev_entries,
             ])
         )
         agent = _micronaut_dev_jar(command_line[classpath_index].split(os.pathsep))
@@ -7142,8 +7391,28 @@ def _control_panel_dependency_declared(project_dir: Path) -> bool:
     )
 
 
+def _forward_terminating_signal(process: ManagedProcess) -> bool:
+    """Pass a SIGTERM this process received on to ``process``; True when one was forwarded."""
+    if _terminating_signal is None:
+        return False
+    try:
+        process.terminate()
+    except Exception:
+        pass
+    return True
+
+
 def _stop_managed_process(process: ManagedProcess, *, interrupted: bool = False) -> bool:
     training = isinstance(process, _aot_cache.ManagedProcess)
+    terminated = interrupted and _forward_terminating_signal(process)
+    if terminated and not training:
+        # The child now has the SIGTERM; give a launcher time to stop the
+        # application and the processes it started itself.
+        try:
+            process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+            return True
+        except Exception:
+            pass
     if training and interrupted:
         # The child got the same Ctrl-C (SIGINT, or the console event on
         # Windows). Let a JVM training an AOT cache finish writing its
@@ -7176,7 +7445,7 @@ DEV_RELOAD_PROCESS = "process"
 DEV_RELAUNCH_STATUS = 3
 # Written by the runtime under __pyronaut__ before it exits with that status, so
 # that an application exiting with status 3 itself is not started again.
-_DEV_RELAUNCH_MARKER = ("micronaut-dev", "relaunch")
+_DEV_RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER"
 _NATIVE_DEV_RUNTIME_ARTIFACT = "io.micronaut:micronaut-dev"
 _MICRONAUT_DEV_JAR = re.compile(r"^micronaut-dev-\d[^/\\]*\.jar$")
 
@@ -7232,7 +7501,7 @@ def _dev_reload_in_process(
 
 _DEV_COMPILER_JAR = re.compile(
     r"^(micronaut-inject-python|micronaut-inject-java|micronaut-core-processor|micronaut-sourcegen-[a-z-]+"
-    r"|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
+    r"|micronaut-pyronaut-imports|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
 )
 
 
@@ -7244,14 +7513,24 @@ def _micronaut_dev_jar(classpath: Sequence[str]) -> str | None:
     return next((entry for entry in classpath if _MICRONAUT_DEV_JAR.match(Path(entry).name)), None)
 
 
-def _pyronaut_dev_jar(resolver: Callable[[str], str | None]) -> str | None:
-    """The jar of the pyronaut-dev JVM launcher, which holds the reloading launcher."""
+def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | None:
+    """
+    Where the reloading launcher of pyronaut-dev comes from: the jar named in
+    PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else the jar of
+    the pyronaut-dev distribution. An override that names no pyronaut-dev jar,
+    such as a module's class directories, joins whole.
+    """
+    override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
+    if override:
+        entries = [value for value in override.split(os.pathsep) if value]
+        jars = [entry for entry in entries if _PYRONAUT_DEV_JAR.match(Path(entry).name)]
+        return jars or entries or None
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
         return None
     for entry in _delegate_lib_entries(executable, include_control_panel=False):
         if _PYRONAUT_DEV_JAR.match(Path(entry).name):
-            return entry
+            return [entry]
     return None
 
 
@@ -7334,43 +7613,98 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     was started with and a directory created later must be added to them.
     """
     entries: list[tuple[str, int, int]] = []
-    for name in ("pyproject.toml", "requirements.txt"):
-        file_path = project_dir / name
+    for file_path in _dependency_state_files(project_dir):
         try:
-            stat = file_path.stat()
+            entries.append(_file_stamp(project_dir, file_path))
         except OSError:
             continue
-        entries.append((name, stat.st_mtime_ns, stat.st_size))
-    layout = _read_pyproject_sources(project_dir)
-    for root_name in (
-        layout.python_source_dir,
-        layout.java_source_dir,
-        layout.resources_dir,
-        *layout.additional_resources_dirs,
-    ):
-        root = _resolve_layout_dir(project_dir, root_name)
+    for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
     return tuple(entries)
 
 
+def _dependency_state_files(project_dir: Path) -> list[Path]:
+    """
+    The files declaring the dependencies the next process resolves: the
+    project's own, the uv lockfile of the project or of its workspace, and
+    what the Python dependency plan of pyronaut install records.
+    """
+    files = [
+        project_dir / name
+        for name in ("pyproject.toml", "uv.toml", *_REQUIREMENT_FILE_NAMES)
+    ]
+    lock_file = _uv_lock_file(project_dir)
+    if lock_file is not None:
+        files.append(lock_file)
+    try:
+        plan = _python_dependency_plan(project_dir)
+    except (RuntimeError, ValueError):
+        plan = None
+    if plan is not None:
+        files.extend(plan.state_files)
+    return list(dict.fromkeys(path.resolve() for path in files))
+
+
+def _dev_reload_watched_roots(project_dir: Path, *, tests: bool = False) -> list[Path]:
+    """
+    The source and resource roots the development runtime watches, test
+    resources included, and the test source roots with ``tests``.
+    """
+    layout = _read_pyproject_sources(project_dir)
+    root_names = [
+        layout.python_source_dir,
+        layout.java_source_dir,
+        layout.resources_dir,
+        *layout.additional_resources_dirs,
+        layout.test_resources_dir,
+        *layout.additional_test_resources_dirs,
+    ]
+    if tests:
+        root_names.extend((layout.python_test_dir, layout.java_test_dir))
+    return [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
+
+
+_GLOB_CHARACTERS = "*?["
+
+
 def _restart_excludes_under_watched_roots(project_dir: Path, *, tests: bool = False) -> bool:
-    """Whether a restart exclusion lies inside a source or configuration root, or a test root with ``tests``."""
+    """
+    Whether a restart exclusion can match a file the development runtime
+    watches: one inside a source or resource root, or a test root with
+    ``tests``; one that excludes a root by naming it or an ancestor; or a
+    pattern that can match below one.
+    """
     excludes = _read_dev_restart_excludes(project_dir)
     if not excludes:
         return False
-    layout = _read_pyproject_sources(project_dir)
-    root_names = [layout.python_source_dir, layout.java_source_dir, layout.resources_dir]
-    if tests:
-        # test mode watches every resource root whole, the additional ones included
-        root_names.extend((layout.python_test_dir, layout.java_test_dir, layout.test_resources_dir))
-        root_names.extend((*layout.additional_resources_dirs, *layout.additional_test_resources_dirs))
-    roots = [_resolve_layout_dir(project_dir, root_name).resolve() for root_name in root_names]
-    for exclude in excludes:
-        excluded = (project_dir / exclude).resolve()
-        if any(excluded == root or root in excluded.parents for root in roots):
-            return True
+    project_root = project_dir.resolve()
+    for root in _dev_reload_watched_roots(project_dir, tests=tests):
+        try:
+            relative = root.relative_to(project_root).as_posix()
+        except ValueError:
+            # outside the project, where no exclusion applies
+            continue
+        for exclude in excludes:
+            if _restart_exclude_reaches(relative, exclude):
+                return True
     return False
+
+
+def _restart_exclude_reaches(root: str, exclude: str) -> bool:
+    """
+    Whether an exclusion, as _is_restart_excluded matches it, can match the
+    root or a path below it. A pattern is judged by its literal prefix, since
+    fnmatch's wildcards match across directories.
+    """
+    if _is_restart_excluded(root, (exclude,)):
+        return True
+    wildcard = min((exclude.find(char) for char in _GLOB_CHARACTERS if char in exclude), default=-1)
+    literal = exclude if wildcard < 0 else exclude[:wildcard]
+    if wildcard < 0:
+        # a plain path below the root
+        return literal.startswith(root + "/")
+    return literal.startswith(root + "/") or (root + "/").startswith(literal)
 
 
 def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
@@ -7409,13 +7743,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     properties_file = config_dir / "application.properties"
     if properties_file.is_file():
         try:
-            for line in properties_file.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                if not stripped or stripped[0] in "#!":
-                    continue
-                separator = min((index for index in (stripped.find("="), stripped.find(":")) if index > 0), default=-1)
-                if separator > 0:
-                    values[stripped[:separator].strip()] = stripped[separator + 1:].strip()
+            values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
         except OSError:
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
@@ -7427,6 +7755,69 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
         if key in values:
             entries.append((f"option:{key}={values[key]}", 0, 0))
     return entries
+
+
+def _parse_java_properties(text: str) -> dict[str, str]:
+    """
+    Reads properties as java.util.Properties.load does: a key ends at the first
+    unescaped '=', ':' or whitespace, a line ending in an odd number of
+    backslashes continues on the next, and escapes, \\uXXXX included, are
+    decoded.
+    """
+    values: dict[str, str] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        logical = lines[index].lstrip(" \t\f")
+        index += 1
+        if not logical or logical[0] in "#!":
+            continue
+        while _ends_with_continuation(logical) and index < len(lines):
+            logical = logical[:-1] + lines[index].lstrip(" \t\f")
+            index += 1
+        if _ends_with_continuation(logical):
+            logical = logical[:-1]
+        position = 0
+        while position < len(logical) and logical[position] not in "=: \t\f":
+            position += 2 if logical[position] == "\\" else 1
+        key = logical[:position]
+        while position < len(logical) and logical[position] in " \t\f":
+            position += 1
+        if position < len(logical) and logical[position] in "=:":
+            position += 1
+            while position < len(logical) and logical[position] in " \t\f":
+                position += 1
+        values[_unescape_java_property(key)] = _unescape_java_property(logical[position:])
+    return values
+
+
+def _ends_with_continuation(line: str) -> bool:
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+_JAVA_PROPERTY_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "f": "\f"}
+
+
+def _unescape_java_property(value: str) -> str:
+    result: list[str] = []
+    position = 0
+    while position < len(value):
+        char = value[position]
+        if char != "\\" or position + 1 >= len(value):
+            result.append(char)
+            position += 1
+            continue
+        escaped = value[position + 1]
+        if escaped == "u" and position + 6 <= len(value):
+            try:
+                result.append(chr(int(value[position + 2:position + 6], 16)))
+                position += 6
+                continue
+            except ValueError:
+                pass
+        result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
+        position += 2
+    return "".join(result)
 
 
 def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]) -> None:
@@ -8049,7 +8440,7 @@ def _detect_graalvm_distribution(version_output: str, java_home: Path, version: 
     if version is not None and "dev" in version.lower():
         return "dev"
     # Development archives identify themselves in the build string and/or
-    # installation directory (for example, graalvm-community-25.4.4.1.1-dev).
+    # installation directory (for example, graalvm-community-25.6.5.1-dev).
     # Check this before the generic "graalvm community" marker so CE dev
     # builds can satisfy an explicitly requested `distribution = "dev"`.
     if "dev" in lowered:
@@ -8723,14 +9114,20 @@ def _github_release_asset(
         if release_tag is not None
         else (version if version.startswith("v") else f"v{version}")
     )
-    token = _github_token()
     headers = _github_api_headers()
 
     def get_json(url: str) -> object | None:
         return _github_api_json(url, headers)
 
     api_root = _github_api_root(base_url)
-    release = get_json(f"{api_root}/releases/tags/{urllib.parse.quote(tag)}")
+    try:
+        release = get_json(f"{api_root}/releases/tags/{urllib.parse.quote(tag)}")
+    except _GitHubRateLimitError:
+        if _github_token() or allow_draft:
+            raise
+        # Published assets are served from a predictable public URL that
+        # anonymous rate limits do not apply to.
+        return f"{base_url.rstrip('/')}/download/{urllib.parse.quote(tag)}/{urllib.parse.quote(archive_name)}", {}
     if isinstance(release, dict) and release.get("draft") and not allow_draft:
         release = None
     if release is None:
@@ -8751,7 +9148,7 @@ def _github_release_asset(
     if not isinstance(release, dict):
         token_hint = (
             "; check GH_TOKEN, GITHUB_TOKEN, GITHUB_API_TOKEN, or PYRONAUT_RELEASE_TOKEN read access"
-            if not token
+            if not _github_token()
             else ""
         )
         raise RuntimeError(f"GitHub release '{tag}' was not found at {base_url}{token_hint}")
@@ -8766,7 +9163,7 @@ def _github_release_asset(
     public_url = _github_public_asset_url(asset, release)
     if public_url is not None:
         return public_url, {}
-    download_headers = dict(headers)
+    download_headers = _github_api_headers()
     download_headers["Accept"] = "application/octet-stream"
     return asset["url"], download_headers
 
@@ -8785,11 +9182,20 @@ def _github_public_asset_url(asset: dict, release: dict) -> str | None:
     return url
 
 
+_GITHUB_TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_API_TOKEN", "PYRONAUT_RELEASE_TOKEN")
+# A token GitHub answered with 401. Public releases do not need one, so the
+# rest of the run continues anonymously instead of failing on a stale token.
+_github_rejected_token: str | None = None
+
+
+def _github_token_variable() -> str | None:
+    return next((name for name in _GITHUB_TOKEN_VARIABLES if os.environ.get(name)), None)
+
+
 def _github_token() -> str | None:
-    return next(
-        (os.environ.get(name) for name in ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_API_TOKEN", "PYRONAUT_RELEASE_TOKEN") if os.environ.get(name)),
-        None,
-    )
+    name = _github_token_variable()
+    token = os.environ.get(name) if name else None
+    return None if token is None or token == _github_rejected_token else token
 
 
 def _github_api_headers() -> dict[str, str]:
@@ -8809,24 +9215,69 @@ def _github_api_root(base_url: str) -> str:
     return f"https://api.github.com/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repository)}"
 
 
-def _github_api_json(url: str, headers: dict[str, str]) -> object | None:
-    """Read a GitHub REST API document through the configured proxy; ``None`` on 404."""
+class _GitHubRateLimitError(RuntimeError):
+    """The GitHub REST API refused a request because the rate limit is exhausted."""
+
+
+def _github_opener(url: str) -> urllib.request.OpenerDirector:
     proxy, bypass = _download_proxy(url)
     parsed_url = urllib.parse.urlparse(url)
     host = parsed_url.hostname or ""
     host_with_port = parsed_url.netloc.rsplit("@", 1)[-1]
     bypassed = _proxy_bypasses_host(host, bypass) or _proxy_bypasses_host(host_with_port, bypass)
     proxies = {} if proxy is None or bypassed else {parsed_url.scheme: proxy}
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+
+
+def _github_api_json(url: str, headers: dict[str, str]) -> object | None:
+    """Read a GitHub REST API document through the configured proxy; ``None`` on 404."""
+    global _github_rejected_token
+    # Callers may hold headers built before the token was rejected.
+    if _github_rejected_token is not None and headers.get("Authorization") == f"Bearer {_github_rejected_token}":
+        headers = {key: value for key, value in headers.items() if key != "Authorization"}
     try:
-        with opener.open(urllib.request.Request(url, headers=headers)) as response:
+        with _github_opener(url).open(urllib.request.Request(url, headers=headers)) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
+        token = _github_token()
+        if exc.code == 401 and token is not None and headers.get("Authorization") == f"Bearer {token}":
+            _github_rejected_token = token
+            print(
+                f"GitHub rejected the token in {_github_token_variable()} (HTTP 401); "
+                "continuing without it. Unset or renew it to silence this warning.",
+                file=sys.stderr,
+            )
+            return _github_api_json(url, headers)
+        if exc.code == 429 or (exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0"):
+            reset = exc.headers.get("X-RateLimit-Reset")
+            when = (
+                f"; it resets at {time.strftime('%H:%M', time.localtime(int(reset)))}"
+                if reset and reset.isdigit()
+                else ""
+            )
+            raise _GitHubRateLimitError(
+                f"GitHub API rate limit exceeded while reading {url}{when}"
+            ) from exc
         raise RuntimeError(f"Unable to read GitHub release metadata from {url}: HTTP {exc.code}") from exc
     except (OSError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Unable to read GitHub release metadata from {url}: {exc}") from exc
+
+
+def _github_latest_release_tag(base_url: str) -> str | None:
+    """Resolve the latest published release tag through the public
+    ``releases/latest`` redirect, which the REST API rate limit does not cover."""
+    url = f"{base_url.rstrip('/')}/latest"
+    try:
+        with _github_opener(url).open(urllib.request.Request(url, method="HEAD")) as response:
+            final_url = response.geturl()
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Unable to resolve the latest release at {url}: {exc}") from exc
+    marker = "/releases/tag/"
+    if marker not in final_url:
+        return None
+    return urllib.parse.unquote(final_url.split(marker, 1)[1].strip("/")) or None
 
 
 def _is_github_release_url(base_url: str) -> bool:
@@ -9042,7 +9493,7 @@ def _ensure_native_image(
                 ):
                     _extract_native_image_archive(archive, extracted, image_name)
             except Exception as exc:
-                raise RuntimeError(f"Failed downloading {image_name} from {url}: {exc}") from exc
+                raise RuntimeError(f"Failed downloading {image_name} from {url or base_url}: {exc}") from exc
             bundle_files: list[str] = []
             for item in extracted.parent.iterdir():
                 # Several native bundles contain identically named manifests
@@ -9445,6 +9896,14 @@ def _extract_option_value(args: Sequence[str], option: str) -> str | None:
     return None
 
 
+def _progress_option(args: Sequence[str]) -> str | None:
+    """The ``--progress`` value among orchestrator options; command parsing reports a malformed one."""
+    try:
+        return _extract_option_value(_orchestrator_args(args), "--progress")
+    except ValueError:
+        return None
+
+
 def _strip_local_repository_args(args: Sequence[str]) -> list[str]:
     option_args, application_args = _split_application_args(args)
     filtered: list[str] = []
@@ -9463,41 +9922,65 @@ def _strip_local_repository_args(args: Sequence[str]) -> list[str]:
 
 
 _PROCESSOR_SETTING_FLAGS = ("--type-check", "--no-type-check", "--compile-static", "--no-compile-static", "--compile-static-report", "--compile-static-strict")
-_PROCESSOR_SETTING_VALUE_FLAGS = ("--compile-static-report",)
+# the modes a flag takes as its next argument; any other next argument is not the flag's
+_PROCESSOR_SETTING_MODES = {
+    "--type-check": ("off", "warn", "error"),
+    "--compile-static": ("off", "annotated", "all"),
+}
+
+
+def _partition_processor_flags(args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split the type checking and static compilation flags from the other arguments in one pass.
+
+    A mode given as the next argument joins its flag, as ``--type-check=error``. A bare
+    ``--compile-static-report`` takes no value, so a source selector after it stays a source: only
+    ``--compile-static-report=<dir>`` names a directory.
+    """
+    option_args, application_args = _split_application_args(args)
+    processor: list[str] = []
+    remaining: list[str] = []
+    index = 0
+    while index < len(option_args):
+        token = option_args[index]
+        name = token.split("=", 1)[0]
+        if name not in _PROCESSOR_SETTING_FLAGS:
+            remaining.append(token)
+        elif "=" not in token and index + 1 < len(option_args) and option_args[index + 1] in _PROCESSOR_SETTING_MODES.get(name, ()):
+            index += 1
+            processor.append(f"{token}={option_args[index]}")
+        else:
+            processor.append(token)
+        index += 1
+    return processor, remaining + application_args
 
 
 def _extract_processor_flags(args: Sequence[str]) -> list[str]:
-    """The type checking and static compilation flags among the orchestrator arguments, as given."""
-    extracted: list[str] = []
-    tokens = _orchestrator_args(args)
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        name = token.split("=", 1)[0]
-        if name in _PROCESSOR_SETTING_FLAGS:
-            extracted.append(token)
-            if name in _PROCESSOR_SETTING_VALUE_FLAGS and "=" not in token and index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
-                index += 1
-                extracted.append(tokens[index])
-        index += 1
-    return extracted
+    """The type checking and static compilation flags among the orchestrator arguments."""
+    return _partition_processor_flags(args)[0]
 
 
 def _strip_processor_flags(args: Sequence[str]) -> list[str]:
-    option_args, application_args = _split_application_args(args)
-    filtered: list[str] = []
-    skip_next = False
-    for token in option_args:
-        if skip_next:
-            skip_next = False
-            continue
-        name = token.split("=", 1)[0]
-        if name in _PROCESSOR_SETTING_FLAGS:
-            following = option_args[option_args.index(token) + 1] if option_args.index(token) + 1 < len(option_args) else None
-            skip_next = name in _PROCESSOR_SETTING_VALUE_FLAGS and "=" not in token and following is not None and not following.startswith("-")
-            continue
-        filtered.append(token)
-    return filtered + application_args
+    return _partition_processor_flags(args)[1]
+
+
+def _processor_flags_as_properties(flags: Sequence[str]) -> list[str]:
+    """The flags as the ``micronaut.processing.*`` system properties direct-source compilation reads."""
+    properties: dict[str, str] = {}
+    for flag in flags:
+        name, _, value = flag.partition("=")
+        if name == "--type-check":
+            properties["micronaut.python.typecheck"] = value or "warn"
+        elif name == "--no-type-check":
+            properties["micronaut.python.typecheck"] = "off"
+        elif name == "--compile-static":
+            properties["micronaut.python.compile.static"] = value or "annotated"
+        elif name == "--no-compile-static":
+            properties["micronaut.python.compile.static"] = "off"
+        elif name == "--compile-static-report" and value:
+            properties["micronaut.python.compile.static.report"] = str(Path(value).resolve())
+        elif name == "--compile-static-strict":
+            properties["micronaut.python.compile.static.strict"] = "true"
+    return [f"-Dmicronaut.processing.{key}={value}" for key, value in properties.items()]
 
 
 def _strip_orchestrator_only_args(args: Sequence[str]) -> list[str]:
@@ -10116,6 +10599,7 @@ def _run_subprocess(command_line: list[str], env: dict[str, str] | None = None) 
         try:
             return int(process.wait())
         except KeyboardInterrupt:
+            terminated = _forward_terminating_signal(process)
             if aot.training is not None:
                 # The child got the same SIGINT; let a training JVM finish
                 # writing its AOT configuration before giving up on it.
@@ -10125,6 +10609,14 @@ def _run_subprocess(command_line: list[str], env: dict[str, str] | None = None) 
                     aot.abandon()
             else:
                 aot.abandon()
+            if terminated:
+                # Unlike Ctrl-C, SIGTERM reached only this process; the child
+                # has it now and needs time to stop its own children.
+                try:
+                    process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                    process.kill()
+                return 130
             # wait() already gave the child a moment to act on its own SIGINT.
             process.kill()
             return 130
@@ -10195,8 +10687,9 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
     classpath = re.search(r"^set CLASSPATH=(.*)$", text, re.MULTILINE)
     defaults = re.search(r"^set DEFAULT_JVM_OPTS=(.*)$", text, re.MULTILINE)
     invocation = re.search(
-        r'^"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %(\w+_OPTS)%\s+'
-        r'-classpath "%CLASSPATH%" ([\w.$]+) %\*\s*$', text, re.MULTILINE,
+        r'^(?:endlocal & )?"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %(\w+_OPTS)%\s+'
+        r'-classpath "%CLASSPATH%" ([\w.$]+) %\*'
+        r'(?: & call :exitWithErrorLevel & goto exitWithErrorLevel)?\s*$', text, re.MULTILINE,
     )
     # Only translate the known Gradle launcher; custom scripts and native shims stay intact.
     if classpath is None or defaults is None or invocation is None:
@@ -10212,7 +10705,13 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
             raise FileNotFoundError(str(exc)) from exc
     entries = classpath.group(1).strip().replace("%APP_HOME%", str(script.parent.parent))
     quoted = entries.replace("\\", "\\\\").replace('"', '\\"')
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+    # Java's Windows launcher reads argument files in the ANSI code page,
+    # including when Python runs in UTF-8 mode.
+    encoding = "utf-8"
+    if os.name == "nt":
+        import ctypes
+        encoding = f"cp{ctypes.windll.kernel32.GetACP()}"
+    with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
                                      prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
         args_file.write(f'-classpath\n"{quoted}"\n')
     # A spawned JVM may not have read the file yet when Popen returns.
@@ -10826,6 +11325,11 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
             else:
                 index += 1
             continue
+        if arg.startswith("-"):
+            # Any other option belongs to the project-based command. Its value
+            # may name a Python file, as in `--tests=test_books.py`, but that
+            # is a project test selector rather than a direct source.
+            return False
         if arg.endswith((".py", ".java")):
             return True
         try:
@@ -11044,7 +11548,40 @@ def _is_supported_project_platform(platform_name: str) -> bool:
 def _print_usage(stream=None) -> None:
     if stream is None:
         stream = sys.stdout
-    stream.write("Usage: pyronaut [--version] [--allow-draft-release] [--tui [--smoke|--non-interactive]] <setup|update|doctor|clean|install|lock|process|dev|run|test|build|create|validate-config|test-resources-server> [args...]\n")
+    commands = [
+        ("setup", "Provision the SDK and toolchain."),
+        ("update", "Install a Pyronaut release and provision its SDK."),
+        ("doctor", "Check the environment and suggest fixes."),
+        ("clean", "Remove processed classes and compiler caches."),
+        ("create", "Create a new Python application."),
+        ("install", "Resolve dependencies and generate editor support."),
+        ("lock", "Lock Maven artifacts and checksums in pyronaut.lock."),
+        ("process", "Generate classes and Micronaut metadata from sources."),
+        ("dev", "Run in development mode with automatic restarts."),
+        ("run", "Run an application or direct Java/Python sources."),
+        ("test", "Run JUnit and pytest tests."),
+        ("build", "Build a fat JAR, Python wheel, or Docker image."),
+        ("validate-config", "Validate application configuration."),
+        ("test-resources-server", "Start, check, or stop the Test Resources server."),
+    ]
+    options = [
+        ("-h, --help", "Show this help message and exit."),
+        ("-V, --version", "Show version information and exit."),
+        ("--tui", "Open the terminal UI (--smoke or --non-interactive)."),
+        ("--allow-draft-release", "Allow draft GitHub release assets."),
+    ]
+    color = _help_color_enabled(stream)
+    width = max(len(name) for name, _ in commands + options)
+    padded_width = width + _help_color_extra(color)
+
+    stream.write("Pyronaut — Python applications powered by Micronaut\n\n")
+    stream.write("Usage: pyronaut [options] <command> [args...]\n")
+    for heading, entries in [("Commands", commands), ("Options", options)]:
+        stream.write(f"\n{heading}:\n")
+        for name, description in entries:
+            label = _help_option(name, color)
+            stream.write(f"  {label:<{padded_width}}  {description}\n")
+    stream.write("\nRun 'pyronaut <command> --help' for command-specific help.\n")
 
 
 def _print_create_usage(stream=None) -> None:
@@ -11255,6 +11792,8 @@ def _setup_expectation(args: Sequence[str]) -> dict[str, object]:
             "releaseTag": release_tag,
         },
         "graalpyVersion": graalpy.name if (graalpy := _required_graalpy()) is not None else None,
+        # Changing PYRONAUT_GRAALPY or [graalpy] executable requires setup again.
+        "graalpyExecutable": _explicit_graalpy_executable() if graalpy is not None else None,
     }
 
 
@@ -11278,6 +11817,7 @@ def _read_valid_setup_manifest(args: Sequence[str]) -> dict[str, object]:
         "toolDescriptorSha256",
         "nativeImages",
         "graalpyVersion",
+        "graalpyExecutable",
     ):
         if manifest.get(key) != expected.get(key):
             raise RuntimeError(_SETUP_REQUIRED_MESSAGE)
@@ -11927,14 +12467,19 @@ def _update_release_url() -> str:
     return _NATIVE_IMAGE_BASE_URL
 
 
-def _sdk_releases(*, allow_draft: bool = False) -> list[_SdkRelease]:
+def _sdk_releases(*, allow_draft: bool = False, requested: str | None = None) -> list[_SdkRelease]:
     """List the published releases whose tags are SDK versions."""
     base_url = _update_release_url()
     api_root = _github_api_root(base_url)
     headers = _github_api_headers()
     releases: list[_SdkRelease] = []
     for page in range(1, _UPDATE_RELEASE_PAGES + 1):
-        data = _github_api_json(f"{api_root}/releases?per_page=100&page={page}", headers)
+        try:
+            data = _github_api_json(f"{api_root}/releases?per_page=100&page={page}", headers)
+        except _GitHubRateLimitError:
+            if page > 1 or allow_draft or _github_token() is not None:
+                raise
+            return _public_sdk_releases(base_url, requested)
         if data is None and page == 1:
             token_hint = (
                 "; check GH_TOKEN, GITHUB_TOKEN, GITHUB_API_TOKEN, or PYRONAUT_RELEASE_TOKEN read access"
@@ -11974,6 +12519,56 @@ def _sdk_releases(*, allow_draft: bool = False) -> list[_SdkRelease]:
     return releases
 
 
+def _public_sdk_releases(base_url: str, requested: str | None) -> list[_SdkRelease]:
+    """Describe the latest (or requested) final release without the REST API.
+
+    Used when anonymous API requests are rate limited. Without release
+    metadata only final versions can be offered, because their wheel name is
+    predictable from the tag: ``v1.2.3`` or ``1.2.3`` ships
+    ``pyronaut-1.2.3-py3-none-any.whl``. A release is only returned once its
+    wheel is confirmed to be downloadable; otherwise the rate limit is reported.
+    """
+    if requested is not None:
+        bare = requested.removeprefix("v")
+        tags = list(dict.fromkeys([requested, f"v{bare}", bare]))
+    else:
+        latest = _github_latest_release_tag(base_url)
+        tags = [latest] if latest else []
+    for tag in tags:
+        version = _parse_sdk_version(tag)
+        if version is None or version.prerelease:
+            continue
+        wheel_name = f"pyronaut-{tag.removeprefix('v')}-py3-none-any.whl"
+        wheel_url = f"{base_url.rstrip('/')}/download/{urllib.parse.quote(tag)}/{wheel_name}"
+        if _github_public_download_exists(wheel_url):
+            return [_SdkRelease(
+                tag=tag,
+                version=version,
+                prerelease=False,
+                wheel_name=wheel_name,
+                wheel_url=wheel_url,
+            )]
+    subject = f"Pyronaut release {requested}" if requested is not None else "the latest Pyronaut release"
+    raise _GitHubRateLimitError(
+        f"GitHub API rate limit exceeded while listing Pyronaut releases at {base_url}, "
+        f"and {subject} has no downloadable wheel at a public URL; "
+        "retry later or set GH_TOKEN to raise the limit"
+    )
+
+
+def _github_public_download_exists(url: str) -> bool:
+    """Whether a public ``releases/download`` URL serves a file."""
+    try:
+        with _github_opener(url).open(urllib.request.Request(url, method="HEAD")):
+            return True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise RuntimeError(f"Unable to check {url}: HTTP {exc.code}") from exc
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Unable to check {url}: {exc}") from exc
+
+
 def _installed_sdk_is_prerelease(installed: _SdkVersion, releases: Sequence[_SdkRelease]) -> bool:
     """Whether the installed SDK is a pre-release by its version or its GitHub release."""
     return installed.prerelease or any(
@@ -12011,6 +12606,85 @@ def _select_update_release(
     return max(candidates, key=lambda release: release.version, default=None)
 
 
+class _UpdateInstaller(NamedTuple):
+    """How ``pyronaut update`` installs a wheel into the environment the CLI runs from."""
+
+    tool: str
+    environment: str
+    command: list[str] | None
+    """The install command without the wheel, or ``None`` when no installer is usable."""
+    manual: str
+    """What the user can run instead; it ends with ``pyronaut setup``."""
+    problem: str = ""
+
+
+def _pyvenv_config(prefix: Path) -> dict[str, str]:
+    try:
+        text = (prefix / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    config = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            config[key.strip().lower()] = value.strip()
+    return config
+
+
+def _update_installer(
+    target: str,
+    requested: str | None,
+    *,
+    prefix: Path | None = None,
+    executable: str | None = None,
+    pip_available: bool | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> _UpdateInstaller:
+    """Pick the installer that owns the environment the CLI runs from.
+
+    ``uv tool install`` and ``uv venv`` environments have no pip, so the wheel
+    goes in with ``uv pip install --python``. That leaves a uv tool receipt
+    untouched, so ``uv tool upgrade`` keeps working afterwards. A pipx
+    environment uses pipx's shared pip, or ``pipx runpip``. Any other
+    environment uses pip from the CLI's own interpreter, or uv when it has no pip.
+    """
+    prefix = Path(sys.prefix) if prefix is None else prefix
+    executable = sys.executable if executable is None else executable
+    if pip_available is None:
+        pip_available = importlib.util.find_spec("pip") is not None
+    spec = f"pyronaut=={target}"
+    setup = " && pyronaut setup"
+    python = shlex.quote(executable)
+    pip_command = [executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--no-deps"]
+    uv_from_env = os.environ.get("UV")
+    uv = uv_from_env if uv_from_env and os.path.isfile(uv_from_env) else which("uv")
+    uv_command = [uv, "pip", "install", "--python", executable, "--no-deps"] if uv else None
+
+    if "uv" in _pyvenv_config(prefix):
+        if (prefix / "uv-receipt.toml").is_file():
+            environment = f"the uv tool environment {prefix}"
+            manual = ("uv tool upgrade pyronaut" if requested is None else f"uv tool install --force {spec}") + setup
+        else:
+            environment = f"the uv virtual environment {prefix}"
+            manual = f"uv pip install --python {python} {spec}" + setup
+        return _UpdateInstaller("uv", environment, uv_command, manual, "" if uv_command else "uv is not on PATH")
+    if (prefix / "pipx_metadata.json").is_file():
+        environment = f"the pipx environment {prefix}"
+        manual = ("pipx upgrade pyronaut" if requested is None else f"pipx install --force {spec}") + setup
+        if pip_available:
+            return _UpdateInstaller("pip", environment, pip_command, manual)
+        pipx = which("pipx")
+        if pipx:
+            runpip = [pipx, "runpip", prefix.name, "install", "--disable-pip-version-check", "--no-input", "--no-deps"]
+            return _UpdateInstaller("pipx", environment, runpip, manual)
+        return _UpdateInstaller("pipx", environment, None, manual, "it has no pip and pipx is not on PATH")
+    environment = f"the Python environment {prefix}"
+    if pip_available:
+        return _UpdateInstaller("pip", environment, pip_command, f"{python} -m pip install {spec}" + setup)
+    manual = f"{python} -m ensurepip && {python} -m pip install {spec}" + setup
+    return _UpdateInstaller("uv", environment, uv_command, manual, "" if uv_command else "it has no pip and uv is not on PATH")
+
+
 def _run_update(args: Sequence[str], runner: RunnerWithEnv) -> int:
     progress = _progress_console()
     try:
@@ -12026,7 +12700,7 @@ def _run_update(args: Sequence[str], runner: RunnerWithEnv) -> int:
             raise RuntimeError(f"Unable to determine the installed Pyronaut version (found '{installed}')")
 
         with progress.step("Checking for Pyronaut releases", done="Checked Pyronaut releases") as check_step:
-            releases = _sdk_releases(allow_draft=_allow_draft_release)
+            releases = _sdk_releases(allow_draft=_allow_draft_release, requested=requested)
             release = _select_update_release(
                 releases,
                 installed_prerelease=_installed_sdk_is_prerelease(installed_version, releases),
@@ -12046,6 +12720,13 @@ def _run_update(args: Sequence[str], runner: RunnerWithEnv) -> int:
             print(f"Pyronaut {target} is available. Run pyronaut update to install it.")
             return SUCCESS
 
+        installer = _update_installer(target, requested)
+        if installer.command is None:
+            raise RuntimeError(
+                f"pyronaut update cannot install Pyronaut {target} into {installer.environment}: "
+                f"{installer.problem}. Run instead:\n  {installer.manual}"
+            )
+
         # Resolve the Maven repository from the current setup state before the
         # wheel changes: the new version has no state of its own yet, and
         # would otherwise fall back to ~/.m2/repository.
@@ -12063,17 +12744,12 @@ def _run_update(args: Sequence[str], runner: RunnerWithEnv) -> int:
                 release.wheel_url, wheel, f"Downloading pyronaut {target} wheel", headers=download_headers
             )
             with progress.step(f"Installing pyronaut {target} wheel", done=f"Installed pyronaut {target} wheel"):
-                pip_code = _run_showing_output_on_failure(
-                    runner,
-                    [
-                        sys.executable, "-m", "pip", "install",
-                        "--disable-pip-version-check", "--no-input", "--no-deps",
-                        str(wheel),
-                    ],
-                    None,
-                )
-                if pip_code != SUCCESS:
-                    raise RuntimeError(f"pip failed to install {wheel.name} with {sys.executable}")
+                install_code = _run_showing_output_on_failure(runner, [*installer.command, str(wheel)], None)
+                if install_code != SUCCESS:
+                    raise RuntimeError(
+                        f"{installer.tool} failed to install {wheel.name} into {installer.environment}. "
+                        f"Resolve the problem above, or run:\n  {installer.manual}"
+                    )
 
         # The new wheel provisions its own launchers, Maven artifacts, and
         # setup state. It renders its own progress on the shared timeline.
@@ -12174,6 +12850,8 @@ def _remove_older_sdk_versions(keep: _SdkVersion, local_repository: Path) -> tup
 # standalone GraalPy. Setup locates that interpreter (the running Python, the
 # Pyronaut SDK cache, or pyenv) and otherwise installs it through pyenv or
 # downloads the release into ~/.pyronaut/sdks, the same place as the JDK.
+# PYRONAUT_GRAALPY or `[graalpy] executable` in settings.toml names the
+# interpreter explicitly instead; it is validated but never replaced.
 
 _GRAALPY_RELEASES_URL = "https://github.com/oracle/graalpython/releases/download"
 _GRAALPY_PROBE_TIMEOUT = 60.0
@@ -12188,10 +12866,10 @@ _GRAALPY_PROBE = (
 
 class _GraalPySpec(NamedTuple):
     # Standalone distribution name, which is also the pyenv version name,
-    # for example graalpy3.13-25.4.4.
+    # for example graalpy3.13-25.6.5.
     name: str
     # Exact runtime version reported by `graalpy --version`, for example
-    # 25.4.4.1.1. This is the GraalPy Maven version the SDK is built with.
+    # 25.6.5.1. This is the GraalPy Maven version the SDK is built with.
     version: str | None
     release_tag: str
 
@@ -12258,7 +12936,7 @@ def _probe_graalpy(executable: Path, spec: _GraalPySpec) -> _GraalPyInstallation
     version_line = _last_line(version.stdout) or _last_line(version.stderr)
     if version.returncode != 0 or "graalpy" not in version_line.lower():
         return None
-    if not _graalpy_versions_match(version_line, spec.version, spec.name):
+    if (spec.version or spec.name) and not _graalpy_versions_match(version_line, spec.version, spec.name):
         return None
     try:
         probe = subprocess.run(
@@ -12394,11 +13072,72 @@ def _download_and_install_graalpy(spec: _GraalPySpec) -> _GraalPyInstallation | 
     return _probe_graalpy(executable, spec) if executable is not None else None
 
 
+GRAALPY_ENV = "PYRONAUT_GRAALPY"
+_GRAALPY_SETTINGS_TABLE = "graalpy"
+
+
+def _explicit_graalpy_setting() -> tuple[Path, str] | None:
+    """The GraalPy executable the user configured, and where it was set.
+
+    ``PYRONAUT_GRAALPY`` overrides ``[graalpy] executable`` in the user's
+    ``settings.toml``. A leading ``~`` is expanded.
+    """
+    value = _read_env(GRAALPY_ENV)
+    if value is not None:
+        return Path(value).expanduser(), GRAALPY_ENV
+    table = _read_pyronaut_user_settings().get(_GRAALPY_SETTINGS_TABLE)
+    if table is None:
+        return None
+    if not isinstance(table, dict):
+        raise RuntimeError(f"[graalpy] in {_settings_label()} must be a table")
+    executable = table.get("executable")
+    if executable is None:
+        return None
+    if not isinstance(executable, str) or not executable.strip():
+        raise RuntimeError(f"[graalpy].executable in {_settings_label()} must be a non-empty string")
+    return Path(executable.strip()).expanduser(), f"[graalpy] executable in {_settings_label()}"
+
+
+def _explicit_graalpy_executable() -> str | None:
+    """The configured GraalPy path recorded in, and compared against, setup.json."""
+    explicit = _explicit_graalpy_setting()
+    return str(explicit[0]) if explicit is not None else None
+
+
+def _validate_explicit_graalpy(executable: Path, source: str, spec: _GraalPySpec | None) -> _GraalPyInstallation:
+    """Validate a configured GraalPy, failing instead of falling back to discovery."""
+    if not _is_executable_file(executable):
+        raise RuntimeError(f"GraalPy executable {executable} configured by {source} is not an executable file")
+    # A source checkout pins no version, so any GraalPy is accepted there.
+    installation = _probe_graalpy(executable, spec or _GraalPySpec("", None, ""))
+    if installation is not None:
+        return installation
+    try:
+        version = subprocess.run(
+            [str(executable), "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=_GRAALPY_PROBE_TIMEOUT,
+        )
+        version_line = _last_line(version.stdout) or _last_line(version.stderr) or f"exit code {version.returncode}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        version_line = str(exc)
+    expected = f"GraalPy {_graalpy_display_version(spec)}" if spec is not None else "a GraalPy interpreter"
+    raise RuntimeError(
+        f"GraalPy executable {executable} configured by {source} reports {version_line!r}, "
+        f"but this Pyronaut requires {expected}"
+    )
+
+
 def _ensure_graalpy(runner: RunnerWithEnv, *, offline: bool = False) -> _GraalPyInstallation | None:
     """Locate or provision the GraalPy interpreter this Pyronaut requires."""
     spec = _required_graalpy()
     if spec is None:
         return None
+    explicit = _explicit_graalpy_setting()
+    if explicit is not None:
+        return _validate_explicit_graalpy(explicit[0], explicit[1], spec)
     found = _find_graalpy(spec)
     if found is not None or offline:
         return found
@@ -12441,6 +13180,9 @@ def _graalpy_for_project_environment() -> Path | None:
     if graalpy is not None:
         return Path(graalpy["executable"])
     spec = _required_graalpy()
+    explicit = _explicit_graalpy_setting()
+    if explicit is not None:
+        return _validate_explicit_graalpy(explicit[0], explicit[1], spec).executable
     if spec is not None:
         found = _find_graalpy(spec)
         return found.executable if found is not None else None
@@ -13255,6 +13997,9 @@ def _setup_recorded_graalpy() -> Path | None:
 
 def _find_global_graalpy() -> tuple[Path, str] | None:
     """Locate a GraalPy interpreter outside any project virtualenv."""
+    explicit = _explicit_graalpy_setting()
+    if explicit is not None:
+        return explicit[0], explicit[1]
     recorded = _setup_recorded_graalpy()
     if recorded is not None:
         return recorded, "pyronaut setup"

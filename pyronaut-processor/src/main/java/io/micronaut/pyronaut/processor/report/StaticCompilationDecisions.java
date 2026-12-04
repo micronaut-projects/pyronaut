@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.processor.report;
 
 import io.micronaut.jackson.core.tree.JsonNodeTreeCodec;
 import io.micronaut.json.tree.JsonNode;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.json.JsonFactory;
@@ -61,11 +62,13 @@ public record StaticCompilationDecisions(Plan plan, List<Decision> decisions) {
         }
         Plan plan = new Plan("off", "full", null);
         List<Decision> decisions = new ArrayList<>();
-        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        for (int index = 0; index < lines.size(); index++) {
+            String line = lines.get(index);
             if (line.isBlank()) {
                 continue;
             }
-            JsonNode record = parse(line);
+            JsonNode record = parse(file, index + 1, line);
             String kind = string(record, "record");
             if ("plan".equals(kind)) {
                 plan = new Plan(string(record, "mode", "off"), string(record, "coverage", "full"), instant(string(record, "written")));
@@ -76,9 +79,15 @@ public record StaticCompilationDecisions(Plan plan, List<Decision> decisions) {
         return new StaticCompilationDecisions(plan, List.copyOf(decisions));
     }
 
-    private static JsonNode parse(String line) throws IOException {
+    /**
+     * Parses one line. Jackson 3 reports malformed JSON, such as a line the processor did not finish writing, with an
+     * unchecked exception, which is reported as the file not being the processor's JSON.
+     */
+    private static JsonNode parse(Path file, int number, String line) throws IOException {
         try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), line)) {
             return JsonNodeTreeCodec.getInstance().readTree(parser);
+        } catch (JacksonException e) {
+            throw new IOException("Line " + number + " of " + file + " is not valid JSON: " + e.getOriginalMessage(), e);
         }
     }
 

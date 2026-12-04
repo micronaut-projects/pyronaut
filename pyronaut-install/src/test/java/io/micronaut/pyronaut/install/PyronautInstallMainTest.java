@@ -2858,8 +2858,8 @@ class PyronautInstallMainTest {
     @Test
     void installGeneratesPythonIdeStubsAndVsCodeSettings() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs");
-        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
-            "io.micronaut.http.HttpResponse", """
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.ofEntries(
+            Map.entry("io.micronaut.http.HttpResponse", """
                 package io.micronaut.http;
 
                 /**
@@ -2879,14 +2879,14 @@ class PyronautInstallMainTest {
                         return 200;
                     }
                 }
-                """,
-            "io.micronaut.http.HttpRequest", """
+                """),
+            Map.entry("io.micronaut.http.HttpRequest", """
                 package io.micronaut.http;
 
                 public class HttpRequest {
                 }
-                """,
-            "io.micronaut.http.client.HttpClient", """
+                """),
+            Map.entry("io.micronaut.http.client.HttpClient", """
                 package io.micronaut.http.client;
 
                 import io.micronaut.http.HttpRequest;
@@ -2900,8 +2900,8 @@ class PyronautInstallMainTest {
                         return new HttpResponse();
                     }
                 }
-                """,
-            "io.micronaut.http.client.HttpClientBuilder", """
+                """),
+            Map.entry("io.micronaut.http.client.HttpClientBuilder", """
                 package io.micronaut.http.client;
 
                 import io.micronaut.http.HttpRequest;
@@ -2933,8 +2933,8 @@ class PyronautInstallMainTest {
                         return new HttpClient();
                     }
                 }
-                """,
-            "io.micronaut.http.annotation.Get", """
+                """),
+            Map.entry("io.micronaut.http.annotation.Get", """
                 package io.micronaut.http.annotation;
 
                 /**
@@ -2951,16 +2951,16 @@ class PyronautInstallMainTest {
                      */
                     String[] produces() default {};
                 }
-                """,
-            "io.micronaut.http.annotation.Post", """
+                """),
+            Map.entry("io.micronaut.http.annotation.Post", """
                 package io.micronaut.http.annotation;
 
                 public @interface Post {
                     String value() default "";
                     String[] consumes() default {};
                 }
-                """,
-            "io.micronaut.http.HttpMethod", """
+                """),
+            Map.entry("io.micronaut.http.HttpMethod", """
                 package io.micronaut.http;
 
                 public enum HttpMethod {
@@ -2970,13 +2970,34 @@ class PyronautInstallMainTest {
                     GET,
                     POST
                 }
-                """,
-            "io.micronaut.http.annotation.Body", """
+                """),
+            Map.entry("org.reactivestreams.Publisher", """
+                package org.reactivestreams;
+
+                public interface Publisher {
+                }
+                """),
+            Map.entry("io.micronaut.core.async.annotation.SingleResult", """
+                package io.micronaut.core.async.annotation;
+
+                public @interface SingleResult {
+                }
+                """),
+            Map.entry("reactor.core.publisher.Flux", """
+                package reactor.core.publisher;
+
+                public class Flux {
+                    public static Flux from(Object source) {
+                        return new Flux();
+                    }
+                }
+                """),
+            Map.entry("io.micronaut.http.annotation.Body", """
                 package io.micronaut.http.annotation;
 
                 public @interface Body {
                 }
-                """
+                """)
         ));
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
         writeCompiledArtifact(repository, "com.example", "test-dep", "1.0.0", Map.of(
@@ -3067,6 +3088,11 @@ class PyronautInstallMainTest {
         assertTrue(httpFacade.contains("    \"ok\",\n"), httpFacade);
         String contextFacade = Files.readString(stubsRoot.resolve("pyronaut/context/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(contextFacade.contains("from jakarta.inject import Inject as Inject, Singleton as Singleton, Inject as inject, Singleton as singleton\n"), contextFacade);
+        String reactive = Files.readString(stubsRoot.resolve("pyronaut/reactive/__init__.pyi"));
+        assertTrue(reactive.contains("from micronaut.core.async_.annotation import SingleResult as SingleResult"), reactive);
+        assertTrue(Files.isRegularFile(stubsRoot.resolve("micronaut/core/async_/annotation/__init__.pyi")));
+        String flux = Files.readString(stubsRoot.resolve("reactor/core/publisher/__init__.pyi"));
+        assertTrue(flux.contains("def from_("), flux);
         // a facade whose first package is missing has no stub
         assertFalse(Files.exists(stubsRoot.resolve("pyronaut/http/client/__init__.pyi")));
         assertTrue(Files.exists(stubsRoot.resolve("pyronaut/__init__.pyi")));
@@ -3368,7 +3394,7 @@ class PyronautInstallMainTest {
         assertTrue(annotationStub.contains("@overload\ndef Header(value: str = ..., *, defaultValue: str = ..., name: str = ...) -> _M: ..."));
         // an annotation call takes the type expected of it (a marked parameter's), else the type of an applied annotation
         assertTrue(annotationStub.contains("_M = _TypeVarWithDefault(\"_M\", default=_Annotation)"));
-        assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: _Annotation, /) -> _M: ..."));
+        assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: object, /) -> _M: ..."));
         assertTrue(annotationStub.contains("@overload\ndef Headers(value: Callable[..., Any] | list[Callable[..., Any]] = ...) -> _M: ..."));
         assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> _M: ..."));
         assertFalse(annotationStub.contains("type[Any][Any]"));
