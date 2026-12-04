@@ -2,7 +2,11 @@ package io.micronaut.pyronaut.dev;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.dev.DevRuntime;
+import io.micronaut.dev.compile.CompilationRequest;
+import io.micronaut.dev.compile.SourceCompiler;
 import io.micronaut.dev.compile.SourceKind;
+import io.micronaut.dev.compile.SourceRoot;
+import io.micronaut.openapi.visitor.Utils;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
@@ -19,12 +23,15 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -270,4 +277,33 @@ class PyronautDevReloadTest {
         // the test resources, which the run command's layout leaves out
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(testConfig)));
     }
+
+    @Test
+    void theCompilersOfDevAndTestModeReleaseTheLaunchersProcessorStateAfterEachCompilation() throws Exception {
+        Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Path python = Files.createDirectories(project.resolve("src"));
+        Path java = Files.createDirectories(project.resolve("src-java"));
+        Path devDir = Files.createDirectories(project.resolve("__pyronaut__/micronaut-dev"));
+        DevManifest manifest = DevManifest.load(PyronautDevReload.writeManifest(project, devDir, classes, python, java,
+            List.of(), List.of(), List.of(), List.of(), List.of()));
+
+        Path source = Files.createDirectories(java.resolve("demo")).resolve("Greeting.java");
+        Files.writeString(source, greeting("hello"));
+        CompilationRequest request = new CompilationRequest(SourceKind.JAVA, List.of(new SourceRoot(SourceKind.JAVA, java)),
+            Set.of(source), Set.of(), true, List.of(), List.of(), classes, devDir.resolve("generated"), List.of("-proc:none"));
+        assertReleasesOpenApiState(new PyronautDevReload().createCompilers(manifest).get(SourceKind.JAVA), request);
+        assertReleasesOpenApiState(new PyronautTestReload().createCompilers(manifest).get(SourceKind.JAVA), request);
+    }
+
+    private static void assertReleasesOpenApiState(SourceCompiler compiler, CompilationRequest request) {
+        Utils.setEndpointInfos(new HashMap<>());
+        try (compiler) {
+            compiler.compile(request);
+            assertTrue(Files.isRegularFile(request.classOutput().resolve("demo/Greeting.class")));
+            assertNull(Utils.getEndpointInfos());
+        } finally {
+            Utils.clean();
+        }
+    }
+
 }
