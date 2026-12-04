@@ -195,6 +195,7 @@ val stagedPyronautProjectPaths = listOf(
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-logback",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
 )
 
