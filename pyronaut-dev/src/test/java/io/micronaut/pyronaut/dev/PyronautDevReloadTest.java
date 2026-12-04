@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.dev.DevRuntime;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.manifest.DevManifest;
+import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -134,6 +135,55 @@ class PyronautDevReloadTest {
         assertEquals(List.of(override), tiers.config());
         assertEquals(List.of(views), tiers.additional());
         assertEquals(List.of(jar), tiers.runtime());
+    }
+
+    @Test
+    void inANativeLaunchTheProcessorsTheImageHoldsRunFromTheImage() throws Exception {
+        Path processors = project.resolve("repo");
+        List<Path> path = List.of(
+            processors.resolve("micronaut-inject-java-5.3.0-SNAPSHOT.jar"),
+            processors.resolve("io/micronaut/micronaut-inject/5.3.0-SNAPSHOT/micronaut-inject-5.3.0-SNAPSHOT.jar"),
+            processors.resolve("io/micronaut/data/micronaut-data-processor/5.0.0/micronaut-data-processor-5.0.0.jar"),
+            processors.resolve("acme-processor-1.0.jar"),
+            processors.resolve("classes"));
+        // outside a native launch the CLI names no provided artifact
+        assertEquals(path, DevReloadFiles.withoutNativeProvidedArtifacts(List.of(), path, processors));
+        // micronaut-inject is provided, micronaut-inject-java is not: only the jar of the artifact itself goes
+        assertEquals(
+            List.of(path.get(0), path.get(3), path.get(4)),
+            DevReloadFiles.withoutNativeProvidedArtifacts(List.of("io.micronaut:micronaut-inject", "io.micronaut.data:micronaut-data-processor"), path, processors));
+        // the CLI names them in a manifest, one per line, to keep the command line short
+        Path manifest = project.resolve("native-provided-classpath.txt");
+        Files.writeString(manifest, "# provided\nio.micronaut:micronaut-inject\nio.micronaut.data:micronaut-data-processor\n");
+        String previous = System.getProperty("pyronaut.dev.native.provided.artifacts");
+        try {
+            System.setProperty("pyronaut.dev.native.provided.artifacts", "@" + manifest);
+            assertEquals(List.of(path.get(0), path.get(3), path.get(4)), DevReloadFiles.withoutNativeProvidedArtifacts(
+                NativeProvidedJarResolver.providedArtifactCoordinates(), path, processors));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pyronaut.dev.native.provided.artifacts");
+            } else {
+                System.setProperty("pyronaut.dev.native.provided.artifacts", previous);
+            }
+        }
+    }
+
+    @Test
+    void theNativeRunCommandCreatesTheDevelopmentRuntimeOnlyWhenTheCliAsksForIt() {
+        String previous = System.getProperty("pyronaut.dev.reload");
+        try {
+            System.clearProperty("pyronaut.dev.reload");
+            assertEquals(null, new PyronautDevRun().createDevelopmentRuntime());
+            System.setProperty("pyronaut.dev.reload", "true");
+            assertTrue(new PyronautDevRun().createDevelopmentRuntime() instanceof PyronautDevReload);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pyronaut.dev.reload");
+            } else {
+                System.setProperty("pyronaut.dev.reload", previous);
+            }
+        }
     }
 
     @Test

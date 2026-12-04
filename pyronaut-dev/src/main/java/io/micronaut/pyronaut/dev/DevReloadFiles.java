@@ -15,6 +15,9 @@
  */
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
+import io.micronaut.pyronaut.config.model.PyronautHome;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URISyntaxException;
@@ -22,6 +25,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
@@ -116,6 +120,53 @@ final class DevReloadFiles {
 
     static void writeLines(Path file, List<String> lines) throws IOException {
         Files.write(file, lines, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * A path without the jars of the artifacts the native image holds, as {@code pyronaut process} runs in a native
+     * launch: a processor the image holds runs from the image, not from a jar loaded at runtime. Outside a native
+     * launch the CLI names none, and the path is kept as it is. The CLI names them in
+     * {@link NativeProvidedJarResolver#ARTIFACTS_PROPERTY}, inline or as {@code @<manifest>}.
+     *
+     * @param paths The path
+     * @return The path without those jars
+     */
+    static List<Path> withoutNativeProvidedArtifacts(List<Path> paths) {
+        return withoutNativeProvidedArtifacts(NativeProvidedJarResolver.providedArtifactCoordinates(), paths, localRepository());
+    }
+
+    static List<Path> withoutNativeProvidedArtifacts(List<String> providedArtifacts, List<Path> paths, Path repository) {
+        List<Path> artifacts = providedArtifacts.stream()
+            .map(String::strip)
+            .map(coordinate -> coordinate.split(":", 2))
+            .filter(parts -> parts.length == 2 && !parts[0].isEmpty() && !parts[1].isEmpty())
+            .map(parts -> repository.resolve(parts[0].replace('.', '/')).resolve(parts[1]))
+            .toList();
+        if (artifacts.isEmpty()) {
+            return paths;
+        }
+        return paths.stream()
+            .filter(path -> artifacts.stream().noneMatch(artifact -> isMavenJar(path, artifact)))
+            .toList();
+    }
+
+    private static Path localRepository() {
+        String configured = System.getenv("PYRONAUT_LOCAL_REPOSITORY");
+        if (configured == null || configured.isBlank()) {
+            configured = System.getProperty("maven.repo.local");
+        }
+        return configured == null || configured.isBlank() ? PyronautHome.userHome().resolve(".m2/repository")
+            : Path.of(configured).toAbsolutePath().normalize();
+    }
+
+    private static boolean isMavenJar(Path path, Path artifact) {
+        Path normalized = path.toAbsolutePath().normalize();
+        Path version = normalized.getParent();
+        if (version == null || !artifact.equals(version.getParent())) {
+            return false;
+        }
+        String name = normalized.getFileName().toString();
+        return name.startsWith(artifact.getFileName() + "-") && name.endsWith(".jar");
     }
 
     /**

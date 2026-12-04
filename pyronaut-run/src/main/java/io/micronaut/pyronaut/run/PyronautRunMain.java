@@ -321,12 +321,22 @@ public class PyronautRunMain implements Callable<Integer> {
     }
 
     /**
-     * The reloading development runtime, when the CLI asked for it.
+     * The reloading development runtime, when the CLI asked for it. The native {@code pyronaut-dev} image, which
+     * holds the runtime, overrides this to create it directly; the JVM launcher loads it by name.
      *
      * @return The runtime, null when not asked for
      */
     protected DevelopmentRuntime createDevelopmentRuntime() {
         return developmentRuntime();
+    }
+
+    /**
+     * Whether the CLI asked for the reloading development runtime, {@code -Dpyronaut.dev.reload=true}.
+     *
+     * @return True when dev mode reloads in process
+     */
+    protected static boolean isDevelopmentRuntimeRequested() {
+        return Boolean.getBoolean(DEV_RELOAD_PROPERTY);
     }
 
     /**
