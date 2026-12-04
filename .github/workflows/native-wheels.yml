@@ -61,4 +61,9 @@ jobs:
           NATIVE_IMAGE_OPTIONS: >-
             -J-Xmx20g -J-XX:-UseParallelGC -J-XX:+UseG1GC
             -H:+UnlockExperimentalVMOptions -H:DeadlockWatchdogInterval=30 -H:-UnlockExperimentalVMOptions
-        run: bash ci/test-native-wheel.sh "$WHEEL_MODE" "$CPYTHON"
+        run: |
+          if [[ $WHEEL_MODE == crema ]]; then
+            # GraalVM can retry an individual failed compilation with fewer optimizations.
+            export NATIVE_IMAGE_OPTIONS="$NATIVE_IMAGE_OPTIONS -H:+UnlockExperimentalVMOptions -H:+EnableFallbackCompilation -H:-UnlockExperimentalVMOptions"
+          fi
+          bash ci/test-native-wheel.sh "$WHEEL_MODE" "$CPYTHON"
