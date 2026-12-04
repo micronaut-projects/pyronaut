@@ -63,12 +63,8 @@ import java.util.concurrent.Callable;
  */
 public final class PyronautDevReload extends MicronautDevMain implements PyronautRunMain.DevelopmentRuntime {
 
-    /**
-     * The file written before the process exits with {@link MicronautDevMain#RELAUNCH}, under
-     * {@code __pyronaut__/micronaut-dev}: the CLI relaunches a process that exited with that status only when it
-     * finds the file, so that an application that exits with the same status itself is not started again.
-     */
     static final String RELAUNCH_MARKER = "relaunch";
+    private static final String RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER";
 
     private static final String MAIN_CLASS = "pyronaut_application.PyronautMain";
     private static final String PROCESSOR_MAIN_HASH = "processor-main.sha256";
@@ -139,8 +135,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         DevReloadFiles.deleteRecursively(pyronautDir.resolve(PROCESSOR_MAIN_INCREMENTAL));
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
-        this.relaunchMarker = devDir.resolve(RELAUNCH_MARKER);
-        Files.deleteIfExists(relaunchMarker);
+        String marker = System.getenv(RELAUNCH_MARKER_ENV);
+        this.relaunchMarker = marker == null ? null : Path.of(marker);
         List<Path> buildDependencies = DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST));
         List<String> options = DevReloadFiles.withOpenApiAdoc(
             DevReloadFiles.withPythonBytecode(DevReloadFiles.readStrings(pyronautDir.resolve(DevReloadFiles.PROCESSOR_OPTIONS)), model),
@@ -246,10 +242,12 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
      */
     @Override
     protected void relaunch(DevRuntime runtime) {
-        try {
-            Files.writeString(relaunchMarker, "generation budget of " + runtime.manifest().maxGenerations() + " spent\n", StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("Cannot mark the relaunch in " + relaunchMarker + ": " + e.getMessage());
+        if (relaunchMarker != null) {
+            try {
+                Files.writeString(relaunchMarker, "generation budget of " + runtime.manifest().maxGenerations() + " spent\n", StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                System.err.println("Cannot mark the relaunch in " + relaunchMarker + ": " + e.getMessage());
+            }
         }
         super.relaunch(runtime);
     }
