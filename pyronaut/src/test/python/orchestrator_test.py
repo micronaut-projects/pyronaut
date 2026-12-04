@@ -2527,6 +2527,58 @@ type = "native"
 
         self.assertEqual([str(build_jar.resolve())], entries)
 
+    def test_native_process_with_explicit_local_repository_compiles_against_the_wheel_core(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            core = "micronaut-inject-5.3.0-SNAPSHOT.jar"
+            (root / "native-compile-classpath.txt").write_text(
+                "\t".join(("maven", "io.micronaut", "micronaut-inject", "5.3.0-SNAPSHOT", "jar", "", core)) + "\n",
+                encoding="utf-8",
+            )
+            # The installed wheel bundles one build of the core snapshot ...
+            package = root / "site-packages" / "pyronaut_cli_v2"
+            (package / "tools" / "pyronaut-dev" / "bin").mkdir(parents=True)
+            (package / "tools" / "pyronaut-dev" / "bin" / "pyronaut-tool-classpath.tsv").write_text(
+                f"bundled\t{core}\n", encoding="utf-8"
+            )
+            wheel_core = package / "tools" / "shared" / "lib" / core
+            wheel_core.parent.mkdir(parents=True)
+            wheel_core.write_text("wheel build", encoding="utf-8")
+            # ... and the explicit local repository holds another one.
+            repository = root / "explicit-repository"
+            repository_core = repository / "io" / "micronaut" / "micronaut-inject" / "5.3.0-SNAPSHOT" / core
+            repository_core.parent.mkdir(parents=True)
+            repository_core.write_text("repository build", encoding="utf-8")
+            project_dir = root / "project"
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True)
+            for scope in ("build", "runtime"):
+                (project_dir / "__pyronaut__" / f"resolved-{scope}-dependencies").write_text("", encoding="utf-8")
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.toolchain]\ntype = \"native\"\n", encoding="utf-8"
+            )
+
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+            ), patch.object(cli, "__file__", str(package / "cli.py")), patch.object(
+                cli, "_setup_is_required", return_value=True
+            ), patch("pathlib.Path.home", return_value=root / "home"):
+                command_line = cli._pyronaut_dev_native_command_line(
+                    "process",
+                    ["--project-dir", str(project_dir), "--local-repository", str(repository), "--pass", "main"],
+                    self._resolver(),
+                )
+
+        assert command_line is not None
+        classpath = command_line[command_line.index("--classpath") + 1].split(os.pathsep)
+        self.assertIn(str(wheel_core.resolve()), [str(Path(entry).resolve()) for entry in classpath])
+        self.assertNotIn(str(repository_core.resolve()), [str(Path(entry).resolve()) for entry in classpath])
+        self.assertIn(f"-Dpyronaut.dev.compiler.class.path={wheel_core.resolve()}", command_line)
+
     def test_native_process_test_classpath_excludes_generated_outputs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -5862,7 +5914,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(4, len(executed))
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
@@ -6189,7 +6241,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
@@ -6203,7 +6255,7 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("PYRONAUT_BUILD_MODE=jvm", docker_command)
         self.assertIn("PYRONAUT_PROJECT_NAME=demo-app", docker_command)
         self.assertIn("PYRONAUT_PROJECT_VERSION=1.2.3", docker_command)
-        self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i4", docker_command)
+        self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i6", docker_command)
         self.assertIn("-t", docker_command)
         self.assertIn("demo-app:1.2.3", docker_command)
         self.assertIn('ENTRYPOINT ["/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run", "--project-dir", "/app"]', captured["dockerfile"])
@@ -6298,7 +6350,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
@@ -6455,7 +6507,7 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual(0, exit_code_jvm)
             self.assertEqual("Dockerfile.jvm", captured["dockerfile_name"])
             self.assertEqual("FROM ${PYRONAUT_JVM_BASE_IMAGE}\nARG PYRONAUT_PROJECT_NAME\n", captured["dockerfile"])
-            self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i4", captured["docker_command"])
+            self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i6", captured["docker_command"])
 
             captured.clear()
             executed.clear()
@@ -6469,7 +6521,7 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(0, exit_code_native)
         self.assertEqual("Dockerfile.native", captured["dockerfile_name"])
         self.assertEqual("FROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\nARG PYRONAUT_NATIVE_STATIC\n", captured["dockerfile"])
-        self.assertIn("PYRONAUT_NATIVE_BUILDER_IMAGE=container-registry.oracle.com/graalvm/native-image:25i4", captured["docker_command"])
+        self.assertIn("PYRONAUT_NATIVE_BUILDER_IMAGE=container-registry.oracle.com/graalvm/native-image:25i6", captured["docker_command"])
 
     def test_build_docker_reuses_configured_base_with_custom_runtime_dockerfile(self):
         captured: dict[str, object] = {}
@@ -8159,8 +8211,8 @@ download-url = "https://example.invalid/graalvm-dev.tar.gz"
         with patch.object(cli.platform, "system", return_value="Linux"), \
                 patch.object(cli.platform, "machine", return_value="aarch64"):
             url = cli._resolve_graalvm_archive_url(spec)
-        self.assertIn("gds.oracle.com/download/graal/25i4/latest/", url)
-        self.assertIn("graalvm-jdk-25i4-25_linux-aarch64_bin.tar.gz", url)
+        self.assertIn("gds.oracle.com/download/graal/25i6/latest/", url)
+        self.assertIn("graalvm-jdk-25i6-25_linux-aarch64_bin.tar.gz", url)
 
     def test_read_pyproject_toolchain_spec_uses_packaged_default_when_not_explicit(self):
         packaged = cli._ToolchainSpec("ee", None, 25, "jdk-25e1-25.0.3-ea.32", None, True)

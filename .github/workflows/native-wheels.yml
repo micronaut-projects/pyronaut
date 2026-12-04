@@ -37,7 +37,7 @@ jobs:
         with:
           distribution: graalvm
           java-version: '25'
-          version: '25.4'
+          version: '25.6'
           github-token: ${{ github.token }}
       - name: Set up GraalPy
         uses: ./.github/actions/setup-graalpy-pyenv
@@ -45,9 +45,11 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder
+        # Crema builds two images with a 20 GiB builder heap on a 16 GiB runner, the first while Gradle is still
+        # running: with 8 GiB of swap the runner was starved and lost contact with GitHub.
         run: |
           sudo install -m 600 /dev/null /mnt/pyronaut.swap
-          sudo fallocate -l 8G /mnt/pyronaut.swap
+          sudo fallocate -l 16G /mnt/pyronaut.swap
           sudo mkswap /mnt/pyronaut.swap
           sudo swapon /mnt/pyronaut.swap
           free -h
@@ -59,4 +61,9 @@ jobs:
           NATIVE_IMAGE_OPTIONS: >-
             -J-Xmx20g -J-XX:-UseParallelGC -J-XX:+UseG1GC
             -H:+UnlockExperimentalVMOptions -H:DeadlockWatchdogInterval=30 -H:-UnlockExperimentalVMOptions
-        run: bash ci/test-native-wheel.sh "$WHEEL_MODE" "$CPYTHON"
+        run: |
+          if [[ $WHEEL_MODE == crema ]]; then
+            # GraalVM can retry an individual failed compilation with fewer optimizations.
+            export NATIVE_IMAGE_OPTIONS="$NATIVE_IMAGE_OPTIONS -H:+UnlockExperimentalVMOptions -H:+EnableFallbackCompilation -H:-UnlockExperimentalVMOptions"
+          fi
+          bash ci/test-native-wheel.sh "$WHEEL_MODE" "$CPYTHON"

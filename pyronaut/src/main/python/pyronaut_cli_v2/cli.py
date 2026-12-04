@@ -94,7 +94,7 @@ PACKAGING_FORMATS = {
 }
 DEFAULT_PACKAGING_FORMAT = "wheel-jvm"
 _DEFAULT_JDK_VERSION = "25"
-_DEFAULT_GRAALVM_DOWNLOAD_VERSION = f"{_DEFAULT_JDK_VERSION}i4"
+_DEFAULT_GRAALVM_DOWNLOAD_VERSION = f"{_DEFAULT_JDK_VERSION}i6"
 _GDS_DOWNLOAD_URL = "https://gds.oracle.com/download/graal"
 _SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/"
 _NATIVE_IMAGE_BASE_URL = "https://github.com/micronaut-projects/pyronaut/releases"
@@ -2338,9 +2338,16 @@ def _native_launcher_compile_classpath_entries(
             library_root = library_root.resolve()
             if library_root not in library_roots:
                 library_roots.append(library_root)
+        # The installed wheel's own JARs come first: a repository can hold another build of the core snapshot
+        # they bundle, which pyronaut setup does not resolve either.
+        bundled_artifacts = _packaged_bundled_artifacts() if _setup_is_required() else {}
         resolved = []
         for entry in entries:
             fields = entry.split("\t")
+            bundled = bundled_artifacts.get(fields[6])
+            if bundled is not None and bundled.is_file():
+                resolved.append(bundled)
+                continue
             filenames = [fields[6]]
             if fields[3].endswith("-SNAPSHOT"):
                 # Maven Resolver normalizes timestamped snapshots in its local cache.
@@ -2390,6 +2397,22 @@ def _native_launcher_compile_classpath_entries(
         raise
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         raise RuntimeError(_SETUP_REQUIRED_MESSAGE) from exc
+
+
+def _packaged_bundled_artifacts() -> dict[str, Path]:
+    """The JARs the installed wheel bundles for its tools, by filename."""
+    packaged_tools = Path(__file__).resolve().parent / "tools"
+    bundled: dict[str, Path] = {}
+    for descriptor in sorted(packaged_tools.glob("*/bin/pyronaut-tool-classpath.tsv")):
+        try:
+            lines = descriptor.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[0] == "bundled" and Path(fields[1]).name == fields[1]:
+                bundled.setdefault(fields[1], packaged_tools / "shared" / "lib" / fields[1])
+    return bundled
 
 
 class _NativeLauncherMismatch(RuntimeError):
@@ -7410,7 +7433,7 @@ def _detect_graalvm_distribution(version_output: str, java_home: Path, version: 
     if version is not None and "dev" in version.lower():
         return "dev"
     # Development archives identify themselves in the build string and/or
-    # installation directory (for example, graalvm-community-25.4.4.1.1-dev).
+    # installation directory (for example, graalvm-community-25.6.5.1-dev).
     # Check this before the generic "graalvm community" marker so CE dev
     # builds can satisfy an explicitly requested `distribution = "dev"`.
     if "dev" in lowered:
@@ -11774,10 +11797,10 @@ _GRAALPY_PROBE = (
 
 class _GraalPySpec(NamedTuple):
     # Standalone distribution name, which is also the pyenv version name,
-    # for example graalpy3.13-25.4.4.
+    # for example graalpy3.13-25.6.5.
     name: str
     # Exact runtime version reported by `graalpy --version`, for example
-    # 25.4.4.1.1. This is the GraalPy Maven version the SDK is built with.
+    # 25.6.5.1. This is the GraalPy Maven version the SDK is built with.
     version: str | None
     release_tag: str
 

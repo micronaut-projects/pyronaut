@@ -662,6 +662,9 @@ val nativeImageRuntimeArgs = listOf(
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport\$PrivateLoomCondition",
     "--initialize-at-build-time=io.micronaut.http.MediaType",
+    // MediaType's static fromType ClassValue and header cache entries are stored in the image heap with it.
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$1",
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$CachedMediaTypes",
     "--initialize-at-build-time=io.micronaut.http.annotation",
     "--initialize-at-build-time=io.micronaut.messaging",
     "--initialize-at-build-time=io.micronaut.messaging.annotation",

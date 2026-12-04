@@ -34,6 +34,46 @@ def _external_e2e_enabled() -> bool:
     )
 
 
+# Runs the CLI module and, if it is still running after argv[1] seconds, prints to stderr the stack of every Python
+# thread (GraalPy has no faulthandler.register), the process tree under it, and a thread dump of each JVM in that tree.
+_CLI_WATCHDOG = """
+import os, runpy, subprocess, sys, threading, time, traceback
+
+def _watch(seconds):
+    time.sleep(seconds)
+    out = sys.stderr
+    print(f"\\n=== pyronaut e2e watchdog: CLI still running after {seconds}s ===", file=out)
+    for thread_id, frame in sys._current_frames().items():
+        print(f"--- Python thread {thread_id}", file=out)
+        traceback.print_stack(frame, file=out)
+    try:
+        table = subprocess.run(["ps", "-e", "-o", "pid=,ppid=,etime=,args="], capture_output=True, text=True, timeout=10).stdout
+        rows = [line.split(None, 3) for line in table.splitlines() if len(line.split(None, 3)) == 4]
+        tree, frontier = [], {str(os.getpid())}
+        while frontier:
+            children = [row for row in rows if row[1] in frontier]
+            tree.extend(children)
+            frontier = {row[0] for row in children}
+        print("--- process tree", file=out)
+        for row in tree:
+            print(" ".join(row)[:400], file=out)
+        java_home = os.environ.get("JAVA_HOME")
+        jcmd = os.path.join(java_home, "bin", "jcmd") if java_home else "jcmd"
+        for row in tree:
+            if "java" in row[3].split(" ", 1)[0]:
+                print(f"--- thread dump of {row[0]}", file=out)
+                dump = subprocess.run([jcmd, row[0], "Thread.print"], capture_output=True, text=True, timeout=30)
+                print(dump.stdout + dump.stderr, file=out)
+    except Exception as error:
+        print(f"--- watchdog could not inspect child processes: {error!r}", file=out)
+    out.flush()
+
+threading.Thread(target=_watch, args=(int(sys.argv[1]),), daemon=True, name="e2e-watchdog").start()
+sys.argv = ["pyronaut_cli_v2", *sys.argv[2:]]
+runpy.run_module("pyronaut_cli_v2", run_name="__main__", alter_sys=True)
+"""
+
+
 @unittest.skipUnless(_e2e_enabled() or _external_e2e_enabled(), "Set PYRONAUT_E2E=true to run e2e tests")
 class E2EFlowTest(unittest.TestCase):
     @unittest.skipUnless(_external_e2e_enabled(), "Set PYRONAUT_E2E_EXTERNAL=true to run external-build e2e tests")
@@ -482,7 +522,9 @@ class E2EFlowTest(unittest.TestCase):
                     self._wait_for_http(f"http://localhost:{port}/books/count"),
                 )
             except AssertionError as error:
-                output, _ = process.communicate(timeout=5)
+                # the application is still running when it fails to answer: stop it so its output can be read
+                self._stop_process(process)
+                output, _ = process.communicate(timeout=30)
                 raise AssertionError(f"{error}\n{output or ''}") from error
             finally:
                 self._stop_process(process)
@@ -499,27 +541,39 @@ class E2EFlowTest(unittest.TestCase):
         extra_env: dict[str, str] | None = None,
         timeout_seconds: int = 900,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            self._base_command(*args),
-            check=False,
-            capture_output=True,
-            text=True,
-            env=self._env(extra_env),
-            timeout=timeout_seconds,
-        )
+        try:
+            return subprocess.run(
+                self._watched_command(timeout_seconds, *args),
+                check=False,
+                capture_output=True,
+                text=True,
+                env=self._env(extra_env),
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError(
+                f"{error}\n{self._timeout_output(error.stdout)}\n{self._timeout_output(error.stderr)}"
+            ) from error
+
+    @staticmethod
+    def _timeout_output(output: str | bytes | None) -> str:
+        if isinstance(output, bytes):
+            return output.decode("utf-8", errors="replace")
+        return output or ""
 
     def _run_cli_without_capture(
         self,
         *args: str,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        timeout_seconds = 240
         completed = subprocess.run(
-            self._base_command(*args),
+            self._watched_command(timeout_seconds, *args),
             check=False,
             capture_output=False,
             text=True,
             env=self._env(extra_env),
-            timeout=240,
+            timeout=timeout_seconds,
         )
         return subprocess.CompletedProcess(
             completed.args,
@@ -546,6 +600,11 @@ class E2EFlowTest(unittest.TestCase):
             cwd=cwd,
             start_new_session=True,
         )
+
+    def _watched_command(self, timeout_seconds: int, *args: str) -> list[str]:
+        """The CLI command, run under a watchdog that reports where it is stuck shortly before the timeout kills it."""
+        base = self._base_command(*args)
+        return [base[0], "-c", _CLI_WATCHDOG, str(max(1, timeout_seconds - 10)), *base[3:]]
 
     def _base_command(self, *args: str) -> list[str]:
         return [
