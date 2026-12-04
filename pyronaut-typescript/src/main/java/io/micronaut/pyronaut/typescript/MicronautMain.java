@@ -35,6 +35,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -42,6 +43,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -572,6 +574,10 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        status = frontEnd(true, false, false);
+        if (status != 0) {
+            return status;
+        }
         long started = System.nanoTime();
         String format = options.format() == null ? project.format() : options.format();
         if (format.equals("library") != project.library()) {
@@ -830,6 +836,10 @@ public final class MicronautMain {
     // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
     private List<Path> resourceRoots() throws IOException {
         List<Path> roots = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            // the bundles of the front end, which the command wrote
+            roots.add(project.webOutput());
+        }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         Path defaults = project.state().resolve("defaults");
         if (!configured && Files.isRegularFile(project.classpathFile("runtime")) && classpath("runtime").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
@@ -841,6 +851,73 @@ public final class MicronautMain {
 
     // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
     // carries its source map, by which the debugger shows the TypeScript and stops in it
+    // The front end of the project, where it has one: its pages are checked against the client the build of the
+    // server wrote, by the compiler of the project, and bundled for the server and for the browser. A command
+    // that leaves the compiling to the launcher compiles first where a source is newer than the client, so that a
+    // page is checked against the routes as they are. In development mode what does not compile is said and the
+    // command goes on: the page is being edited.
+    private int frontEnd(boolean compiled, boolean development, boolean lenient) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null) {
+            return 0;
+        }
+        if (!Files.isDirectory(web)) {
+            throw new IllegalArgumentException("The front end of the project, " + project.directory().relativize(web) + ", is not there");
+        }
+        long started = System.nanoTime();
+        boolean writesClient = classpath("build").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
+        if (!compiled && writesClient && FrontEnd.stale(project.clientDirectory().resolve(FrontEnd.CLIENT), project.sources())) {
+            int status = compile("main", project.sources(), classpath("runtime"), true);
+            if (status != 0 && !lenient) {
+                return status;
+            }
+        }
+        if (Files.isRegularFile(web.resolve("tsconfig.json"))) {
+            int status = execute(List.of(project.tsc().toString(), "-p", web.toString()));
+            if (status != 0) {
+                System.err.println("[micronaut] The front end does not compile");
+                if (!lenient) {
+                    return status;
+                }
+            }
+        }
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            if (entry == null) {
+                // the bundle of an entry that was taken away is no part of the application any more
+                Files.deleteIfExists(output);
+            } else {
+                int status = execute(FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
+                if (status != 0 && !lenient) {
+                    return status;
+                }
+            }
+        }
+        timed("front end", started);
+        return 0;
+    }
+
+    // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
+    // ends
+    private List<Process> watchFrontEnd() throws IOException {
+        List<Process> bundlers = new ArrayList<>();
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web)) {
+            return bundlers;
+        }
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            if (entry != null) {
+                Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                Process bundler = process(FrontEnd.bundle(project.esbuild(), entry, output, server, true, true)).inheritIO().start();
+                Runtime.getRuntime().addShutdownHook(new Thread(bundler::destroy, "micronaut-bundler"));
+                bundlers.add(bundler);
+            }
+        }
+        return bundlers;
+    }
+
     private List<String> compilerOptions(boolean application) {
         List<String> arguments = new ArrayList<>(project.compilerOptions(application));
         if (options.inspect() != null) {
@@ -969,6 +1046,10 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        status = frontEnd(true, false, false);
+        if (status != 0) {
+            return status;
+        }
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
         classpath.addAll(classpath("runtime"));
         classpath.addAll(inspector(classpath));
@@ -991,6 +1072,8 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        // the pages as they are now, before the application starts; what does not compile is said, and edited
+        frontEnd(false, true, true);
         Path directory = project.state().resolve("dev");
         Path manifest = manifest(directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
@@ -998,8 +1081,14 @@ public final class MicronautMain {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(withBuildScope(classpath("development-runtime"), classpath("build")));
-        // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, testResources(), manifest), null);
+        // the bundles are written again when a page changes, or the client it imports, which the launcher writes
+        List<Process> bundlers = watchFrontEnd();
+        try {
+            // RESTART where the project file changed: whoever called resolves again and starts a new process
+            return develop(directory, launcher(classpath, testResources(), manifest), null);
+        } finally {
+            bundlers.forEach(Process::destroy);
+        }
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -1017,6 +1106,29 @@ public final class MicronautMain {
         status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals("vitest")).toList());
         if (status != 0) {
             return status;
+        }
+        status = frontEnd(false, true, false);
+        if (status != 0) {
+            return status;
+        }
+        // Of what was asked for, a file or a directory of the front end is a test of a page, which runs on Node.js,
+        // and the rest is the application's. Without a selection both run.
+        List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = new ArrayList<>();
+        Path web = project.web();
+        if (web != null) {
+            selected.removeIf(asked -> {
+                Path path = project.directory().resolve(asked).normalize();
+                if (path.startsWith(web)) {
+                    pages.add(path.toString());
+                    return true;
+                }
+                return false;
+            });
+        }
+        int pageTests = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages) : 0;
+        if (!pages.isEmpty() && selected.isEmpty()) {
+            return pageTests;
         }
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
@@ -1041,7 +1153,7 @@ public final class MicronautMain {
         if (!options.watch()) {
             described.set("test.once", "true");
         }
-        List<String> patterns = testPatterns(project, options.selected());
+        List<String> patterns = testPatterns(project, selected);
         if (!patterns.isEmpty()) {
             described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
@@ -1079,7 +1191,108 @@ public final class MicronautMain {
         if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
             coverage(counted);
         }
-        return ended;
+        // the tests of the pages failed and those of the application did not: the command failed
+        return ended == 0 ? pageTests : ended;
+    }
+
+    // The tests of the pages of the front end, where it has any: once, on Node.js, with the Vitest of the project
+    private int pageTests(List<String> files) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web) || FrontEnd.tests(web).isEmpty()) {
+            return 0;
+        }
+        long started = System.nanoTime();
+        Process application = null;
+        Map<String, String> environment = new LinkedHashMap<>();
+        if (FrontEnd.needsApplication(FrontEnd.tests(web), files)) {
+            int port;
+            try (ServerSocket free = new ServerSocket(0)) {
+                port = free.getLocalPort();
+            }
+            application = pageApplication(port);
+            if (application == null) {
+                return 1;
+            }
+            environment.put(FrontEnd.APPLICATION_URL, "http://localhost:" + port);
+            timed("application for the tests of the pages", started);
+        }
+        try {
+            List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files);
+            if (System.getenv("MICRONAUT_TRACE") != null) {
+                System.err.println("[micronaut] " + String.join(" ", command));
+            }
+            ProcessBuilder tests = process(command).inheritIO();
+            tests.environment().putAll(environment);
+            Process process;
+            try {
+                process = tests.start();
+            } catch (IOException e) {
+                throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
+            }
+            Thread ending = new Thread(process::destroy, "micronaut-child");
+            Runtime.getRuntime().addShutdownHook(ending);
+            try {
+                return process.waitFor();
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(ending);
+                } catch (IllegalStateException e) {
+                    // the JVM is shutting down, and the hook runs
+                }
+                timed("tests of the pages", started);
+            }
+        } finally {
+            if (application != null) {
+                application.destroy();
+                application.waitFor();
+            }
+        }
+    }
+
+    // The application as a test of a page calls it: compiled as a build compiles it, and started in its test
+    // environment on a port that is free, with its test resources. What it logs is kept in a file, and shown where
+    // it does not start. Null where it does not compile or does not start.
+    private Process pageApplication(int port) throws IOException, InterruptedException {
+        int status = compile("main", project.sources(), classpath("runtime"), true);
+        if (status == 0) {
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return null;
+        }
+        // what the application runs with, and what its tests have beside: their resources, before those of the
+        // application as for the tests that run in it, and the client of the test resources
+        List<Path> classpath = new ArrayList<>(project.testResourceRoots());
+        classpath.addAll(applicationRoots("main"));
+        classpath.addAll(classpath("test"));
+        List<String> command = java(classpath);
+        command.addAll(project.typescript().jvmOptions());
+        command.addAll(testResources());
+        command.add("-Dmicronaut.environments=test");
+        command.add("-Dmicronaut.server.port=" + port);
+        command.add(Project.MAIN_CLASS);
+        Path log = project.state().resolve("test").resolve("pages-application.log");
+        Files.createDirectories(log.getParent());
+        if (System.getenv("MICRONAUT_TRACE") != null) {
+            System.err.println("[micronaut] " + String.join(" ", command));
+        }
+        ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
+        System.err.println("[micronaut] Starting the application for the tests of the pages, which logs to "
+            + project.directory().relativize(log));
+        Process application = builder.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(application::destroy, "micronaut-page-application"));
+        Optional<String> failed = ApplicationStart.await(application, port, log, Duration.ofSeconds(120));
+        if (failed.isEmpty()) {
+            return application;
+        }
+        application.destroy();
+        application.waitFor();
+        System.err.println("[micronaut] The application did not start for the tests of the pages: " + failed.get()
+            + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
+        List<String> lines = Files.readAllLines(log);
+        lines.subList(Math.max(0, lines.size() - 30), lines.size()).forEach(System.err::println);
+        return null;
     }
 
     // Adds up what the applications of the run wrote of the lines they ran, for the sources of the application: a
@@ -1116,7 +1329,11 @@ public final class MicronautMain {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        List<Path> resources = project.resourceRoots();
+        List<Path> resources = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            // the bundles of the front end, which the command wrote and writes again as the pages change
+            resources.add(project.webOutput());
+        }
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath("build")))
