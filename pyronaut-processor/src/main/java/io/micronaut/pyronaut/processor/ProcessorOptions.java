@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.processor;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -77,9 +78,19 @@ final class ProcessorOptions {
     }
 
     /**
-     * Adds the settings that are on: a project with both off keeps its option list, and its cache hits.
+     * Adds the settings that are on: a project with both off keeps its option list, and its cache hits. A
+     * setting switched off removes what the application configuration gave it, and explicit options still
+     * apply after it.
      */
     private static void addSettings(ProcessorSettings settings, boolean testPass, Map<String, String> values) {
+        if (settings.typeCheckSwitchedOff()) {
+            values.remove(ProcessorSettings.TYPE_CHECK_OPTION);
+        }
+        if (settings.staticCompilationSwitchedOff()) {
+            values.remove(ProcessorSettings.STATIC_COMPILATION_OPTION);
+            values.remove(ProcessorSettings.STATIC_COMPILATION_REPORT_OPTION);
+            values.remove(ProcessorSettings.STATIC_COMPILATION_STRICT_OPTION);
+        }
         if (settings.typeChecks()) {
             values.put(ProcessorSettings.TYPE_CHECK_OPTION, settings.typeCheckMode());
         }
@@ -151,13 +162,7 @@ final class ProcessorOptions {
      * @return The directory the static compilation report is written to, or {@code null} when the pass writes none
      */
     static Path staticCompilationReport(List<String> options) {
-        String prefix = "-A" + STATIC_COMPILATION_REPORT + "=";
-        for (String option : options) {
-            if (option.startsWith(prefix) && option.length() > prefix.length()) {
-                return Path.of(option.substring(prefix.length()));
-            }
-        }
-        return null;
+        return StaticCompilationReportPage.reportDirectory(options);
     }
 
     private static Set<String> readSupported(Path cacheFile) {
@@ -230,16 +235,48 @@ final class ProcessorOptions {
      * @param staticCompilationMode   off, annotated or all
      * @param staticCompilationReport the report directory, given a sub-directory per pass
      * @param staticCompilationStrict whether an unhonoured CompileStatic fails the build
+     * @param typeCheckSwitchedOff whether type checking was switched off, not merely left unset
+     * @param staticCompilationSwitchedOff whether static compilation was switched off, not merely left unset
      */
     record ProcessorSettings(String typeCheckMode,
                              String staticCompilationMode,
                              Path staticCompilationReport,
-                             boolean staticCompilationStrict) {
+                             boolean staticCompilationStrict,
+                             boolean typeCheckSwitchedOff,
+                             boolean staticCompilationSwitchedOff) {
         static final ProcessorSettings DEFAULT = new ProcessorSettings("off", "off", null, false);
         static final String TYPE_CHECK_OPTION = "micronaut.python.typecheck";
         static final String STATIC_COMPILATION_OPTION = "micronaut.python.compile.static";
         static final String STATIC_COMPILATION_REPORT_OPTION = "micronaut.python.compile.static.report";
         static final String STATIC_COMPILATION_STRICT_OPTION = "micronaut.python.compile.static.strict";
+
+        ProcessorSettings(String typeCheckMode, String staticCompilationMode, Path staticCompilationReport, boolean staticCompilationStrict) {
+            this(typeCheckMode, staticCompilationMode, staticCompilationReport, staticCompilationStrict, false, false);
+        }
+
+        /**
+         * The settings a pass runs with, read from its resolved options, where an explicit option or the
+         * application configuration may have changed a flag's setting.
+         *
+         * @param options The pass's options, as {@link ProcessorOptions#resolve} returns them
+         * @return The settings, whose report directory is the pass's own
+         */
+        static ProcessorSettings ofPass(List<String> options) {
+            Map<String, String> values = new TreeMap<>();
+            for (String option : options) {
+                int equals = option.indexOf('=');
+                if (option.startsWith("-A") && equals > 2) {
+                    values.put(option.substring(2, equals), option.substring(equals + 1));
+                }
+            }
+            String report = values.get(STATIC_COMPILATION_REPORT_OPTION);
+            return new ProcessorSettings(
+                values.getOrDefault(TYPE_CHECK_OPTION, "off"),
+                values.getOrDefault(STATIC_COMPILATION_OPTION, "off"),
+                report == null || report.isBlank() ? null : Path.of(report).toAbsolutePath().normalize(),
+                Boolean.parseBoolean(values.get(STATIC_COMPILATION_STRICT_OPTION))
+            );
+        }
 
         boolean typeChecks() {
             return !"off".equals(typeCheckMode);
@@ -261,6 +298,14 @@ final class ProcessorOptions {
                 parts.add("static " + staticCompilationMode + (staticCompilationStrict ? " (strict)" : ""));
             }
             return parts.isEmpty() ? null : String.join(" · ", parts);
+        }
+
+        /**
+         * @return The report directory of a pass's settings, as {@link #ofPass} reads it, or {@code null} when
+         *     nothing is compiled
+         */
+        Path passReportDirectory() {
+            return compilesStatically() ? staticCompilationReport : null;
         }
 
         /**
