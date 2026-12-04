@@ -100,11 +100,6 @@ final class MavenClasspathResolver {
     private static final String POM_EXTENSION = "pom";
     private static final String MAVEN_CENTRAL = "mavenCentral";
     private static final String REPOSITORY_ID_PREFIX = "repo-";
-    private static final String MICRONAUT_TOML_MODULE = "io.micronaut.toml:micronaut-toml";
-    private static final String MICRONAUT_OPENAPI_PROCESSOR_MODULE = "io.micronaut.openapi:micronaut-openapi";
-    private static final String MICRONAUT_OPENAPI_ANNOTATIONS_MODULE = "io.micronaut.openapi:micronaut-openapi-annotations";
-    private static final String MICRONAUT_CONTEXT_PYTHON_MODULE = "io.micronaut:micronaut-context-python";
-    private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
     private static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
@@ -136,6 +131,8 @@ final class MavenClasspathResolver {
     private final ProxyConfigurationLoader proxyConfigurationLoader;
     private final Function<String, String> envReader;
     private final Supplier<String> pyronautVersionProvider;
+    // what the language of the project adds to its scopes: Python unless another is named
+    private GuestLanguage language = GuestLanguage.PYTHON;
 
     MavenClasspathResolver() {
         this(newRepositorySystem(), new ProxyConfigurationLoader(), System::getenv, MavenClasspathResolver::resolvePyronautVersion);
@@ -174,6 +171,15 @@ final class MavenClasspathResolver {
         this.proxyConfigurationLoader = proxyConfigurationLoader;
         this.envReader = envReader;
         this.pyronautVersionProvider = pyronautVersionProvider;
+    }
+
+    /**
+     * @param language the language whose modules the scopes of a project are given
+     * @return this resolver
+     */
+    MavenClasspathResolver language(GuestLanguage language) {
+        this.language = language;
+        return this;
     }
 
     List<Path> resolveScope(PyprojectModel model,
@@ -677,9 +683,9 @@ final class MavenClasspathResolver {
             if (dependencies.build() != null) {
                 build.addAll(dependencies.build());
             }
-            addDefaultCoordinate(build, dependencies, MICRONAUT_INJECT_PYTHON_MODULE, managedVersions);
-            addDefaultCoordinate(build, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
-            addDefaultCoordinate(build, dependencies, MICRONAUT_OPENAPI_PROCESSOR_MODULE, managedVersions);
+            for (String module : language.buildModules()) {
+                addDefaultCoordinate(build, dependencies, module, managedVersions);
+            }
             return List.copyOf(build);
         }
         if (scope == InstallScope.RUNTIME) {
@@ -687,9 +693,9 @@ final class MavenClasspathResolver {
             if (dependencies.runtime() != null) {
                 runtime.addAll(dependencies.runtime());
             }
-            addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
-            addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
-            addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
+            for (String module : language.runtimeModules()) {
+                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+            }
             String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
             if (testResourcesClient != null) {
                 runtime.add(testResourcesClient);
@@ -707,6 +713,9 @@ final class MavenClasspathResolver {
             if (dependencies.developmentRuntime() != null) {
                 runtime.addAll(dependencies.developmentRuntime());
             }
+            for (String module : language.developmentModules()) {
+                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+            }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
             if (isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
@@ -723,6 +732,9 @@ final class MavenClasspathResolver {
         merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
+        }
+        for (String module : language.testModules()) {
+            addDefaultCoordinate(merged, dependencies, module, managedVersions);
         }
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
