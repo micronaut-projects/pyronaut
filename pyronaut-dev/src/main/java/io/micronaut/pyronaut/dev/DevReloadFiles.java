@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.dev;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.python.processing.PythonAnnotationProcessor;
+import io.micronaut.pyronaut.config.model.PyronautHome;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -210,7 +211,7 @@ final class DevReloadFiles {
      * @return The path without those jars
      */
     static List<Path> withoutNativeProvidedArtifacts(List<Path> paths) {
-        return withoutNativeProvidedArtifacts(NativeProvidedJarResolver.providedArtifactCoordinates(), paths);
+        return withoutNativeProvidedArtifacts(NativeProvidedJarResolver.providedArtifactCoordinates(), paths, localRepository());
     }
 
     private static boolean isJarOf(String jarName, String artifactId) {
@@ -219,31 +220,38 @@ final class DevReloadFiles {
             && Character.isDigit(jarName.charAt(length + 1));
     }
 
-    static List<Path> withoutNativeProvidedArtifacts(String providedArtifacts, List<Path> paths) {
-        return withoutNativeProvidedArtifacts(List.of(providedArtifacts.split(",")), paths);
-    }
-
-    static List<Path> withoutNativeProvidedArtifacts(List<String> providedArtifacts, List<Path> paths) {
-        List<String> coordinates = providedArtifacts.stream().map(String::strip).filter(value -> value.contains(":")).toList();
-        if (coordinates.isEmpty()) {
+    static List<Path> withoutNativeProvidedArtifacts(List<String> providedArtifacts, List<Path> paths, Path repository) {
+        List<Path> artifacts = providedArtifacts.stream()
+            .map(String::strip)
+            .map(coordinate -> coordinate.split(":", 2))
+            .filter(parts -> parts.length == 2 && !parts[0].isEmpty() && !parts[1].isEmpty())
+            .map(parts -> repository.resolve(parts[0].replace('.', '/')).resolve(parts[1]))
+            .toList();
+        if (artifacts.isEmpty()) {
             return paths;
         }
         return paths.stream()
-            .filter(path -> coordinates.stream().noneMatch(coordinate -> isMavenJar(path, coordinate)))
+            .filter(path -> artifacts.stream().noneMatch(artifact -> isMavenJar(path, artifact)))
             .toList();
     }
 
-    private static boolean isMavenJar(Path path, String coordinate) {
-        String[] parts = coordinate.split(":", 2);
-        Path versionDir = path.getParent();
-        if (versionDir == null || versionDir.getNameCount() < 2 || path.getFileName() == null) {
+    private static Path localRepository() {
+        String configured = System.getenv("PYRONAUT_LOCAL_REPOSITORY");
+        if (configured == null || configured.isBlank()) {
+            configured = System.getProperty("maven.repo.local");
+        }
+        return configured == null || configured.isBlank() ? PyronautHome.userHome().resolve(".m2/repository")
+            : Path.of(configured).toAbsolutePath().normalize();
+    }
+
+    private static boolean isMavenJar(Path path, Path artifact) {
+        Path normalized = path.toAbsolutePath().normalize();
+        Path version = normalized.getParent();
+        if (version == null || !artifact.equals(version.getParent())) {
             return false;
         }
-        String artifact = parts[1];
-        Path coordinateDir = Path.of(parts[0].replace('.', '/')).resolve(artifact);
-        return versionDir.getParent().endsWith(coordinateDir)
-            && path.getFileName().toString().startsWith(artifact + "-")
-            && path.getFileName().toString().endsWith(".jar");
+        String name = normalized.getFileName().toString();
+        return name.startsWith(artifact.getFileName() + "-") && name.endsWith(".jar");
     }
 
     /**
