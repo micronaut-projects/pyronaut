@@ -39,7 +39,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -268,25 +267,26 @@ final class DevReloadFiles {
     }
 
     static List<Path> withoutNativeProvidedArtifacts(List<String> providedArtifacts, List<Path> paths) {
-        Set<String> artifactIds = new TreeSet<>();
-        for (String coordinate : providedArtifacts) {
-            String trimmed = coordinate.strip();
-            if (!trimmed.isEmpty()) {
-                artifactIds.add(trimmed.substring(trimmed.lastIndexOf(':') + 1));
-            }
-        }
-        if (artifactIds.isEmpty()) {
+        List<String> coordinates = providedArtifacts.stream().map(String::strip).filter(value -> value.contains(":")).toList();
+        if (coordinates.isEmpty()) {
             return paths;
         }
-        List<Path> kept = new ArrayList<>(paths.size());
-        for (Path path : paths) {
-            Path fileName = path.getFileName();
-            String name = fileName == null ? "" : fileName.toString();
-            if (!name.endsWith(".jar") || artifactIds.stream().noneMatch(artifactId -> isJarOf(name, artifactId))) {
-                kept.add(path);
-            }
+        return paths.stream()
+            .filter(path -> coordinates.stream().noneMatch(coordinate -> isMavenJar(path, coordinate)))
+            .toList();
+    }
+
+    private static boolean isMavenJar(Path path, String coordinate) {
+        String[] parts = coordinate.split(":", 2);
+        Path versionDir = path.getParent();
+        if (versionDir == null || versionDir.getNameCount() < 2 || path.getFileName() == null) {
+            return false;
         }
-        return kept;
+        String artifact = parts[1];
+        Path coordinateDir = Path.of(parts[0].replace('.', '/')).resolve(artifact);
+        return versionDir.getParent().endsWith(coordinateDir)
+            && path.getFileName().toString().startsWith(artifact + "-")
+            && path.getFileName().toString().endsWith(".jar");
     }
 
     /**

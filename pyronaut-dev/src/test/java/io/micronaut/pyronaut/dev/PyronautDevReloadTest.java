@@ -144,8 +144,8 @@ class PyronautDevReloadTest {
         Path processors = project.resolve("repo");
         List<Path> path = List.of(
             processors.resolve("micronaut-inject-java-5.3.0-SNAPSHOT.jar"),
-            processors.resolve("micronaut-inject-5.3.0-SNAPSHOT.jar"),
-            processors.resolve("micronaut-data-processor-5.0.0.jar"),
+            processors.resolve("io/micronaut/micronaut-inject/5.3.0-SNAPSHOT/micronaut-inject-5.3.0-SNAPSHOT.jar"),
+            processors.resolve("io/micronaut/data/micronaut-data-processor/5.0.0/micronaut-data-processor-5.0.0.jar"),
             processors.resolve("acme-processor-1.0.jar"),
             processors.resolve("classes"));
         // outside a native launch the CLI names no provided artifact

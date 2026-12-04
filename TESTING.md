@@ -206,10 +206,10 @@ mkdir -p "$LOCAL_REPOSITORY"
 
 mkdir -p /work/projects/direct-python /work/projects/direct-java
 cat > /work/projects/direct-python/app.py <<'EOF'
-from pyronaut import http
+from micronaut.http.annotation import Get
 
 
-@http.Get(value="/hello", produces=http.TEXT_PLAIN)
+@Get(value="/hello", produces="text/plain")
 def hello() -> str:
     return "Hello World"
 EOF
@@ -282,18 +282,20 @@ EOF
 cat > /work/projects/simple-python/src/simple_python/controller.py <<'EOF'
 from dataclasses import dataclass
 
-from pyronaut import http, serde
+from micronaut.http import HttpResponse
+from micronaut.http.annotation import Get
+from micronaut.serde.annotation import Serdeable
 
 
-@serde.Serdeable
+@Serdeable
 @dataclass
 class HelloResponse:
     message: str
 
 
-@http.Get(value="/", produces=http.APPLICATION_JSON)
-def index() -> http.HttpResponse[HelloResponse]:
-    return http.ok(HelloResponse("Hello World")).header("Foo", "Bar!!!")
+@Get(value="/", produces="application/json")
+def index() -> HttpResponse[HelloResponse]:
+    return HttpResponse.ok(HelloResponse("Hello World")).header("Foo", "Bar!!!")
 EOF
 cat > /work/projects/simple-python/tests/test_simple_python.py <<'EOF'
 from typing import Any

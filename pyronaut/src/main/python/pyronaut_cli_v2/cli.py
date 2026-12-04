@@ -21,6 +21,7 @@ import platform
 import re
 import tarfile
 import tempfile
+import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 import threading
@@ -6331,8 +6332,10 @@ def _run_with_auto_restart(
         if _delegation_trace_enabled():
             print(shlex.join(command_line), file=sys.stderr)
 
-        relaunch_marker = _pyronaut_output_dir(project_root).joinpath(*_DEV_RELAUNCH_MARKER)
-        relaunch_marker.unlink(missing_ok=True)
+        relaunch_marker = None
+        if reload_in_process:
+            relaunch_marker = _pyronaut_output_dir(project_root) / "micronaut-dev" / f"relaunch-{uuid.uuid4().hex}"
+            env = {**env, _DEV_RELAUNCH_MARKER_ENV: str(relaunch_marker)}
         try:
             process = process_runner(command_line, env)
         except OSError as exception:
@@ -6345,12 +6348,26 @@ def _run_with_auto_restart(
             while True:
                 code = process.poll()
                 if code is not None:
-                    if reload_in_process and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
+                    if relaunch_marker is not None and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
                         relaunch_marker.unlink(missing_ok=True)
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        snapshot = snapshotter(project_root)
+                        next_snapshot = snapshotter(project_root)
+                        if next_snapshot != snapshot:
+                            install_code = _ensure_install_current(
+                                project_root,
+                                "relaunching",
+                                no_install=no_install,
+                                no_cache=no_cache,
+                                local_repository=local_repository,
+                                runner=execute,
+                                resolver=resolver,
+                                java_home_provider=java_home_provider,
+                            )
+                            if install_code != SUCCESS:
+                                return install_code
+                        snapshot = next_snapshot
                         initial_preflight_done = False
                         break
                     return int(code)
@@ -6449,6 +6466,9 @@ def _run_with_auto_restart(
         except KeyboardInterrupt:
             _stop_managed_process(process, interrupted=True)
             return 130
+        finally:
+            if relaunch_marker is not None:
+                relaunch_marker.unlink(missing_ok=True)
 
 
 def _run_test_cycle(
@@ -6467,6 +6487,7 @@ def _run_test_cycle(
     external_install_done: bool = False,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     prepare_code, test_resources_env_overrides = _prepare_test_cycle(
         project_dir=project_dir,
@@ -6481,6 +6502,7 @@ def _run_test_cycle(
         external_install_done=external_install_done,
         no_install=no_install,
         processor_args=processor_args,
+        install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
         return prepare_code, test_resources_env_overrides
@@ -6513,6 +6535,7 @@ def _prepare_test_cycle(
     process_pass: str = "all",
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     """
     What a test run needs before its tests run: the processing of the project
@@ -6535,18 +6558,19 @@ def _prepare_test_cycle(
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
     else:
-        install_code = _ensure_install_current(
-            project_dir.resolve(),
-            "test",
-            no_install=no_install,
-            no_cache=no_cache,
-            local_repository=local_repository,
-            runner=execute,
-            resolver=resolver,
-            java_home_provider=java_home_provider,
-        )
-        if install_code != SUCCESS:
-            return install_code, test_resources_env_overrides
+        if not install_checked:
+            install_code = _ensure_install_current(
+                project_dir.resolve(),
+                "test",
+                no_install=no_install,
+                no_cache=no_cache,
+                local_repository=local_repository,
+                runner=execute,
+                resolver=resolver,
+                java_home_provider=java_home_provider,
+            )
+            if install_code != SUCCESS:
+                return install_code, test_resources_env_overrides
         # The validator reads the configuration metadata processing generates:
         # validating first checks the configuration against the previous pass.
         preflight_code = _run_preflight(
@@ -6609,6 +6633,20 @@ def _run_test_continuously(
     processor_args: Sequence[str] = (),
 ) -> int:
     project_root = project_dir.resolve()
+    install_checked = not no_install and not external_install_done
+    if install_checked:
+        install_code = _ensure_install_current(
+            project_root,
+            "test",
+            no_install=False,
+            no_cache=no_cache,
+            local_repository=local_repository,
+            runner=execute,
+            resolver=resolver,
+            java_home_provider=java_home_provider,
+        )
+        if install_code != SUCCESS:
+            return install_code
     if _test_reload_in_process(project_root, delegated_args, debug_vm=debug_vm, resolver=resolver):
         return _run_tests_in_process(
             project_dir=project_root,
@@ -6626,6 +6664,7 @@ def _run_test_continuously(
             once=input_reader is None and not _stdin_is_terminal(),
             no_install=no_install,
             processor_args=processor_args,
+            install_checked=install_checked,
         )
     snapshot = snapshotter(project_root)
     watch_mode = False
@@ -6677,9 +6716,11 @@ def _run_test_continuously(
                     external_install_done=external_install_done,
                     no_install=no_install,
                     processor_args=processor_args,
+                    install_checked=install_checked,
                 )
                 # Only the first cycle can reuse the install performed by run().
                 external_install_done = False
+                install_checked = False
                 snapshot = snapshotter(project_root)
                 _print_continuous_test_banner()
                 if not interactive:
@@ -6733,7 +6774,7 @@ def _read_test_continuous(project_dir: Path) -> str:
     for key in ("pyronaut", "test"):
         section = section.get(key, {}) if isinstance(section, dict) else {}
     value = section.get("continuous", TEST_CONTINUOUS_RESTART) if isinstance(section, dict) else TEST_CONTINUOUS_RESTART
-    return value if value in {TEST_CONTINUOUS_RESTART, TEST_CONTINUOUS_PROCESS} else TEST_CONTINUOUS_RESTART
+    return value if isinstance(value, str) and value in {TEST_CONTINUOUS_RESTART, TEST_CONTINUOUS_PROCESS} else TEST_CONTINUOUS_RESTART
 
 
 def _test_reload_supports_args(args: Sequence[str]) -> bool:
@@ -6830,6 +6871,7 @@ def _run_tests_in_process(
     once: bool = False,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    install_checked: bool = False,
 ) -> int:
     """
     Continuous testing in one JVM: validate and process the project once, then
@@ -6853,6 +6895,7 @@ def _run_tests_in_process(
         process_pass="main",
         no_install=no_install,
         processor_args=processor_args,
+        install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
         return prepare_code
@@ -7062,12 +7105,7 @@ def _native_test_reload_invocation(
 
 
 def _test_mode_runtime_entries(development_entries: Sequence[str]) -> list[str]:
-    """
-    micronaut-dev, micronaut-dev-test-report and micronaut-dev-livereload from
-    the development runtime; a module it lacks, as after an install by an older
-    Pyronaut, is taken from the Maven repository micronaut-dev comes from, at
-    its version, when it is there.
-    """
+    """Use only the Micronaut dev modules recorded in the resolved development manifest."""
     by_module: dict[str, str] = {}
     for entry in development_entries:
         name = Path(entry).name
@@ -7080,17 +7118,7 @@ def _test_mode_runtime_entries(development_entries: Sequence[str]) -> list[str]:
             "Continuous testing in one JVM needs micronaut-dev (Micronaut 5.3 or later) in the development runtime. "
             "Run pyronaut install, or set tool.pyronaut.test.continuous = 'process'."
         )
-    dev_path = Path(dev)
-    version = dev_path.parent.name
-    entries = [dev]
-    for module in _MICRONAUT_DEV_MODULES[1:]:
-        entry = by_module.get(module)
-        if entry is None:
-            sibling = dev_path.parent.parent.parent / module / version / f"{module}-{version}.jar"
-            entry = str(sibling) if sibling.is_file() else None
-        if entry is not None:
-            entries.append(entry)
-    return entries
+    return [by_module[module] for module in _MICRONAUT_DEV_MODULES if module in by_module]
 
 
 def _print_continuous_test_banner() -> None:
@@ -7411,7 +7439,7 @@ DEV_RELOAD_PROCESS = "process"
 DEV_RELAUNCH_STATUS = 3
 # Written by the runtime under __pyronaut__ before it exits with that status, so
 # that an application exiting with status 3 itself is not started again.
-_DEV_RELAUNCH_MARKER = ("micronaut-dev", "relaunch")
+_DEV_RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER"
 _NATIVE_DEV_RUNTIME_ARTIFACT = "io.micronaut:micronaut-dev"
 _MICRONAUT_DEV_JAR = re.compile(r"^micronaut-dev-\d[^/\\]*\.jar$")
 
@@ -7467,7 +7495,7 @@ def _dev_reload_in_process(
 
 _DEV_COMPILER_JAR = re.compile(
     r"^(micronaut-inject-python|micronaut-inject-java|micronaut-core-processor|micronaut-sourcegen-[a-z-]+"
-    r"|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
+    r"|micronaut-pyronaut-imports|javaparser-[a-z-]+|asm(-[a-z]+)?|checker-qual)-\d[^/\\]*\.jar$"
 )
 
 

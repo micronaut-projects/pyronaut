@@ -251,16 +251,15 @@ class PyronautTestReloadTest {
 
     @Test
     void pytestSelectorsMatchByFileAndOtherSelectorsAsPatterns() {
+        char separator = java.io.File.separatorChar;
+        String absolutePath = separator == '\\' ? "C:/work/tests/test_app.py" : "/work/tests/test_app.py";
         assertEquals(List.of("*/tests/test_app.py.test_hello", "*/test_app.py", "*/test_other.py.test", "com.example.*Test",
-                "*/tests/test_*.py", "/work/tests/test_app.py"),
+                "*/tests/test_*.py", absolutePath, "test_bare", "*/test_bare.py").stream()
+                .map(pattern -> pattern.replace('/', separator))
+                .toList(),
             PyronautTestReload.filterPatterns(List.of(
-                "tests/test_app.py::test_hello",
-                "./test_app.py",
-                "test_other::test",
-                "com.example.*Test",
-                "tests/test_*.py",
-                "/work/tests/test_app.py",
-                " ")));
+                "tests/test_app.py::test_hello", "./test_app.py", "test_other::test", "com.example.*Test",
+                "tests\\test_*.py", absolutePath, "test_bare", " ")));
     }
 
     @Test
