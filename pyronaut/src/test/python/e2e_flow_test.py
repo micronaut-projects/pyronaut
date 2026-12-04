@@ -174,9 +174,9 @@ class ReloadController:
 """
             source.write_text(controller.replace("ROUTE", "before"), encoding="utf-8")
             port = self._allocate_port()
-            process = self._start_cli(
-                "dev", "--jvm", "--project-dir", str(project), "--port", str(port),
-                output=output, cwd=project,
+            process = subprocess.Popen(
+                self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
+                stdout=output, stderr=subprocess.STDOUT, env=self._env(), cwd=project, start_new_session=True,
             )
             try:
                 pid = self._wait_for_http(f"http://127.0.0.1:{port}/before", timeout_seconds=120)
