@@ -732,7 +732,7 @@ final class MavenClasspathResolver {
             for (String module : language.runtimeModules()) {
                 addDefaultCoordinate(runtime, dependencies, module, managedVersions);
             }
-            String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
+            String testResourcesClient = language.testResourcesClientAtRuntime() ? testResourcesClientCoordinate(model, managedVersions) : null;
             if (testResourcesClient != null) {
                 runtime.add(testResourcesClient);
             }
@@ -746,6 +746,7 @@ final class MavenClasspathResolver {
         }
         if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
             LinkedHashSet<String> runtime = new LinkedHashSet<>(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
+            addTestResourcesClient(runtime, model, managedVersions);
             if (dependencies.developmentRuntime() != null) {
                 runtime.addAll(dependencies.developmentRuntime());
             }
@@ -766,6 +767,7 @@ final class MavenClasspathResolver {
         }
         LinkedHashSet<String> merged = new LinkedHashSet<>();
         merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
+        addTestResourcesClient(merged, model, managedVersions);
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
         }
@@ -1167,6 +1169,15 @@ final class MavenClasspathResolver {
             }
         }
         return false;
+    }
+
+    // The client of test resources for a language that keeps it out of what it packages: the scopes that run the
+    // application while it is worked on have it, and the runtime scope does not
+    private void addTestResourcesClient(Set<String> coordinates, ProjectModel model, Map<String, String> managedVersions) {
+        String client = language.testResourcesClientAtRuntime() ? null : testResourcesClientCoordinate(model, managedVersions);
+        if (client != null) {
+            coordinates.add(client);
+        }
     }
 
     private String testResourcesClientCoordinate(ProjectModel model,

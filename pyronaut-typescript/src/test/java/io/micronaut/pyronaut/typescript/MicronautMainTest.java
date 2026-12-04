@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -120,5 +121,43 @@ class MicronautMainTest {
         String deleted = MicronautMain.artifacts(lists);
         assertNotEquals(replaced, deleted);
         assertTrue(deleted.contains(first + " missing"), deleted);
+    }
+
+    @Test
+    void theLauncherOfDevelopmentModeHasWhatTheProjectNamesForItsBuild() {
+        Path repository = directory.resolve("repository");
+        Path core = repository.resolve("io/micronaut/micronaut-core/5.3.0/micronaut-core-5.3.0.jar");
+        Path older = repository.resolve("io/micronaut/micronaut-core/5.2.0/micronaut-core-5.2.0.jar");
+        Path processor = repository.resolve("io/micronaut/data/micronaut-data-processor/5.2.4/micronaut-data-processor-5.2.4.jar");
+        Path modules = directory.resolve("npm/main");
+
+        // the visitors of a compilation are those of the class path the launcher has: what the application runs with
+        // comes first, and an artifact that is there in another version is not there twice
+        assertEquals(List.of(modules, core, processor), MicronautMain.withBuildScope(List.of(modules, core), List.of(older, processor, modules)));
+        assertEquals(List.of(core), MicronautMain.withBuildScope(List.of(core), List.of()));
+    }
+
+    @Test
+    void theTestsHaveAConfigurationOfTheirOwnForAnEditor() {
+        Path project = directory.resolve("shop");
+        // an editor takes the tsconfig.json nearest to a file: that of the tests names what the tests are compiled
+        // against, and the sources of the application themselves
+        assertEquals("""
+            {
+              "extends": "../.micronaut/work/test/tsconfig.editor.json",
+              "compilerOptions": {
+                "rootDirs": [".", "../src"]
+              },
+              "include": [".", "../src", "../.micronaut/work/test/.micronaut/types"]
+            }
+            """, MicronautMain.testConfiguration(project.resolve("test"), project.resolve("src"), project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+    }
+
+    @Test
+    void theTestsAreWatchedByTheOptionPyronautHasForIt() {
+        for (String option : List.of("--watch", "-w", "-t")) {
+            assertTrue(MicronautMain.Options.parse(new String[] {"test", option}).watch(), option);
+        }
+        assertFalse(MicronautMain.Options.parse(new String[] {"test"}).watch());
     }
 }

@@ -95,9 +95,16 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
         TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
+        Path sources = root.resolve(typescript.sources()).normalize();
+        Path tests = root.resolve(typescript.testSources()).normalize();
+        // The tests are compiled apart from the application and against it, and a test file among the sources of the
+        // application is left out of it: a directory that held both would be in the application and out of it.
+        if (sources.startsWith(tests) || tests.startsWith(sources)) {
+            throw new IllegalArgumentException(file + ": the tests are in a directory of their own, and \"sources\" of the \"" + FIELD + "\" field has \"typescript\": \""
+                + typescript.sources() + "\" and \"typescriptTest\": \"" + typescript.testSources() + "\", of which one is in the other");
+        }
         return new Project(root, text(packageJson.get("name"), root.getFileName() == null ? "application" : root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
-            names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
-            root.resolve(typescript.sources()), root.resolve(typescript.testSources()), model);
+            names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")), sources, tests, model);
     }
 
     private static String text(Object value, String otherwise) {
@@ -247,6 +254,15 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return whether the project has test resources: the command then starts their server for development mode and
+     *     for the tests
+     */
+    boolean testResources() {
+        ProjectModel.TestResources configured = model.settings().testResources();
+        return configured != null && Boolean.TRUE.equals(configured.enabled());
+    }
+
+    /**
      * @return the directories of resources of the tests that exist
      */
     List<Path> testResourceRoots() {
@@ -292,6 +308,25 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * The arguments of the compile tool that are the same for a build and for the launcher of development mode,
+     * which passes them on: the compiler and the npm packages. For the application also where its tests are, which
+     * has the tool leave a test file among its sources out and say so.
+     *
+     * @param application whether the sources are the application's, not those of its tests
+     * @return the arguments
+     */
+    List<String> compilerOptions(boolean application) {
+        List<String> arguments = new ArrayList<>(List.of("--tsc", tsc().toString()));
+        if (Files.isDirectory(nodeModules())) {
+            arguments.addAll(List.of("--node-modules", nodeModules().toString()));
+        }
+        if (application) {
+            arguments.addAll(List.of("--tests-in", tests.toString()));
+        }
+        return arguments;
+    }
+
+    /**
      * @return the directory of the configuration and other resources of the application, where the project has one
      */
     Path resources() {
@@ -316,6 +351,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      */
     Path npmModules(String kind) {
         return state().resolve("npm").resolve(kind);
+    }
+
+    /**
+     * @param scope the name of a scope
+     * @return the file that lists the jars of sources of the scope, a path on each line
+     */
+    Path sourcesFile(String scope) {
+        return state().resolve("resolved").resolve(scope + ".sources");
     }
 
     /**
