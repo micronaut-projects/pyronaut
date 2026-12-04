@@ -22,11 +22,15 @@ import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.terminal.TerminalInfo;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
+import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
+import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import io.micronaut.python.compiler.PythonIncrementalMode;
 import picocli.CommandLine;
 
+import java.io.IOException;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -52,6 +56,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     private static final String DEFAULT_PYTHON_SRC = "src";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_TARGET_DIR = "__pyronaut__/classes";
+    private static final String RESOLVED_PROCESSOR_OPTIONS = "resolved-processor-options";
+    private static final String RESOLVED_TEST_PROCESSOR_OPTIONS = "resolved-test-processor-options";
     private static final String DEFAULT_TEST_TARGET_DIR = "__pyronaut__/test-classes";
     private static final String DEFAULT_TEST_SOURCES_DIR = "__pyronaut__/test-sources";
     private static final String DEFAULT_INCREMENTAL_DIR = "__pyronaut__/incremental";
@@ -118,6 +124,39 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     )
     Boolean daemon;
 
+    @CommandLine.Option(
+        names = "--type-check",
+        arity = "0..1",
+        fallbackValue = "warn",
+        description = "Check Python sources against the Java types they use: off|warn|error (the bare flag means warn)"
+    )
+    String typeCheck;
+
+    @CommandLine.Option(names = "--no-type-check", description = "Switch type checking off for this invocation")
+    boolean noTypeCheck;
+
+    @CommandLine.Option(
+        names = "--compile-static",
+        arity = "0..1",
+        fallbackValue = "annotated",
+        description = "Compile Python method bodies to Java: off|annotated|all (the bare flag means annotated)"
+    )
+    String compileStatic;
+
+    @CommandLine.Option(names = "--no-compile-static", description = "Switch static compilation off for this invocation")
+    boolean noCompileStatic;
+
+    @CommandLine.Option(
+        names = "--compile-static-report",
+        arity = "0..1",
+        fallbackValue = "",
+        description = "Directory the static compilation report is written to (default __pyronaut__/reports/static-compilation)"
+    )
+    String compileStaticReport;
+
+    @CommandLine.Option(names = "--compile-static-strict", description = "Fail when an explicit CompileStatic cannot be honoured")
+    boolean compileStaticStrict;
+
     @CommandLine.Option(names = "--daemon-server", hidden = true)
     Path daemonServerDirectory;
 
@@ -153,6 +192,68 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         this.daemonRequest = daemonRequest;
     }
 
+    /**
+     * The type checking and static compilation settings of this run: an explicit flag, else the
+     * project model, else the defaults, as {@code --incremental} resolves.
+     */
+    ProcessorOptions.ProcessorSettings resolveSettings(Path root, ExternalProjectLayout externalLayout, PyprojectModel model) {
+        requireNoContradictingFlags();
+        PyprojectModel.Processor processor = model == null ? null : model.pyronaut().processor();
+        PyprojectModel.TypeCheck configuredTypeCheck = processor == null || processor.typeCheck() == null ? PyprojectModel.TypeCheck.DEFAULT : processor.typeCheck();
+        PyprojectModel.StaticCompilation configuredStatic = processor == null || processor.staticCompilation() == null ? PyprojectModel.StaticCompilation.DEFAULT : processor.staticCompilation();
+        String typeCheckMode = selectMode(noTypeCheck, typeCheck, configuredTypeCheck.mode());
+        if (!List.of("off", "warn", "error").contains(typeCheckMode)) {
+            throw new IllegalArgumentException("Unknown --type-check mode [" + typeCheckMode + "]; expected off, warn or error");
+        }
+        String staticMode = selectMode(noCompileStatic, compileStatic, configuredStatic.mode());
+        if (!List.of("off", "annotated", "all").contains(staticMode)) {
+            throw new IllegalArgumentException("Unknown --compile-static mode [" + staticMode + "]; expected off, annotated or all");
+        }
+        Path report = staticCompilationReport(root, externalLayout, configuredStatic);
+        boolean strict = compileStaticStrict || Boolean.TRUE.equals(configuredStatic.strict());
+        return new ProcessorOptions.ProcessorSettings(
+            typeCheckMode,
+            staticMode,
+            report.toAbsolutePath().normalize(),
+            strict,
+            noTypeCheck || "off".equals(typeCheck),
+            noCompileStatic || "off".equals(compileStatic)
+        );
+    }
+
+    private static void noteTheSilentTypeChecker(ProcessorOptions.ProcessorSettings settings) {
+        if (settings.compilesStatically() && !settings.typeChecks()) {
+            System.out.println("Static compilation runs the type checker silently; add --type-check to see why a method is not compiled.");
+        }
+    }
+
+    private void requireNoContradictingFlags() {
+        if (noTypeCheck && typeCheck != null) {
+            throw new IllegalArgumentException("--type-check and --no-type-check cannot both be given");
+        }
+        if (noCompileStatic && compileStatic != null) {
+            throw new IllegalArgumentException("--compile-static and --no-compile-static cannot both be given");
+        }
+    }
+
+    private static String selectMode(boolean switchedOff, String flag, String configured) {
+        if (switchedOff) {
+            return "off";
+        }
+        return flag != null ? flag : configured;
+    }
+
+    private Path staticCompilationReport(Path root, ExternalProjectLayout externalLayout, PyprojectModel.StaticCompilation configuredStatic) {
+        if (compileStaticReport != null && !compileStaticReport.isBlank()) {
+            return root.resolve(compileStaticReport);
+        }
+        if (externalLayout != null && PyprojectModel.StaticCompilation.DEFAULT.report().equals(configuredStatic.report())) {
+            // a Maven or Gradle project keeps the report with its other outputs, like the incremental cache
+            return ExternalProjectLayout.outputDirectory(root).resolve("reports/static-compilation");
+        }
+        return root.resolve(configuredStatic.report());
+    }
+
     @Override
     public Integer call() {
         if (daemonServerDirectory != null) {
@@ -170,6 +271,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         Path mergedTestRoot = null;
         Path mergedExternalMainRoot = null;
         Path mergedExternalTestRoot = null;
+        ProcessedOutputLock.Hold outputHold = null;
         try {
             ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
                 ? ExternalProjectLayout.read(root) : null;
@@ -198,10 +300,24 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                     System.err.println("Compiler daemon unavailable; processing in the current process: " + e.getMessage());
                 }
             }
+            if (externalLayout == null) {
+                // pyronaut dev and pyronaut test -t compile into the processed classes in process, and one of them may
+                // run while the other processes the project before its launch: write them under the lock they take
+                outputHold = lockOutputs(root, root.resolve(targetDir));
+            }
             ProcessorProgressReporter.ProgressMode.fromCliValue(progress);
             ProcessingPass selectedPass = ProcessingPass.fromCliValue(pass);
-            List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false);
-            List<String> testOptions = ProcessorOptions.resolve(root, model, options, true);
+            ProcessorOptions.ProcessorSettings settings = resolveSettings(root, externalLayout, model);
+            noteTheSilentTypeChecker(settings);
+            List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false, settings);
+            writeDevelopmentOptions(root, externalLayout, mainOptions);
+            List<String> testOptions = ProcessorOptions.resolve(root, model, options, true, settings);
+            ProcessorOptions.ProcessorSettings mainSettings = ProcessorOptions.ProcessorSettings.ofPass(mainOptions);
+            ProcessorOptions.ProcessorSettings testSettings = ProcessorOptions.ProcessorSettings.ofPass(testOptions);
+            if (externalLayout == null) {
+                // and test mode compiles the tests in process with the options of the test pass
+                writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_TEST_PROCESSOR_OPTIONS), testOptions);
+            }
             List<Path> pyronautProcessorSupport = externalProcessorSupportClasspath();
 
             List<Path> effectiveProcessorPath = resolveProcessorPath(root, externalLayout);
@@ -284,7 +400,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         effectiveClasspath = appendDistinct(effectiveClasspath, pyronautProcessorSupport);
                     }
 
-                    progressReporter.startPass("main", incrementalCompilation);
+                    progressReporter.startPass("main", incrementalCompilation, mainSettings.describe());
                     long mainSourceCount;
 
                     String mainFingerprint = null;
@@ -317,6 +433,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             compilePythonBytecode
                         )) {
                         progressReporter.cacheHit("main", mainSourceCount);
+                        // the decisions are those of the last compilation, but its page may be missing
+                        renderStaticCompilationReport(mainOptions, progressReporter, true);
                         mainStatus = "cache hit";
                     } else {
                         if (noCache) {
@@ -357,6 +475,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             );
                         }
                         progressReporter.finishPass("main", mainSourceCount);
+                        StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
+                        renderStaticCompilationReport(mainOptions, progressReporter, false);
                         mainStatus = "processed";
                     }
                     if (externalLayout != null) {
@@ -389,7 +509,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mergeSourceTrees(resolvedTestJavaSrc, mergedTestJavaSrc);
                     }
 
-                    progressReporter.startPass("test", incrementalCompilation);
+                    progressReporter.startPass("test", incrementalCompilation, testSettings.describe());
                     long testSourceCount;
                     ProcessorSourceCache.InputSnapshot testSnapshot = null;
                     if (!noCache && (Files.isDirectory(mergedTestPythonSrc) || Files.isDirectory(mergedTestJavaSrc))) {
@@ -433,6 +553,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             )) {
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.cacheHit("test", testSourceCount);
+                            renderStaticCompilationReport(testOptions, progressReporter, true);
                             testStatus = "cache hit";
                         } else {
                             if (noCache) {
@@ -474,6 +595,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.finishPass("test", testSourceCount);
+                            StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
+                            renderStaticCompilationReport(testOptions, progressReporter, false);
                             testStatus = "processed";
                         }
                     }
@@ -517,7 +640,30 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             return PyronautProcessorExitCode.INTERNAL_ERROR.code();
         } finally {
             cleanupTemporaryDirectory(mergedTestRoot);
+            if (outputHold != null) {
+                outputHold.close();
+            }
         }
+    }
+
+    /**
+     * Takes the lock of the processed classes, which the development runtime holds while it compiles into them: that of
+     * {@code __pyronaut__/classes}, which also guards the processor's state beside it, the fingerprints, incremental
+     * state and resolved options, and that of a {@code --target-dir} elsewhere too. Both are taken in the order of their
+     * lock files' paths, as every Pyronaut process takes them, so that two projects each processing into the other's
+     * classes never wait for each other.
+     *
+     * @param root The project directory
+     * @param target The main pass's output
+     * @return The hold of both
+     * @throws IOException if a lock cannot be taken
+     */
+    static ProcessedOutputLock.Hold lockOutputs(Path root, Path target) throws IOException {
+        Path standard = root.resolve(DEFAULT_TARGET_DIR).toAbsolutePath().normalize();
+        Path output = target.toAbsolutePath().normalize();
+        return ProcessedOutputLock.lockAll(List.of(standard, output), () -> System.err.println(
+            "Another Pyronaut process, pyronaut dev, pyronaut test -t or pyronaut process, is compiling into the "
+                + "processed classes: waiting for it"));
     }
 
     static List<Path> filterNativeProvidedArtifacts(List<Path> paths) {
@@ -540,6 +686,33 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
         String name = fileName.toString();
         return name.startsWith(artifactId + "-") && name.endsWith(".jar");
+    }
+
+    /**
+     * Renders the page of the static compilation report when the pass wrote one. A page that cannot be rendered is
+     * reported, and leaves the result of the compilation as it is.
+     *
+     * @param options          The options of the pass
+     * @param progressReporter Where the page is announced
+     * @param onlyIfStale      Whether the pass compiled nothing, so that the page is rendered only when it is missing or
+     *                         older than the decisions
+     * @return The page written, or {@code null} when none was
+     */
+    static Path renderStaticCompilationReport(List<String> options, ProcessorProgressReporter progressReporter, boolean onlyIfStale) {
+        Path directory = ProcessorOptions.staticCompilationReport(options);
+        if (directory == null) {
+            return null;
+        }
+        try {
+            Path html = onlyIfStale ? StaticCompilationReportPage.writeIfStale(directory) : StaticCompilationReportPage.write(directory);
+            if (html != null) {
+                progressReporter.staticCompilationReport(html);
+            }
+            return html;
+        } catch (IOException e) {
+            System.err.println("Unable to render the static compilation report in " + directory + ": " + e.getMessage());
+            return null;
+        }
     }
 
     public static void main(String[] args) {
@@ -877,6 +1050,24 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             if (verbose) {
                 e.printStackTrace(System.err);
             }
+        }
+    }
+
+    /**
+     * Development mode compiles in process with the options the main pass of a Pyronaut project uses.
+     */
+    private static void writeDevelopmentOptions(Path root, ExternalProjectLayout externalLayout, List<String> mainOptions) {
+        if (externalLayout == null) {
+            writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_PROCESSOR_OPTIONS), mainOptions);
+        }
+    }
+
+    private static void writeResolvedOptions(Path file, List<String> options) {
+        try {
+            Files.createDirectories(file.getParent());
+            Files.write(file, options, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new PyronautProcessorException("Failed writing " + file, e);
         }
     }
 }

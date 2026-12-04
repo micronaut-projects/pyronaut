@@ -8,15 +8,24 @@ import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PyronautProcessorMainTest {
@@ -125,6 +134,139 @@ class PyronautProcessorMainTest {
                 System.setProperty("pyronaut.dev.native.provided.artifacts", previous);
             }
         }
+    }
+
+    @Test
+    void resolvesTypeCheckingAndStaticCompilationFromConfigurationAndFlags() throws Exception {
+        Path project = tempDir.resolve("project-static");
+        prepareCachedProject(project);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject());
+        CapturingExecutor defaultExecutor = new CapturingExecutor();
+        PyronautProcessorMain defaults = new PyronautProcessorMain(new PyprojectModelReader(), defaultExecutor);
+        defaults.projectDir = project;
+        defaults.pass = "main";
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), defaults.call());
+        List<String> defaultOptions = defaultExecutor.requests.getFirst().options();
+        assertTrue(defaultOptions.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.")), defaultOptions.toString());
+
+        Files.writeString(
+            project.resolve("pyproject.toml"),
+            minimalPyproject()
+                + "\n[tool.pyronaut.processor.type-check]\n"
+                + "mode = \"warn\"\n"
+                + "\n[tool.pyronaut.processor.static-compilation]\n"
+                + "mode = \"annotated\"\n"
+                + "strict = true\n"
+        );
+        Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
+        CapturingExecutor configuredExecutor = new CapturingExecutor();
+        PyronautProcessorMain configured = new PyronautProcessorMain(new PyprojectModelReader(), configuredExecutor);
+        configured.projectDir = project;
+        configured.pass = "all";
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), configured.call());
+        List<String> mainOptions = configuredExecutor.requests.getFirst().options();
+        assertTrue(mainOptions.contains("-Amicronaut.python.typecheck=warn"), mainOptions.toString());
+        assertTrue(mainOptions.contains("-Amicronaut.python.compile.static=annotated"), mainOptions.toString());
+        assertTrue(mainOptions.contains("-Amicronaut.python.compile.static.strict=true"), mainOptions.toString());
+        String expectedReport = project.resolve("__pyronaut__/reports/static-compilation/main").toAbsolutePath().normalize().toString();
+        assertTrue(mainOptions.contains("-Amicronaut.python.compile.static.report=" + expectedReport), mainOptions.toString());
+        if (configuredExecutor.requests.size() > 1) {
+            List<String> testOptions = configuredExecutor.requests.get(1).options();
+            String expectedTestReport = project.resolve("__pyronaut__/reports/static-compilation/test").toAbsolutePath().normalize().toString();
+            assertTrue(testOptions.contains("-Amicronaut.python.compile.static.report=" + expectedTestReport), testOptions.toString());
+        }
+
+        Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
+        CapturingExecutor overriddenExecutor = new CapturingExecutor();
+        PyronautProcessorMain overridden = new PyronautProcessorMain(new PyprojectModelReader(), overriddenExecutor);
+        int exitCode = new CommandLine(overridden).execute(
+            "--project-dir", project.toString(),
+            "--pass", "main",
+            "--progress", "off",
+            "--no-type-check",
+            "--compile-static=all",
+            "--compile-static-report", "reports/static"
+        );
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), exitCode);
+        List<String> overriddenOptions = overriddenExecutor.requests.getFirst().options();
+        assertTrue(overriddenOptions.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.typecheck=")), overriddenOptions.toString());
+        assertTrue(overriddenOptions.contains("-Amicronaut.python.compile.static=all"), overriddenOptions.toString());
+        assertTrue(overriddenOptions.contains("-Amicronaut.python.compile.static.report=" + project.resolve("reports/static/main").toAbsolutePath().normalize()), overriddenOptions.toString());
+
+        Files.deleteIfExists(project.resolve("__pyronaut__/processor-main.sha256"));
+        CapturingExecutor bareExecutor = new CapturingExecutor();
+        PyronautProcessorMain bare = new PyronautProcessorMain(new PyprojectModelReader(), bareExecutor);
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), new CommandLine(bare).execute(
+            "--project-dir", project.toString(), "--pass", "main", "--progress", "off", "--type-check", "--no-compile-static"
+        ));
+        List<String> bareOptions = bareExecutor.requests.getFirst().options();
+        assertTrue(bareOptions.contains("-Amicronaut.python.typecheck=warn"), bareOptions.toString());
+        assertTrue(bareOptions.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.compile.static")), bareOptions.toString());
+
+        PyronautProcessorMain contradictory = new PyronautProcessorMain(new PyprojectModelReader(), new CapturingExecutor());
+        assertEquals(PyronautProcessorExitCode.USAGE_ERROR.code(), new CommandLine(contradictory).execute(
+            "--project-dir", project.toString(), "--pass", "main", "--progress", "off", "--type-check=error", "--no-type-check"
+        ));
+    }
+
+    @Test
+    void refusesContradictingFlagsAndUnknownModesOfTheSettings() {
+        Path root = tempDir.resolve("project-settings");
+        PyronautProcessorMain typeCheck = new PyronautProcessorMain();
+        typeCheck.typeCheck = "warn";
+        typeCheck.noTypeCheck = true;
+        assertEquals("--type-check and --no-type-check cannot both be given",
+            assertThrows(IllegalArgumentException.class, () -> typeCheck.resolveSettings(root, null, null)).getMessage());
+
+        PyronautProcessorMain compileStatic = new PyronautProcessorMain();
+        compileStatic.typeCheck = "unknown";
+        compileStatic.compileStatic = "all";
+        compileStatic.noCompileStatic = true;
+        assertEquals("--compile-static and --no-compile-static cannot both be given",
+            assertThrows(IllegalArgumentException.class, () -> compileStatic.resolveSettings(root, null, null)).getMessage(),
+            "contradicting flags are reported before an unknown mode");
+
+        PyronautProcessorMain unknownTypeCheck = new PyronautProcessorMain();
+        unknownTypeCheck.typeCheck = "strict";
+        assertEquals("Unknown --type-check mode [strict]; expected off, warn or error",
+            assertThrows(IllegalArgumentException.class, () -> unknownTypeCheck.resolveSettings(root, null, null)).getMessage());
+
+        PyronautProcessorMain unknownStatic = new PyronautProcessorMain();
+        unknownStatic.compileStatic = "some";
+        assertEquals("Unknown --compile-static mode [some]; expected off, annotated or all",
+            assertThrows(IllegalArgumentException.class, () -> unknownStatic.resolveSettings(root, null, null)).getMessage());
+    }
+
+    @Test
+    void tellsASettingSwitchedOffFromOneLeftUnset() {
+        Path root = tempDir.resolve("project-switched-off");
+        PyronautProcessorMain unset = new PyronautProcessorMain();
+        ProcessorOptions.ProcessorSettings none = unset.resolveSettings(root, null, null);
+        assertFalse(none.typeCheckSwitchedOff());
+        assertFalse(none.staticCompilationSwitchedOff());
+
+        PyronautProcessorMain negated = new PyronautProcessorMain();
+        negated.noTypeCheck = true;
+        negated.compileStatic = "off";
+        ProcessorOptions.ProcessorSettings off = negated.resolveSettings(root, null, null);
+        assertTrue(off.typeCheckSwitchedOff());
+        assertTrue(off.staticCompilationSwitchedOff());
+    }
+
+    @Test
+    void keepsTheStaticCompilationReportOfAnExternalProjectWithItsOtherOutputs() {
+        Path root = tempDir.resolve("project-report").toAbsolutePath().normalize();
+        ExternalProjectLayout layout = new ExternalProjectLayout(null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), false, List.of());
+        PyronautProcessorMain main = new PyronautProcessorMain();
+
+        Path external = main.resolveSettings(root, layout, null).staticCompilationReport();
+        assertEquals(ExternalProjectLayout.outputDirectory(root).resolve("reports/static-compilation"), external);
+
+        main.compileStaticReport = " ";
+        assertEquals(external, main.resolveSettings(root, layout, null).staticCompilationReport(), "a blank directory names none");
+
+        main.compileStaticReport = "elsewhere";
+        assertEquals(root.resolve("elsewhere"), main.resolveSettings(root, layout, null).staticCompilationReport());
     }
 
     @Test
@@ -348,6 +490,88 @@ class PyronautProcessorMainTest {
     }
 
     @Test
+    void processingWritesTheOutputsUnderTheLockOfTheDevelopmentRuntime() throws Exception {
+        Path project = tempDir.resolve("project-locked");
+        setupProjectWithSourcesAndCaches(project);
+        Path lockFile = project.resolve("__pyronaut__/classes.micronaut-dev.lock").toAbsolutePath().normalize();
+        List<Boolean> heldWhileCompiling = new ArrayList<>();
+        PyronautCompilerExecutor executor = request -> {
+            // pyronaut dev or pyronaut test -t, compiling into the same classes, waits for the file lock
+            try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+                Files.createDirectories(request.targetDir());
+                channel.tryLock().close();
+                heldWhileCompiling.add(false);
+            } catch (OverlappingFileLockException e) {
+                heldWhileCompiling.add(true);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+
+        assertEquals(List.of(true, true), heldWhileCompiling);
+        try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE); FileLock released = channel.tryLock()) {
+            assertNotNull(released);
+        }
+    }
+
+    @Test
+    void processingIntoAnotherTargetDirectoryAlsoTakesTheLockOfTheProjectsProcessedClasses() throws Exception {
+        Path project = tempDir.resolve("project-locked-target");
+        setupProjectWithSourcesAndCaches(project);
+        List<Path> lockFiles = List.of(
+            project.resolve("__pyronaut__/classes.micronaut-dev.lock").toAbsolutePath().normalize(),
+            project.resolve("out/classes.micronaut-dev.lock").toAbsolutePath().normalize());
+        List<Boolean> heldWhileCompiling = new ArrayList<>();
+        PyronautCompilerExecutor executor = request -> {
+            try {
+                Files.createDirectories(request.targetDir());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            for (Path lockFile : lockFiles) {
+                try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+                    channel.tryLock().close();
+                    heldWhileCompiling.add(false);
+                } catch (OverlappingFileLockException e) {
+                    heldWhileCompiling.add(true);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        };
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.targetDir = Path.of("out/classes");
+        command.pass = "main";
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+
+        assertEquals(List.of(true, true), heldWhileCompiling);
+        for (Path lockFile : lockFiles) {
+            try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE); FileLock released = channel.tryLock()) {
+                assertNotNull(released);
+            }
+        }
+    }
+
+    @Test
+    void processingAnExternalBuildTakesNoLock() throws Exception {
+        Path project = externalProject("external-unlocked");
+
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), new CapturingExecutor());
+        command.projectDir = project;
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        try (Stream<Path> files = Files.walk(project)) {
+            assertTrue(files.noneMatch(file -> file.getFileName().toString().endsWith(".micronaut-dev.lock")));
+        }
+    }
+
+    @Test
     void testPassOnlyProcessesTestSourcesAndDoesNotRequireRuntimeCache() throws Exception {
         Path project = tempDir.resolve("project-test-pass");
         Files.createDirectories(project.resolve("__pyronaut__"));
@@ -524,6 +748,64 @@ class PyronautProcessorMainTest {
 
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
         assertEquals(2, executor.requests.size());
+    }
+
+    @Test
+    void aBuildThatFindsTheSourcesUnchangedRendersAMissingStaticCompilationReportPageAgain() throws Exception {
+        Path project = tempDir.resolve("project-static-report-cache-hit");
+        setupProjectWithSourcesAndCaches(project);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject()
+            + "\n[tool.pyronaut.processor.static-compilation]\nmode = \"all\"\n");
+        DecisionsExecutor executor = new DecisionsExecutor(DECISIONS);
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        assertEquals(2, executor.requests.size());
+        Path main = project.resolve("__pyronaut__/reports/static-compilation/main/index.html");
+        Path test = project.resolve("__pyronaut__/reports/static-compilation/test/index.html");
+        assertTrue(Files.isRegularFile(main));
+        assertTrue(Files.isRegularFile(test));
+
+        // the pages were deleted, or their first write failed
+        Files.delete(main);
+        Files.delete(test);
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        assertEquals(2, executor.requests.size(), "the sources are unchanged");
+        assertTrue(Files.readString(main).contains("OwnerService.total"));
+        assertTrue(Files.readString(test).contains("OwnerService.total"));
+    }
+
+    @Test
+    void aStaticCompilationReportThatCannotBeRenderedIsReportedAndKeepsTheCompilation() throws Exception {
+        Path project = tempDir.resolve("project-static-report-truncated");
+        setupProjectWithSourcesAndCaches(project);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject()
+            + "\n[tool.pyronaut.processor.static-compilation]\nmode = \"all\"\n");
+        // a line the processor did not finish writing
+        DecisionsExecutor executor = new DecisionsExecutor("{\"record\":\"plan\",\"mode\":\"all\"}\n{\"record\":\"decision\",\"na");
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        int exitCode;
+        try {
+            System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+            exitCode = command.call();
+        } finally {
+            System.setErr(originalErr);
+        }
+
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), exitCode);
+        assertEquals(2, executor.requests.size());
+        assertTrue(Files.exists(project.resolve("__pyronaut__").resolve(ProcessorSourceCache.MAIN_HASH_FILE)), "the compilation is kept");
+        String output = stderr.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("Unable to render the static compilation report in "), output);
+        assertTrue(output.contains("is not valid JSON"), output);
+        assertFalse(Files.exists(project.resolve("__pyronaut__/reports/static-compilation/main/index.html")));
     }
 
     @Test
@@ -852,6 +1134,38 @@ class PyronautProcessorMainTest {
                 Files.createDirectories(request.targetDir());
             } catch (Exception e) {
                 throw new RuntimeException(e);
+            }
+        }
+    }
+
+    private static final String DECISIONS = """
+        {"record":"plan","mode":"all","coverage":"full","written":"2026-09-28T09:15:30Z"}
+        {"record":"decision","name":"OwnerService.total","source":"src/owners.py","line":12,"column":4,"outcome":"COMPILED","scope":"MODE","reasons":[]}
+        """;
+
+    /**
+     * Writes the decisions of a static compilation to the report directory the options name, as the Python annotation
+     * processor does.
+     */
+    private static final class DecisionsExecutor implements PyronautCompilerExecutor {
+        private final List<CompileRequest> requests = new ArrayList<>();
+        private final String decisions;
+
+        private DecisionsExecutor(String decisions) {
+            this.decisions = decisions;
+        }
+
+        @Override
+        public void compile(CompileRequest request) {
+            requests.add(request);
+            try {
+                Files.createDirectories(request.targetDir());
+                Path report = ProcessorOptions.staticCompilationReport(request.options());
+                assertNotNull(report, request.options().toString());
+                Files.createDirectories(report);
+                Files.writeString(report.resolve("decisions.jsonl"), decisions, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
         }
     }

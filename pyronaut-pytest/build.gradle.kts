@@ -13,6 +13,7 @@ dependencies {
     implementation(mn.micronaut.core)
     implementation(mn.micronaut.context.python)
     implementation(project(":micronaut-pyronaut-config-model"))
+    implementation(project(":micronaut-pyronaut-report"))
     implementation(libs.micronaut.test.core)
     compileOnly(libs.micronaut.data.connection)
     // Observes the application's error logs for test failure reports when Logback is the backend.

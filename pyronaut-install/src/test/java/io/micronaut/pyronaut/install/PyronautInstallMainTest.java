@@ -2821,10 +2821,45 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsRenderGenericConstructorsOfInnerClasses() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-inner-class");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.Outer", """
+                package io.micronaut.http;
+
+                import java.util.List;
+
+                public class Outer {
+                    /**
+                     * Its generic signature omits the enclosing instance its descriptor leads with.
+                     */
+                    public class Inner<T> {
+                        public Inner(List<T> items, T first) {
+                        }
+                    }
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-inner-class");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        String httpStub = Files.readString(project.resolve("__pyronaut__/ide-stubs/micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(httpStub.contains("def __init__(self, arg0: Outer, items: list[_Inner_T], first: _Inner_T) -> None"), httpStub);
+    }
+
+    @Test
     void installGeneratesPythonIdeStubsAndVsCodeSettings() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs");
-        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
-            "io.micronaut.http.HttpResponse", """
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.ofEntries(
+            Map.entry("io.micronaut.http.HttpResponse", """
                 package io.micronaut.http;
 
                 /**
@@ -2844,14 +2879,14 @@ class PyronautInstallMainTest {
                         return 200;
                     }
                 }
-                """,
-            "io.micronaut.http.HttpRequest", """
+                """),
+            Map.entry("io.micronaut.http.HttpRequest", """
                 package io.micronaut.http;
 
                 public class HttpRequest {
                 }
-                """,
-            "io.micronaut.http.client.HttpClient", """
+                """),
+            Map.entry("io.micronaut.http.client.HttpClient", """
                 package io.micronaut.http.client;
 
                 import io.micronaut.http.HttpRequest;
@@ -2865,8 +2900,8 @@ class PyronautInstallMainTest {
                         return new HttpResponse();
                     }
                 }
-                """,
-            "io.micronaut.http.client.HttpClientBuilder", """
+                """),
+            Map.entry("io.micronaut.http.client.HttpClientBuilder", """
                 package io.micronaut.http.client;
 
                 import io.micronaut.http.HttpRequest;
@@ -2898,8 +2933,8 @@ class PyronautInstallMainTest {
                         return new HttpClient();
                     }
                 }
-                """,
-            "io.micronaut.http.annotation.Get", """
+                """),
+            Map.entry("io.micronaut.http.annotation.Get", """
                 package io.micronaut.http.annotation;
 
                 /**
@@ -2916,16 +2951,16 @@ class PyronautInstallMainTest {
                      */
                     String[] produces() default {};
                 }
-                """,
-            "io.micronaut.http.annotation.Post", """
+                """),
+            Map.entry("io.micronaut.http.annotation.Post", """
                 package io.micronaut.http.annotation;
 
                 public @interface Post {
                     String value() default "";
                     String[] consumes() default {};
                 }
-                """,
-            "io.micronaut.http.HttpMethod", """
+                """),
+            Map.entry("io.micronaut.http.HttpMethod", """
                 package io.micronaut.http;
 
                 public enum HttpMethod {
@@ -2933,15 +2968,37 @@ class PyronautInstallMainTest {
                      * See https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html#sec9.3.
                      */
                     GET,
+                    /** Path C:\\Users ends with a quote " */
                     POST
                 }
-                """,
-            "io.micronaut.http.annotation.Body", """
+                """),
+            Map.entry("org.reactivestreams.Publisher", """
+                package org.reactivestreams;
+
+                public interface Publisher {
+                }
+                """),
+            Map.entry("io.micronaut.core.async.annotation.SingleResult", """
+                package io.micronaut.core.async.annotation;
+
+                public @interface SingleResult {
+                }
+                """),
+            Map.entry("reactor.core.publisher.Flux", """
+                package reactor.core.publisher;
+
+                public class Flux {
+                    public static Flux from(Object source) {
+                        return new Flux();
+                    }
+                }
+                """),
+            Map.entry("io.micronaut.http.annotation.Body", """
                 package io.micronaut.http.annotation;
 
                 public @interface Body {
                 }
-                """
+                """)
         ));
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
         writeCompiledArtifact(repository, "com.example", "test-dep", "1.0.0", Map.of(
@@ -2990,12 +3047,12 @@ class PyronautInstallMainTest {
                 ...
             """;
         assertTrue(annotationStub.contains("@overload\ndef Get(target: _T, /) -> _T:\n" + getDocstring), annotationStub);
-        assertTrue(annotationStub.contains("@overload\ndef Get(value: str = ..., *, produces: str | list[str] = ...) -> Callable[[_T], _T]:\n" + getDocstring));
+        assertTrue(annotationStub.contains("@overload\ndef Get(value: str = ..., *, produces: str | list[str] = ...) -> _M:\n" + getDocstring));
         assertTrue(annotationStub.contains("def Get(*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T:\n" + getDocstring));
-        assertTrue(annotationStub.contains("@overload\ndef Post(value: str = ..., *, consumes: str | list[str] = ...) -> Callable[[_T], _T]: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Post(value: str = ..., *, consumes: str | list[str] = ...) -> _M: ..."));
         assertTrue(annotationStub.contains("def Post(*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T:"));
         assertTrue(annotationStub.contains("def Body(*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T:"));
-        assertTrue(annotationStub.contains("@overload\ndef Body() -> Callable[[_T], _T]: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Body() -> _M: ..."));
         assertTrue(httpStub.contains("    DEFAULT_CODE: ClassVar[int]\n    \"\"\"\n    The default response status code.\n    \"\"\"\n"), httpStub);
         assertTrue(httpStub.contains("    GET = ...\n    \"\"\"\n    See https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html#sec9.3.\n    \"\"\"\n    POST = ...\n"), httpStub);
         assertTrue(httpStub.contains("class HttpResponse:"));
@@ -3014,11 +3071,54 @@ class PyronautInstallMainTest {
         assertTrue(httpClientStub.contains("        Builds a client without a preset request."));
         assertTrue(httpClientStub.contains("@overload\n    def create(self, request: HttpRequest) -> HttpClient: ..."));
         assertTrue(injectStub.contains("@overload\ndef Inject(target: _T, /) -> _T:\n    \"\"\"\n    Injects a dependency from the Micronaut context."));
-        assertTrue(injectStub.contains("@overload\ndef Singleton() -> Callable[[_T], _T]: ..."));
+        assertTrue(injectStub.contains("@overload\ndef Singleton() -> _M: ..."));
         assertTrue(injectStub.contains("@overload\ndef Singleton(target: _T, /) -> _T: ..."));
         assertTrue(injectStub.contains("def Inject(*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T:\n    \"\"\""));
         assertTrue(injectStub.contains("    Injects a dependency from the Micronaut context."));
         assertTrue(settings.contains("__pyronaut__/ide-stubs"));
+
+        // the facades re-export the Java types and alias the static methods and constants of their declaring types
+        String httpFacade = Files.readString(stubsRoot.resolve("pyronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        // with the snake_case aliases core gives the annotations
+        assertTrue(httpFacade.contains("from micronaut.http.annotation import Body as Body, Get as Get, Post as Post, Body as body, Get as get, Post as post\n"), httpFacade);
+        assertTrue(httpFacade.contains("from micronaut.http import HttpMethod as HttpMethod, HttpRequest as HttpRequest, HttpResponse as HttpResponse\n"), httpFacade);
+        assertTrue(httpFacade.contains("\nok = HttpResponse.ok\n"), httpFacade);
+        assertTrue(httpFacade.contains("\nGET = HttpMethod.GET\n\"\"\"See https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html#sec9.3.\"\"\"\n"), httpFacade);
+        assertTrue(httpFacade.contains("    Get (annotation, io.micronaut.http.annotation.Get): Handles HTTP GET requests.\n"), httpFacade);
+        assertTrue(httpFacade.contains("    ok (function, io.micronaut.http.HttpResponse#ok)\n"), httpFacade);
+        assertTrue(httpFacade.contains("    \"ok\",\n"), httpFacade);
+        String contextFacade = Files.readString(stubsRoot.resolve("pyronaut/context/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(contextFacade.contains("from jakarta.inject import Inject as Inject, Singleton as Singleton, Inject as inject, Singleton as singleton\n"), contextFacade);
+        String reactive = Files.readString(stubsRoot.resolve("pyronaut/reactive/__init__.pyi"));
+        assertTrue(reactive.contains("from micronaut.core.async_.annotation import SingleResult as SingleResult"), reactive);
+        assertTrue(Files.isRegularFile(stubsRoot.resolve("micronaut/core/async_/annotation/__init__.pyi")));
+        String flux = Files.readString(stubsRoot.resolve("reactor/core/publisher/__init__.pyi"));
+        assertTrue(flux.contains("def from_("), flux);
+        Process parse = new ProcessBuilder("python3", "-c", """
+            import ast
+            from pathlib import Path
+            import sys
+
+            for name in sys.argv[1:]:
+                path = Path(name)
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=name)
+                if path.parent.as_posix().endswith("/pyronaut/http"):
+                    assert any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+                               and node.value.strip() == r'Path C:\\Users ends with a quote "'
+                               for node in ast.walk(tree))
+            """,
+            stubsRoot.resolve("pyronaut/http/__init__.pyi").toString(),
+            stubsRoot.resolve("pyronaut/reactive/__init__.pyi").toString(),
+            stubsRoot.resolve("reactor/core/publisher/__init__.pyi").toString())
+            .redirectErrorStream(true).start();
+        String parseOutput = new String(parse.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, parse.waitFor(), parseOutput);
+        // a facade whose first package is missing has no stub
+        assertFalse(Files.exists(stubsRoot.resolve("pyronaut/http/client/__init__.pyi")));
+        assertTrue(Files.exists(stubsRoot.resolve("pyronaut/__init__.pyi")));
+        String index = Files.readString(stubsRoot.resolve("FACADES.md"), StandardCharsets.UTF_8);
+        assertTrue(index.contains("## pyronaut.http\n"), index);
+        assertTrue(index.contains("| `Get` | annotation | `io.micronaut.http.annotation.Get` | Handles HTTP GET requests. |\n"), index);
     }
 
     @Test
@@ -3311,9 +3411,12 @@ class PyronautInstallMainTest {
             StandardCharsets.UTF_8
         );
 
-        assertTrue(annotationStub.contains("@overload\ndef Header(value: str = ..., *, defaultValue: str = ..., name: str = ...) -> Callable[[_T], _T]: ..."));
-        assertTrue(annotationStub.contains("@overload\ndef Headers(value: Callable[..., Any] | list[Callable[..., Any]] = ...) -> Callable[[_T], _T]: ..."));
-        assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> Callable[[_T], _T]: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Header(value: str = ..., *, defaultValue: str = ..., name: str = ...) -> _M: ..."));
+        // an annotation call takes the type expected of it (a marked parameter's), else the type of an applied annotation
+        assertTrue(annotationStub.contains("_M = _TypeVarWithDefault(\"_M\", default=_Annotation)"));
+        assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: object, /) -> _M: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Headers(value: Callable[..., Any] | list[Callable[..., Any]] = ...) -> _M: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> _M: ..."));
         assertFalse(annotationStub.contains("type[Any][Any]"));
         assertFalse(annotationStub.contains(" global: "));
     }
