@@ -2968,6 +2968,7 @@ class PyronautInstallMainTest {
                      * See https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html#sec9.3.
                      */
                     GET,
+                    /** Path C:\\Users ends with a quote " */
                     POST
                 }
                 """),
@@ -3093,6 +3094,25 @@ class PyronautInstallMainTest {
         assertTrue(Files.isRegularFile(stubsRoot.resolve("micronaut/core/async_/annotation/__init__.pyi")));
         String flux = Files.readString(stubsRoot.resolve("reactor/core/publisher/__init__.pyi"));
         assertTrue(flux.contains("def from_("), flux);
+        Process parse = new ProcessBuilder("python3", "-c", """
+            import ast
+            from pathlib import Path
+            import sys
+
+            for name in sys.argv[1:]:
+                path = Path(name)
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=name)
+                if path.parent.as_posix().endswith("/pyronaut/http"):
+                    assert any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+                               and node.value.strip() == r'Path C:\\Users ends with a quote "'
+                               for node in ast.walk(tree))
+            """,
+            stubsRoot.resolve("pyronaut/http/__init__.pyi").toString(),
+            stubsRoot.resolve("pyronaut/reactive/__init__.pyi").toString(),
+            stubsRoot.resolve("reactor/core/publisher/__init__.pyi").toString())
+            .redirectErrorStream(true).start();
+        String parseOutput = new String(parse.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, parse.waitFor(), parseOutput);
         // a facade whose first package is missing has no stub
         assertFalse(Files.exists(stubsRoot.resolve("pyronaut/http/client/__init__.pyi")));
         assertTrue(Files.exists(stubsRoot.resolve("pyronaut/__init__.pyi")));
