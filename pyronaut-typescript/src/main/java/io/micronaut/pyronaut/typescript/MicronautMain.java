@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.install.InstallScope;
 import io.micronaut.pyronaut.install.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.nativemetadata.NativeLogback;
 import io.micronaut.pyronaut.nativemetadata.NativeResources;
 import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
@@ -41,9 +42,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -80,6 +85,8 @@ public final class MicronautMain {
     private static final List<String> FORMATS = List.of("fat-jar", "library", "docker-jvm", "native");
     // the jar of the inspector: org.graalvm.polyglot:inspect, which the guide names, is a POM that stands for it
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
+    // what counts the lines an engine runs
+    private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -93,10 +100,12 @@ public final class MicronautMain {
                     docker-jvm a container image of it, or with --format native an executable
           run       Compiles the sources and runs the application
           dev       Runs the application in development mode: an edit is compiled and served
-          test      Runs the test files of the test directory; --watch, or -t, runs them again after
-                    each edit and serves a page of their results. A test file, a directory of them
-                    or a pattern of their names after the command runs those files alone, and
-                    --name <pattern> the tests whose name matches, as vitest -t does
+          test      Runs the test files of the test directory; --watch, or -t, runs after each edit
+                    the tests whose sources reach what changed, or with --all every test, and
+                    serves a page of their results. A test file, a directory of them or a pattern
+                    of their names after the command runs those files alone, and --name <pattern>
+                    the tests whose name matches, as vitest -t does. --coverage says which lines
+                    of the sources the tests ran, and writes coverage/lcov.info
           clean     Removes what the command wrote
 
           --project-dir <dir>        The project, the working directory by default
@@ -724,9 +733,13 @@ public final class MicronautMain {
     // The resources of the project, which an image has only where it is told of them, as the build plugins of
     // GraalVM tell it: the files of every directory of the class path, but for the classes, for what Micronaut
     // includes in every image of itself and for what configures the image. The configuration that names them is
-    // written among what the command keeps for the project, and its directory is returned.
+    // written among what the command keeps for the project, and its directory is returned. With it is written which
+    // classes a configuration of Logback among those resources names, which Logback makes by reflection.
     private Path imageResources(List<Path> classpath) throws IOException {
         Set<String> resources = new TreeSet<>();
+        Set<String> logged = new TreeSet<>();
+        Map<String, Path> named = new LinkedHashMap<>();
+        Deque<String> configurations = new ArrayDeque<>();
         for (Path entry : classpath) {
             if (!Files.isDirectory(entry)) {
                 continue;
@@ -736,12 +749,31 @@ public final class MicronautMain {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
                     if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
                         resources.add(name);
+                        named.putIfAbsent(name, file);
+                        if (NativeLogback.isConfiguration(name)) {
+                            configurations.add(name);
+                        }
                     }
                 }
             }
         }
+        // a configuration, and what it includes, by whatever name: <include resource="logging/appenders.xml"/>
+        Set<String> read = new HashSet<>();
+        while (!configurations.isEmpty()) {
+            Path file = named.get(configurations.poll());
+            if (file != null && read.add(file.toString())) {
+                String configuration = Files.readString(file);
+                logged.addAll(NativeLogback.classes(configuration));
+                configurations.addAll(NativeLogback.includes(configuration));
+            }
+        }
         Path directory = project.state().resolve("native").resolve("resources");
         write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
+        if (logged.isEmpty()) {
+            Files.deleteIfExists(directory.resolve(NativeLogback.FILE_NAME));
+        } else {
+            write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
+        }
         return directory;
     }
 
@@ -845,6 +877,12 @@ public final class MicronautMain {
         if (options.inspect() == null) {
             return List.of();
         }
+        return graalTool(classpath, "inspect", INSPECTOR, "micronaut dev --inspect", "an inspector");
+    }
+
+    // A tool of GraalVM that an engine finds on the class path: what a class path lacks of it, in the version of the
+    // GraalVM artifacts the class path has. It is resolved by itself, and is no part of what the project locks.
+    private List<Path> graalTool(List<Path> classpath, String name, String module, String command, String described) throws IOException {
         String version = null;
         for (Path entry : classpath) {
             Path directory = entry.getParent();
@@ -854,9 +892,9 @@ public final class MicronautMain {
             }
         }
         if (version == null) {
-            throw new IllegalStateException("The application has no GraalVM on its class path that an inspector could be added for");
+            throw new IllegalStateException("The application has no GraalVM on its class path that " + described + " could be added for");
         }
-        List<Path> entries = resolvedBeside("inspect-" + version, "inspect", INSPECTOR + ":" + version, "micronaut dev --inspect");
+        List<Path> entries = resolvedBeside(name + "-" + version, name, module + ":" + version, command);
         Set<Path> has = new LinkedHashSet<>();
         classpath.forEach(entry -> has.add(artifact(entry)));
         return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
@@ -993,7 +1031,8 @@ public final class MicronautMain {
             .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
             .set("test.runner", "junit-platform")
-            .set("test.selection", "all")
+            // under --watch an edit runs the tests whose sources reach what changed, and --all has it run every test
+            .set("test.selection", options.watch() && !options.all() ? "affected" : "all")
             .set("test.reports", reports.toString())
             .set("test.html-report", project.state().resolve("reports").resolve("tests-html").toString())
             // the page of the results is served by a LiveReload server of the tests' own, so that development mode
@@ -1012,6 +1051,12 @@ public final class MicronautMain {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(withBuildScope(classpath("test"), classpath("build")));
+        Path counted = project.state().resolve("coverage");
+        if (options.coverage()) {
+            // each application of the run, one for each test file, writes the lines it ran into this directory
+            deleteRecursively(counted);
+            classpath.addAll(graalTool(classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
+        }
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
@@ -1025,9 +1070,45 @@ public final class MicronautMain {
             // a regular expression that is looked for in the names of its suites and its own, as vitest -t takes
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
+        if (options.coverage()) {
+            properties.add("-Dmicronaut.typescript.coverage=" + counted);
+        }
         properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
-        return develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
+        int ended = develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
+        if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
+            coverage(counted);
+        }
+        return ended;
+    }
+
+    // Adds up what the applications of the run wrote of the lines they ran, for the sources of the application: a
+    // report in the format editors and services read, and a table for whoever ran the tests
+    private void coverage(Path counted) throws IOException {
+        Path sources = project.sources().toAbsolutePath().normalize();
+        Coverage coverage = Coverage.read(counted).of(sources, project.directory().toAbsolutePath().normalize());
+        Path report = project.directory().resolve("coverage").resolve("lcov.info");
+        if (coverage.isEmpty()) {
+            // the report of an earlier run is not this run's
+            Files.deleteIfExists(report);
+            System.out.println("[micronaut] No line of a source of the application was run by a test: no coverage is written");
+            return;
+        }
+        String lcov = coverage.lcov();
+        write(report, lcov);
+        List<String> unloaded = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(sources)) {
+            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                String path = project.directory().toAbsolutePath().normalize().relativize(file).toString().replace(File.separatorChar, '/');
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.endsWith(".test.ts") && !path.endsWith(".spec.ts") && !lcov.contains("SF:" + path + "\n")) {
+                    unloaded.add(path);
+                }
+            }
+        }
+        System.out.println();
+        System.out.println("Lines of the TypeScript sources that the tests ran");
+        System.out.print(coverage.table(unloaded));
+        System.out.println("Written to " + project.directory().relativize(report));
     }
 
     // What the launcher is told of the project in either mode
@@ -1593,10 +1674,13 @@ public final class MicronautMain {
      * @param inspectSuspend       whether the JavaScript waits for the debugger
      * @param selected             the test files, the directories of them and the patterns that select the tests to run
      * @param testName             a regular expression that selects tests by their names, or null
+     * @param coverage             whether a run of the tests says which lines of the sources it ran
+     * @param all                  whether every test runs after an edit while the tests are watched
      * @param applicationArguments the arguments of the application
      */
     record Options(String command, Path projectDirectory, Path localRepository, boolean offline, boolean update, boolean locked, boolean watch, boolean timings,
-                   String format, Integer inspect, boolean inspectSuspend, List<String> selected, String testName, List<String> applicationArguments) {
+                   String format, Integer inspect, boolean inspectSuspend, List<String> selected, String testName, boolean coverage, boolean all,
+                   List<String> applicationArguments) {
 
         static Options parse(String[] args) {
             String command = null;
@@ -1612,6 +1696,8 @@ public final class MicronautMain {
             boolean inspectSuspend = false;
             List<String> selected = new ArrayList<>();
             String testName = null;
+            boolean coverage = false;
+            boolean all = false;
             List<String> applicationArguments = new ArrayList<>();
             for (int i = 0; i < args.length; i++) {
                 String argument = args[i];
@@ -1629,6 +1715,8 @@ public final class MicronautMain {
                     case "--timings" -> timings = true;
                     case "--format" -> format = value(args, ++i, argument);
                     case "--name" -> testName = value(args, ++i, argument);
+                    case "--coverage" -> coverage = true;
+                    case "--all" -> all = true;
                     case "-h", "--help" -> command = "help";
                     default -> {
                         if (argument.equals("--inspect") || argument.equals("--inspect-brk") || argument.startsWith("--inspect=") || argument.startsWith("--inspect-brk=")) {
@@ -1662,8 +1750,17 @@ public final class MicronautMain {
             if (testName != null && !"test".equals(command)) {
                 throw new IllegalArgumentException("--name selects tests, for the test command");
             }
+            if ((coverage || all) && !"test".equals(command)) {
+                throw new IllegalArgumentException((coverage ? "--coverage" : "--all") + " is an option of the test command");
+            }
+            if (coverage && watch) {
+                throw new IllegalArgumentException("--coverage is for one run of the tests: leave out --watch");
+            }
+            if (all && !watch) {
+                throw new IllegalArgumentException("--all says what --watch runs after an edit: without --watch every test runs");
+            }
             return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, format, inspect, inspectSuspend,
-                List.copyOf(selected), testName, List.copyOf(applicationArguments));
+                List.copyOf(selected), testName, coverage, all, List.copyOf(applicationArguments));
         }
 
         private static String value(String[] args, int index, String option) {

@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.ProjectModelReader;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -360,6 +361,12 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         }
         if (application) {
             arguments.addAll(List.of("--tests-in", tests.toString()));
+            try {
+                // what the configuration switches on, for a processor that reads it as the application is built
+                arguments.addAll(ProcessorOptions.of(resourceRoots()));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
         if (application && library()) {
             // what depends on the library imports its sources by the name of the package
