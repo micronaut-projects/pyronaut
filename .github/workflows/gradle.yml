@@ -22,8 +22,6 @@ jobs:
         java: ['25']
     env:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
-      DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
-      DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
       GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
       GH_USERNAME: ${{ secrets.GH_USERNAME }}
       TESTCONTAINERS_RYUK_DISABLED: true
@@ -47,8 +45,6 @@ jobs:
       - name: "📥 Checkout repository"
         uses: actions/checkout@v6
         with:
-          # Micronaut core snapshots are built from the micronaut-core submodule
-          submodules: true
           fetch-depth: 0
 
       - name: "🔧 Setup GraalVM CE"
@@ -56,7 +52,7 @@ jobs:
         with:
           distribution: 'graalvm'
           java-version: ${{ matrix.java }}
-          version: '25.4'
+          version: '25.6'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "🔧 Setup GraalPy pyenv virtualenv"
@@ -137,8 +133,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
-      DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
-      DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
       GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
       GH_USERNAME: ${{ secrets.GH_USERNAME }}
       TESTCONTAINERS_RYUK_DISABLED: true
@@ -154,8 +148,6 @@ jobs:
       - name: "📥 Checkout repository"
         uses: actions/checkout@v6
         with:
-          # Micronaut core snapshots are built from the micronaut-core submodule
-          submodules: true
           fetch-depth: 0
 
       - name: "🔧 Setup GraalVM CE"
@@ -163,7 +155,7 @@ jobs:
         with:
           distribution: 'graalvm'
           java-version: '25'
-          version: '25.4'
+          version: '25.6'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "🔧 Setup GraalPy pyenv virtualenv"

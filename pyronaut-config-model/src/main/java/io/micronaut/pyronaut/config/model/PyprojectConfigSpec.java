@@ -259,17 +259,16 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_TEST_CONTINUOUS = enumString(
         "tool.pyronaut.test.continuous",
-        "How 'pyronaut test -t' runs the tests again on the JVM toolchain. 'restart' keeps one JVM in the "
-            + "test mode of the development runtime, which compiles a change in process and runs the tests it affects on "
-            + "a new class loader generation, keeping the dependencies, the compilers and the GraalPy runtime loaded; "
-            + "'process' processes the project and starts a new test process for every run. The native toolchain "
-            + "and external Maven or Gradle builds always start a new process.",
+        "How 'pyronaut test -t' reruns tests. 'restart' uses the development runtime to compile edits in "
+            + "the running JVM or native executable when it supports test mode. The native executable relaunches "
+            + "when it reaches the generation limit. 'process' starts a fresh test process on every run, as do "
+            + "external Maven or Gradle builds and launchers without test mode.",
         "restart",
         List.of("restart", "process")
     );
     public static final FieldSpec PYRONAUT_TEST_REPORT_PATH = string(
         "tool.pyronaut.test.report-path",
-        "The path the LiveReload server serves the live HTML report of 'pyronaut test -t' at, on the JVM toolchain.",
+        "The path where the LiveReload server serves the live HTML report when continuous test mode is active.",
         "/tests/",
         List.of(),
         List.of()
