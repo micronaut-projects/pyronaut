@@ -6290,6 +6290,8 @@ def _run_with_auto_restart(
         if reload_in_process:
             relaunch_marker = _pyronaut_output_dir(project_root) / "micronaut-dev" / f"relaunch-{uuid.uuid4().hex}"
             env = {**env, _DEV_RELAUNCH_MARKER_ENV: str(relaunch_marker)}
+            if local_repository is not None:
+                env[LOCAL_REPOSITORY_ENV] = str(Path(local_repository).expanduser().resolve())
         try:
             process = process_runner(command_line, env)
         except OSError as exception:

@@ -4726,6 +4726,42 @@ type = "{toolchain}"
         self.assertEqual(2, len(preflights))
         self.assertIn("relaunching", stderr)
 
+    def test_dev_refreshes_dependencies_changed_at_the_native_generation_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._reload_project(temp_dir)
+            manifest = project / "pyproject.toml"
+            calls = []
+
+            def launch(command, env):
+                calls.append("launch")
+                if len(calls) == 1:
+                    marker = Path(env["PYRONAUT_DEV_RELAUNCH_MARKER"])
+                    marker.parent.mkdir(parents=True)
+                    marker.touch()
+                    with manifest.open("a", encoding="utf-8") as file:
+                        file.write("\n# dependencies changed before budget exit\n")
+                    return Mock(poll=Mock(return_value=cli.DEV_RELAUNCH_STATUS))
+                return Mock(poll=Mock(return_value=0))
+
+            def record(name):
+                def call(*args, **kwargs):
+                    calls.append(name)
+                    return cli.SUCCESS
+                return call
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(cli, "_ensure_install_current", side_effect=record("install")), patch.object(
+                cli, "_run_preflight", side_effect=record("preflight")
+            ):
+                self.assertEqual(0, cli._run_with_auto_restart(
+                    project, ["--project-dir", str(project)], False, Mock(), launch, self._resolver(),
+                    debug_vm=False, env_overrides=None, initial_preflight_done=True, poll_interval=0.01,
+                    debounce_seconds=0.0, snapshotter=lambda _: (), monotonic=time.monotonic,
+                    sleep=lambda _: None, java_home_provider=None, local_repository=None,
+                ))
+            self.assertEqual(["launch", "install", "preflight", "launch"], calls)
+
     def test_dev_returns_the_status_of_an_application_that_exits_with_the_relaunch_status_itself(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             code, launched, preflights, _ = self._relaunch_cycle(
