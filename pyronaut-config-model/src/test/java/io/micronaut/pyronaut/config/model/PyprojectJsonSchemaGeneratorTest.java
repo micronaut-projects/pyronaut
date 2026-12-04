@@ -19,8 +19,14 @@ class PyprojectJsonSchemaGeneratorTest {
         assertTrue(schema.contains("\"incremental\""));
         assertTrue(schema.contains("\"python-incremental-mode\""));
         assertTrue(schema.contains("\"daemon\""));
+        assertTrue(schema.contains("\"type-check\""));
+        assertTrue(schema.contains("\"static-compilation\""));
+        assertTrue(schema.contains("\"enum\": [\"off\", \"annotated\", \"all\"]"));
         assertTrue(schema.contains("\"engine\""));
         assertTrue(schema.contains("\"enum\": [\"junit\", \"pytest\", \"both\"]"));
+        assertTrue(schema.contains("\"continuous\""));
+        assertTrue(schema.contains("\"report-path\""));
+        assertTrue(schema.contains("\"enum\": [\"restart\", \"process\"]"));
         assertTrue(schema.contains("\"sources\""));
         assertTrue(schema.contains("\"core\""));
         assertTrue(schema.contains("\"platform\""));

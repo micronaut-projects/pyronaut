@@ -78,10 +78,23 @@ final class ProcessorProgressReporter implements AutoCloseable {
     }
 
     void startPass(String passName, boolean incremental) {
-        startPass(passName, -1L, incremental);
+        startPass(passName, -1L, incremental, null);
+    }
+
+    /**
+     * @param passName    The pass
+     * @param incremental Whether the pass is incremental
+     * @param settings    The type checking and static compilation settings of the pass, or {@code null} when off
+     */
+    void startPass(String passName, boolean incremental, String settings) {
+        startPass(passName, -1L, incremental, settings);
     }
 
     void startPass(String passName, long sourceCount, boolean incremental) {
+        startPass(passName, sourceCount, incremental, null);
+    }
+
+    void startPass(String passName, long sourceCount, boolean incremental, String settings) {
         if (!enabled) {
             return;
         }
@@ -90,6 +103,9 @@ final class ProcessorProgressReporter implements AutoCloseable {
         String message = sourceCount < 0
             ? action + " " + passName + " sources"
             : action + " " + passName + " sources (" + sourceCount + " files)";
+        if (settings != null) {
+            message = message + " · " + settings;
+        }
         synchronized (lock) {
             passes.put(passName, new Pass(message));
         }
@@ -165,6 +181,32 @@ final class ProcessorProgressReporter implements AutoCloseable {
         done(passName, "Skipped " + passName + " sources (0 files, no processable sources)");
     }
 
+    /**
+     * Says where the static compilation report of a pass was rendered, as a link on a terminal.
+     *
+     * @param html The page
+     */
+    void staticCompilationReport(Path html) {
+        if (!enabled) {
+            return;
+        }
+        if (interactive) {
+            region.printAbove(region.paint(LiveRegion.DIM, "  Static compilation report: " + Terminal.link(displayPath(html), html.toUri().toString())));
+        } else {
+            output.println("Static compilation report: " + html);
+        }
+    }
+
+    private static String displayPath(Path path) {
+        try {
+            Path cwd = Path.of("").toAbsolutePath();
+            Path absolute = path.toAbsolutePath().normalize();
+            return absolute.startsWith(cwd) ? cwd.relativize(absolute).toString() : absolute.toString();
+        } catch (RuntimeException e) {
+            return path.toString();
+        }
+    }
+
     void complete(String mainStatus, String testStatus) {
         if (!enabled) {
             return;
@@ -199,6 +241,15 @@ final class ProcessorProgressReporter implements AutoCloseable {
         } else {
             output.println(message);
         }
+    }
+
+    /**
+     * Prints a line of information about a pass, above the live region.
+     *
+     * @param message The message
+     */
+    void info(String message) {
+        note(message);
     }
 
     private void note(String message) {

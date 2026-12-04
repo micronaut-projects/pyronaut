@@ -57,13 +57,13 @@ This README focuses on building and contributing to the Pyronaut repository.
 ## Getting started from a source checkout
 
 These instructions build the Pyronaut CLI from this repository. The tested
-project setup targets JDK 25, GraalVM 25.4, and GraalPy `3.13.14`
-(`graalpy3.13-25.4.4`). Use a GraalVM JDK 25 for native-image tasks; the
-current CI setup uses GraalVM 25.4.
+project setup targets JDK 25, GraalVM 25.6, and GraalPy `3.13.14`
+(`graalpy3.13-25.6.5`). Use a GraalVM JDK 25 for native-image tasks; the
+current CI setup uses GraalVM 25.6.
 
 ### 1. Install the prerequisites
 
-Install a GraalVM JDK 25, such as GraalVM 25.4, from the
+Install a GraalVM JDK 25, such as GraalVM 25.6, from the
 [GraalVM downloads](https://www.graalvm.org/downloads/). Choose the bundle
 matching your machine's architecture. On macOS, set `JAVA_HOME` to the JDK's
 `Contents/Home` directory:
@@ -89,19 +89,19 @@ echo 'eval "$(pyenv init - zsh)"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
-Install GraalPy `3.13.14` (`graalpy3.13-25.4.4`) with `pyenv`:
+Install GraalPy `3.13.14` (`graalpy3.13-25.6.5`) with `pyenv`:
 
 ```bash
 pyenv install --list | grep graalpy
-pyenv install --skip-existing graalpy3.13-25.4.4
-pyenv shell graalpy3.13-25.4.4
+pyenv install --skip-existing graalpy3.13-25.6.5
+pyenv shell graalpy3.13-25.6.5
 
 python --version
 ```
 
-The output should identify GraalPy `3.13.14` from Oracle GraalVM Native 25.4.4.1.1.
-The pyenv distribution name is `graalpy3.13-25.4.4`; the embedded GraalPy
-Maven artifacts and runtime report version `25.4.4.1.1`.
+The output should identify GraalPy `3.13.14` from Oracle GraalVM Native 25.6.5.1.
+The pyenv distribution name is `graalpy3.13-25.6.5`; the embedded GraalPy
+Maven artifacts and runtime report version `25.6.5.1`.
 
 ### 2. Build the Pyronaut CLI
 
@@ -111,7 +111,7 @@ wheel task:
 ```bash
 git clone https://github.com/micronaut-projects/pyronaut.git
 cd pyronaut
-export PYENV_VERSION=graalpy3.13-25.4.4
+export PYENV_VERSION=graalpy3.13-25.6.5
 ```
 
 The Gradle build resolves the pyenv version the same way pyenv does, so
@@ -243,10 +243,10 @@ The source checkout uses the Micronaut Core version declared by
 Create `src/controllers.py`:
 
 ```python
-from micronaut.http.annotation import Get
+from pyronaut import http
 
 
-@Get(value="/", produces="text/plain")
+@http.Get(value="/", produces=http.TEXT_PLAIN)
 def index() -> str:
     return "Hello from Pyronaut"
 ```
@@ -478,10 +478,12 @@ Requirements:
 
 Oracle GraalVM can build all three native images (`pyronaut-dev`,
 `pyronaut-run` and `pyronaut-run-python`) with profile-guided optimization.
-On Linux, `pyronaut-run` also uses code compression. native-image does not
-support code compression on macOS, or with the runtime compilation that the
-GraalPy images need. Each image is built instrumented, trained with the
-workload in `pgo-training`, and rebuilt with the collected profiles:
+On Linux amd64, `pyronaut-run` also uses code compression. Compression is
+disabled on Windows and macOS, on Linux ARM64 because of a GraalVM GOT
+address-generation failure, and with the runtime compilation that the
+GraalPy images need. PGO remains enabled on those targets. Each image is built
+instrumented, trained with the workload in `pgo-training`, and rebuilt with the
+collected profiles:
 
 ```bash
 ./gradlew -Ppyronaut.pgo=instrument :micronaut-pyronaut-run:nativeCompile

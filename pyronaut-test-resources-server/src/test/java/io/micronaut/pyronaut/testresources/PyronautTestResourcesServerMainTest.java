@@ -403,6 +403,37 @@ class PyronautTestResourcesServerMainTest {
         assertFalse(Files.exists(propertiesFile));
     }
 
+    @Test
+    void stopTreatsAConnectionClosedByTheStoppingServerAsStopped() throws Exception {
+        Path project = prepareProject("");
+        Path settingsDir = project.resolve(".micronaut/test-resources");
+        Files.createDirectories(settingsDir);
+        Path propertiesFile = settingsDir.resolve("test-resources.properties");
+        Files.writeString(propertiesFile, "server.uri=http\\://localhost\\:18080\n", StandardCharsets.UTF_8);
+
+        for (IOException closed : List.of(
+            new java.net.SocketException("Unexpected end of file from server"),
+            new IOException("stop request failed", new java.net.SocketException("Connection reset")))) {
+            RecordingServerManager manager = new RecordingServerManager();
+            manager.stopError = closed;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            PrintStream previous = System.out;
+            int exit;
+            try {
+                System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+                exit = new CommandLine(new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager))
+                    .execute("stop", "--project-dir", project.toString());
+            } finally {
+                System.setOut(previous);
+            }
+
+            assertEquals(0, exit, closed.toString());
+            assertEquals(1, manager.stopInvocations);
+            assertTrue(out.toString(StandardCharsets.UTF_8).contains("stopped"), out.toString(StandardCharsets.UTF_8));
+            assertFalse(out.toString(StandardCharsets.UTF_8).contains("already-stopped"));
+        }
+    }
+
     private Path prepareProject(String additionalPyprojectContent) throws Exception {
         Path project = tempDir.resolve("app");
         Files.createDirectories(project);

@@ -51,6 +51,10 @@ class PyprojectModelReaderTest {
         assertEquals(Boolean.FALSE, model.pyronaut().processor().incremental());
         assertEquals("conservative", model.pyronaut().processor().pythonIncrementalMode());
         assertEquals(Boolean.FALSE, model.pyronaut().processor().daemon());
+        assertEquals("warn", model.pyronaut().processor().typeCheck().mode());
+        assertEquals("annotated", model.pyronaut().processor().staticCompilation().mode());
+        assertEquals("build/reports/static", model.pyronaut().processor().staticCompilation().report());
+        assertEquals(Boolean.TRUE, model.pyronaut().processor().staticCompilation().strict());
         assertEquals("src", model.pyronaut().sources().python());
         assertEquals("tests", model.pyronaut().sources().pythonTest());
         assertEquals("src-java", model.pyronaut().sources().java());
@@ -456,6 +460,10 @@ class PyprojectModelReaderTest {
         assertEquals(Boolean.FALSE, model.pyronaut().processor().incremental());
         assertEquals("conservative", model.pyronaut().processor().pythonIncrementalMode());
         assertEquals(Boolean.FALSE, model.pyronaut().processor().daemon());
+        assertEquals("off", model.pyronaut().processor().typeCheck().mode());
+        assertEquals("off", model.pyronaut().processor().staticCompilation().mode());
+        assertEquals("__pyronaut__/reports/static-compilation", model.pyronaut().processor().staticCompilation().report());
+        assertEquals(Boolean.FALSE, model.pyronaut().processor().staticCompilation().strict());
     }
 
     @Test
@@ -768,6 +776,55 @@ class PyprojectModelReaderTest {
     }
 
     @Test
+    void acceptTheContinuousTestingModes() throws IOException {
+        Path file = tempDir.resolve("pyproject.toml");
+        for (String mode : new String[] {"restart", "process"}) {
+            Files.writeString(file, """
+                [project]
+                name = "demo"
+
+                [tool.pyronaut.test]
+                continuous = "%s"
+                """.formatted(mode));
+            assertEquals(mode, reader.readFile(file).pyronaut().test().continuous());
+        }
+    }
+
+    @Test
+    void readTheLiveTestReportPath() throws IOException {
+        Path file = tempDir.resolve("pyproject.toml");
+        Files.writeString(file, """
+            [project]
+            name = "demo"
+            """);
+        assertEquals("/tests/", reader.readFile(file).pyronaut().test().reportPathOrDefault());
+
+        Files.writeString(file, """
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.test]
+            report-path = "/pyronaut/tests/"
+            """);
+        assertEquals("/pyronaut/tests/", reader.readFile(file).pyronaut().test().reportPathOrDefault());
+    }
+
+    @Test
+    void rejectInvalidContinuousTestingMode() throws IOException {
+        Path file = tempDir.resolve("pyproject.toml");
+        Files.writeString(file, """
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.test]
+            continuous = "reload"
+            """);
+
+        PyprojectModelException exception = assertThrows(PyprojectModelException.class, () -> reader.readFile(file));
+        assertEquals("Invalid value for 'tool.pyronaut.test.continuous': expected one of [restart, process]", exception.getMessage());
+    }
+
+    @Test
     void rejectInvalidTestEngineType() throws IOException {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, """
@@ -825,10 +882,10 @@ class PyprojectModelReaderTest {
             image-name = "example/demo"
             dockerfile = "docker/Dockerfile.jvm"
             dockerfile-native = "docker/Dockerfile.native"
-            jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i4"
-            native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4"
+            jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i6"
+            native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6"
             native-base-image = "gcr.io/distroless/base"
-            static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8"
+            static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8"
             static-native-base-image = "scratch"
             base-image = "registry.example.com/acme/pyronaut-runtime:1"
             """);
@@ -838,10 +895,10 @@ class PyprojectModelReaderTest {
         assertEquals("example/demo", model.pyronaut().build().docker().imageName());
         assertEquals("docker/Dockerfile.jvm", model.pyronaut().build().docker().dockerfile());
         assertEquals("docker/Dockerfile.native", model.pyronaut().build().docker().dockerfileNative());
-        assertEquals("container-registry.oracle.com/graalvm/jdk:25i4", model.pyronaut().build().docker().jvmBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4", model.pyronaut().build().docker().nativeBuilderImage());
+        assertEquals("container-registry.oracle.com/graalvm/jdk:25i6", model.pyronaut().build().docker().jvmBaseImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i6", model.pyronaut().build().docker().nativeBuilderImage());
         assertEquals("gcr.io/distroless/base", model.pyronaut().build().docker().nativeBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8", model.pyronaut().build().docker().staticNativeBuilderImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8", model.pyronaut().build().docker().staticNativeBuilderImage());
         assertEquals("scratch", model.pyronaut().build().docker().staticNativeBaseImage());
         assertEquals("registry.example.com/acme/pyronaut-runtime:1", model.pyronaut().build().docker().baseImage());
     }

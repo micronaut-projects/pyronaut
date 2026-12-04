@@ -51,6 +51,8 @@ dependencies {
 
     // platform processors
     implementation(mn.micronaut.inject.python)
+    // the curated modules (from pyronaut import http, ...) the compiled Python sources may import
+    implementation(project(":micronaut-pyronaut-imports"))
     implementation(project(":micronaut-pyronaut-direct-source"))
     implementation(project(":micronaut-pyronaut-processor"))
     implementation(mnSerde.micronaut.serde.processor)
@@ -70,6 +72,16 @@ dependencies {
     // converter and its pegdown classes; application-only processor jars
     // cannot be loaded later through a native URLClassLoader.
     implementation("io.micronaut.openapi:micronaut-openapi-adoc")
+
+    // the reloading development runtime of dev mode. On the JVM toolchain the project's development runtime
+    // provides it, at the project's Micronaut version, and only this module's jar joins it. The native image holds
+    // it, with its LiveReload server, as part of the image's parent tier: dev mode reloads in process there too,
+    // each generation's classes defined at runtime (-H:+RuntimeClassLoading)
+    implementation("io.micronaut:micronaut-dev:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    implementation("io.micronaut:micronaut-dev-livereload:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    // the live HTML report of test mode, which pyronaut test -t runs in process in the image too
+    implementation("io.micronaut:micronaut-dev-test-report:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    testImplementation("io.micronaut:micronaut-dev:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
 
     // CLI modules
     implementation(project(":micronaut-pyronaut-install"))
@@ -545,6 +557,15 @@ val nativeImageRuntimeArgs = listOf(
     "-H:Preserve=package=io.micronaut.toml.*",
     "-H:Preserve=package=io.micronaut.views.*",
     "-H:Preserve=package=io.micronaut.web.router.*",
+    // the development runtime: its ApplicationContextConfigurer is a dynamic service, created reflectively. Not its
+    // subpackages: the embedded Kotlin and Groovy compilers there reference compilers the image does not hold
+    "-H:Preserve=package=io.micronaut.dev",
+    // test mode: its runners and report listeners are services, and the live report and LiveReload read their pages
+    // and scripts as resources
+    "-H:Preserve=package=io.micronaut.dev.test",
+    "-H:Preserve=package=io.micronaut.dev.test.report",
+    "-H:Preserve=package=io.micronaut.dev.livereload",
+    "-H:IncludeResources=META-INF/micronaut-dev/.*",
 
 
     /* netty.* */
@@ -642,10 +663,14 @@ val nativeImageRuntimeArgs = listOf(
 // Core
     "--initialize-at-build-time=io.micronaut.core.io",
     "--initialize-at-build-time=io.micronaut.core.optim",
+    // Serde registrars inherit Ordered's default method and are stored in the image heap.
+    "--initialize-at-build-time=io.micronaut.core.order.Ordered",
     "--initialize-at-build-time=io.micronaut.core.async.publisher.PublishersOptimizations",
     "--initialize-at-build-time=io.micronaut.core.util",
     "--initialize-at-build-time=io.micronaut.core.bind",
     "--initialize-at-build-time=io.micronaut.core.convert",
+    // ConversionService.SHARED retains this registrar through its converter lambdas.
+    "--initialize-at-build-time=io.micronaut.runtime.converters.time.TimeConverterRegistrar",
     "--initialize-at-build-time=io.micronaut.core.convert.ConversionContext",
     "--initialize-at-build-time=io.micronaut.core.convert.ImmutableArgumentConversionContext",
     "--initialize-at-build-time=io.micronaut.core.type",
@@ -658,6 +683,9 @@ val nativeImageRuntimeArgs = listOf(
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport\$PrivateLoomCondition",
     "--initialize-at-build-time=io.micronaut.http.MediaType",
+    // MediaType's static fromType ClassValue and header cache entries are stored in the image heap with it.
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$1",
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$CachedMediaTypes",
     "--initialize-at-build-time=io.micronaut.http.annotation",
     "--initialize-at-build-time=io.micronaut.messaging",
     "--initialize-at-build-time=io.micronaut.messaging.annotation",

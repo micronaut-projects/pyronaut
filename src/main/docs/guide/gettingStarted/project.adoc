@@ -1,6 +1,7 @@
 Use this guide to create a Pyronaut project, add an HTTP route, configure the
-application, and run a test. If you prefer direct-source mode, follow the
-<<fastApiTutorial,FastAPI tutorial>> instead.
+application, and run a test. A project is the standard Python layout: `pyproject.toml`, sources under `src/`, and
+tests under `tests/`. If you would rather start from a single file, follow the
+<<fastApiTutorial,FastAPI tutorial>> first.
 
 [[prerequisites]]
 == Step 1: Complete the prerequisites
@@ -30,7 +31,9 @@ cd hello-pyronaut
 Add `--features data-jdbc,mysql` to the `pyronaut create` command when you need those Micronaut features.
 The generated project includes `src/main.py` for logging setup, `tests/test_application.py` as a starter test, and
 `config/application.toml` for application settings. The following steps add an HTTP route, configure its port, and
-replace the starter test.
+replace the starter test. <<completeProjectTree,A complete project>> shows the full file tree of a project like this
+one, and <<fastApiProject,step 8 of the FastAPI tutorial>> shows a larger project-mode example with validation and
+pytest fixtures.
 
 The following optional subsection briefly explains the project configuration. Skip it to continue with the generated
 files.
@@ -62,22 +65,23 @@ library guidance.
 == Step 4: Add an HTTP route
 
 An HTTP route maps an HTTP method and path to a Python function. This example declares a module-level route function; it
-does not define a controller class annotated with `@Controller`.
+does not define a controller class annotated with `@http.Controller`.
 
 `src/main.py` configures logging. Leave it in place and create `src/hello_pyronaut/controllers.py` with:
 
 [source,python]
 ----
-from micronaut.http.annotation import Get
+from pyronaut import http
 
 
-@Get(value="/", produces="text/plain")
+@http.Get(value="/", produces=http.TEXT_PLAIN)
 def index() -> str:
     return "Hello from Pyronaut"
 ----
 
-The `@Get` decorator maps `GET /` to the `index` function. Group routes in a `@Controller` class when they share a
-prefix or need injected services. See <<httpApis,Building HTTP APIs>> for more options.
+The `@http.Get` decorator maps `GET /` to the `index` function. `pyronaut.http` is one of the Pyronaut facades, which
+gather Micronaut's annotations and types into a few Python modules; see <<facades,Pyronaut Facades>>. Group routes in a
+`@http.Controller` class when they share a prefix or need injected services. See <<httpApis,Building HTTP APIs>> for more options.
 
 == Step 5: Add application configuration
 
