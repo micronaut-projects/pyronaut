@@ -193,10 +193,13 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         try {
             stopped = serverManager.stop(settingsDir);
         } catch (IOException e) {
-            if (!isAlreadyStoppedFailure(e)) {
+            if (isStoppedWhileAnsweringFailure(e)) {
+                stopped = true;
+            } else if (isAlreadyStoppedFailure(e)) {
+                stopped = false;
+            } else {
                 throw e;
             }
-            stopped = false;
         }
         Files.deleteIfExists(sessionFile);
         deleteServerSettings(settingsDir);
@@ -244,6 +247,25 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             return Optional.empty();
         }
         return Optional.empty();
+    }
+
+    /**
+     * The server takes the stop request and closes its connections as it shuts down, which can end the
+     * request before its response: the server stopped.
+     */
+    private static boolean isStoppedWhileAnsweringFailure(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lowerCase = message.toLowerCase(Locale.ROOT);
+                if (lowerCase.contains("unexpected end of file from server") || lowerCase.contains("connection reset")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static boolean isAlreadyStoppedFailure(Throwable throwable) {

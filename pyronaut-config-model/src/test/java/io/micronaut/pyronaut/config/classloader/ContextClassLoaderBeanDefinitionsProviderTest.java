@@ -91,6 +91,45 @@ class ContextClassLoaderBeanDefinitionsProviderTest {
         }
     }
 
+    @Test
+    void dropsLauncherReferencesWhoseTypeIsAbsent() throws Exception {
+        ClassLoader previousContextClassLoader = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader runtimeClassLoader = new URLClassLoader(new URL[0], getClass().getClassLoader())) {
+            Thread.currentThread().setContextClassLoader(runtimeClassLoader);
+
+            // a beans predicate, such as the one of serde's own context, asks every reference for its bean type
+            List<String> names = new ContextClassLoaderBeanDefinitionsProvider().provide(runtimeClassLoader).stream()
+                .map(BeanDefinitionReference::getBeanDefinitionName)
+                .toList();
+
+            assertFalse(names.contains(AbsentTypeReference.NAME));
+        } finally {
+            Thread.currentThread().setContextClassLoader(previousContextClassLoader);
+        }
+    }
+
+    /**
+     * Stands in for the javax.inject provider definition when javax.inject is not on the classpath.
+     */
+    public static final class AbsentTypeReference extends TestBeanDefinitionReference {
+        static final String NAME = "test.AbsentType";
+
+        @Override
+        public String getBeanDefinitionName() {
+            return NAME;
+        }
+
+        @Override
+        public boolean isPresent() {
+            return false;
+        }
+
+        @Override
+        public Class<TestBean> getBeanType() {
+            throw new NoClassDefFoundError("javax/inject/Provider");
+        }
+    }
+
     /**
      * Stands in for the image's default {@code WatchServiceFactory}, which requires a class that only
      * {@code micronaut-runtime-osx} on the runtime classpath provides.

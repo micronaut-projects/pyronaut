@@ -80,6 +80,17 @@ public interface PytestTestListener {
     void beforeTest(String testId, Value item);
 
     /**
+     * Called when an individual test enters its teardown phase, before fixture finalizers run.
+     * The test result is reported later through {@link #afterTest(String, Value, TestExecutionResult)},
+     * once the teardown outcome is known.
+     *
+     * @param testId the unique identifier of the test
+     * @param item The pytest function that was executed
+     */
+    default void beforeTeardown(String testId, Value item) {
+    }
+
+    /**
      * Called after an individual test finishes execution.
      *
      * @param testId the unique identifier of the test
