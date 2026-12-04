@@ -21,6 +21,7 @@ import platform
 import re
 import tarfile
 import tempfile
+import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 import threading
@@ -6285,8 +6286,10 @@ def _run_with_auto_restart(
         if _delegation_trace_enabled():
             print(shlex.join(command_line), file=sys.stderr)
 
-        relaunch_marker = _pyronaut_output_dir(project_root).joinpath(*_DEV_RELAUNCH_MARKER)
-        relaunch_marker.unlink(missing_ok=True)
+        relaunch_marker = None
+        if reload_in_process:
+            relaunch_marker = _pyronaut_output_dir(project_root) / "micronaut-dev" / f"relaunch-{uuid.uuid4().hex}"
+            env = {**env, _DEV_RELAUNCH_MARKER_ENV: str(relaunch_marker)}
         try:
             process = process_runner(command_line, env)
         except OSError as exception:
@@ -6299,12 +6302,26 @@ def _run_with_auto_restart(
             while True:
                 code = process.poll()
                 if code is not None:
-                    if reload_in_process and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
+                    if relaunch_marker is not None and int(code) == DEV_RELAUNCH_STATUS and relaunch_marker.is_file():
                         relaunch_marker.unlink(missing_ok=True)
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        snapshot = snapshotter(project_root)
+                        next_snapshot = snapshotter(project_root)
+                        if next_snapshot != snapshot:
+                            install_code = _ensure_install_current(
+                                project_root,
+                                "relaunching",
+                                no_install=no_install,
+                                no_cache=no_cache,
+                                local_repository=local_repository,
+                                runner=execute,
+                                resolver=resolver,
+                                java_home_provider=java_home_provider,
+                            )
+                            if install_code != SUCCESS:
+                                return install_code
+                        snapshot = next_snapshot
                         initial_preflight_done = False
                         break
                     return int(code)
@@ -6402,6 +6419,9 @@ def _run_with_auto_restart(
         except KeyboardInterrupt:
             _stop_managed_process(process, interrupted=True)
             return 130
+        finally:
+            if relaunch_marker is not None:
+                relaunch_marker.unlink(missing_ok=True)
 
 
 def _run_test_cycle(
@@ -6946,6 +6966,18 @@ def _continuous_input_context() -> Iterable[tuple[Callable[[float | None], str |
         termios.tcsetattr(fd, termios.TCSADRAIN, original_settings)
 
 
+def _native_parent_tier_class_path(command_line: Sequence[str]) -> list[str]:
+    """Keep compiled classes and resources on the reload generation's classpath."""
+    result = list(command_line)
+    for index, value in enumerate(result):
+        if value.startswith("-Djava.class.path="):
+            entries = value.split("=", 1)[1].split(os.pathsep)
+            result[index] = "-Djava.class.path=" + os.pathsep.join(
+                entry for entry in entries if entry and Path(entry).suffix == ".jar"
+            )
+    return result
+
+
 def _build_dev_delegate_invocation(
     args: Sequence[str],
     resolver: Callable[[str], str | None],
@@ -6990,6 +7022,7 @@ def _build_dev_delegate_invocation(
             # application reloads in this process, each generation's classes
             # defined at runtime, until the generation budget is spent.
             native_properties.append(f"-D{DEV_RELOAD_PROPERTY}=true")
+            dev_command_line = _native_parent_tier_class_path(dev_command_line)
         dev_command_line[command_index:command_index] = native_properties
         env = _build_non_test_resources_env("dev", java_home_provider)
         if dev_jvm_args:
@@ -7205,7 +7238,7 @@ DEV_RELOAD_PROCESS = "process"
 DEV_RELAUNCH_STATUS = 3
 # Written by the runtime under __pyronaut__ before it exits with that status, so
 # that an application exiting with status 3 itself is not started again.
-_DEV_RELAUNCH_MARKER = ("micronaut-dev", "relaunch")
+_DEV_RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER"
 _NATIVE_DEV_RUNTIME_ARTIFACT = "io.micronaut:micronaut-dev"
 _MICRONAUT_DEV_JAR = re.compile(r"^micronaut-dev-\d[^/\\]*\.jar$")
 
