@@ -111,8 +111,13 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             additionalResources.add(DevReloadFiles.resolve(root, resource));
         }
         Tiers tiers = tiers(layout.classpathUrls(), classes, additionalResources);
-        List<Path> config = tiers.config();
+        // dev mode runs with the test resource directories too, which the run command's layout leaves out: the
+        // development runtime must watch them for an edit to dev-only configuration to take effect
+        List<Path> config = withDirectory(tiers.config(), DevReloadFiles.resolve(root, sources.testResources()));
         List<Path> additional = tiers.additional();
+        for (String resource : sources.additionalTestResources()) {
+            additional = withDirectory(additional, DevReloadFiles.resolve(root, resource));
+        }
         List<Path> runtime = tiers.runtime();
         ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
         ClassLoader context = Thread.currentThread().getContextClassLoader();
@@ -167,6 +172,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<Path> compileClasspath,
                               List<Path> processorPath,
                               List<String> options) throws IOException {
+        // every path list is an argument file, one path per line: an inline list is split on commas and the path
+        // separator, which a project directory may contain
         DevReloadFiles.writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
         DevReloadFiles.writeLines(devDir.resolve("processor.argfile"), processorPath.stream().map(Path::toString).toList());
         DevReloadFiles.writeLines(devDir.resolve("options.argfile"), options);
@@ -174,27 +181,27 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         properties.setProperty("micronaut.dev.main-class", MAIN_CLASS);
         properties.setProperty("micronaut.dev.project-dir", root.toString());
         properties.setProperty("micronaut.dev.strategy", "restart");
-        properties.setProperty("micronaut.dev.reloadable", classes.toString());
+        properties.setProperty("micronaut.dev.reloadable", DevReloadFiles.pathList(devDir, "reloadable", List.of(classes)));
         properties.setProperty("micronaut.dev.compile-classpath", "@compile.argfile");
         properties.setProperty("micronaut.dev.processor-path", "@processor.argfile");
         if (Files.isDirectory(python)) {
-            properties.setProperty("micronaut.dev.sources.python", python.toString());
+            properties.setProperty("micronaut.dev.sources.python", DevReloadFiles.pathList(devDir, "sources-python", List.of(python)));
             properties.setProperty("micronaut.dev.compile.python.output", classes.toString());
             properties.setProperty("micronaut.dev.compile.python.options", "@options.argfile");
         }
         if (Files.isDirectory(java)) {
             // compiled with the Python sources, into the same output
-            properties.setProperty("micronaut.dev.sources.java", java.toString());
+            properties.setProperty("micronaut.dev.sources.java", DevReloadFiles.pathList(devDir, "sources-java", List.of(java)));
             properties.setProperty("micronaut.dev.compile.java.output", classes.toString());
             properties.setProperty("micronaut.dev.compile.java.options", "@options.argfile");
         }
-        List<String> configRoots = config.stream().filter(Files::isDirectory).map(Path::toString).toList();
+        List<Path> configRoots = config.stream().filter(Files::isDirectory).toList();
         if (!configRoots.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.config", String.join(",", configRoots));
+            properties.setProperty("micronaut.dev.resources.config", DevReloadFiles.pathList(devDir, "resources-config", configRoots));
         }
-        List<String> other = additional.stream().filter(Files::isDirectory).map(Path::toString).toList();
+        List<Path> other = additional.stream().filter(Files::isDirectory).toList();
         if (!other.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.other", String.join(",", other));
+            properties.setProperty("micronaut.dev.resources.other", DevReloadFiles.pathList(devDir, "resources-other", other));
         }
         Path manifest = devDir.resolve("dev.properties");
         try (OutputStream out = Files.newOutputStream(manifest)) {
@@ -229,7 +236,9 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest));
+        return DevReloadFiles.forgettingProcessorState(
+            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), MAIN_PASS);
     }
 
     @Override
@@ -272,6 +281,15 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         // the application's threads inherit the generation's loader, as the run command's do the project's
         Thread.currentThread().setContextClassLoader(classLoader);
         launcher.call();
+    }
+
+    private static List<Path> withDirectory(List<Path> paths, Path directory) {
+        if (paths.contains(directory)) {
+            return paths;
+        }
+        List<Path> result = new ArrayList<>(paths);
+        result.add(directory);
+        return result;
     }
 
     /**
