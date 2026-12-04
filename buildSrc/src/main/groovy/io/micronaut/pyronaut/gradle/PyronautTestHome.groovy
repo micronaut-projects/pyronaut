@@ -1,6 +1,7 @@
 package io.micronaut.pyronaut.gradle
 
 import org.gradle.api.Project
+import org.gradle.api.logging.Logger
 import org.gradle.api.tasks.Internal
 import org.gradle.process.CommandLineArgumentProvider
 
@@ -16,6 +17,10 @@ import org.gradle.process.CommandLineArgumentProvider
  *
  * <p>{@code user.home} stays as it is: it comes from the passwd entry, and
  * Testcontainers reads its configuration through it.
+ *
+ * <p>Windows is not supported. There Python finds the home through {@code USERPROFILE}, which is redirected
+ * too, but a JVM the tests start, such as a Pyronaut launcher, finds it through {@code user.home}, which the
+ * environment cannot change, so it still reads the developer's settings and Maven repository.
  */
 final class PyronautTestHome {
     /** Gradle property that selects another test home, for example to test against a prepared repository. */
@@ -34,6 +39,8 @@ final class PyronautTestHome {
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME"
     ]
+
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")
 
     private PyronautTestHome() {
     }
@@ -59,12 +66,33 @@ final class PyronautTestHome {
      * {@link #unsetOverridesOfHome(Map)}.
      */
     static Map<String, String> environment(Project project) {
+        environment(project, WINDOWS)
+    }
+
+    static Map<String, String> environment(Project project, boolean windows) {
         File realHome = new File(System.getProperty("user.home"))
-        [
+        Map<String, String> environment = [
             HOME         : directory(project).absolutePath,
             PYENV_ROOT   : PyenvVersions.root().absolutePath,
             DOCKER_CONFIG: System.getenv("DOCKER_CONFIG") ?: new File(realHome, ".docker").absolutePath
         ]
+        if (windows) {
+            // Python's Path.home() on Windows. Only there: other programs on Linux and macOS have no use for it.
+            environment.USERPROFILE = directory(project).absolutePath
+        }
+        environment
+    }
+
+    /**
+     * Warns that the test home does not cover the JVMs that tests start on Windows.
+     *
+     * @param logger the logger of the task that runs tests
+     */
+    static void warnIfUnsupportedPlatform(Logger logger) {
+        if (WINDOWS) {
+            logger.warn("Running tests on Windows is not supported: the JVMs they start read user.home, not the " +
+                "test home, and can use your own Pyronaut settings and Maven repository. See CONTRIBUTING.md.")
+        }
     }
 
     /**

@@ -65,6 +65,12 @@ tools they start resolve into that directory's Maven repository and not into you
 proxy through the environment, or use `-Ppyronaut.test.home=<dir>` to run them
 against a home prepared with those files and repositories.
 
+Running the tests through Gradle is not supported on Windows. There the JVMs the
+tests start, such as the Pyronaut launchers, find the home through the `user.home`
+system property, which the test environment cannot redirect, so they can read your
+own settings and write to your own `~/.m2`. The build warns when it runs tests on
+Windows. The Windows CI job runs the launcher's Python unit tests directly instead.
+
 After the tests, `checkMavenLocalUntouched` lists what changed in `~/.m2/repository`
 during the build. It warns on a developer machine, where other programs write there
 too, and fails the build on CI or with `-Ppyronaut.test.failOnMavenLocalWrite=true`.

@@ -178,7 +178,8 @@ subprojects {
         jvmArgumentProviders.add(new PyronautTestHome.MavenRepositoryArgument(testHomeRepository))
         mustRunAfter(":$testHomePublicationsTask")
         finalizedBy(checkMavenLocalUntouched)
-        doFirst {
+        doFirst { task ->
+            PyronautTestHome.warnIfUnsupportedPlatform(task.logger)
             new File(testHomeEnvironment.HOME).mkdirs()
         }
     }

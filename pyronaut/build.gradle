@@ -971,7 +971,8 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
         PyronautTestHome.unsetOverridesOfHome(environment)
         environment(PyronautTestHome.environment(project))
         finalizedBy(":checkMavenLocalUntouched")
-        doFirst {
+        doFirst { task ->
+            PyronautTestHome.warnIfUnsupportedPlatform(task.logger)
             PyronautTestHome.directory(project).mkdirs()
         }
     }
