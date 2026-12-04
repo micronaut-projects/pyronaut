@@ -6290,6 +6290,8 @@ def _run_with_auto_restart(
         if reload_in_process:
             relaunch_marker = _pyronaut_output_dir(project_root) / "micronaut-dev" / f"relaunch-{uuid.uuid4().hex}"
             env = {**env, _DEV_RELAUNCH_MARKER_ENV: str(relaunch_marker)}
+            if local_repository is not None:
+                env[LOCAL_REPOSITORY_ENV] = str(Path(local_repository).expanduser().resolve())
         try:
             process = process_runner(command_line, env)
         except OSError as exception:
@@ -6853,6 +6855,8 @@ def _run_tests_in_process(
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
+    if local_repository is not None and "-cp" not in command_line:
+        env = {**(env or {}), LOCAL_REPOSITORY_ENV: str(Path(local_repository).expanduser().resolve())}
     if once:
         command_line.insert(_test_reload_property_index(command_line), "-Dmicronaut.dev.test.once=true")
     if _delegation_trace_enabled():
@@ -7601,14 +7605,16 @@ def _restart_exclude_reaches(root: str, exclude: str) -> bool:
     root or a path below it. A pattern is judged by its literal prefix, since
     fnmatch's wildcards match across directories.
     """
-    if _is_restart_excluded(root, (exclude,)):
+    if root == "." or _is_restart_excluded(root, (exclude,)):
         return True
     wildcard = min((exclude.find(char) for char in _GLOB_CHARACTERS if char in exclude), default=-1)
     literal = exclude if wildcard < 0 else exclude[:wildcard]
     if wildcard < 0:
         # a plain path below the root
         return literal.startswith(root + "/")
-    return literal.startswith(root + "/") or (root + "/").startswith(literal)
+    root_prefix = os.path.normcase(root + "/")
+    literal = os.path.normcase(literal)
+    return literal.startswith(root_prefix) or root_prefix.startswith(literal)
 
 
 def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
@@ -7669,7 +7675,7 @@ def _parse_java_properties(text: str) -> dict[str, str]:
     decoded.
     """
     values: dict[str, str] = {}
-    lines = text.splitlines()
+    lines = re.split(r"\r\n|\r|\n", text)
     index = 0
     while index < len(lines):
         logical = lines[index].lstrip(" \t\f")

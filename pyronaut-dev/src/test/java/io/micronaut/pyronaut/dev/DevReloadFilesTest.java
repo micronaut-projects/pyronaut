@@ -21,15 +21,15 @@ class DevReloadFilesTest {
         List<Path> paths = List.of(INJECT, CORE);
 
         assertSame(paths, DevReloadFiles.withoutNativeProvidedArtifacts(paths));
-        assertSame(paths, DevReloadFiles.withoutNativeProvidedArtifacts(" , ", paths));
+        assertSame(paths, DevReloadFiles.withoutNativeProvidedArtifacts(List.of(" ", " "), paths, Path.of("/repo")));
     }
 
     @Test
     void theJarsOfTheArtifactsTheImageHoldsAreDroppedByGroupAndArtifact() {
-        Path otherGroup = Path.of("/repo/com/acme/micronaut-inject/5.3.0/micronaut-inject-5.3.0.jar");
+        Path otherGroup = Path.of("/repo/com/acme/io/micronaut/micronaut-inject/5.3.0/micronaut-inject-5.3.0.jar");
         List<Path> kept = DevReloadFiles.withoutNativeProvidedArtifacts(
-            "io.micronaut:micronaut-inject, io.micronaut:micronaut-core-processor",
-            List.of(INJECT, otherGroup, INJECT_JAVA, CORE, CLASSES, ROOT));
+            List.of("io.micronaut:micronaut-inject", "io.micronaut:micronaut-core-processor"),
+            List.of(INJECT, otherGroup, INJECT_JAVA, CORE, CLASSES, ROOT), Path.of("/repo"));
 
         // micronaut-inject-java is another artifact, and a directory or a root is no jar
         assertEquals(List.of(otherGroup, INJECT_JAVA, CORE, CLASSES, ROOT), kept);
@@ -41,6 +41,6 @@ class DevReloadFilesTest {
         Path bare = Path.of("/repo/micronaut-inject.jar");
 
         assertEquals(List.of(unversioned, bare),
-            DevReloadFiles.withoutNativeProvidedArtifacts("micronaut-inject", List.of(unversioned, bare)));
+            DevReloadFiles.withoutNativeProvidedArtifacts(List.of("micronaut-inject"), List.of(unversioned, bare), Path.of("/repo")));
     }
 }
