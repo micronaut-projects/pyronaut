@@ -213,6 +213,12 @@ final class DevReloadFiles {
         return withoutNativeProvidedArtifacts(NativeProvidedJarResolver.providedArtifactCoordinates(), paths);
     }
 
+    private static boolean isJarOf(String jarName, String artifactId) {
+        int length = artifactId.length();
+        return jarName.length() > length + 1 && jarName.startsWith(artifactId) && jarName.charAt(length) == '-'
+            && Character.isDigit(jarName.charAt(length + 1));
+    }
+
     static List<Path> withoutNativeProvidedArtifacts(String providedArtifacts, List<Path> paths) {
         return withoutNativeProvidedArtifacts(List.of(providedArtifacts.split(",")), paths);
     }
