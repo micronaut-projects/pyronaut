@@ -166,9 +166,9 @@ public final class PyronautTestReload extends MicronautDevMain {
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return DevReloadFiles.forgettingProcessorState(
+        return StaticCompilationReportRefresh.refreshingAfterCompilation(DevReloadFiles.forgettingProcessorState(
             LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
-            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES);
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES));
     }
 
     @Override

@@ -24,11 +24,12 @@ import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
+import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import io.micronaut.python.compiler.PythonIncrementalMode;
 import picocli.CommandLine;
 
-import java.nio.file.StandardCopyOption;
 import java.io.IOException;
+import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -432,6 +433,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             compilePythonBytecode
                         )) {
                         progressReporter.cacheHit("main", mainSourceCount);
+                        // the decisions are those of the last compilation, but its page may be missing
+                        renderStaticCompilationReport(mainOptions, progressReporter, true);
                         mainStatus = "cache hit";
                     } else {
                         if (noCache) {
@@ -473,6 +476,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         }
                         progressReporter.finishPass("main", mainSourceCount);
                         StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
+                        renderStaticCompilationReport(mainOptions, progressReporter, false);
                         mainStatus = "processed";
                     }
                     if (externalLayout != null) {
@@ -549,6 +553,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             )) {
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.cacheHit("test", testSourceCount);
+                            renderStaticCompilationReport(testOptions, progressReporter, true);
                             testStatus = "cache hit";
                         } else {
                             if (noCache) {
@@ -591,6 +596,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.finishPass("test", testSourceCount);
                             StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
+                            renderStaticCompilationReport(testOptions, progressReporter, false);
                             testStatus = "processed";
                         }
                     }
@@ -680,6 +686,33 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
         String name = fileName.toString();
         return name.startsWith(artifactId + "-") && name.endsWith(".jar");
+    }
+
+    /**
+     * Renders the page of the static compilation report when the pass wrote one. A page that cannot be rendered is
+     * reported, and leaves the result of the compilation as it is.
+     *
+     * @param options          The options of the pass
+     * @param progressReporter Where the page is announced
+     * @param onlyIfStale      Whether the pass compiled nothing, so that the page is rendered only when it is missing or
+     *                         older than the decisions
+     * @return The page written, or {@code null} when none was
+     */
+    static Path renderStaticCompilationReport(List<String> options, ProcessorProgressReporter progressReporter, boolean onlyIfStale) {
+        Path directory = ProcessorOptions.staticCompilationReport(options);
+        if (directory == null) {
+            return null;
+        }
+        try {
+            Path html = onlyIfStale ? StaticCompilationReportPage.writeIfStale(directory) : StaticCompilationReportPage.write(directory);
+            if (html != null) {
+                progressReporter.staticCompilationReport(html);
+            }
+            return html;
+        } catch (IOException e) {
+            System.err.println("Unable to render the static compilation report in " + directory + ": " + e.getMessage());
+            return null;
+        }
     }
 
     public static void main(String[] args) {

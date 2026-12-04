@@ -97,6 +97,7 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-native-build",
     ":micronaut-pyronaut-processor",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
     ":micronaut-pyronaut-run",
     ":micronaut-pyronaut-run-python",
