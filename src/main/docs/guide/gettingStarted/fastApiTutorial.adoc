@@ -18,7 +18,8 @@ Create an empty project directory, change into it, and create `main.py`:
 include::src/main/docs/examples/gettingStarted/fastapi/initial/main.py[]
 ----
 
-The `@Get` decorators declare two HTTP `GET` operations. The `item_id: int` type hint tells Pyronaut to convert and
+`from pyronaut import http` imports the `pyronaut.http` facade, which gathers Micronaut's HTTP annotations and types in
+one module (see <<facades,Pyronaut Facades>>). The `@http.Get` decorators declare two HTTP `GET` operations. The `item_id: int` type hint tells Pyronaut to convert and
 validate the path value as an integer. Because `q` defaults to `None`, it is optional.
 
 == Step 2: Start the development server
@@ -101,10 +102,10 @@ Replace `main.py` with the following version to accept an `Item` request body:
 include::src/main/docs/examples/gettingStarted/fastapi/upgraded/main.py[]
 ----
 
-`Item` is a standard Python dataclass. `@Serdeable` enables generated JSON serialization, while `Valid`, `NotBlank`, and
-`Positive` apply Micronaut Validation to the request body.
-The HTTP operations remain module-level functions. `Valid` enables validation for the request body, so an explicit
-`@Validated` declaration is not needed. This example does not require reflection or a Pydantic model.
+`Item` is a standard Python dataclass. `@serde.Serdeable` enables generated JSON serialization, while `validation.Valid`,
+`validation.NotBlank`, and `validation.Positive` apply Micronaut Validation to the request body.
+The HTTP operations remain module-level functions. `validation.Valid` enables validation for the request body, so an explicit
+`@validation.Validated` declaration is not needed. This example does not require reflection or a Pydantic model.
 
 The development server reloads the application automatically. Verify the new `PUT` operation:
 
@@ -156,9 +157,9 @@ pyronaut test main.py -- test_main.py
 ----
 
 `MicronautTest()` starts the application and an embedded server for the test module and stops them afterwards.
-Each test function declares a `context: ApplicationContext` parameter, and Pyronaut passes in the running application,
+Each test function declares an `application_context: context.ApplicationContext` parameter, and Pyronaut passes in the running application,
 much like a pytest fixture. The application context is the running application: it holds its configuration and the
-objects it created. `requests.with_context(context)` returns a `requests`-compatible client whose relative URLs point at
+objects it created. `requests.with_context(application_context)` returns a `requests`-compatible client whose relative URLs point at
 the embedded server, backed by the Micronaut HTTP client. The test covers the root response, path and query binding, a
 valid request body, and a validation failure.
 
@@ -166,7 +167,7 @@ Functions whose names start with `test` become test methods automatically. You d
 decorator, or a `self` parameter. The development server does not need to run separately.
 
 NOTE: A single-file test like this one runs on JUnit 5, the test runner Micronaut uses on the JVM, rather than on pytest,
-because pytest needs files on disk and a project virtual environment. That is why `context` arrives as a parameter
+because pytest needs files on disk and a project virtual environment. That is why `application_context` arrives as a parameter
 instead of from a `@pytest.fixture`. Once the application lives in a project, the tests are ordinary pytest modules
 with fixtures; see <<fastApiProject,Step 8>>.
 

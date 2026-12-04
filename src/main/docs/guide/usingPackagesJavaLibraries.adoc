@@ -80,15 +80,15 @@ public class PriceCalculator {
 [source,python]
 ----
 from bookstore import PriceCalculator
-from micronaut.http.annotation import Controller, Get
+from pyronaut import http
 
 
-@Controller("/orders")
+@http.Controller("/orders")
 class OrderController:
     def __init__(self, calculator: PriceCalculator):
         self.calculator = calculator
 
-    @Get("/{order_id}/total")
+    @http.Get("/{order_id}/total")
     def total(self, order_id: int) -> float:
         prices = load_prices(order_id)
         return self.calculator.total(prices, 0.2)
@@ -129,6 +129,14 @@ message = StringUtils.capitalize("hello from java")
 
 print(message)
 ----
+
+You can import Micronaut types directly, for example `from micronaut.http.annotation import Get`.
+Python modules can shadow Java package names. For example, Python's `io` module shadows `io.micrometer`.
+Use its Pyronaut facade or call `java.type("io.micrometer.core.instrument.MeterRegistry")` to access a type in that package.
+
+The Pyronaut facades group the Micronaut and Jakarta APIs that applications use most.
+For example, `from pyronaut import http, context` gives you types from several Java packages under two Python modules.
+The compiler resolves each name to the same Java type. See <<facades,Pyronaut Facades>>.
 
 Use `group:artifact:version` coordinates for libraries such as Apache Commons Lang that are not managed by the configured Micronaut BOMs.
 Micronaut dependencies managed by the Micronaut platform, Micronaut core, or Pyronaut BOMs can use versionless `group:artifact` coordinates.
