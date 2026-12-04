@@ -68,6 +68,7 @@ loadScripts(document, 'script');</script>
 <li><a href="#beforeFile(java.lang.String)" tabindex="0">beforeFile(String)</a></li>
 <li><a href="#afterFile(java.lang.String,org.junit.platform.engine.TestExecutionResult)" tabindex="0">afterFile(String, TestExecutionResult)</a></li>
 <li><a href="#beforeTest(java.lang.String,org.graalvm.polyglot.Value)" tabindex="0">beforeTest(String, Value)</a></li>
+<li><a href="#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)" tabindex="0">beforeTeardown(String, Value)</a></li>
 <li><a href="#afterTest(java.lang.String,org.graalvm.polyglot.Value,org.junit.platform.engine.TestExecutionResult)" tabindex="0">afterTest(String, Value, TestExecutionResult)</a></li>
 <li><a href="#onResult(org.junit.platform.engine.TestExecutionResult)" tabindex="0">onResult(TestExecutionResult)</a></li>
 <li><a href="#finishSources(org.junit.platform.engine.TestExecutionResult)" tabindex="0">finishSources(TestExecutionResult)</a></li>
@@ -156,39 +157,45 @@ implements <a href="../listener/PytestTestListener.html" title="interface in io.
 <div class="block">Called before pytest starts processing a test file.</div>
 </div>
 <div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#beforeTest(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTest</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTeardown</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
  org.graalvm.polyglot.Value&nbsp;item)</code></div>
 <div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="block">Called when an individual test enters its teardown phase, before fixture finalizers run.</div>
+</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#beforeTest(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTest</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
+ org.graalvm.polyglot.Value&nbsp;item)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Called before an individual test starts execution.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#drainConsoleOutput(java.lang.String,java.lang.String)" class="member-name-link">drainConsoleOutput</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#drainConsoleOutput(java.lang.String,java.lang.String)" class="member-name-link">drainConsoleOutput</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;stream)</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Take console output written through the Java standard streams (for
 example application logging) since the previous call, so the pytest
 plugin can attach it to the current test phase as a report section.</div>
 </div>
-<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#finishSources(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">finishSources</a><wbr>(org.junit.platform.engine.TestExecutionResult&nbsp;result)</code></div>
-<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#finishSources(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">finishSources</a><wbr>(org.junit.platform.engine.TestExecutionResult&nbsp;result)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Completes source containers after the executor has validated the pytest session.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#onOutput(java.lang.String,java.lang.String,java.lang.String)" class="member-name-link">onOutput</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#onOutput(java.lang.String,java.lang.String,java.lang.String)" class="member-name-link">onOutput</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;stream,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;text)</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Forward per-test output captured by the pytest plugin.</div>
 </div>
-<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#onResult(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">onResult</a><wbr>(org.junit.platform.engine.TestExecutionResult&nbsp;result)</code></div>
-<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#onResult(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">onResult</a><wbr>(org.junit.platform.engine.TestExecutionResult&nbsp;result)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Called when test execution is complete.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#stashSessionConsoleOutput()" class="member-name-link">stashSessionConsoleOutput</a>()</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#stashSessionConsoleOutput()" class="member-name-link">stashSessionConsoleOutput</a>()</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Mark the end of the session bootstrap: console output written so far
 (test session banner, application startup logging) belongs to the
 session rather than to the first test that runs.</div>
@@ -301,6 +308,26 @@ session rather than to the first test that runs.</div>
 <dt>Parameters:</dt>
 <dd><code>testId</code> - the unique identifier of the test</dd>
 <dd><code>item</code> - The pytest function to be executed</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)">
+<h3>beforeTeardown</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">beforeTeardown</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
+ org.graalvm.polyglot.Value&nbsp;item)</span></div>
+<div class="block"><span class="description-from-type-label">Description copied from interface:&nbsp;<code><a href="../listener/PytestTestListener.html#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)">PytestTestListener</a></code></span></div>
+<div class="block">Called when an individual test enters its teardown phase, before fixture finalizers run.
+The test result is reported later through <a href="../listener/PytestTestListener.html#afterTest(java.lang.String,org.graalvm.polyglot.Value,org.junit.platform.engine.TestExecutionResult)"><code>PytestTestListener.afterTest(String, Value, TestExecutionResult)</code></a>,
+once the teardown outcome is known.</div>
+<dl class="notes">
+<dt>Specified by:</dt>
+<dd><code><a href="../listener/PytestTestListener.html#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)">beforeTeardown</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
+<dt>Parameters:</dt>
+<dd><code>testId</code> - the unique identifier of the test</dd>
+<dd><code>item</code> - The pytest function that was executed</dd>
 </dl>
 </div>
 </section>

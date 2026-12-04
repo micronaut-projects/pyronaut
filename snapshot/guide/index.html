@@ -8532,6 +8532,12 @@ banner and application bootstrap logging, is kept in <code>console.log</code> ne
 the other reports.</p>
 </div>
 <div class="paragraph">
+<p>When a pytest test fails, the exceptions that the application logged at error level while the test ran are added to the
+failure under <strong>Server-side exceptions logged during the test</strong>. A route that raises therefore shows its exception and
+Python traceback beneath the failed assertion, rather than only the HTTP 500 that the client received. The exceptions are
+observed through Logback, the logging backend of Pyronaut applications.</p>
+</div>
+<div class="paragraph">
 <p>To stream that output to the console instead, pass <code>--verbose</code> (which also
 enables trace logging) or set:</p>
 </div>

@@ -300,6 +300,12 @@ loadScripts(document, 'script');</script>
 <dd>
 <div class="block">Called before pytest starts processing a test file.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/execution/JUnitPytestTestListener.html#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTeardown(String, Value)</a> - Method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/JUnitPytestTestListener.html" title="class in io.micronaut.test.pytest.execution">JUnitPytestTestListener</a></dt>
+<dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/listener/PytestTestListener.html#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTeardown(String, Value)</a> - Method in interface io.micronaut.test.pytest.listener.<a href="io/micronaut/test/pytest/listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></dt>
+<dd>
+<div class="block">Called when an individual test enters its teardown phase, before fixture finalizers run.</div>
+</dd>
 <dt><a href="io/micronaut/test/pytest/execution/JUnitPytestTestListener.html#beforeTest(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTest(String, Value)</a> - Method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/JUnitPytestTestListener.html" title="class in io.micronaut.test.pytest.execution">JUnitPytestTestListener</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/test/pytest/listener/PytestTestListener.html#beforeTest(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">beforeTest(String, Value)</a> - Method in interface io.micronaut.test.pytest.listener.<a href="io/micronaut/test/pytest/listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></dt>
@@ -308,6 +314,10 @@ loadScripts(document, 'script');</script>
 </dd>
 <dt><a href="io/micronaut/pyronaut/install/DependencyProgressListener.html#begin()" class="member-name-link">begin()</a> - Method in interface io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/DependencyProgressListener.html" title="interface in io.micronaut.pyronaut.install">DependencyProgressListener</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html#begin()" class="member-name-link">begin()</a> - Static method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html" title="class in io.micronaut.test.pytest.execution">ServerErrorCapture</a></dt>
+<dd>
+<div class="block">Start recording for a new test, discarding anything recorded before.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/model/NativeProvidedJarResolver.JarPair.html#binary()" class="member-name-link">binary()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/NativeProvidedJarResolver.JarPair.html" title="class in io.micronaut.pyronaut.config.model">NativeProvidedJarResolver.JarPair</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/config/model/NativeProvidedJarResolver.JarPair.html#param-binary"><code>binary</code></a> record component.</div>
@@ -1021,6 +1031,10 @@ has explicitly configured the property.</div>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/config/model/PyprojectModel.Toolchain.html#param-downloadUrl"><code>downloadUrl</code></a> record component.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html#drain()" class="member-name-link">drain()</a> - Static method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html" title="class in io.micronaut.test.pytest.execution">ServerErrorCapture</a></dt>
+<dd>
+<div class="block">Take the exceptions recorded since <a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html#begin()"><code>ServerErrorCapture.begin()</code></a> or the last drain.</div>
+</dd>
 <dt><a href="io/micronaut/test/pytest/execution/ConsoleCapture.html#drain(java.lang.String)" class="member-name-link">drain(String)</a> - Method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/ConsoleCapture.html" title="class in io.micronaut.test.pytest.execution">ConsoleCapture</a></dt>
 <dd>
 <div class="block">Take the text captured on a stream since the last drain.</div>
@@ -1087,6 +1101,10 @@ plugin can attach it to the current test phase as a report section.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/dev/runtime/PyronautDevTestResourcesPropertySourceLoader.html#ENABLED_PROPERTY" class="member-name-link">ENABLED_PROPERTY</a> - Static variable in class io.micronaut.pyronaut.dev.runtime.<a href="io/micronaut/pyronaut/dev/runtime/PyronautDevTestResourcesPropertySourceLoader.html" title="class in io.micronaut.pyronaut.dev.runtime">PyronautDevTestResourcesPropertySourceLoader</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html#end()" class="member-name-link">end()</a> - Static method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html" title="class in io.micronaut.test.pytest.execution">ServerErrorCapture</a></dt>
+<dd>
+<div class="block">Stop recording.</div>
+</dd>
 <dt><a href="io/micronaut/python/cli/ui/UiAction.AddEndpoint.html#endpoint()" class="member-name-link">endpoint()</a> - Method in record class io.micronaut.python.cli.ui.<a href="io/micronaut/python/cli/ui/UiAction.AddEndpoint.html" title="class in io.micronaut.python.cli.ui">UiAction.AddEndpoint</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/python/cli/ui/UiAction.AddEndpoint.html#param-endpoint"><code>endpoint</code></a> record component.</div>
@@ -4343,6 +4361,13 @@ files.</div>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestResources.html#serverEnvironment()" class="member-name-link">serverEnvironment()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestResources.html" title="class in io.micronaut.pyronaut.config.model">PyprojectModel.TestResources</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/config/model/PyprojectModel.TestResources.html#param-serverEnvironment"><code>serverEnvironment</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/execution/ServerErrorCapture.html" class="type-name-link" title="class in io.micronaut.test.pytest.execution">ServerErrorCapture</a> - Class in <a href="io/micronaut/test/pytest/execution/package-summary.html">io.micronaut.test.pytest.execution</a></dt>
+<dd>
+<div class="block">Records the exceptions the application logs at error level while a test
+runs, so a failing test can show the server-side exception behind it (an
+HTTP 500 from a route that raised, for example) instead of only the
+client-side assertion.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestResources.html#serverIdleTimeoutMinutes()" class="member-name-link">serverIdleTimeoutMinutes()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestResources.html" title="class in io.micronaut.pyronaut.config.model">PyprojectModel.TestResources</a></dt>
 <dd>
