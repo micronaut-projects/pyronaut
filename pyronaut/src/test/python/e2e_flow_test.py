@@ -152,6 +152,44 @@ class E2EFlowTest(unittest.TestCase):
                 self.assertIn("Incrementally processing main sources (1 of 2 files)", incremental_output)
                 self.assertIn("ResourceController.java", incremental_output)
 
+    @unittest.skipUnless(_e2e_enabled(), "Set PYRONAUT_E2E=true to run project e2e tests")
+    def test_jvm_dev_recompiles_a_facade_import_after_edit(self):
+        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
+            project = Path(temp_dir)
+            (project / "pyproject.toml").write_text(
+                '[project]\nname = "facade-reload"\nversion = "1.0.0"\n'
+                '[tool.pyronaut.test-resources]\nenabled = false\n',
+                encoding="utf-8",
+            )
+            source = project / "src" / "controller.py"
+            source.parent.mkdir()
+            controller = """import os
+from pyronaut import http
+
+@http.Controller
+class ReloadController:
+    @http.Get(value='/ROUTE', produces='text/plain')
+    def index(self) -> str:
+        return str(os.getpid())
+"""
+            source.write_text(controller.replace("ROUTE", "before"), encoding="utf-8")
+            port = self._allocate_port()
+            process = self._start_cli(
+                "dev", "--jvm", "--project-dir", str(project), "--port", str(port),
+                output=output, cwd=project,
+            )
+            try:
+                pid = self._wait_for_http(f"http://127.0.0.1:{port}/before", timeout_seconds=120)
+                self.assertTrue(pid.isdigit(), pid)
+                source.write_text(controller.replace("ROUTE", "after"), encoding="utf-8")
+                self.assertEqual(pid, self._wait_for_http(f"http://127.0.0.1:{port}/after", timeout_seconds=60))
+            except AssertionError as error:
+                self._stop_process(process)
+                output.seek(0)
+                raise AssertionError(f"{error}\n{output.read()}") from error
+            finally:
+                self._stop_process(process)
+
     @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
     def test_orchestrated_install_process_run_test_flow(self):
         fixture_dir = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
