@@ -4645,6 +4645,10 @@ type = "{toolchain}"
         for value in ("-Dpyronaut.dev.reload=true", "-Dmicronaut.server.port=9000", "-Dmicronaut.dev.max-generations=3"):
             self.assertIn(value, reloading[:run])
             self.assertNotIn(value, reloading[run:])
+        reloading_classpath = next(value for value in reloading if value.startswith("-Djava.class.path="))
+        restarting_classpath = next(value for value in restarting if value.startswith("-Djava.class.path="))
+        self.assertNotIn(str(project_dir / "__pyronaut__" / "classes"), reloading_classpath)
+        self.assertIn(str(project_dir / "__pyronaut__" / "classes"), restarting_classpath)
         self.assertNotIn("-Dpyronaut.dev.reload=true", restarting)
         self.assertIn("-Dmicronaut.server.port=9000", restarting[:restarting.index("run")])
 
@@ -4654,7 +4658,8 @@ type = "{toolchain}"
         launched: list = []
         preflights: list = []
         project_dir = self._reload_project(temp_dir)
-        marker = project_dir / "__pyronaut__" / "micronaut-dev" / "relaunch"
+        other_marker = project_dir / "__pyronaut__" / "micronaut-dev" / "relaunch-other"
+        markers = set()
 
         class Process:
             def __init__(self, status: int):
@@ -4665,10 +4670,14 @@ type = "{toolchain}"
 
         def process_runner(command_line, env):
             launched.append(command_line)
-            # a marker left by an earlier process never counts
-            self.assertFalse(marker.exists())
+            marker_name = env.get("PYRONAUT_DEV_RELAUNCH_MARKER")
             status = statuses[len(launched) - 1]
-            if status == cli.DEV_RELAUNCH_STATUS and marked:
+            if marker_name:
+                marker = Path(marker_name)
+                self.assertFalse(marker.exists())
+                self.assertNotIn(marker, markers)
+                markers.add(marker)
+            if marker_name and status == cli.DEV_RELAUNCH_STATUS and marked:
                 # the runtime marks the exit as its own before it exits
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("generation budget spent\n", encoding="utf-8")
@@ -4678,8 +4687,8 @@ type = "{toolchain}"
             preflights.append(args)
             return cli.SUCCESS
 
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("stale\n", encoding="utf-8")
+        other_marker.parent.mkdir(parents=True, exist_ok=True)
+        other_marker.write_text("another session\n", encoding="utf-8")
         stderr = io.StringIO()
         with patch.object(cli, "_dev_reload_in_process", return_value=reload_in_process), patch.object(
             cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
@@ -4702,6 +4711,8 @@ type = "{toolchain}"
                 java_home_provider=None,
                 local_repository=None,
             )
+        self.assertTrue(other_marker.is_file())
+        self.assertTrue(all(not marker.exists() for marker in markers))
         return code, launched, preflights, stderr.getvalue()
 
     def test_dev_relaunches_the_process_when_the_runtime_spends_its_generation_budget(self):
@@ -4936,14 +4947,13 @@ enabled = false
         (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
         dev = repository / "io/micronaut/micronaut-dev/5.3.0/micronaut-dev-5.3.0.jar"
         report = repository / "io/micronaut/micronaut-dev-test-report/5.3.0/micronaut-dev-test-report-5.3.0.jar"
-        # installed before the development runtime held it: taken from the repository micronaut-dev comes from
         livereload = repository / "io/micronaut/micronaut-dev-livereload/5.3.0/micronaut-dev-livereload-5.3.0.jar"
         for jar in (dev, report, livereload):
             jar.parent.mkdir(parents=True, exist_ok=True)
             jar.write_text("", encoding="utf-8")
         with zipfile.ZipFile(dev, "w") as archive:
             archive.writestr("io/micronaut/dev/test/TestRunner.class" if test_mode else "io/micronaut/dev/DevRuntime.class", b"")
-        development = [str(repository / "io/micronaut/micronaut-context/5.3.0/micronaut-context-5.3.0.jar"), str(report)]
+        development = [str(repository / "io/micronaut/micronaut-context/5.3.0/micronaut-context-5.3.0.jar"), str(report), str(livereload)]
         if dev_jar:
             development.append(str(dev))
         (cache_dir / "resolved-development-runtime-dependencies").write_text("\n".join(development) + "\n", encoding="utf-8")
@@ -5089,6 +5099,24 @@ enabled = false
         self.assertEqual(str(Path(dev_jar).resolve()), str(Path(classpath[-1]).resolve()))
         self.assertNotIn("micronaut-context-5.3.0.jar", names)
         self.assertNotIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+
+    def test_first_continuous_test_install_can_enable_in_process_reload(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+            manifest = project_dir / "__pyronaut__" / "resolved-development-runtime-dependencies"
+            entries = manifest.read_text(encoding="utf-8")
+            manifest.unlink()
+
+            def install(*_args, **_kwargs):
+                manifest.write_text(entries, encoding="utf-8")
+                return 0
+
+            with patch.object(cli, "_ensure_install_current", side_effect=install), patch.object(
+                cli, "_run_tests_in_process", return_value=0
+            ) as in_process:
+                self.assertEqual(0, cli.run(["test", "-t", "--project-dir", str(project_dir)], resolver=resolver))
+                in_process.assert_called_once()
 
     def test_continuous_tests_without_a_terminal_run_once_in_test_mode(self):
         executed: list[list[str]] = []
@@ -5257,7 +5285,7 @@ enabled = false
         self.assertIn(cli.JAVA_MAIN_BY_COMMAND["test"], executed[2])
         self.assertFalse(any(cli.TEST_RELOAD_MAIN in command_line for command_line in executed))
 
-    def test_test_mode_takes_a_module_the_development_runtime_lacks_from_the_repository_of_micronaut_dev(self):
+    def test_test_mode_uses_only_modules_in_the_development_manifest(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repository = Path(temp_dir)
             dev = repository / "io/micronaut/micronaut-dev/5.3.0/micronaut-dev-5.3.0.jar"
@@ -5266,8 +5294,7 @@ enabled = false
                 jar.parent.mkdir(parents=True, exist_ok=True)
                 jar.write_text("", encoding="utf-8")
             entries = cli._test_mode_runtime_entries(["/repo/micronaut-context-5.3.0.jar", str(dev)])  # noqa: SLF001
-            # micronaut-dev-test-report is in neither: the report is left out
-            self.assertEqual([str(dev), str(livereload)], entries)
+            self.assertEqual([str(dev)], entries)
             with self.assertRaises(RuntimeError):
                 cli._test_mode_runtime_entries(["/repo/micronaut-context-5.3.0.jar"])  # noqa: SLF001
 
