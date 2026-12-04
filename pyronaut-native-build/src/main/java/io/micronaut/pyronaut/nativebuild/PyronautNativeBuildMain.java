@@ -22,8 +22,8 @@ import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.run.PyronautRunMain;
-import org.graalvm.reachability.GraalVMReachabilityMetadataRepository;
-import org.graalvm.reachability.internal.FileSystemRepository;
+import io.micronaut.pyronaut.nativemetadata.NativeResources;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import picocli.CommandLine;
 
 import java.io.BufferedReader;
@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -42,7 +41,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -59,7 +57,6 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipInputStream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -101,14 +98,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     private static final String DEFAULT_METADATA_VERSION = loadDefaultMetadataVersion();
     private static final String DEFAULT_METADATA_URL = "https://repo1.maven.org/maven2/org/graalvm/buildtools/graalvm-reachability-metadata/" + DEFAULT_METADATA_VERSION + "/graalvm-reachability-metadata-" + DEFAULT_METADATA_VERSION + "-repository.zip";
     private static final String VERSIONED_METADATA_URL_TEMPLATE = "https://repo1.maven.org/maven2/org/graalvm/buildtools/graalvm-reachability-metadata/%s/graalvm-reachability-metadata-%s-repository.zip";
-    // Metadata the repository tested against Netty 4.2.x, keyed by module. See pinnedMetadataVersion.
-    private static final Map<String, String> NETTY_4_2_METADATA_VERSIONS = Map.of(
-        "io.netty:netty-common", "4.1.115.Final",
-        "io.netty:netty-transport", "4.1.115.Final",
-        "io.netty:netty-transport-classes-epoll", "4.1.99.Final",
-        "io.netty:netty-resolver-dns-classes-macos", "4.1.74.Final"
-    );
-    private static final Pattern NATIVE_IMAGE_STAGE =Pattern.compile("^\\[(\\d+)/(\\d+)\\]\\s+(.+?)\\.{3}.*$");
+    private static final Pattern NATIVE_IMAGE_STAGE = Pattern.compile("^\\[(\\d+)/(\\d+)\\]\\s+(.+?)\\.{3}.*$");
 
     @CommandLine.Option(names = "--project-dir", defaultValue = ".", description = "Project directory")
     Path projectDir = Path.of(".");
@@ -622,73 +612,9 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                                                     List<Path> runtimeClasspath,
                                                     MetadataOptions metadataOptions,
                                                     Path extractedRoot) throws IOException {
-        Path repositoryRoot = locateRepositoryRoot(extractedRoot);
         Set<String> excluded = Set.copyOf(metadataOptions.excludedModules);
-        Set<String> gavs = runtimeArtifacts(model, runtimeClasspath, excluded);
-
-        GraalVMReachabilityMetadataRepository repository = new FileSystemRepository(repositoryRoot);
-        Set<Path> selected = repository.findConfigurationsFor(query -> {
-            for (String gav : gavs) {
-                String configVersion = pinnedMetadataVersion(repositoryRoot, gav);
-                if (configVersion == null) {
-                    query.forArtifacts(gav);
-                } else {
-                    query.forArtifact(artifact -> {
-                        artifact.gav(gav);
-                        artifact.forceConfigVersion(configVersion);
-                    });
-                }
-            }
-            query.useLatestConfigWhenVersionIsUntested();
-        }).stream().map(configuration -> configuration.getDirectory().toAbsolutePath().normalize()).collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        Set<String> selectedModules = selected.stream()
-            .map(path -> moduleFromMetadataDirectory(repositoryRoot, path))
-            .filter(module -> module != null && !module.isBlank())
-            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        return new MetadataSelection(List.copyOf(selected), Set.copyOf(selectedModules));
-    }
-
-    /**
-     * The metadata version to use for a Netty 4.2 module the repository has not tested yet.
-     *
-     * <p>The repository matches a library against each entry's tested versions and otherwise falls
-     * back to the entry marked latest. For {@code netty-common} and {@code netty-transport} that is
-     * the 5.0.0 alpha metadata, which has none of the 4.2 line's reflection entries (the shaded
-     * JCTools queue fields, for example), so a Netty release newer than the repository fails at run
-     * time. Temporary until the repository lists the release, tracked by
-     * <a href="https://github.com/micronaut-projects/pyronaut/issues/252">pyronaut#252</a>; see
-     * <a href="https://github.com/oracle/graalvm-reachability-metadata">graalvm-reachability-metadata</a>.
-     */
-    private static String pinnedMetadataVersion(Path repositoryRoot, String gav) {
-        int versionSeparator = gav.lastIndexOf(':');
-        String module = gav.substring(0, versionSeparator);
-        String configVersion = NETTY_4_2_METADATA_VERSIONS.get(module);
-        if (configVersion == null || !gav.substring(versionSeparator + 1).startsWith("4.2.")) {
-            return null;
-        }
-        Path moduleDirectory = Path.of(module.replace(':', '/'));
-        for (Path candidate : List.of(repositoryRoot, repositoryRoot.resolve("metadata"))) {
-            if (Files.isDirectory(candidate.resolve(moduleDirectory).resolve(configVersion))) {
-                return configVersion;
-            }
-        }
-        return null;
-    }
-
-    private static String moduleFromMetadataDirectory(Path repositoryRoot, Path metadataDir) {
-        try {
-            Path relative = repositoryRoot.relativize(metadataDir.toAbsolutePath().normalize());
-            int groupIndex = 0;
-            if (relative.getNameCount() >= 4 && "metadata".equals(relative.getName(0).toString())) {
-                groupIndex = 1;
-            }
-            if (relative.getNameCount() < groupIndex + 3) {
-                return null;
-            }
-            return relative.getName(groupIndex) + ":" + relative.getName(groupIndex + 1);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        ReachabilityMetadata.Selection selection = ReachabilityMetadata.select(extractedRoot, runtimeArtifacts(model, runtimeClasspath, excluded));
+        return new MetadataSelection(selection.directories(), selection.modules());
     }
 
     private static Path generateProjectResourceConfig(Path root,
@@ -705,7 +631,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
         Path generatedDir = root.resolve(GENERATED_NATIVE_IMAGE_CONFIG_DIR).normalize();
         Files.createDirectories(generatedDir);
-        Files.writeString(generatedDir.resolve("resource-config.json"), buildResourceConfig(List.copyOf(resources)), StandardCharsets.UTF_8);
+        Files.writeString(generatedDir.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources), StandardCharsets.UTF_8);
         return generatedDir;
     }
 
@@ -793,55 +719,6 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
     }
 
-    private static String buildResourceConfig(List<String> resources) {
-        StringBuilder builder = new StringBuilder();
-        builder.append("{\n");
-        builder.append("  \"resources\": {\n");
-        builder.append("    \"includes\": [\n");
-        for (int i = 0; i < resources.size(); i++) {
-            String resource = resources.get(i);
-            builder.append("      {\n");
-            builder.append("        \"pattern\": \"\\\\Q");
-            builder.append(escapeJson(resource));
-            builder.append("\\\\E\"\n");
-            builder.append("      }");
-            if (i + 1 < resources.size()) {
-                builder.append(',');
-            }
-            builder.append('\n');
-        }
-        builder.append("    ],\n");
-        builder.append("    \"excludes\": []\n");
-        builder.append("  },\n");
-        builder.append("  \"bundles\": []\n");
-        builder.append("}\n");
-        return builder.toString();
-    }
-
-    private static String escapeJson(String value) {
-        StringBuilder builder = new StringBuilder(value.length());
-        for (int i = 0; i < value.length(); i++) {
-            char current = value.charAt(i);
-            switch (current) {
-                case '\\' -> builder.append("\\\\");
-                case '"' -> builder.append("\\\"");
-                case '\b' -> builder.append("\\b");
-                case '\f' -> builder.append("\\f");
-                case '\n' -> builder.append("\\n");
-                case '\r' -> builder.append("\\r");
-                case '\t' -> builder.append("\\t");
-                default -> {
-                    if (current < 0x20) {
-                        builder.append(String.format(Locale.ROOT, "\\u%04x", (int) current));
-                    } else {
-                        builder.append(current);
-                    }
-                }
-            }
-        }
-        return builder.toString();
-    }
-
     private static MetadataOptions metadataOptions(ProjectModel model) {
         ProjectModel.Metadata metadata = model.settings().build().metadata();
         if (metadata == null) {
@@ -870,34 +747,6 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             }
         }
         return URI.create(DEFAULT_METADATA_URL);
-    }
-
-    private static Path locateRepositoryRoot(Path extractedRoot) throws IOException {
-        if (Files.isDirectory(extractedRoot.resolve("schemas"))) {
-            return extractedRoot;
-        }
-        try (var children = Files.list(extractedRoot)) {
-            Path topLevel = children
-                .filter(Files::isDirectory)
-                .filter(path -> Files.isDirectory(path.resolve("schemas")))
-                .findFirst()
-                .orElse(null);
-            if (topLevel != null) {
-                return topLevel;
-            }
-        }
-        try (var stream = Files.walk(extractedRoot, 6)) {
-            List<Path> candidates = stream
-                .filter(Files::isDirectory)
-                .filter(path -> Files.isDirectory(path.resolve("schemas")))
-                .sorted(Comparator.comparingInt(Path::getNameCount))
-                .toList();
-            Path candidate = candidates.isEmpty() ? null : candidates.getFirst();
-            if (candidate != null) {
-                return candidate;
-            }
-        }
-        throw new IllegalStateException("Reachability metadata repository is missing schemas directory: " + extractedRoot);
     }
 
     private static Set<String> runtimeArtifacts(ProjectModel model, List<Path> runtimeClasspath, Set<String> excludedModules) {
@@ -1205,59 +1054,9 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     static final class HttpMetadataRepositoryDownloader implements MetadataRepositoryDownloader {
         @Override
         public void download(URI source, Path extractedRoot) throws IOException {
-            Path tempDir = extractedRoot.getParent().resolve("download-tmp");
-            deleteRecursively(tempDir);
-            Files.createDirectories(tempDir);
-            Path tempExtractRoot = tempDir.resolve("repository");
-            Files.createDirectories(tempExtractRoot);
-
-            URL url = source.toURL();
-            try (InputStream in = url.openStream(); ZipInputStream zip = new ZipInputStream(in)) {
-                java.util.zip.ZipEntry entry;
-                while ((entry = zip.getNextEntry()) != null) {
-                    String normalized = entry.getName().replace('\\', '/');
-                    if (normalized.startsWith("/") || normalized.contains("../")) {
-                        continue;
-                    }
-                    Path target = tempExtractRoot.resolve(normalized).normalize();
-                    if (!target.startsWith(tempExtractRoot)) {
-                        continue;
-                    }
-                    if (entry.isDirectory()) {
-                        Files.createDirectories(target);
-                    } else {
-                        Path parent = target.getParent();
-                        if (parent != null) {
-                            Files.createDirectories(parent);
-                        }
-                        Files.copy(zip, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    }
-                }
+            try (InputStream in = source.toURL().openStream()) {
+                ReachabilityMetadata.extract(in, extractedRoot);
             }
-
-            deleteRecursively(extractedRoot);
-            Files.createDirectories(extractedRoot.getParent());
-            Files.move(tempExtractRoot, extractedRoot, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-            deleteRecursively(tempDir);
-        }
-
-        private static void deleteRecursively(Path root) throws IOException {
-            if (root == null || !Files.exists(root)) {
-                return;
-            }
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.deleteIfExists(file);
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-                    Files.deleteIfExists(dir);
-                    return FileVisitResult.CONTINUE;
-                }
-            });
         }
     }
 

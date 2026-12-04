@@ -1,0 +1,196 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
+
+/**
+ * Where the npm packages of a project are installed. A project by itself has them in its {@code node_modules}. A
+ * package of a workspace has them where its package manager put them: most in the {@code node_modules} of the
+ * workspace, and in its own those of which the workspace has another version.
+ *
+ * <p>What reads the packages, the compiler and the tool that writes their modules for the run time, reads one
+ * directory. Where a project has two, they are joined in a third that the command keeps: a link to each package,
+ * that of the project's own directory before that of the workspace, as Node.js finds it.</p>
+ */
+final class NodeModules {
+
+    private static final String DIRECTORY = "node_modules";
+    private static final Map<Path, String> JOINED = new ConcurrentHashMap<>();
+
+    private NodeModules() {
+    }
+
+    /**
+     * @param project the directory of a project
+     * @return the root of the workspace the project is a package of, or null: the nearest directory above it that
+     *     names its packages, as npm and Yarn do in {@code package.json} and pnpm in {@code pnpm-workspace.yaml}
+     */
+    static Path workspace(Path project) {
+        for (Path above = project.getParent(); above != null; above = above.getParent()) {
+            if (Files.isRegularFile(above.resolve("pnpm-workspace.yaml"))) {
+                return above;
+            }
+            Path description = above.resolve(Project.FILE_NAME);
+            if (Files.isRegularFile(description)) {
+                try {
+                    if (Json.parse(Files.readString(description)) instanceof Map<?, ?> described && described.containsKey("workspaces")) {
+                        return above;
+                    }
+                } catch (IOException | IllegalArgumentException e) {
+                    // a file that cannot be read names no workspace
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param project the directory of a project
+     * @return the directories its packages are installed in, the nearest first: its own, and those above it as far
+     *     as the root of its workspace
+     */
+    static List<Path> installations(Path project) {
+        List<Path> roots = new ArrayList<>();
+        Path workspace = workspace(project);
+        for (Path at = project; at != null; at = at.getParent()) {
+            if (Files.isDirectory(at.resolve(DIRECTORY))) {
+                roots.add(at.resolve(DIRECTORY));
+            }
+            if (workspace == null || at.equals(workspace)) {
+                break;
+            }
+        }
+        return roots;
+    }
+
+    /**
+     * @param project the directory of a project
+     * @param state   the directory the command keeps what it writes for the project in
+     * @return the one directory that has the packages of the project
+     */
+    static Path of(Path project, Path state) {
+        List<Path> roots = installations(project);
+        if (roots.size() <= 1) {
+            return roots.isEmpty() ? project.resolve(DIRECTORY) : roots.get(0);
+        }
+        Path joined = state.resolve(DIRECTORY);
+        // again where npm installed since: development mode restarts in the same process when package.json changes
+        String installed = installed(roots);
+        if (!installed.equals(JOINED.get(joined))) {
+            try {
+                join(joined, roots);
+            } catch (IOException e) {
+                throw new UncheckedIOException("The packages of " + roots + " cannot be linked in " + joined, e);
+            }
+            JOINED.put(joined, installed);
+        }
+        return joined;
+    }
+
+    // What tells that npm installed in the roots: the time each directory and its .package-lock.json, which npm
+    // writes on every install, were last written
+    static String installed(List<Path> roots) {
+        StringBuilder state = new StringBuilder();
+        for (Path root : roots) {
+            state.append(root).append('@').append(modified(root)).append('/').append(modified(root.resolve(".package-lock.json"))).append('\n');
+        }
+        return state.toString();
+    }
+
+    private static long modified(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException e) {
+            return -1;
+        }
+    }
+
+    // Links each package of the roots in the directory, the first root that has a package before the others, and
+    // takes away what is linked there and is no package of them any more
+    static void join(Path joined, List<Path> roots) throws IOException {
+        Map<String, Path> packages = new LinkedHashMap<>();
+        for (Path root : roots) {
+            for (Path entry : list(root)) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith(".")) {
+                    continue;
+                }
+                if (name.startsWith("@")) {
+                    for (Path scoped : list(entry)) {
+                        packages.putIfAbsent(name + "/" + scoped.getFileName(), scoped);
+                    }
+                } else {
+                    packages.putIfAbsent(name, entry);
+                }
+            }
+        }
+        Files.createDirectories(joined);
+        // what is there and is not wanted: a link to another place, and the link of a package that is gone
+        for (Path entry : list(joined)) {
+            String name = entry.getFileName().toString();
+            if (name.startsWith("@") && !Files.isSymbolicLink(entry)) {
+                for (Path scoped : list(entry)) {
+                    removeUnless(scoped, packages.get(name + "/" + scoped.getFileName()));
+                }
+            } else {
+                removeUnless(entry, packages.get(name));
+            }
+        }
+        for (Map.Entry<String, Path> named : packages.entrySet()) {
+            Path link = joined.resolve(named.getKey());
+            if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectories(link.getParent());
+                // to the package itself, and not to the link the package manager made of it
+                Files.createSymbolicLink(link, named.getValue().toRealPath());
+            }
+        }
+    }
+
+    private static void removeUnless(Path link, Path wanted) throws IOException {
+        if (Files.isSymbolicLink(link)) {
+            if (wanted == null || !Files.exists(link) || !Files.isSameFile(link, wanted)) {
+                Files.delete(link);
+            }
+        } else {
+            try (Stream<Path> walked = Files.walk(link)) {
+                for (Path path : walked.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
+    }
+
+    private static List<Path> list(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(directory)) {
+            return entries.sorted().toList();
+        }
+    }
+}

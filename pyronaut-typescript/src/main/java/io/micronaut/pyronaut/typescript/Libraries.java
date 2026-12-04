@@ -1,0 +1,228 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.config.model.ProjectModel;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * The libraries of Micronaut among the npm packages a project depends on: a package whose {@code package.json} has
+ * a {@code "micronaut"} field that says it is packaged as a library. Such a package brings beans, which the build of
+ * the library wrote the Java classes of, and the Java artifacts those beans need.
+ *
+ * <p>A library comes in one of two ways. It is a project beside this one, which npm linked into
+ * {@code node_modules}: a package of the same workspace, or one named by a {@code file:} address. The command then
+ * compiles it before it compiles the project, and the project is compiled and run against its classes. Or it was
+ * installed from a registry, and has the jar that {@code micronaut build} wrote for it in its {@code dist}
+ * directory.</p>
+ *
+ * <p>Either way the Java artifacts the library names for its run time are resolved with those of the project, in one
+ * resolution, and the package is none whose JavaScript is read from {@code node_modules}: the modules of a library
+ * are among its classes.</p>
+ */
+final class Libraries {
+
+    private final List<Library> libraries;
+
+    private Libraries(List<Library> libraries) {
+        this.libraries = List.copyOf(libraries);
+    }
+
+    /**
+     * @param project a project
+     * @return its libraries, and theirs: each once, and one a library depends on before that library
+     * @throws IOException if the description of a package cannot be read
+     */
+    static Libraries of(Project project) throws IOException {
+        Map<Path, Library> found = new LinkedHashMap<>();
+        find(project, found, new LinkedHashSet<>(List.of(project.directory().toRealPath())));
+        return new Libraries(new ArrayList<>(found.values()));
+    }
+
+    private static void find(Project project, Map<Path, Library> found, Set<Path> within) throws IOException {
+        Path nodeModules = project.nodeModules();
+        for (String name : project.npmDependencies()) {
+            Path installed = nodeModules.resolve(name);
+            Path description = installed.resolve(Project.FILE_NAME);
+            if (!Files.isRegularFile(description) || !(Json.parse(Files.readString(description)) instanceof Map<?, ?> described) || !described.containsKey(Project.FIELD)) {
+                continue;
+            }
+            Path real = installed.toRealPath();
+            if (found.containsKey(real)) {
+                continue;
+            }
+            if (within.contains(real)) {
+                throw new IllegalStateException("The library " + name + " depends on itself, by way of " + project.name());
+            }
+            Project library = Project.load(real);
+            if (!library.library()) {
+                throw new IllegalStateException(name + ", which " + project.name() + " depends on, is an application: a library says \"packaging\": { \"format\": \""
+                    + TypeScriptProject.LIBRARY.value() + "\" } in the \"" + Project.FIELD + "\" field of its " + Project.FILE_NAME);
+            }
+            // a package that npm linked is a project that is worked on; one it copied is as it was published
+            boolean worked = Stream.iterate(real, path -> path != null, Path::getParent)
+                .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals("node_modules"));
+            Path jar = real.resolve("dist").resolve(library.jarName());
+            if (!worked && !Files.isRegularFile(jar)) {
+                throw new IllegalStateException("The package " + name + " is a library of Micronaut and has no " + real.relativize(jar)
+                    + ": it is published with the jar that `micronaut build` writes");
+            }
+            Set<Path> inner = new LinkedHashSet<>(within);
+            inner.add(real);
+            find(library, found, inner);
+            found.put(real, new Library(name, library, worked, worked ? null : jar));
+        }
+    }
+
+    boolean isEmpty() {
+        return libraries.isEmpty();
+    }
+
+    /**
+     * @return the libraries, one a library depends on before that library
+     */
+    List<Library> all() {
+        return libraries;
+    }
+
+    /**
+     * @return the names of the packages that are libraries
+     */
+    Set<String> names() {
+        Set<String> names = new LinkedHashSet<>();
+        libraries.forEach(library -> names.add(library.name()));
+        return names;
+    }
+
+    /**
+     * @return the npm packages the libraries depend on and that are no libraries themselves: their JavaScript is
+     *     read for the application, as that of the packages it names itself, since a library brings only its own
+     *     modules among its classes
+     */
+    List<String> npmDependencies() {
+        Set<String> names = names();
+        Set<String> packages = new LinkedHashSet<>();
+        for (Library library : libraries) {
+            library.project().npmDependencies().stream().filter(name -> !names.contains(name)).forEach(packages::add);
+        }
+        return List.copyOf(packages);
+    }
+
+    /**
+     * @return what the libraries add to a class path: the classes and the resources of those that are worked on,
+     *     and the jars of the others
+     */
+    List<Path> classpath() {
+        List<Path> entries = new ArrayList<>();
+        for (Library library : libraries) {
+            if (library.worked()) {
+                entries.add(library.project().classes("main"));
+                entries.addAll(library.project().resourceRoots());
+            } else {
+                entries.add(library.jar());
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * @param model the settings of a project
+     * @return those settings with the Java artifacts the libraries run with added to those of the project, so that
+     *     one resolution finds a version of each
+     */
+    ProjectModel merged(ProjectModel model) {
+        if (libraries.isEmpty()) {
+            return model;
+        }
+        ProjectModel.Settings settings = model.settings();
+        ProjectModel.Dependencies own = settings.dependencies();
+        List<String> runtime = new ArrayList<>(own.runtime());
+        for (Library library : libraries) {
+            for (String artifact : library.project().model().settings().dependencies().runtime()) {
+                // by its group and its name: the version the project names is the one that is resolved
+                String[] parts = artifact.split(":");
+                String named = parts.length > 1 ? parts[0] + ":" + parts[1] : artifact;
+                if (runtime.stream().noneMatch(has -> has.equals(named) || has.startsWith(named + ":"))) {
+                    runtime.add(artifact);
+                }
+            }
+        }
+        ProjectModel.Dependencies dependencies = new ProjectModel.Dependencies(runtime, own.developmentRuntime(), own.build(), own.test(), own.boms(), own.exclusions(),
+            own.artifactExclusions());
+        return new ProjectModel(model.project(), model.buildSystem(), new ProjectModel.Settings(settings.coreVersion(), settings.platformVersion(), settings.repositories(),
+            settings.packaging(), dependencies, settings.run(), settings.controlPanel(), settings.build(), settings.test(), settings.sources(), settings.toolchain(),
+            settings.validation(), settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+    }
+
+    /**
+     * @return what a resolution of the project depends on beside the project itself: what each library says of
+     *     itself
+     */
+    String described() {
+        StringBuilder text = new StringBuilder();
+        libraries.forEach(library -> text.append(library.name()).append('\n').append(library.worked()).append('\n').append(library.project().described()).append('\n'));
+        return text.toString();
+    }
+
+    /**
+     * @return what tells that a source or a resource of a library that is worked on changed: the files there are,
+     *     each with when it was written
+     * @throws IOException if a directory cannot be read
+     */
+    String written() throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (Library library : libraries) {
+            if (!library.worked()) {
+                continue;
+            }
+            List<Path> roots = new ArrayList<>(library.project().resourceRoots());
+            roots.add(library.project().sources());
+            roots.add(library.project().directory().resolve(Project.FILE_NAME));
+            for (Path root : roots) {
+                if (!Files.exists(root)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(root)) {
+                    for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                        text.append(file).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                    }
+                }
+            }
+        }
+        return text.toString();
+    }
+
+    /**
+     * A library.
+     *
+     * @param name    the name the project depends on it by
+     * @param project the library, as a project
+     * @param worked  whether it is a project beside the one that depends on it, which is compiled with it
+     * @param jar     the jar it was published with, where it is not worked on
+     */
+    record Library(String name, Project project, boolean worked, Path jar) {
+    }
+}

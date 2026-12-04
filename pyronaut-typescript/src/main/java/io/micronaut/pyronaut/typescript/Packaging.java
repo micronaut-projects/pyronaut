@@ -1,0 +1,164 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * What the command writes beside the jar of an application: the file a container image is built from, the command
+ * line of {@code native-image}, the logging configuration of a project that has none, and the configuration a
+ * debugger of VS Code attaches with.
+ */
+final class Packaging {
+
+    /** The flags the JVM is started with for an application: what GraalJS and Netty ask of a JDK 25. */
+    static final List<String> JVM_FLAGS = List.of("--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow");
+
+    /** The port a debugger attaches at, where none is named: the one Node.js has. */
+    static final int INSPECT_PORT = 9229;
+
+    private Packaging() {
+    }
+
+    /**
+     * @param baseImage  the image the image is built on: one with a GraalVM JDK, whose compiler compiles the
+     *                   JavaScript as it runs
+     * @param jar        the name of the jar of the application, which is beside the file
+     * @param jvmOptions the options of the JVM the project names
+     * @return the text of a Dockerfile that runs the jar
+     */
+    static String dockerfile(String baseImage, String jar, List<String> jvmOptions) {
+        List<String> command = new ArrayList<>(List.of("java"));
+        command.addAll(JVM_FLAGS);
+        command.addAll(jvmOptions);
+        command.addAll(List.of("-jar", "/app/application.jar"));
+        StringBuilder entry = new StringBuilder();
+        for (String argument : command) {
+            entry.append(entry.isEmpty() ? "" : ", ").append('"').append(argument.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
+        }
+        return "# Written by micronaut build. The application is the jar beside this file: what it runs with is in it.\n"
+            + "FROM " + baseImage + "\n"
+            + "WORKDIR /app\n"
+            + "COPY " + jar + " /app/application.jar\n"
+            // the port the server listens on where the configuration names none
+            + "EXPOSE 8080\n"
+            + "ENTRYPOINT [" + entry + "]\n";
+    }
+
+    /**
+     * @return the program that builds a container image: what {@code MICRONAUT_CONTAINER_TOOL} names, or else docker
+     *     or podman, whichever the path has first; null if it has neither
+     */
+    static String containerTool() {
+        String named = System.getenv("MICRONAUT_CONTAINER_TOOL");
+        if (named != null && !named.isBlank()) {
+            return named;
+        }
+        String path = System.getenv("PATH");
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        for (String tool : List.of("docker", "podman")) {
+            for (String directory : path == null ? new String[0] : path.split(File.pathSeparator)) {
+                if (!directory.isBlank() && Files.isExecutable(Path.of(directory, windows ? tool + ".exe" : tool))) {
+                    return tool;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param name    the name of a package
+     * @param version its version
+     * @return the name a container image of it has where the project names none: the name without its scope, and
+     *     the version as its tag
+     */
+    static String imageName(String name, String version) {
+        String plain = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "-");
+        return plain + ":" + version.replaceAll("[^A-Za-z0-9._-]", "-");
+    }
+
+    /**
+     * @param nativeImage the {@code native-image} of the GraalVM the application is built with
+     * @param classpath   the class path of the application
+     * @param mainClass   its main class
+     * @param executable  the executable to write
+     * @param options     the options of {@code native-image} that follow from the libraries of the application, and
+     *                    those the developer names
+     * @return the command line that builds the executable
+     */
+    static List<String> nativeImage(Path nativeImage, List<Path> classpath, String mainClass, Path executable, List<String> options) {
+        List<String> command = new ArrayList<>();
+        command.add(nativeImage.toString());
+        command.addAll(JVM_FLAGS.subList(0, 1));
+        command.addAll(options);
+        command.add("-cp");
+        command.add(String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList()));
+        command.add("-o");
+        command.add(executable.toString());
+        command.add(mainClass);
+        return command;
+    }
+
+    /**
+     * @return a configuration of Logback for an application whose project has none: without one Logback logs
+     *     everything, the framework's own lines at their finest level among it. The pattern writes the fields of
+     *     a line after its message.
+     */
+    static String logback() {
+        return """
+            <configuration>
+                <!-- Written by the micronaut command, for a project that has no logging configuration of its own:
+                     a logback.xml among the resources of the project takes its place. -->
+                <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+                    <encoder>
+                        <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg %kvp%n</pattern>
+                    </encoder>
+                </appender>
+                <root level="info">
+                    <appender-ref ref="STDOUT"/>
+                </root>
+            </configuration>
+            """;
+    }
+
+    /**
+     * @param port the port the inspector of the application listens on
+     * @return the {@code .vscode/launch.json} with which the debugger of VS Code attaches to the application
+     */
+    static String launchConfiguration(int port) {
+        return """
+            {
+              "version": "0.2.0",
+              "configurations": [
+                {
+                  "name": "Attach to Micronaut",
+                  "type": "node",
+                  "request": "attach",
+                  "address": "127.0.0.1",
+                  "port": %d,
+                  "restart": true,
+                  "skipFiles": ["<node_internals>/**"]
+                }
+              ]
+            }
+            """.formatted(port);
+    }
+}

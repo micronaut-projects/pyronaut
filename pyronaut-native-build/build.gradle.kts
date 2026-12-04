@@ -13,7 +13,7 @@ dependencies {
     implementation(project(":micronaut-pyronaut-run"))
     implementation(project(":micronaut-pyronaut-run-python"))
     implementation(mnPicocli.picocli)
-    implementation(libs.graalvm.reachability.metadata)
+    implementation(project(":micronaut-pyronaut-native-metadata"))
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)

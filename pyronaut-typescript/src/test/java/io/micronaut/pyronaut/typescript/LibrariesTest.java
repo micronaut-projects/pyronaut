@@ -1,0 +1,224 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.jar.JarFile;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The libraries of Micronaut among the npm packages of a project, and where the packages of a project of a
+ * workspace are installed.
+ */
+class LibrariesTest {
+
+    @TempDir
+    Path directory;
+
+    private Path project(Path at, String name, String format, String dependencies, String artifacts) throws IOException {
+        Files.createDirectories(at);
+        Files.writeString(at.resolve("package.json"), """
+            {
+              "name": "%s",
+              "version": "1.0.0",
+              "dependencies": { %s },
+              "micronaut": {
+                "core": "5.3.0",
+                "platform": "5.2.4",
+                %s
+                "dependencies": { "runtime": [%s] }
+              }
+            }
+            """.formatted(name, dependencies, format == null ? "" : "\"packaging\": { \"format\": \"" + format + "\" },", artifacts));
+        return at.toRealPath();
+    }
+
+    @Test
+    void thePackagesOfAWorkspaceAreLinkedAgainWhereNpmInstalledSince() throws IOException {
+        Path one = Files.createDirectories(directory.resolve("one/node_modules"));
+        Path two = Files.createDirectories(directory.resolve("two/node_modules"));
+        String before = NodeModules.installed(List.of(one, two));
+        assertEquals(before, NodeModules.installed(List.of(one, two)));
+        // npm writes .package-lock.json on every install, as one that adds a package to a scope
+        Files.writeString(two.resolve(".package-lock.json"), "{}");
+        Files.setLastModifiedTime(two.resolve(".package-lock.json"), java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+        assertNotEquals(before, NodeModules.installed(List.of(one, two)));
+    }
+
+    private static void link(Path nodeModules, String name, Path target) throws IOException {
+        Path link = nodeModules.resolve(name);
+        Files.createDirectories(link.getParent());
+        Files.createSymbolicLink(link, target);
+    }
+
+    @Test
+    void aProjectByItselfHasItsOwnPackagesAndOneOfAWorkspaceThoseOfTheWorkspace() throws IOException {
+        Path alone = project(directory.resolve("alone"), "alone", null, "", "");
+        assertNull(NodeModules.workspace(alone));
+        assertEquals(alone.resolve("node_modules"), Project.load(alone).nodeModules());
+        // a directory above that happens to have packages is none of a workspace
+        Files.createDirectories(directory.resolve("node_modules/zod"));
+        assertEquals(alone.resolve("node_modules"), Project.load(alone).nodeModules());
+
+        Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
+        Files.writeString(root.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"services/*\"] }");
+        Path service = project(root.resolve("services/orders"), "orders", null, "", "");
+        assertEquals(root, NodeModules.workspace(service));
+        Files.createDirectories(root.resolve("node_modules/zod"));
+        Files.createDirectories(root.resolve("node_modules/@scope/tool"));
+        Files.createDirectories(root.resolve("node_modules/.bin"));
+        assertEquals(root.resolve("node_modules"), Project.load(service).nodeModules());
+
+        // the service has a version of its own of one package: the two directories are joined, its own first
+        Files.createDirectories(service.resolve("node_modules/zod"));
+        Files.writeString(service.resolve("node_modules/zod/own.txt"), "");
+        Files.createDirectories(service.resolve("node_modules/@scope/other"));
+        Path joined = Project.load(service).nodeModules();
+        assertEquals(service.resolve(".micronaut/node_modules"), joined);
+        assertTrue(Files.isRegularFile(joined.resolve("zod/own.txt")));
+        assertTrue(Files.isSameFile(joined.resolve("@scope/tool"), root.resolve("node_modules/@scope/tool")));
+        assertTrue(Files.isSameFile(joined.resolve("@scope/other"), service.resolve("node_modules/@scope/other")));
+        assertFalse(Files.exists(joined.resolve(".bin")));
+
+        // a package that is gone is no longer linked, and one that is installed elsewhere is linked there
+        Files.delete(service.resolve("node_modules/zod/own.txt"));
+        Files.delete(service.resolve("node_modules/zod"));
+        Files.delete(root.resolve("node_modules/@scope/tool"));
+        NodeModules.join(joined, NodeModules.installations(service));
+        assertTrue(Files.isSameFile(joined.resolve("zod"), root.resolve("node_modules/zod")));
+        assertFalse(Files.exists(joined.resolve("@scope/tool")));
+
+        // pnpm names its workspace in a file of its own
+        Path pnpm = Files.createDirectories(directory.resolve("pnpm")).toRealPath();
+        Files.writeString(pnpm.resolve("pnpm-workspace.yaml"), "packages:\n  - 'services/*'\n");
+        assertEquals(pnpm, NodeModules.workspace(project(pnpm.resolve("services/orders"), "orders", null, "", "")));
+    }
+
+    @Test
+    void aLibraryIsAPackageThatSaysSoAndBringsItsClassesAndItsArtifacts() throws IOException {
+        Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
+        Files.writeString(root.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");
+        Path base = project(root.resolve("packages/base"), "@acme/base", "library", "", "\"io.micronaut:micronaut-management\", \"org.postgresql:postgresql:42.7.13\"");
+        Path shared = project(root.resolve("packages/shared"), "@acme/shared", "library", "\"@acme/base\": \"*\", \"lodash\": \"^4\"", "\"io.micronaut.validation:micronaut-validation\"");
+        Path service = project(root.resolve("services/orders"), "orders", null, "\"@acme/shared\": \"*\", \"zod\": \"^4\", \"published\": \"1.0.0\"",
+            "\"io.micronaut:micronaut-http-server-netty\", \"org.postgresql:postgresql:42.7.9\"");
+        Path nodeModules = Files.createDirectories(root.resolve("node_modules"));
+        link(nodeModules, "@acme/base", base);
+        link(nodeModules, "@acme/shared", shared);
+        // a package that is none of Micronaut, and a library that was installed from a registry, with its jar
+        Files.createDirectories(nodeModules.resolve("zod"));
+        Files.writeString(nodeModules.resolve("zod/package.json"), "{ \"name\": \"zod\" }");
+        Path published = project(nodeModules.resolve("published"), "published", "library", "", "\"io.micronaut:micronaut-management:5.0.0\"");
+        Files.createDirectories(published.resolve("dist"));
+        Files.writeString(published.resolve("dist/published-1.0.0.jar"), "");
+        Files.createDirectories(base.resolve("resources"));
+
+        Project project = Project.load(service);
+        Libraries libraries = Libraries.of(project);
+
+        // one a library depends on before that library
+        assertEquals(List.of("@acme/base", "@acme/shared", "published"), libraries.all().stream().map(Libraries.Library::name).toList());
+        assertEquals(Set.of("@acme/base", "@acme/shared", "published"), libraries.names());
+        // what a library depends on that is no library is read for the application, as what it names itself
+        assertEquals(List.of("lodash"), libraries.npmDependencies());
+        assertEquals(List.of(true, true, false), libraries.all().stream().map(Libraries.Library::worked).toList());
+        assertEquals(List.of(base.resolve(".micronaut/classes/main"), base.resolve("resources"), shared.resolve(".micronaut/classes/main"), published.resolve("dist/published-1.0.0.jar")),
+            libraries.classpath());
+        // the artifacts of the libraries after those of the project, and of one that both name the project's
+        assertEquals(List.of("io.micronaut:micronaut-http-server-netty", "org.postgresql:postgresql:42.7.9", "io.micronaut:micronaut-management",
+            "io.micronaut.validation:micronaut-validation"), libraries.merged(project.model()).settings().dependencies().runtime());
+        assertEquals(project.model().settings().platformVersion(), libraries.merged(project.model()).settings().platformVersion());
+        assertTrue(libraries.described().contains("@acme/shared"));
+        // the sources of the libraries that are worked on are what a change is told by
+        String before = libraries.written();
+        Files.createDirectories(shared.resolve("src"));
+        Files.writeString(shared.resolve("src/audit.ts"), "export const one = 1;\n");
+        assertFalse(before.equals(libraries.written()));
+        assertFalse(libraries.written().contains("published"));
+
+        // a library compiles with the name other projects import it by
+        List<String> options = new ArrayList<>(Project.load(shared).sourceOptions(true));
+        assertEquals(List.of("--node-modules", nodeModules.toString(), "--tests-in", shared.resolve("test").toString(), "--name", "@acme/shared"), options);
+        assertFalse(project.sourceOptions(true).contains("--name"));
+
+        // a project without libraries is as it was
+        Project alone = Project.load(base);
+        assertTrue(Libraries.of(alone).isEmpty());
+        assertSame(alone.model(), Libraries.of(alone).merged(alone.model()));
+    }
+
+    @Test
+    void whatIsNoLibraryIsRefusedWithWhatToDo() throws IOException {
+        Path application = project(directory.resolve("billing"), "billing", null, "", "");
+        Path service = project(directory.resolve("orders"), "orders", null, "\"billing\": \"*\", \"unbuilt\": \"1.0.0\"", "");
+        link(service.resolve("node_modules"), "billing", application);
+        assertEquals("billing, which orders depends on, is an application: a library says \"packaging\": { \"format\": \"library\" } in the \"micronaut\" field of its package.json",
+            assertThrows(IllegalStateException.class, () -> Libraries.of(Project.load(service))).getMessage());
+
+        Files.delete(service.resolve("node_modules/billing"));
+        project(service.resolve("node_modules/unbuilt"), "unbuilt", "library", "", "");
+        assertEquals("The package unbuilt is a library of Micronaut and has no dist/unbuilt-1.0.0.jar: it is published with the jar that `micronaut build` writes",
+            assertThrows(IllegalStateException.class, () -> Libraries.of(Project.load(service))).getMessage());
+
+        // two libraries that depend on each other
+        Path one = project(directory.resolve("one"), "one", "library", "\"two\": \"*\"", "");
+        Path two = project(directory.resolve("two"), "two", "library", "\"one\": \"*\"", "");
+        link(one.resolve("node_modules"), "two", two);
+        link(two.resolve("node_modules"), "one", one);
+        assertEquals("The library one depends on itself, by way of two",
+            assertThrows(IllegalStateException.class, () -> Libraries.of(Project.load(one))).getMessage());
+    }
+
+    @Test
+    void theJarOfALibraryHasItsClassesAndIsTheSameEachTime() throws IOException {
+        Path classes = Files.createDirectories(directory.resolve("classes/shared"));
+        Files.writeString(classes.resolve("Audit.class"), "classes");
+        Path resources = Files.createDirectories(directory.resolve("resources/shared"));
+        Files.writeString(resources.resolve("Audit.class"), "resources");
+        Files.writeString(resources.resolve("audit.txt"), "text");
+        List<Path> roots = List.of(directory.resolve("classes"), directory.resolve("resources"), directory.resolve("none"));
+
+        Path first = directory.resolve("dist/first.jar");
+        LibraryJar.write(first, roots, "@acme/shared", "1.0.0");
+        Path second = directory.resolve("dist/second.jar");
+        LibraryJar.write(second, roots, "@acme/shared", "1.0.0");
+
+        assertArrayEquals(Files.readAllBytes(first), Files.readAllBytes(second));
+        try (JarFile jar = new JarFile(first.toFile())) {
+            // a directory has an entry: the class path is asked for the directory the beans of a library are listed in
+            assertEquals(List.of("META-INF/", "META-INF/MANIFEST.MF", "shared/", "shared/Audit.class", "shared/audit.txt"), jar.stream().map(entry -> entry.getName()).toList());
+            assertEquals("@acme/shared", jar.getManifest().getMainAttributes().getValue("Implementation-Title"));
+            // of a file two directories have, that of the first
+            assertEquals("classes", new String(jar.getInputStream(jar.getEntry("shared/Audit.class")).readAllBytes()));
+        }
+    }
+}
