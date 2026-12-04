@@ -117,7 +117,7 @@ public final class PyronautFacades implements PythonImportMapper {
             .javaPackage("io.micronaut.http.client.multipart")
             .staticMethods("io.micronaut.http.HttpRequest")
             .clashPolicy(ClashPolicy.PREFER_ANNOTATIONS)
-            .requiredArtifact("io.micronaut:micronaut-http-client")
+            .requiredArtifact("io.micronaut:micronaut-http-client-core")
             .build();
     }
 
