@@ -445,6 +445,15 @@ def run(
     except ValueError as exc:
         return _usage_error(str(exc))
     forwarded_args = _remove_debug_vm(forwarded_args)
+    # --type-check and --compile-static (and their negations) are processor
+    # settings: they reach processing, not the application, the test runner or
+    # the packager. Take them out before anything reads the arguments, so a
+    # mode after a flag is not taken for a source or an application argument.
+    processor_args: list[str] = []
+    if command in {"dev", "run", "test", "build"}:
+        processor_args, forwarded_args = _partition_processor_flags(forwarded_args)
+    # direct-source compilation reads them as micronaut.processing.* properties
+    direct_source_args = [*_processor_flags_as_properties(processor_args), *forwarded_args]
 
     if command not in SUPPORTED_COMMANDS:
         if _looks_like_direct_source_invocation(argv):
@@ -503,6 +512,7 @@ def run(
         default_source = _default_dev_source(forwarded_args)
         if default_source is not None:
             forwarded_args.append(default_source)
+            direct_source_args.append(default_source)
 
     if command in {"dev", "run"} and _looks_like_direct_source_invocation(forwarded_args):
         direct_source_java_home_provider = java_home_provider or _default_java_home_provider(
@@ -514,7 +524,7 @@ def run(
         if command == "dev":
             return _run_direct_source(
                 command,
-                forwarded_args,
+                direct_source_args,
                 execute,
                 process_runner or _spawn_subprocess,
                 locate,
@@ -527,7 +537,7 @@ def run(
             )
         return _delegate_direct_source(
             command,
-            forwarded_args,
+            direct_source_args,
             execute,
             locate,
             java_home_provider=direct_source_java_home_provider,
@@ -541,7 +551,7 @@ def run(
             process_runner=process_runner,
             project_dir=Path.cwd(),
         )
-        direct_args = ["test", *forwarded_args]
+        direct_args = ["test", *direct_source_args]
         if continuous:
             return _run_direct_source(
                 command,
@@ -622,6 +632,7 @@ def run(
                 no_validate=no_validate,
                 java_home_provider=effective_java_home_provider,
                 platform_name=current_platform,
+                processor_args=processor_args,
             )
         return _run_build(
             args=forwarded_args,
@@ -631,6 +642,7 @@ def run(
             no_validate=no_validate,
             java_home_provider=effective_java_home_provider,
             platform_name=current_platform,
+            processor_args=processor_args,
         )
 
     if command == "test-resources-server" and _is_test_resources_start(forwarded_args):
@@ -698,6 +710,24 @@ def run(
                     install=False,
                     process_pass="main",
                     java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
+                )
+                if preflight_code != SUCCESS:
+                    return preflight_code
+            elif processor_args:
+                # The restart loop starts from this pass, so an external project's
+                # processing runs here when the flags ask for checks: a failing
+                # check stops the launch, as it does for a managed project.
+                preflight_code = _run_preflight(
+                    project_dir,
+                    no_cache,
+                    local_repository,
+                    execute,
+                    locate,
+                    install=False,
+                    process_pass=None,
+                    java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
                 )
                 if preflight_code != SUCCESS:
                     return preflight_code
@@ -737,6 +767,7 @@ def run(
                 local_repository=local_repository,
                 process_pass="main",
                 no_install=no_install,
+                processor_args=processor_args,
             )
 
         if command in {"dev", "run"}:
@@ -752,6 +783,7 @@ def run(
                     # the explicit pass can skip Java-only output generation.
                     process_pass=None,
                     java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
                 )
                 if preflight_code != SUCCESS:
                     return preflight_code
@@ -766,6 +798,7 @@ def run(
                     install=False,
                     process_pass="main",
                     java_home_provider=effective_java_home_provider,
+                    processor_args=processor_args,
                 )
                 if preflight_code != SUCCESS:
                     return preflight_code
@@ -821,6 +854,7 @@ def run(
                     local_repository=local_repository,
                     external_install_done=external_install_done,
                     no_install=no_install,
+                    processor_args=processor_args,
                 )
 
             test_exit_code, _ = _run_test_cycle(
@@ -837,6 +871,7 @@ def run(
                 local_repository=local_repository,
                 external_install_done=external_install_done,
                 no_install=no_install,
+                processor_args=processor_args,
             )
             return test_exit_code
 
@@ -2670,6 +2705,7 @@ def _run_preflight(
     install: bool = True,
     process_pass: str | None = None,
     java_home_provider: JavaHomeProvider | None = None,
+    processor_args: Sequence[str] = (),
 ) -> int:
     if install:
         install_args = ["--project-dir", project_dir, *_local_repository_install_args(local_repository)]
@@ -2693,6 +2729,9 @@ def _run_preflight(
         process_args.extend(["--java-src", layout.java_source_dir])
     if process_pass is not None:
         process_args.extend(["--pass", process_pass])
+    # Type checking and static compilation flags given to dev, run, test or
+    # build belong to the processor: they ride on every pass of the preflight.
+    process_args.extend(processor_args)
     # Native pyronaut-dev resolves its embedded compiler descriptor from the
     # selected local repository. Keep that repository available while building
     # the native command; the delegate strips this orchestration-only option
@@ -3013,6 +3052,7 @@ def _run_direct_source_build(
     no_validate: bool,
     java_home_provider: JavaHomeProvider | None,
     platform_name: str | None,
+    processor_args: Sequence[str] = (),
 ) -> int:
     root = Path(_extract_project_dir(args)).resolve()
     selectors = _direct_build_source_selectors(args)
@@ -3166,6 +3206,7 @@ def _run_direct_source_build(
             dist_dir=root / "dist",
             # The staged pyproject.toml is regenerated for every direct build.
             record_native_base=False,
+            processor_args=processor_args,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -3184,6 +3225,7 @@ def _run_build(
     platform_name: str | None = None,
     dist_dir: Path | None = None,
     record_native_base: bool = True,
+    processor_args: Sequence[str] = (),
 ) -> int:
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         _print_build_usage()
@@ -3284,6 +3326,7 @@ def _run_build(
         resolver,
         install=preflight_install,
         java_home_provider=java_home_provider,
+        processor_args=processor_args,
     )
     if preflight != SUCCESS:
         return preflight
@@ -6228,6 +6271,7 @@ def _run_with_auto_restart(
     local_repository: str | None,
     process_pass: str | None = None,
     no_install: bool = False,
+    processor_args: Sequence[str] = (),
 ) -> int:
     validate_on_restart = True
     if poll_interval <= 0:
@@ -6257,6 +6301,7 @@ def _run_with_auto_restart(
                 install=False,
                 process_pass=process_pass,
                 java_home_provider=java_home_provider,
+                processor_args=processor_args,
             )
             if preflight_code != SUCCESS:
                 return preflight_code
@@ -6379,6 +6424,7 @@ def _run_with_auto_restart(
                             install=False,
                             process_pass=process_pass,
                             java_home_provider=java_home_provider,
+                            processor_args=processor_args,
                         )
                         if refresh_code == SUCCESS and validate_on_restart:
                             refresh_code = _run_lifecycle_validation(
@@ -6441,6 +6487,7 @@ def _run_test_cycle(
     local_repository: str | None,
     external_install_done: bool = False,
     no_install: bool = False,
+    processor_args: Sequence[str] = (),
     install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     prepare_code, test_resources_env_overrides = _prepare_test_cycle(
@@ -6455,6 +6502,7 @@ def _run_test_cycle(
         local_repository=local_repository,
         external_install_done=external_install_done,
         no_install=no_install,
+        processor_args=processor_args,
         install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
@@ -6487,6 +6535,7 @@ def _prepare_test_cycle(
     external_install_done: bool = False,
     process_pass: str = "all",
     no_install: bool = False,
+    processor_args: Sequence[str] = (),
     install_checked: bool = False,
 ) -> tuple[int, dict[str, str] | None]:
     """
@@ -6505,6 +6554,7 @@ def _prepare_test_cycle(
             and not (_pyronaut_output_dir(project_dir) / "project-layout.properties").exists(),
             process_pass="all",
             java_home_provider=java_home_provider,
+            processor_args=processor_args,
         )
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
@@ -6533,6 +6583,7 @@ def _prepare_test_cycle(
             install=False,
             process_pass=process_pass,
             java_home_provider=java_home_provider,
+            processor_args=processor_args,
         )
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
@@ -6580,6 +6631,7 @@ def _run_test_continuously(
     local_repository: str | None,
     external_install_done: bool = False,
     no_install: bool = False,
+    processor_args: Sequence[str] = (),
 ) -> int:
     project_root = project_dir.resolve()
     install_checked = not no_install and not external_install_done
@@ -6612,6 +6664,7 @@ def _run_test_continuously(
             # without a terminal no key can end the session: run the tests once
             once=input_reader is None and not _stdin_is_terminal(),
             no_install=no_install,
+            processor_args=processor_args,
             install_checked=install_checked,
         )
     snapshot = snapshotter(project_root)
@@ -6663,6 +6716,7 @@ def _run_test_continuously(
                     local_repository=local_repository,
                     external_install_done=external_install_done,
                     no_install=no_install,
+                    processor_args=processor_args,
                     install_checked=install_checked,
                 )
                 # Only the first cycle can reuse the install performed by run().
@@ -6817,6 +6871,7 @@ def _run_tests_in_process(
     local_repository: str | None,
     once: bool = False,
     no_install: bool = False,
+    processor_args: Sequence[str] = (),
     install_checked: bool = False,
 ) -> int:
     """
@@ -6840,6 +6895,7 @@ def _run_tests_in_process(
         local_repository=local_repository,
         process_pass="main",
         no_install=no_install,
+        processor_args=processor_args,
         install_checked=install_checked,
     )
     if prepare_code != SUCCESS:
@@ -9832,6 +9888,68 @@ def _strip_local_repository_args(args: Sequence[str]) -> list[str]:
             continue
         filtered.append(token)
     return filtered + application_args
+
+
+_PROCESSOR_SETTING_FLAGS = ("--type-check", "--no-type-check", "--compile-static", "--no-compile-static", "--compile-static-report", "--compile-static-strict")
+# the modes a flag takes as its next argument; any other next argument is not the flag's
+_PROCESSOR_SETTING_MODES = {
+    "--type-check": ("off", "warn", "error"),
+    "--compile-static": ("off", "annotated", "all"),
+}
+
+
+def _partition_processor_flags(args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split the type checking and static compilation flags from the other arguments in one pass.
+
+    A mode given as the next argument joins its flag, as ``--type-check=error``. A bare
+    ``--compile-static-report`` takes no value, so a source selector after it stays a source: only
+    ``--compile-static-report=<dir>`` names a directory.
+    """
+    option_args, application_args = _split_application_args(args)
+    processor: list[str] = []
+    remaining: list[str] = []
+    index = 0
+    while index < len(option_args):
+        token = option_args[index]
+        name = token.split("=", 1)[0]
+        if name not in _PROCESSOR_SETTING_FLAGS:
+            remaining.append(token)
+        elif "=" not in token and index + 1 < len(option_args) and option_args[index + 1] in _PROCESSOR_SETTING_MODES.get(name, ()):
+            index += 1
+            processor.append(f"{token}={option_args[index]}")
+        else:
+            processor.append(token)
+        index += 1
+    return processor, remaining + application_args
+
+
+def _extract_processor_flags(args: Sequence[str]) -> list[str]:
+    """The type checking and static compilation flags among the orchestrator arguments."""
+    return _partition_processor_flags(args)[0]
+
+
+def _strip_processor_flags(args: Sequence[str]) -> list[str]:
+    return _partition_processor_flags(args)[1]
+
+
+def _processor_flags_as_properties(flags: Sequence[str]) -> list[str]:
+    """The flags as the ``micronaut.processing.*`` system properties direct-source compilation reads."""
+    properties: dict[str, str] = {}
+    for flag in flags:
+        name, _, value = flag.partition("=")
+        if name == "--type-check":
+            properties["micronaut.python.typecheck"] = value or "warn"
+        elif name == "--no-type-check":
+            properties["micronaut.python.typecheck"] = "off"
+        elif name == "--compile-static":
+            properties["micronaut.python.compile.static"] = value or "annotated"
+        elif name == "--no-compile-static":
+            properties["micronaut.python.compile.static"] = "off"
+        elif name == "--compile-static-report" and value:
+            properties["micronaut.python.compile.static.report"] = str(Path(value).resolve())
+        elif name == "--compile-static-strict":
+            properties["micronaut.python.compile.static.strict"] = "true"
+    return [f"-Dmicronaut.processing.{key}={value}" for key, value in properties.items()]
 
 
 def _strip_orchestrator_only_args(args: Sequence[str]) -> list[str]:
