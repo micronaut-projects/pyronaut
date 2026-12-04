@@ -4822,7 +4822,7 @@ type = "{toolchain}"
                 with patch.object(cli, "_build_java_delegate_invocation", return_value=(["java", "-cp", "", "Main"], {})), patch.object(
                     cli, "_build_delegate_classpath", return_value=os.pathsep.join(classpath)
                 ), patch.object(cli, "_delegate_lib_entries", return_value=[]), patch.object(
-                    cli, "_pyronaut_dev_jar", return_value="/tools/micronaut-pyronaut-dev-0.2.0.jar"
+                    cli, "_pyronaut_dev_entries", return_value=["/tools/micronaut-pyronaut-dev-0.2.0.jar"]
                 ):
                     return cli._build_dev_delegate_invocation(  # noqa: SLF001
                         args, lambda name: None, debug_vm=False, env_overrides=None, java_home_provider=None, reload_in_process=reload_in_process,
