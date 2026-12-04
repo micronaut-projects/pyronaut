@@ -5071,6 +5071,27 @@ type = "{toolchain}"
             pyproject.write_text(base + '\n[tool.pyronaut.dev]\nrestart-excludes = ["src/generated"]\n', encoding="utf-8")
             self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
 
+    def test_dev_restarts_the_process_for_an_exclusion_of_a_watched_root_or_a_pattern_reaching_one(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            pyproject = project_dir / "pyproject.toml"
+            base = pyproject.read_text(encoding="utf-8")
+            for excludes, in_process in (
+                ('["out"]', True),
+                ('["build/*"]', True),
+                # an ancestor of the source root
+                ('["src"]', False),
+                ('["src/*.tmp"]', False),
+                ('["*.log"]', False),
+                ('["s*"]', False),
+            ):
+                with self.subTest(excludes=excludes):
+                    pyproject.write_text(
+                        base + f'\n[tool.pyronaut.sources]\npython = "src/main/python"\n\n[tool.pyronaut.dev]\nrestart-excludes = {excludes}\n',
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(in_process, cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+
     def test_reloading_dev_adds_only_the_pyronaut_dev_jar_of_that_distribution(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             tool = Path(temp_dir) / "pyronaut-dev"
@@ -5082,9 +5103,24 @@ type = "{toolchain}"
             for jar in jars:
                 (tool / "lib" / jar).write_text("", encoding="utf-8")
             (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
-            found = cli._pyronaut_dev_jar(lambda name: str(launcher) if name == "pyronaut-dev" else None)  # noqa: SLF001
-            self.assertEqual("micronaut-pyronaut-dev-0.0.7.jar", Path(found).name)
-            self.assertIsNone(cli._pyronaut_dev_jar(lambda name: None))  # noqa: SLF001
+            resolver = lambda name: str(launcher) if name == "pyronaut-dev" else None  # noqa: E731
+            with patch.dict(os.environ):
+                os.environ.pop("PYRONAUT_DEV_JAR", None)
+                found = cli._pyronaut_dev_entries(resolver)  # noqa: SLF001
+                self.assertEqual(["micronaut-pyronaut-dev-0.0.7.jar"], [Path(entry).name for entry in found])
+                self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
+
+    def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
+        override = os.pathsep.join(["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar", "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar"])
+        with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
+            # no pyronaut-dev executable is needed
+            self.assertEqual(
+                ["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar"],
+                cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+            )
+        classes = os.pathsep.join(["/work/pyronaut-dev/build/classes/java/main", "/work/pyronaut-dev/build/resources/main"])
+        with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": classes}):
+            self.assertEqual(classes.split(os.pathsep), cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
 
     def test_reloading_dev_watches_only_the_dependency_inputs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -5471,6 +5507,79 @@ enabled = false
             self.assertEqual([str(dev), str(livereload)], entries)
             with self.assertRaises(RuntimeError):
                 cli._test_mode_runtime_entries(["/repo/micronaut-context-5.3.0.jar"])  # noqa: SLF001
+
+    def test_reloading_dev_restarts_for_a_lockfile_or_test_requirements_change(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            lock = project_dir / "uv.lock"
+            lock.write_text("version = 1\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            lock.write_text("version = 1\n# requests 2.33\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            (project_dir / "requirements-test.txt").write_text("pypdf\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_restarts_for_a_change_to_the_workspace_lockfile(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir).resolve()
+            (workspace / "pyproject.toml").write_text(
+                '[project]\nname = "root"\nversion = "1"\n\n[tool.uv.workspace]\nmembers = ["demo"]\n', encoding="utf-8"
+            )
+            lock = workspace / "uv.lock"
+            lock.write_text("version = 1\n", encoding="utf-8")
+            project_dir = self._reload_project(temp_dir)
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            lock.write_text("version = 1\n# requests 2.33\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_restarts_when_a_test_resources_directory_is_created(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            (project_dir / "tests-config").mkdir()
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_reads_processor_options_as_java_properties(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            (project_dir / "__pyronaut__" / "annotation-processor-options.properties").write_text(
+                "options=micronaut.openapi.enabled\n", encoding="utf-8"
+            )
+            config = project_dir / "config"
+            config.mkdir()
+            properties = config / "application.properties"
+            properties.write_text("micronaut.openapi.enabled true\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            self.assertIn(("option:micronaut.openapi.enabled=true", 0, 0), snapshot)
+            properties.write_text("micronaut.openapi.enabled false\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_java_properties_are_parsed_as_java_reads_them(self):
+        text = (
+            "# comment\n"
+            "! also a comment\n"
+            "a.key value with spaces\n"
+            "b.key=one\n"
+            "c.key : two\n"
+            "  d.key\tthree\n"
+            "e.key = first \\\n"
+            "        second\n"
+            "f\\ key=escaped\\u0041\n"
+            "g.key\n"
+        )
+        self.assertEqual(
+            {
+                "a.key": "value with spaces",
+                "b.key": "one",
+                "c.key": "two",
+                "d.key": "three",
+                "e.key": "first second",
+                "f key": "escapedA",
+                "g.key": "",
+            },
+            cli._parse_java_properties(text),  # noqa: SLF001
+        )
 
     def test_snapshot_watched_files_honors_configured_layout(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -20,8 +20,14 @@ import io.micronaut.core.annotation.Internal;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.TreeSet;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -92,6 +98,50 @@ public final class ProcessedOutputLock {
     }
 
     /**
+     * Takes the locks of several outputs, in the order of their lock files' paths, so that two processes that lock the
+     * same outputs never each hold one while waiting for the other's; the hold releases them in the reverse order.
+     *
+     * @param outputs The class outputs
+     * @param onWait Called before waiting for each lock another process holds
+     * @return The hold of them all, to close
+     * @throws IOException if a lock file cannot be created or locked
+     */
+    public static Hold lockAll(Collection<Path> outputs, Runnable onWait) throws IOException {
+        TreeSet<Path> sorted = new TreeSet<>();
+        for (Path output : outputs) {
+            sorted.add(output.toAbsolutePath().normalize());
+        }
+        List<Hold> holds = new ArrayList<>(sorted.size());
+        try {
+            for (Path output : sorted) {
+                holds.add(lock(output, onWait));
+            }
+        } catch (IOException | RuntimeException e) {
+            release(holds);
+            throw e;
+        }
+        return () -> release(holds);
+    }
+
+    private static void release(List<Hold> holds) {
+        RuntimeException failure = null;
+        for (int i = holds.size() - 1; i >= 0; i--) {
+            try {
+                holds.get(i).close();
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /**
      * The hold of the process's first holder: the file lock, with the lock within the process.
      *
      * @param channel The channel of the lock file, whose lock closing it releases
@@ -101,24 +151,75 @@ public final class ProcessedOutputLock {
 
         static FileHold take(Path file, ReentrantLock local, Runnable onWait) throws IOException {
             Path parent = file.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            try {
-                if (channel.tryLock() == null) {
-                    onWait.run();
-                    channel.lock();
+            boolean waited = false;
+            while (true) {
+                if (parent != null) {
+                    Files.createDirectories(parent);
                 }
-            } catch (IOException | RuntimeException e) {
+                BasicFileAttributes before = attributes(file);
+                FileChannel channel;
                 try {
-                    channel.close();
-                } catch (IOException suppressed) {
-                    e.addSuppressed(suppressed);
+                    channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                } catch (NoSuchFileException e) {
+                    // its directory was deleted while it was opened
+                    continue;
                 }
-                throw e;
+                try {
+                    BasicFileAttributes opened = attributes(file);
+                    // a file this call created has no earlier identity to compare: another pass opens it knowing one
+                    if (before == null || opened == null || !sameFile(before, opened)) {
+                        close(channel, null);
+                        continue;
+                    }
+                    if (channel.tryLock() == null) {
+                        if (!waited) {
+                            waited = true;
+                            onWait.run();
+                        }
+                        channel.lock();
+                    }
+                    // a clean deletes the lock file and another process creates it again: the lock of the unlinked
+                    // file excludes nobody, so take the lock of the file the path names now, as the development
+                    // runtime's own lock does
+                    BasicFileAttributes current = attributes(file);
+                    if (current == null || !sameFile(opened, current)) {
+                        close(channel, null);
+                        continue;
+                    }
+                } catch (IOException | RuntimeException e) {
+                    close(channel, e);
+                    throw e;
+                }
+                return new FileHold(channel, local);
             }
-            return new FileHold(channel, local);
+        }
+
+        private static void close(FileChannel channel, Exception failure) throws IOException {
+            try {
+                channel.close();
+            } catch (IOException e) {
+                if (failure == null) {
+                    throw e;
+                }
+                failure.addSuppressed(e);
+            }
+        }
+
+        private static BasicFileAttributes attributes(Path file) throws IOException {
+            try {
+                return Files.readAttributes(file, BasicFileAttributes.class);
+            } catch (NoSuchFileException e) {
+                return null;
+            }
+        }
+
+        private static boolean sameFile(BasicFileAttributes first, BasicFileAttributes second) {
+            Object key = first.fileKey();
+            if (key != null) {
+                return key.equals(second.fileKey());
+            }
+            // no file key, as on Windows: a file created again at the path has a later creation time
+            return first.creationTime().equals(second.creationTime());
         }
 
         @Override

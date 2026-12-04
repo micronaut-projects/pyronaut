@@ -658,7 +658,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     /**
      * Takes the lock of the processed classes, which the development runtime holds while it compiles into them: that of
      * {@code __pyronaut__/classes}, which also guards the processor's state beside it, the fingerprints, incremental
-     * state and resolved options, and that of a {@code --target-dir} elsewhere too.
+     * state and resolved options, and that of a {@code --target-dir} elsewhere too. Both are taken in the order of their
+     * lock files' paths, as every Pyronaut process takes them, so that two projects each processing into the other's
+     * classes never wait for each other.
      *
      * @param root The project directory
      * @param target The main pass's output
@@ -668,29 +670,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     static ProcessedOutputLock.Hold lockOutputs(Path root, Path target) throws IOException {
         Path standard = root.resolve(DEFAULT_TARGET_DIR).toAbsolutePath().normalize();
         Path output = target.toAbsolutePath().normalize();
-        ProcessedOutputLock.Hold project = lockOutput(standard);
-        if (output.equals(standard)) {
-            return project;
-        }
-        try {
-            ProcessedOutputLock.Hold custom = lockOutput(output);
-            return () -> {
-                try {
-                    custom.close();
-                } finally {
-                    project.close();
-                }
-            };
-        } catch (IOException | RuntimeException e) {
-            project.close();
-            throw e;
-        }
-    }
-
-    private static ProcessedOutputLock.Hold lockOutput(Path output) throws IOException {
-        return ProcessedOutputLock.lock(output, () -> System.err.println(
-            "Another Pyronaut process of the project, pyronaut dev or pyronaut test -t, is compiling into "
-                + output + ": waiting for it"));
+        return ProcessedOutputLock.lockAll(List.of(standard, output), () -> System.err.println(
+            "Another Pyronaut process, pyronaut dev, pyronaut test -t or pyronaut process, is compiling into the "
+                + "processed classes: waiting for it"));
     }
 
     static List<Path> filterNativeProvidedArtifacts(List<Path> paths) {

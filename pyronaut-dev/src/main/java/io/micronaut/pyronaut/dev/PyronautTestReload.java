@@ -50,8 +50,10 @@ import java.util.Set;
  *
  * <p>The project's dependencies are the parent tier, on the launch classpath as the test command has them; the
  * processed classes and the tests' are the reloadable tier, and the configuration directories are read live. The
- * tests compile with the Python compiler of the development runtime into {@code __pyronaut__/test-classes}, against
- * the processed classes, so that a change of the application is not hidden by a copy of it there. The runs report
+ * tests compile with the Python compiler of the development runtime into an output of test mode's own,
+ * {@code __pyronaut__/micronaut-dev/test/test-classes}, against the processed classes, so that a change of the
+ * application is not hidden by a copy of it there, which the test pass of {@code pyronaut process} writes into
+ * {@code __pyronaut__/test-classes}. The runs report
  * as JUnit XML, as a live HTML page, served by the LiveReload server, and as the {@code events.ndjson} of the test
  * command, which the editor integrations read.</p>
  *
@@ -165,7 +167,9 @@ public final class PyronautTestReload extends MicronautDevMain {
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest));
+        return DevReloadFiles.forgettingProcessorState(
+            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES);
     }
 
     @Override
@@ -214,15 +218,17 @@ public final class PyronautTestReload extends MicronautDevMain {
         Files.createDirectories(layout.reports());
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR).resolve(TEST_DIR));
         Files.deleteIfExists(devDir.resolve(PyronautDevReload.RELAUNCH_MARKER));
-        // under the lock of the processed classes, which pyronaut process holds while it writes them and their
-        // options, as pyronaut dev may run it for a launch of its own meanwhile
-        try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(layout.classes(), () -> { })) {
+        // under the locks of the processed classes, which pyronaut process holds while it writes them and their
+        // options, as pyronaut dev may run it for a launch of its own meanwhile, and of the tests' output, which the
+        // runtime locks instead of the processed classes in a project of tests alone
+        try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lockAll(List.of(layout.classes(), layout.testClasses()), () -> { })) {
             // from here on the development runtime writes the processed classes and the tests': the next pyronaut
             // process must not take them for its own output, by its source fingerprint or its incremental state
             DevReloadFiles.forgetProcessorState(pyronautDir, PASSES);
-            // the test pass compiles the application with the tests, into the tests' output, where the copy would hide
-            // a change of the application from the tests: the development runtime compiles the tests alone, against
-            // the processed classes, when it starts
+            // the development runtime compiles the tests alone, against the processed classes, into an output of its
+            // own that no pyronaut process writes: the test pass compiles the application with the tests, and a copy in
+            // the tests' output would hide a change of the application from them. The runtime compiles the tests
+            // when it starts, as their output is empty
             DevReloadFiles.deleteRecursively(layout.testClasses());
             DevReloadFiles.deleteRecursively(pyronautDir.resolve(TEST_SOURCES_DIR));
             List<Path> buildDependencies = DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST));
@@ -266,17 +272,18 @@ public final class PyronautTestReload extends MicronautDevMain {
         properties.setProperty(prefix + "mode", "test");
         properties.setProperty(prefix + "project-dir", layout.root().toString());
         properties.setProperty(prefix + "strategy", "restart");
-        properties.setProperty(prefix + "reloadable", layout.classes().toString());
+        // every path list is an argument file: see DevReloadFiles.pathList
+        properties.setProperty(prefix + "reloadable", DevReloadFiles.pathList(devDir, "reloadable", List.of(layout.classes())));
         properties.setProperty(prefix + "compile-classpath", "@compile.argfile");
         properties.setProperty(prefix + "processor-path", "@processor.argfile");
         properties.setProperty(prefix + "generations", devDir.resolve("generations").toString());
-        sources(properties, prefix, layout.python(), layout.java(), layout.classes(), "@options.argfile");
+        sources(properties, devDir, prefix, layout.python(), layout.java(), layout.classes(), "@options.argfile");
         // the tests compile into an output of their own, as the test pass does, against the processed classes
-        sources(properties, prefix + "test.", layout.pythonTests(), layout.javaTests(), layout.testClasses(), "@test-options.argfile");
+        sources(properties, devDir, prefix + "test.", layout.pythonTests(), layout.javaTests(), layout.testClasses(), "@test-options.argfile");
         properties.setProperty(prefix + "test.compile-classpath", "@test-compile.argfile");
-        roots(properties, prefix + "resources.config", layout.config());
-        roots(properties, prefix + "resources.other", layout.additional());
-        roots(properties, prefix + "test.resources.config", layout.testResources());
+        roots(properties, devDir, prefix + "resources.config", layout.config());
+        roots(properties, devDir, prefix + "resources.other", layout.additional());
+        roots(properties, devDir, prefix + "test.resources.config", layout.testResources());
         properties.setProperty(prefix + "test.runner", PyronautTestRunner.ID);
         properties.setProperty(prefix + "test.reports", layout.reports().resolve("junit").toString());
         properties.setProperty(prefix + "test.html-report", layout.reports().toString());
@@ -304,25 +311,33 @@ public final class PyronautTestReload extends MicronautDevMain {
         return manifest;
     }
 
-    private static void sources(Properties properties, String prefix, Path python, Path java, Path output, String options) {
+    private static void sources(Properties properties, Path devDir, String prefix, Path python, Path java, Path output,
+                                String options) throws IOException {
         if (Files.isDirectory(python)) {
-            properties.setProperty(prefix + "sources.python", python.toString());
+            properties.setProperty(prefix + "sources.python", DevReloadFiles.pathList(devDir, argfileName(prefix + "sources.python"), List.of(python)));
             properties.setProperty(prefix + "compile.python.output", output.toString());
             properties.setProperty(prefix + "compile.python.options", options);
         }
         if (Files.isDirectory(java)) {
             // compiled with the Python sources, into the same output
-            properties.setProperty(prefix + "sources.java", java.toString());
+            properties.setProperty(prefix + "sources.java", DevReloadFiles.pathList(devDir, argfileName(prefix + "sources.java"), List.of(java)));
             properties.setProperty(prefix + "compile.java.output", output.toString());
             properties.setProperty(prefix + "compile.java.options", options);
         }
     }
 
-    private static void roots(Properties properties, String key, List<Path> roots) {
-        List<String> existing = roots.stream().filter(Files::isDirectory).map(Path::toString).toList();
+    private static void roots(Properties properties, Path devDir, String key, List<Path> roots) throws IOException {
+        List<Path> existing = roots.stream().filter(Files::isDirectory).toList();
         if (!existing.isEmpty()) {
-            properties.setProperty(key, String.join(",", existing));
+            properties.setProperty(key, DevReloadFiles.pathList(devDir, argfileName(key), existing));
         }
+    }
+
+    /**
+     * The argument file of a manifest key, {@code micronaut.dev.test.sources.python} in {@code test-sources-python}.
+     */
+    private static String argfileName(String key) {
+        return key.substring("micronaut.dev.".length()).replace('.', '-');
     }
 
     /**
@@ -422,7 +437,8 @@ public final class PyronautTestReload extends MicronautDevMain {
             }
             return new Layout(root,
                 pyronautDir.resolve(CLASSES_DIR),
-                pyronautDir.resolve(TEST_CLASSES_DIR),
+                // test mode's own, beside its manifest: see prepare
+                pyronautDir.resolve(DevReloadFiles.DEV_DIR).resolve(TEST_DIR).resolve(TEST_CLASSES_DIR),
                 DevReloadFiles.resolve(root, sources.python()),
                 DevReloadFiles.resolve(root, sources.java()),
                 DevReloadFiles.resolve(root, sources.pythonTest()),
