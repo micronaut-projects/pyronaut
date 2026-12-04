@@ -44,7 +44,22 @@ if maven_local:
     print('[maven]')
     print('prepend-repositories = ["mavenLocal"]')
 PY
-./gradlew --no-daemon --console=plain "${tasks[@]}"
+# A restored Gradle cache may predate a dependency update. Retry only when
+# the Gradle failure includes an HTTP 429 from Maven Central.
+gradle_log="$work/gradle.log"
+for delay in 30 60 0; do
+  if ./gradlew --no-daemon --console=plain "${tasks[@]}" 2>&1 | tee "$gradle_log"; then
+    break
+  else
+    status=$?
+  fi
+  if (( delay == 0 )) || ! grep -FA 1 'https://repo.maven.apache.org/maven2/' "$gradle_log" \
+    | grep -E 'HTTP 429|Received status code 429' >/dev/null; then
+    exit "$status"
+  fi
+  echo "Maven Central rate limited the Gradle build. Retrying in ${delay}s."
+  sleep "$delay"
+done
 
 "$python" -m venv "$work/.venv-pyronaut"
 "$work/.venv-pyronaut/bin/python" -m pip install pyronaut/build/wheel/dist/pyronaut-*.whl

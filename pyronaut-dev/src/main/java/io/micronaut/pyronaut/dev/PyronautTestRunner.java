@@ -28,11 +28,13 @@ import io.micronaut.dev.test.TestRunStarted;
 import io.micronaut.dev.test.TestRunSummary;
 import io.micronaut.dev.test.TestRunner;
 import io.micronaut.dev.test.TestStatus;
+import io.micronaut.pyronaut.test.PyronautTestMain;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -133,7 +135,9 @@ public final class PyronautTestRunner implements TestRunner {
     }
 
     private static Context bootstrap(ClassLoader generation) {
-        String applicationMain = System.getProperty(PyronautTestReload.APPLICATION_MAIN_PROPERTY, GraalPyContextFactory.APPLICATION_MAIN);
+        String root = System.getProperty(PyronautTestReload.PROJECT_DIR_PROPERTY);
+        String applicationMain = root == null ? GraalPyContextFactory.APPLICATION_MAIN
+            : PyronautTestMain.applicationMain(Path.of(root).resolve(System.getProperty(PyronautTestReload.TESTS_ROOT_PROPERTY, "")));
         try {
             return GraalPyContextFactory.bootstrapReusableContext(generation, Map.of(), applicationMain);
         } catch (java.io.IOException e) {
