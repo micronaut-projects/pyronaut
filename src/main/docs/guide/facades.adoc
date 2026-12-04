@@ -152,11 +152,10 @@ to write `@http.client.Client("https://api.example.com")`.
 |Management endpoints: `@Endpoint`, the `@Read`, `@Write` and `@Delete` operations, and health indicators.
 |===
 
-When two packages of a facade declare the same simple name, the annotation wins, because facade members are mostly used
-as decorators. When Micronaut and a Jakarta specification both declare a name, Micronaut's wins: `data.Id` is
-Micronaut Data's `Id`, `tx.Transactional` is Micronaut's `@Transactional` and `validation.Validator` is Micronaut's
-`Validator`. `pyronaut.data` does not include `jakarta.persistence`. Import the other type directly from its Java
-package when you need it.
+When two packages of a facade declare the same simple name, annotations generally take precedence.
+Some names have explicit mappings. `context.Qualifier` is the `jakarta.inject.Qualifier` annotation,
+`tx.Transactional` is Micronaut's `@Transactional` annotation, and `validation.Validator` is Micronaut's validator.
+`data.Id` is Micronaut Data's annotation. Import Jakarta Persistence types from `jakarta.persistence`.
 
 == Functions and constants
 
