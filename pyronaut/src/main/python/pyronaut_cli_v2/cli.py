@@ -7429,14 +7429,16 @@ def _restart_exclude_reaches(root: str, exclude: str) -> bool:
     root or a path below it. A pattern is judged by its literal prefix, since
     fnmatch's wildcards match across directories.
     """
-    if _is_restart_excluded(root, (exclude,)):
+    if root == "." or _is_restart_excluded(root, (exclude,)):
         return True
     wildcard = min((exclude.find(char) for char in _GLOB_CHARACTERS if char in exclude), default=-1)
     literal = exclude if wildcard < 0 else exclude[:wildcard]
     if wildcard < 0:
         # a plain path below the root
         return literal.startswith(root + "/")
-    return literal.startswith(root + "/") or (root + "/").startswith(literal)
+    root_prefix = os.path.normcase(root + "/")
+    literal = os.path.normcase(literal)
+    return literal.startswith(root_prefix) or root_prefix.startswith(literal)
 
 
 def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
@@ -7497,7 +7499,7 @@ def _parse_java_properties(text: str) -> dict[str, str]:
     decoded.
     """
     values: dict[str, str] = {}
-    lines = text.splitlines()
+    lines = re.split(r"\r\n|\r|\n", text)
     index = 0
     while index < len(lines):
         logical = lines[index].lstrip(" \t\f")
