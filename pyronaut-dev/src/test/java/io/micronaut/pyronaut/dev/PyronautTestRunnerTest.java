@@ -14,6 +14,7 @@ import io.micronaut.dev.test.TestRunner;
 import io.micronaut.dev.test.TestSelection;
 import io.micronaut.dev.test.TestStatus;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Test;
 
 import java.net.URL;
@@ -28,6 +29,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PyronautTestRunnerTest {
@@ -181,7 +183,8 @@ class PyronautTestRunnerTest {
         Path tests = project;
         java.nio.file.Files.writeString(tests.resolve("test_purged.py"), "value = 1\n");
         Path helpers = java.nio.file.Files.createDirectory(tests.resolve("helpers"));
-        java.nio.file.Files.writeString(helpers.resolve("data.py"), "value = 1\n");
+        Path helper = helpers.resolve("data.py");
+        java.nio.file.Files.writeString(helper, "value = 1\n");
         Path app = java.nio.file.Files.createDirectories(project.resolve("src"));
         java.nio.file.Files.writeString(app.resolve("kept_app.py"), "value = 1\n");
         System.setProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY, app.toString());
@@ -206,10 +209,15 @@ class PyronautTestRunnerTest {
         });
         try {
             runner.run(request, new TestEventListener() { }, new Cancellation());
-            runner.run(request, new TestEventListener() { }, new Cancellation());
             Context context = contexts.get(0);
+            assertEquals(1, context.eval("python", "data.value").asInt());
+            java.nio.file.Files.writeString(helper, "value = 200\n");
+            runner.run(request, new TestEventListener() { }, new Cancellation());
+            assertEquals(1, contexts.size());
             assertFalse(context.eval("python", "'test_purged' in sys.modules").asBoolean());
             assertFalse(context.eval("python", "hasattr(sys.modules['helpers'], 'data')").asBoolean());
+            context.eval("python", "from helpers import data");
+            assertEquals(200, context.eval("python", "data.value").asInt());
             // the application's modules, patched in place, are never imported again
             assertTrue(context.eval("python", "'kept_app' in sys.modules").asBoolean());
         } finally {
@@ -223,7 +231,8 @@ class PyronautTestRunnerTest {
 
     @Test
     void whenTheApplicationAndTheTestsShareARootOnlyTheTestFilesAreImportedAgain(@org.junit.jupiter.api.io.TempDir Path project) throws Exception {
-        java.nio.file.Files.writeString(project.resolve("checks.py"), "value = 1\n");
+        Path checks = project.resolve("checks.py");
+        java.nio.file.Files.writeString(checks, "def test_total():\n    assert 1 == 1\n");
         java.nio.file.Files.writeString(project.resolve("shared_app.py"), "value = 1\n");
         System.setProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY, project.toString());
         TestRunRequest request = new TestRunRequest("run-2", generation, List.of(), List.of(new SourceRoot(SourceKind.PYTHON, project)), TestSelection.all(), Map.of());
@@ -247,10 +256,16 @@ class PyronautTestRunnerTest {
         });
         try {
             runner.run(request, new TestEventListener() { }, new Cancellation());
-            runner.run(request, new TestEventListener() { }, new Cancellation());
             Context context = contexts.get(0);
+            context.eval("python", "checks.test_total()");
+            java.nio.file.Files.writeString(checks, "def test_total():\n    assert 1 == 200\n");
+            runner.run(request, new TestEventListener() { }, new Cancellation());
+            assertEquals(1, contexts.size());
             assertFalse(context.eval("python", "'checks' in sys.modules").asBoolean());
             assertTrue(context.eval("python", "'shared_app' in sys.modules").asBoolean());
+            context.eval("python", "import checks");
+            PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval("python", "checks.test_total()"));
+            assertTrue(failure.getMessage().contains("AssertionError"), failure.getMessage());
         } finally {
             System.clearProperty(PyronautTestReload.PYTHON_SOURCES_PROPERTY);
             runner.closeContext();
