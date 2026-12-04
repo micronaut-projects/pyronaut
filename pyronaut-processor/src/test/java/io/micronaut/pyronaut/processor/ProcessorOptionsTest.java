@@ -55,6 +55,44 @@ class ProcessorOptionsTest {
     }
 
     @Test
+    void aSettingSwitchedOffClearsTheApplicationConfigurationButNotAnExplicitOption() throws Exception {
+        Path root = Files.createTempDirectory("processor-settings-off");
+        Path cache = Files.createDirectories(root.resolve("__pyronaut__"));
+        Files.writeString(cache.resolve("annotation-processor-options.properties"),
+            "options=micronaut.python.typecheck,micronaut.python.compile.static,micronaut.python.compile.static.strict\n");
+        Path resources = Files.createDirectories(root.resolve("src/main/resources"));
+        Files.writeString(resources.resolve("application.toml"),
+            "[micronaut.python]\ntypecheck = \"error\"\n[micronaut.python.compile]\nstatic = \"all\"\n");
+
+        List<String> unset = ProcessorOptions.resolve(root, null, List.of(), false, ProcessorOptions.ProcessorSettings.DEFAULT);
+        assertTrue(unset.contains("-Amicronaut.python.typecheck=error"), unset.toString());
+        assertTrue(unset.contains("-Amicronaut.python.compile.static=all"), unset.toString());
+
+        ProcessorOptions.ProcessorSettings off = new ProcessorOptions.ProcessorSettings("off", "off", null, false, true, true);
+        List<String> switchedOff = ProcessorOptions.resolve(root, null, List.of(), false, off);
+        assertTrue(switchedOff.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.")), switchedOff.toString());
+
+        List<String> explicit = ProcessorOptions.resolve(root, null, List.of("micronaut.python.typecheck=warn"), false, off);
+        assertTrue(explicit.contains("-Amicronaut.python.typecheck=warn"), explicit.toString());
+        assertTrue(explicit.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.compile.")), explicit.toString());
+    }
+
+    @Test
+    void aPassReportsTheSettingsOfItsFinalOptions() throws Exception {
+        Path root = Files.createTempDirectory("processor-settings-pass");
+        ProcessorOptions.ProcessorSettings settings = new ProcessorOptions.ProcessorSettings("warn", "annotated", root.resolve("reports"), false);
+        Path override = root.resolve("elsewhere").toAbsolutePath().normalize();
+        List<String> main = ProcessorOptions.resolve(root, null, List.of(
+            "micronaut.python.compile.static.report=" + override, "micronaut.python.typecheck=error"), false, settings);
+
+        ProcessorOptions.ProcessorSettings pass = ProcessorOptions.ProcessorSettings.ofPass(main);
+        assertEquals(override, pass.passReportDirectory());
+        assertEquals("type-check error · static annotated", pass.describe());
+        assertNull(ProcessorOptions.ProcessorSettings.ofPass(List.of("-Aexample=1")).passReportDirectory());
+        assertNull(ProcessorOptions.ProcessorSettings.ofPass(List.of("-Aexample=1")).describe());
+    }
+
+    @Test
     void passesOnExplicitOptionsWithoutAValueAndDropsOpenApiOptionsNoVisitorSupports() throws Exception {
         Path root = Files.createTempDirectory("processor-options");
         Path cache = Files.createDirectories(root.resolve("__pyronaut__"));

@@ -210,7 +210,14 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
         Path report = staticCompilationReport(root, externalLayout, configuredStatic);
         boolean strict = compileStaticStrict || Boolean.TRUE.equals(configuredStatic.strict());
-        return new ProcessorOptions.ProcessorSettings(typeCheckMode, staticMode, report.toAbsolutePath().normalize(), strict);
+        return new ProcessorOptions.ProcessorSettings(
+            typeCheckMode,
+            staticMode,
+            report.toAbsolutePath().normalize(),
+            strict,
+            noTypeCheck || "off".equals(typeCheck),
+            noCompileStatic || "off".equals(compileStatic)
+        );
     }
 
     private static void noteTheSilentTypeChecker(ProcessorOptions.ProcessorSettings settings) {
@@ -304,6 +311,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false, settings);
             writeDevelopmentOptions(root, externalLayout, mainOptions);
             List<String> testOptions = ProcessorOptions.resolve(root, model, options, true, settings);
+            ProcessorOptions.ProcessorSettings mainSettings = ProcessorOptions.ProcessorSettings.ofPass(mainOptions);
+            ProcessorOptions.ProcessorSettings testSettings = ProcessorOptions.ProcessorSettings.ofPass(testOptions);
             if (externalLayout == null) {
                 // and test mode compiles the tests in process with the options of the test pass
                 writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_TEST_PROCESSOR_OPTIONS), testOptions);
@@ -400,7 +409,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         effectiveClasspath = appendDistinct(effectiveClasspath, pyronautProcessorSupport);
                     }
 
-                    progressReporter.startPass("main", incrementalCompilation, settings.describe());
+                    progressReporter.startPass("main", incrementalCompilation, mainSettings.describe());
                     long mainSourceCount;
 
                     String mainFingerprint = null;
@@ -473,7 +482,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             );
                         }
                         progressReporter.finishPass("main", mainSourceCount);
-                        StaticCompilationSummary.report(progressReporter, settings.reportDirectory(false));
+                        StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
                         mainStatus = "processed";
                     }
                     if (externalLayout != null) {
@@ -511,7 +520,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mergeSourceTrees(resolvedTestJavaSrc, mergedTestJavaSrc);
                     }
 
-                    progressReporter.startPass("test", incrementalCompilation, settings.describe());
+                    progressReporter.startPass("test", incrementalCompilation, testSettings.describe());
                     long testSourceCount;
                     ProcessorSourceCache.InputSnapshot testSnapshot = null;
                     if (!noCache && (Files.isDirectory(mergedTestPythonSrc) || Files.isDirectory(mergedTestJavaSrc))) {
@@ -596,7 +605,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.finishPass("test", testSourceCount);
-                            StaticCompilationSummary.report(progressReporter, settings.reportDirectory(true));
+                            StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
                             testStatus = "processed";
                         }
                     }

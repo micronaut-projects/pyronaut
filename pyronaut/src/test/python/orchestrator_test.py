@@ -700,12 +700,152 @@ class OrchestratorTest(unittest.TestCase):
             self._assert_run_delegate(executed[2], str(project_dir), ["--main-class", "example.Main"])
 
     def test_processor_flag_helpers_keep_the_report_directory_with_its_flag(self):
-        args = ["--project", "demo", "--compile-static-report", "reports", "--type-check=warn", "--", "--compile-static"]
-        self.assertEqual(["--compile-static-report", "reports", "--type-check=warn"], cli._extract_processor_flags(args))
+        args = ["--project", "demo", "--compile-static-report=reports", "--type-check=warn", "--", "--compile-static"]
+        self.assertEqual(["--compile-static-report=reports", "--type-check=warn"], cli._extract_processor_flags(args))
         self.assertEqual(["--project", "demo", "--", "--compile-static"], cli._strip_processor_flags(args))
         bare = ["--compile-static-report", "--main-class", "example.Main"]
         self.assertEqual(["--compile-static-report"], cli._extract_processor_flags(bare))
         self.assertEqual(["--main-class", "example.Main"], cli._strip_processor_flags(bare))
+
+    def test_a_bare_report_flag_leaves_the_next_argument_alone(self):
+        self.assertEqual(
+            (["--compile-static=all", "--compile-static-report"], ["app.py"]),
+            cli._partition_processor_flags(["--compile-static=all", "--compile-static-report", "app.py"]),
+        )
+
+    def test_processor_flags_take_a_following_mode_in_the_same_pass(self):
+        self.assertEqual(
+            (["--type-check=error", "--compile-static=all"], ["--main-class", "example.Main"]),
+            cli._partition_processor_flags(["--type-check", "error", "--compile-static", "all", "--main-class", "example.Main"]),
+        )
+        # an argument that is not a mode stays where it is
+        self.assertEqual(
+            (["--type-check", "--compile-static"], ["app.py", "verbose"]),
+            cli._partition_processor_flags(["--type-check", "app.py", "--compile-static", "verbose"]),
+        )
+
+    def test_run_with_a_separate_mode_gives_the_mode_to_the_preflight_only(self):
+        executed = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            self._write_manifests(project_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            exit_code = cli.run(
+                ["run", "--project", str(project_dir), "--type-check", "error", "--main-class", "example.Main"],
+                runner=runner,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(
+                ["/tmp/pyronaut-processor", "--project-dir", str(project_dir), "--pass", "main", "--type-check=error"],
+                executed[0],
+            )
+            self._assert_run_delegate(executed[2], str(project_dir), ["--main-class", "example.Main"])
+
+    def test_direct_source_commands_give_processor_flags_to_compilation_as_properties(self):
+        for command, args in (
+            ("run", ["{source}", "--type-check=error", "--compile-static", "all"]),
+            ("run", ["--type-check", "error", "--compile-static=all", "{source}"]),
+            ("test", ["{source}", "--type-check=error", "--compile-static=all"]),
+            ("test", ["--type-check=error", "--compile-static", "all", "{source}"]),
+        ):
+            with self.subTest(command=command, args=args):
+                executed = []
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    source = Path(temp_dir) / "app.py"
+                    source.write_text("print('ok')\n", encoding="utf-8")
+
+                    def runner(command_line, env=None):
+                        executed.append(command_line)
+                        return 0
+
+                    exit_code = cli.run(
+                        [command, "--jvm", *(str(source) if arg == "{source}" else arg for arg in args)],
+                        runner_with_env=runner,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        java_home_provider=lambda: "/tmp/java-home",
+                    )
+
+                self.assertEqual(0, exit_code)
+                command_line = executed[-1]
+                self.assertIn("-Dmicronaut.processing.micronaut.python.typecheck=error", command_line)
+                self.assertIn("-Dmicronaut.processing.micronaut.python.compile.static=all", command_line)
+                self.assertIn(str(source), command_line)
+                for token in command_line:
+                    self.assertFalse(token.startswith("--type-check") or token.startswith("--compile-static"), command_line)
+                self.assertNotIn("error", command_line)
+                self.assertNotIn("all", command_line)
+
+    def test_processor_flags_as_properties_honour_negation_and_a_report_directory(self):
+        self.assertEqual(
+            [
+                "-Dmicronaut.processing.micronaut.python.typecheck=off",
+                "-Dmicronaut.processing.micronaut.python.compile.static=annotated",
+                f"-Dmicronaut.processing.micronaut.python.compile.static.report={Path('reports').resolve()}",
+                "-Dmicronaut.processing.micronaut.python.compile.static.strict=true",
+            ],
+            cli._processor_flags_as_properties(
+                ["--no-type-check", "--compile-static", "--compile-static-report", "--compile-static-report=reports", "--compile-static-strict"]
+            ),
+        )
+
+    def test_direct_build_keeps_its_source_after_a_bare_report_flag(self):
+        calls = []
+
+        def direct_build(**kwargs):
+            calls.append(kwargs)
+            return 0
+
+        with patch.object(cli, "_run_direct_source_build", side_effect=direct_build):
+            exit_code = cli.run(
+                ["build", "--compile-static=all", "--compile-static-report", "app.py"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(["app.py"], calls[0]["args"])
+        self.assertEqual(["--compile-static=all", "--compile-static-report"], calls[0]["processor_args"])
+
+    def test_external_dev_runs_the_checks_before_the_first_launch(self):
+        preflights = []
+        launches = []
+
+        def preflight(*args, **kwargs):
+            preflights.append(kwargs)
+            return 1
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(cli, "_is_external_build_project", return_value=True), \
+                patch.object(cli, "_ensure_install_current", return_value=0), \
+                patch.object(cli, "_test_resources_enabled", return_value=False), \
+                patch.object(cli, "_run_preflight", side_effect=preflight), \
+                patch.object(cli, "_run_with_auto_restart", side_effect=lambda **kwargs: launches.append(kwargs) or 0):
+            exit_code = cli.run(
+                ["dev", "--project-dir", temp_dir, "--type-check=error"],
+                process_runner=lambda *args, **kwargs: None,
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/java-home",
+            )
+
+        self.assertEqual(1, exit_code)
+        self.assertEqual([], launches, "a failing check stops the launch")
+        self.assertEqual(1, len(preflights))
+        self.assertIsNone(preflights[0]["process_pass"])
+        self.assertFalse(preflights[0]["install"])
+        self.assertEqual(["--type-check=error"], list(preflights[0]["processor_args"]))
 
     def test_test_passes_processor_flags_to_every_preflight(self):
         executed = []

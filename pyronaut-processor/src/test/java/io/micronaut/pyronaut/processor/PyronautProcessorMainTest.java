@@ -238,6 +238,22 @@ class PyronautProcessorMainTest {
     }
 
     @Test
+    void tellsASettingSwitchedOffFromOneLeftUnset() {
+        Path root = tempDir.resolve("project-switched-off");
+        PyronautProcessorMain unset = new PyronautProcessorMain();
+        ProcessorOptions.ProcessorSettings none = unset.resolveSettings(root, null, null);
+        assertFalse(none.typeCheckSwitchedOff());
+        assertFalse(none.staticCompilationSwitchedOff());
+
+        PyronautProcessorMain negated = new PyronautProcessorMain();
+        negated.noTypeCheck = true;
+        negated.compileStatic = "off";
+        ProcessorOptions.ProcessorSettings off = negated.resolveSettings(root, null, null);
+        assertTrue(off.typeCheckSwitchedOff());
+        assertTrue(off.staticCompilationSwitchedOff());
+    }
+
+    @Test
     void keepsTheStaticCompilationReportOfAnExternalProjectWithItsOtherOutputs() {
         Path root = tempDir.resolve("project-report").toAbsolutePath().normalize();
         ExternalProjectLayout layout = new ExternalProjectLayout(null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), false, List.of());
