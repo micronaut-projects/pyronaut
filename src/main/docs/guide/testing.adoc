@@ -243,7 +243,7 @@ The development runtime needs Micronaut 5.3 or later: on the JVM toolchain
 `micronaut-dev-livereload` to the project's development runtime. On the native
 toolchain the `pyronaut-dev` image holds them, and defines each generation's
 classes at runtime. It never unloads them, so it keeps a budget of generations
-(`micronaut.dev.max-generations`, 10 by default) and starts the test process
+(`micronaut.dev.max-generations`, 50 by default with Micronaut 5.3.0) and starts the test process
 again when it is spent; an edit patched in place takes none. Pyronaut keeps
 the earlier behaviour, which processes the project and starts a new test
 process for every run, with a `pyronaut-dev` image built without test mode,

@@ -22,6 +22,7 @@ import io.micronaut.dev.test.TestOutput;
 import io.micronaut.dev.test.TestReportListener;
 import io.micronaut.dev.test.TestRunStarted;
 import io.micronaut.dev.test.TestRunSummary;
+import org.junit.platform.engine.UniqueId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,7 +52,6 @@ import java.util.function.Supplier;
 public final class PyronautTestEventsListener implements TestReportListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(PyronautTestEventsListener.class);
-    private static final String PYTEST_TEST_SEGMENT = "[test:";
 
     private final Path file;
     private final Path projectDir;
@@ -139,13 +139,18 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * engine gives it, or relative to the tests directory.
      */
     String testId(TestId test) {
-        String uniqueId = test.uniqueId();
         String className = test.className();
-        int segment = uniqueId.lastIndexOf(PYTEST_TEST_SEGMENT);
-        if (className.endsWith(".py") && segment >= 0) {
-            int end = uniqueId.indexOf(']', segment);
-            String name = uniqueId.substring(segment + PYTEST_TEST_SEGMENT.length(), end < 0 ? uniqueId.length() : end);
-            return pytestFile(className) + "::" + name;
+        if (className.endsWith(".py") && test.uniqueId().startsWith("[engine:pyronaut-pytest]")) {
+            UniqueId.Segment segment = UniqueId.parse(test.uniqueId()).getLastSegment();
+            String value = segment.getValue();
+            if ("invocation".equals(segment.getType())) {
+                int node = value.indexOf("::");
+                if (node >= 0) {
+                    return pytestFile(className) + value.substring(node);
+                }
+            } else if ("test".equals(segment.getType())) {
+                return pytestFile(className) + "::" + value;
+            }
         }
         return className + "::" + test.name();
     }
