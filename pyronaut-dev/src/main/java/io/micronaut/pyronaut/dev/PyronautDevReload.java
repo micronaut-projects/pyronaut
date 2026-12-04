@@ -23,13 +23,11 @@ import io.micronaut.dev.manifest.ResourceRoot;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 
+
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -58,11 +56,7 @@ import java.util.concurrent.Callable;
  */
 public final class PyronautDevReload extends MicronautDevMain implements PyronautRunMain.DevelopmentRuntime {
 
-    private static final String PYRONAUT_DIR = "__pyronaut__";
-    private static final String DEV_DIR = "micronaut-dev";
     private static final String MAIN_CLASS = "pyronaut_application.PyronautMain";
-    private static final String BUILD_DEPENDENCIES_MANIFEST = "resolved-build-dependencies";
-    private static final String PROCESSOR_OPTIONS = "resolved-processor-options";
     private static final String PROCESSOR_MAIN_HASH = "processor-main.sha256";
     private static final String PROCESSOR_MAIN_INCREMENTAL = "incremental/main";
 
@@ -95,19 +89,19 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                       Callable<Boolean> launcher) throws IOException {
         Path classes = layout.processedClassesRoot().toAbsolutePath().normalize();
         PyprojectModel.Sources sources = model.pyronaut().sources();
-        Path python = resolve(root, sources.python());
-        Path java = resolve(root, sources.java());
+        Path python = DevReloadFiles.resolve(root, sources.python());
+        Path java = DevReloadFiles.resolve(root, sources.java());
         Set<Path> additionalResources = new LinkedHashSet<>();
         for (String resource : sources.additionalResources()) {
-            additionalResources.add(resolve(root, resource));
+            additionalResources.add(DevReloadFiles.resolve(root, resource));
         }
         Tiers tiers = tiers(layout.classpathUrls(), classes, additionalResources);
         // dev mode runs with the test resource directories too, which the run command's layout leaves out: the
         // development runtime must watch them for an edit to dev-only configuration to take effect
-        List<Path> config = withDirectory(tiers.config(), resolve(root, sources.testResources()));
+        List<Path> config = withDirectory(tiers.config(), DevReloadFiles.resolve(root, sources.testResources()));
         List<Path> additional = tiers.additional();
         for (String resource : sources.additionalTestResources()) {
-            additional = withDirectory(additional, resolve(root, resource));
+            additional = withDirectory(additional, DevReloadFiles.resolve(root, resource));
         }
         List<Path> runtime = tiers.runtime();
         ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
@@ -123,16 +117,16 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         this.parent = new URLClassLoader("pyronaut-dev-runtime", urls, launcherLoader);
         this.launcher = launcher;
 
-        Path pyronautDir = root.resolve(PYRONAUT_DIR);
+        Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
         // from here on the development runtime writes the processed classes: the next pyronaut process must not
         // take them for its own output, by its source fingerprint or its incremental state
         Files.deleteIfExists(pyronautDir.resolve(PROCESSOR_MAIN_HASH));
-        deleteRecursively(pyronautDir.resolve(PROCESSOR_MAIN_INCREMENTAL));
-        Path devDir = Files.createDirectories(pyronautDir.resolve(DEV_DIR));
+        DevReloadFiles.deleteRecursively(pyronautDir.resolve(PROCESSOR_MAIN_INCREMENTAL));
+        Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
-        List<String> options = readStrings(pyronautDir.resolve(PROCESSOR_OPTIONS));
+        List<String> options = DevReloadFiles.readStrings(pyronautDir.resolve(DevReloadFiles.PROCESSOR_OPTIONS));
         Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, runtime,
-            readLines(pyronautDir.resolve(BUILD_DEPENDENCIES_MANIFEST)), options);
+            DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST)), options);
 
         DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
         Runtime.getRuntime().addShutdownHook(new Thread(devRuntime::close, "pyronaut-dev-shutdown"));
@@ -154,34 +148,34 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<String> options) throws IOException {
         // every path list is an argument file, one path per line: an inline list is split on commas and the path
         // separator, which a project directory may contain
-        writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
-        writeLines(devDir.resolve("processor.argfile"), processorPath.stream().map(Path::toString).toList());
-        writeLines(devDir.resolve("options.argfile"), options);
+        DevReloadFiles.writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
+        DevReloadFiles.writeLines(devDir.resolve("processor.argfile"), processorPath.stream().map(Path::toString).toList());
+        DevReloadFiles.writeLines(devDir.resolve("options.argfile"), options);
         Properties properties = new Properties();
         properties.setProperty("micronaut.dev.main-class", MAIN_CLASS);
         properties.setProperty("micronaut.dev.project-dir", root.toString());
         properties.setProperty("micronaut.dev.strategy", "restart");
-        properties.setProperty("micronaut.dev.reloadable", pathList(devDir, "reloadable", List.of(classes)));
+        properties.setProperty("micronaut.dev.reloadable", DevReloadFiles.pathList(devDir, "reloadable", List.of(classes)));
         properties.setProperty("micronaut.dev.compile-classpath", "@compile.argfile");
         properties.setProperty("micronaut.dev.processor-path", "@processor.argfile");
         if (Files.isDirectory(python)) {
-            properties.setProperty("micronaut.dev.sources.python", pathList(devDir, "sources-python", List.of(python)));
+            properties.setProperty("micronaut.dev.sources.python", DevReloadFiles.pathList(devDir, "sources-python", List.of(python)));
             properties.setProperty("micronaut.dev.compile.python.output", classes.toString());
             properties.setProperty("micronaut.dev.compile.python.options", "@options.argfile");
         }
         if (Files.isDirectory(java)) {
             // compiled with the Python sources, into the same output
-            properties.setProperty("micronaut.dev.sources.java", pathList(devDir, "sources-java", List.of(java)));
+            properties.setProperty("micronaut.dev.sources.java", DevReloadFiles.pathList(devDir, "sources-java", List.of(java)));
             properties.setProperty("micronaut.dev.compile.java.output", classes.toString());
             properties.setProperty("micronaut.dev.compile.java.options", "@options.argfile");
         }
         List<Path> configRoots = config.stream().filter(Files::isDirectory).toList();
         if (!configRoots.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.config", pathList(devDir, "resources-config", configRoots));
+            properties.setProperty("micronaut.dev.resources.config", DevReloadFiles.pathList(devDir, "resources-config", configRoots));
         }
         List<Path> other = additional.stream().filter(Files::isDirectory).toList();
         if (!other.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.other", pathList(devDir, "resources-other", other));
+            properties.setProperty("micronaut.dev.resources.other", DevReloadFiles.pathList(devDir, "resources-other", other));
         }
         Path manifest = devDir.resolve("dev.properties");
         try (OutputStream out = Files.newOutputStream(manifest)) {
@@ -199,7 +193,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> additional = new ArrayList<>();
         List<Path> runtime = new ArrayList<>();
         for (URL url : classpath) {
-            Path entry = path(url);
+            Path entry = DevReloadFiles.path(url);
             if (entry.equals(classes)) {
                 continue;
             }
@@ -238,59 +232,6 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         launcher.call();
     }
 
-    private static Path resolve(Path root, String configured) {
-        Path path = Path.of(configured);
-        return (path.isAbsolute() ? path : root.resolve(path)).toAbsolutePath().normalize();
-    }
-
-    private static Path path(URL url) {
-        try {
-            return Path.of(url.toURI()).toAbsolutePath().normalize();
-        } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("Not a file URL: " + url, e);
-        }
-    }
-
-    private static List<Path> readLines(Path file) {
-        return readStrings(file).stream().map(Path::of).toList();
-    }
-
-    private static List<String> readStrings(Path file) {
-        if (!Files.isRegularFile(file)) {
-            return List.of();
-        }
-        try {
-            return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
-                .map(String::strip)
-                .filter(line -> !line.isEmpty())
-                .toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException("Cannot read " + file, e);
-        }
-    }
-
-    private static void deleteRecursively(Path directory) throws IOException {
-        if (!Files.isDirectory(directory)) {
-            return;
-        }
-        try (var files = Files.walk(directory)) {
-            for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(file);
-            }
-        }
-    }
-
-    /**
-     * Writes a path list to an argument file beside the manifest.
-     *
-     * @return The manifest value naming it
-     */
-    private static String pathList(Path devDir, String name, List<Path> paths) throws IOException {
-        String file = name + ".argfile";
-        writeLines(devDir.resolve(file), paths.stream().map(Path::toString).toList());
-        return "@" + file;
-    }
-
     private static List<Path> withDirectory(List<Path> paths, Path directory) {
         if (paths.contains(directory)) {
             return paths;
@@ -298,10 +239,6 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> result = new ArrayList<>(paths);
         result.add(directory);
         return result;
-    }
-
-    private static void writeLines(Path file, List<String> lines) throws IOException {
-        Files.write(file, lines, StandardCharsets.UTF_8);
     }
 
     /**
