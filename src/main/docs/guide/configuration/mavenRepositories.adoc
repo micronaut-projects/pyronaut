@@ -204,7 +204,7 @@ url = "https://maven.example.org/central/"
 mirror-of = "mavenCentral,central"
 
 [maven.version-overrides]
-"org.graalvm.python:python-language" = "25.5.5"
+"org.graalvm.python:python-language" = "25.6.5"
 
 [maven.verification]
 lock-file = "/trusted/bundle/pyronaut.lock"

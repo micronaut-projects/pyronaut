@@ -22,6 +22,7 @@ import io.micronaut.dev.test.TestOutput;
 import io.micronaut.dev.test.TestReportListener;
 import io.micronaut.dev.test.TestRunStarted;
 import io.micronaut.dev.test.TestRunSummary;
+import org.junit.platform.engine.UniqueId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,7 +74,6 @@ public final class PyronautTestEventsListener implements TestReportListener {
     public static final String SOURCES_PROPERTY = "pyronaut.dev.test.sources";
 
     private static final Logger LOG = LoggerFactory.getLogger(PyronautTestEventsListener.class);
-    private static final String PYTEST_TEST_SEGMENT = "[test:";
     private static final String DYNAMIC_TEST_SEGMENT = "[dynamic-test:";
 
     private final Path file;
@@ -177,13 +177,18 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * engine gives it, or relative to the tests directory.
      */
     String testId(TestId test) {
-        String uniqueId = test.uniqueId();
         String className = test.className();
-        int segment = uniqueId.lastIndexOf(PYTEST_TEST_SEGMENT);
-        if (className.endsWith(".py") && segment >= 0) {
-            int end = uniqueId.indexOf(']', segment);
-            String name = uniqueId.substring(segment + PYTEST_TEST_SEGMENT.length(), end < 0 ? uniqueId.length() : end);
-            return pytestFile(className) + "::" + name;
+        if (className.endsWith(".py") && test.uniqueId().startsWith("[engine:pyronaut-pytest]")) {
+            UniqueId.Segment segment = UniqueId.parse(test.uniqueId()).getLastSegment();
+            String value = segment.getValue();
+            if ("invocation".equals(segment.getType())) {
+                int node = value.indexOf("::");
+                if (node >= 0) {
+                    return pytestFile(className) + value.substring(node);
+                }
+            } else if ("test".equals(segment.getType())) {
+                return pytestFile(className) + "::" + value;
+            }
         }
         String source = sources.get(className);
         if (source == null && sourcesFile != null) {
@@ -194,7 +199,7 @@ public final class PyronautTestEventsListener implements TestReportListener {
         if (source != null) {
             // What JUnit calls a test it was handed while the file ran is its position among the others, which says
             // nothing to whoever reads the file: the name it shows is the one the file gives it
-            return source + "::" + (uniqueId.contains(DYNAMIC_TEST_SEGMENT) ? test.displayName() : test.name());
+            return source + "::" + (test.uniqueId().contains(DYNAMIC_TEST_SEGMENT) ? test.displayName() : test.name());
         }
         return className + "::" + test.name();
     }

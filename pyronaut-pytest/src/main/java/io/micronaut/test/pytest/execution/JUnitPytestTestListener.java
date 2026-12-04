@@ -67,6 +67,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
     private final Map<String, TestStreamOutput> outputByTest = new LinkedHashMap<>();
     private final Map<String, TestExecutionResult> lifecycleFailures = new LinkedHashMap<>();
     private final Map<String, Long> testStartNanos = new HashMap<>();
+    private final Set<String> afterEachCompleted = new HashSet<>();
     private final Map<String, TestDescriptor> invocations = new LinkedHashMap<>();
     private final Set<PytestTestDescriptor> startedSources = new LinkedHashSet<>();
     private final Set<PytestTestDescriptor> finishedSources = new HashSet<>();
@@ -160,11 +161,20 @@ public class JUnitPytestTestListener implements PytestTestListener {
     }
 
     @Override
+    public void beforeTeardown(String testId, Value item) {
+        // Micronaut afterEach callbacks must see the application context before
+        // fixture finalizers stop it; the result is reported after teardown.
+        if (invocation(testId) != null && afterEachCompleted.add(testId)) {
+            runAfterEach(testId, item);
+        }
+    }
+
+    @Override
     public void afterTest(String testId, Value item, TestExecutionResult result) {
         LOG.debug("Pytest finished test: {} with result: {}", testId, result);
         TestExecutionResult finalResult = mergeLifecycleFailure(testId, result);
         TestDescriptor testDescriptor = invocation(testId);
-        if (testDescriptor != null) {
+        if (testDescriptor != null && !afterEachCompleted.remove(testId)) {
             runAfterEach(testId, item);
         }
         finalResult = mergeLifecycleFailure(testId, finalResult);

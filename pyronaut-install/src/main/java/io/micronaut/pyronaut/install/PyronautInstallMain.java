@@ -272,7 +272,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         InstallScope progressScope = InstallScope.BUILD;
         progressReporter.startScope(progressScope);
         try {
-            new NativeClasspathInstaller(resolver).install(
+            new NativeClasspathInstaller(resolver, ToolClasspathInstaller.packagedBundledArtifacts()).install(
                 setupModel,
                 descriptors.toAbsolutePath().normalize(),
                 resolveLocalRepository(root),

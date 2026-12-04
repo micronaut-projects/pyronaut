@@ -23,6 +23,11 @@ import java.util.Set;
 import java.util.function.Function;
 
 final class NativeImageConfigurationSupport {
+    private static final Set<String> MICRONAUT_NATIVE_IMAGE_MODULES = Set.of(
+        "io.micronaut:micronaut-core",
+        "io.micronaut:micronaut-inject"
+    );
+
     private NativeImageConfigurationSupport() {
     }
 
@@ -34,7 +39,12 @@ final class NativeImageConfigurationSupport {
         // the configuration of every library that has metadata is left out: the builder restates what Micronaut needs
         List<String> exclusions = ReachabilityMetadata.exclusions(selectedModules, runtimeClasspath, entry -> {
             String gav = gavResolver.apply(entry);
-            return gav == null ? null : gav.substring(0, gav.lastIndexOf(':'));
+            if (gav == null) {
+                return null;
+            }
+            String module = gav.substring(0, gav.lastIndexOf(':'));
+            // Keep Micronaut's feature registration and build-time initialization options.
+            return MICRONAUT_NATIVE_IMAGE_MODULES.contains(module) ? null : module;
         });
         command.addAll(exclusions);
         if (verbose) {
