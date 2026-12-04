@@ -19,6 +19,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,6 +65,34 @@ class LauncherProcessorStateTest {
         Map<SourceKind, SourceCompiler> compilers = Map.of(SourceKind.PYTHON, new Compiler(Set.of(SourceKind.PYTHON), Set.of()));
 
         assertSame(compilers, LauncherProcessorState.releasingAfterCompilation(compilers, null));
+    }
+
+    @Test
+    void theLauncherOfTheseTestsHoldsTheOpenApiVisitor() {
+        Map<SourceKind, SourceCompiler> compilers = Map.of(SourceKind.PYTHON, new Compiler(Set.of(SourceKind.PYTHON), Set.of()));
+
+        Map<SourceKind, SourceCompiler> releasing = LauncherProcessorState.releasingAfterCompilation(compilers);
+
+        assertNotSame(compilers.get(SourceKind.PYTHON), releasing.get(SourceKind.PYTHON));
+    }
+
+    @Test
+    void aNativeImageReleasesTheVisitorItHoldsWithoutLookingItUp() {
+        String property = "org.graalvm.nativeimage.imagecode";
+        String previous = System.getProperty(property);
+        System.setProperty(property, "runtime");
+        try {
+            // the loader does not hold the visitor: the image does
+            Runnable release = LauncherProcessorState.release(new URLClassLoader(new URL[0], null));
+            assertNotNull(release);
+            release.run();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
     }
 
     /**

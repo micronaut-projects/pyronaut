@@ -467,8 +467,9 @@ footer strong {
 .stat.excluded { --tone: var(--skipped); }
 .stat.ineligible { --tone: var(--ineligible); }
 .stat.bridge { --tone: var(--accent-2); }
-.stat.skipped { --tone: var(--failed); }
-.stat.skipped.nonzero .value { color: var(--failed); }
+/* a skipped function did not compile, unlike a skipped test: the overrides are those of the static compilation page */
+.static-compilation .stat.skipped { --tone: var(--failed); }
+.static-compilation .stat.skipped.nonzero .value { color: var(--failed); }
 .bar .compiled { background: linear-gradient(90deg, #12b981, var(--passed)); }
 .bar .candidate { background: var(--candidate); }
 .bar .excluded { background: var(--skipped); }
@@ -479,10 +480,10 @@ footer strong {
 .pill.ineligible { color: var(--ineligible); background: var(--ineligible-soft); }
 .test.compiled { --tone: var(--passed); --tone-soft: var(--passed-soft); }
 .test.candidate { --tone: var(--candidate); --tone-soft: var(--candidate-soft); }
-.test.skipped { --tone: var(--failed); --tone-soft: var(--failed-soft); }
+.static-compilation .test.skipped { --tone: var(--failed); --tone-soft: var(--failed-soft); }
 .test.excluded { --tone: var(--skipped); --tone-soft: var(--skipped-soft); }
 .test.ineligible { --tone: var(--ineligible); --tone-soft: var(--ineligible-soft); }
-.test.skipped > summary::before { opacity: 1; }
+.static-compilation .test.skipped > summary::before { opacity: 1; }
 .facts { color: var(--muted); font-size: .84rem; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
 .section.reasons { --section-tone: var(--failed); }
 ol.reasons { margin: 0; padding-left: 20px; font-size: .9rem; }
