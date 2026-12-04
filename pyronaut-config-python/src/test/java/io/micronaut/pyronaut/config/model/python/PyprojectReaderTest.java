@@ -889,10 +889,10 @@ class PyprojectReaderTest {
             image-name = "example/demo"
             dockerfile = "docker/Dockerfile.jvm"
             dockerfile-native = "docker/Dockerfile.native"
-            jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i4"
-            native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4"
+            jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i6"
+            native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6"
             native-base-image = "gcr.io/distroless/base"
-            static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8"
+            static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8"
             static-native-base-image = "scratch"
             base-image = "registry.example.com/acme/pyronaut-runtime:1"
             """);
@@ -902,10 +902,10 @@ class PyprojectReaderTest {
         assertEquals("example/demo", model.settings().build().docker().imageName());
         assertEquals("docker/Dockerfile.jvm", model.settings().build().docker().dockerfile());
         assertEquals("docker/Dockerfile.native", model.settings().build().docker().dockerfileNative());
-        assertEquals("container-registry.oracle.com/graalvm/jdk:25i4", model.settings().build().docker().jvmBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4", model.settings().build().docker().nativeBuilderImage());
+        assertEquals("container-registry.oracle.com/graalvm/jdk:25i6", model.settings().build().docker().jvmBaseImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i6", model.settings().build().docker().nativeBuilderImage());
         assertEquals("gcr.io/distroless/base", model.settings().build().docker().nativeBaseImage());
-        assertEquals("container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8", model.settings().build().docker().staticNativeBuilderImage());
+        assertEquals("container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8", model.settings().build().docker().staticNativeBuilderImage());
         assertEquals("scratch", model.settings().build().docker().staticNativeBaseImage());
         assertEquals("registry.example.com/acme/pyronaut-runtime:1", model.settings().build().docker().baseImage());
     }

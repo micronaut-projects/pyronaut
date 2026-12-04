@@ -75,7 +75,7 @@ public final class ContextClassLoaderBeanDefinitionsProvider implements BeanDefi
                 if (className.startsWith("io.micronaut.controlpanel.")) {
                     continue;
                 }
-                addReference(className, classLoader, references, false);
+                addReference(className, classLoader, references);
             }
         } catch (IOException e) {
             throw new IllegalStateException("Unable to discover bean definitions from launcher classloader", e);
@@ -185,7 +185,7 @@ public final class ContextClassLoaderBeanDefinitionsProvider implements BeanDefi
                 children
                     .filter(Files::isRegularFile)
                     .map(path -> path.getFileName().toString())
-                    .forEach(className -> addReference(className, classLoader, references, true));
+                    .forEach(className -> addReference(className, classLoader, references));
             }
         } catch (URISyntaxException e) {
             throw new IOException("Invalid bean definition service URL: " + resource, e);
@@ -213,18 +213,20 @@ public final class ContextClassLoaderBeanDefinitionsProvider implements BeanDefi
                 if (name.startsWith(prefix)) {
                     String className = name.substring(prefix.length());
                     if (!className.isEmpty() && !className.contains("/")) {
-                        addReference(className, classLoader, references, true);
+                        addReference(className, classLoader, references);
                     }
                 }
             }
         }
     }
 
-    private static void addReference(String className, ClassLoader classLoader, List<BeanDefinitionReference<?>> references, boolean requirePresent) {
+    private static void addReference(String className, ClassLoader classLoader, List<BeanDefinitionReference<?>> references) {
         Object instance = instantiateReference(className, classLoader);
         if (instance instanceof BeanDefinitionReference<?> reference) {
             try {
-                if (!requirePresent || reference.isPresent()) {
+                // A launcher reference too: one whose type is absent, such as the javax.inject provider, would otherwise
+                // reach every beans predicate, which may ask for its bean type
+                if (reference.isPresent()) {
                     references.add(reference);
                 }
             } catch (Throwable ignored) {
