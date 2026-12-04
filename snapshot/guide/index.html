@@ -9711,6 +9711,23 @@ before using it.</p>
 <p>An existing <code>.venv</code> that GraalPy did not create fails the command, because the embedded runtime cannot use its packages. Remove it and run <code>pyronaut install</code> again, or, when uv created it, recreate it with GraalPy as described in <a href="#python-uv-run">Running Pyronaut with uv run</a>.</p>
 </div>
 <div class="sect3">
+<h4 id="python-native-packages">Packages with native extensions</h4>
+<div class="paragraph">
+<p>GraalPy can only install wheels built for GraalPy (tags such as <code>graalpy313-graalpy253_313_native</code>); it cannot use CPython or <code>abi3</code> wheels.
+GraalPy&#8217;s <code>pip</code> looks for them on PyPI and on GraalPy&#8217;s own wheel index, <a href="https://www.graalvm.org/python/wheels/" class="bare">https://www.graalvm.org/python/wheels/</a>, unless <code>PIP_INDEX_URL</code> is set.
+uv does not know about GraalPy&#8217;s index; a <a href="#python-uv-projects">uv project</a> has to declare it as a <code><a id="tool.uv.index"></a></code> to use those wheels.
+For a package that has no GraalPy wheel for the current platform, <code>pip</code> downloads the source distribution and compiles it, which for packages such as NumPy, pandas, SciPy, or pyarrow can take a long time and needs their native build tools (compilers, CMake, Rust, or system libraries such as Arrow C++).</p>
+</div>
+<div class="paragraph">
+<p><code>pyronaut install</code> prints a warning for each package that <code>pip</code> builds from source as soon as it downloads the source distribution, and, if the install fails, names those packages again after `pip&#8217;s output.</p>
+</div>
+<div class="paragraph">
+<p>GraalPy publishes most of its wheels for Linux x86_64 and aarch64. For example, with GraalPy 25.4 GraalPy&#8217;s index has wheels of NumPy and pandas for both Linux architectures and of pyarrow, scikit-learn, and orjson for Linux x86_64 only, but none of these for macOS. Some projects, such as <code>pydantic-core</code>, publish GraalPy wheels on PyPI for all three platforms.
+When a dependency has no GraalPy wheel for your platform, install the tools it needs to build, pin a version that has a GraalPy wheel, or run <code>pyronaut install</code> on Linux (for example in a container).
+<code>pyronaut doctor</code> reports GraalPy&#8217;s published compatibility results for the declared packages.</p>
+</div>
+</div>
+<div class="sect3">
 <h4 id="python-uv-projects">uv projects</h4>
 <div class="paragraph">
 <p>When the project has a <code>uv.lock</code> file, is a member of a uv workspace (an ancestor <code>pyproject.toml</code> declares <code>[tool.uv.workspace]</code> and has a <code>uv.lock</code>), or declares a <code>[tool.uv]</code> table, and <code>uv</code> is on the <code>PATH</code>, <code>pyronaut install</code> runs <code>uv sync</code> instead of <code>pip</code>:</p>
