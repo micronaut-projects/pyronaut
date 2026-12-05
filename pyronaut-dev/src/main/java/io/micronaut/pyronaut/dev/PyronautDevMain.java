@@ -45,7 +45,6 @@ import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.processor.PyronautProcessorMain;
 import io.micronaut.pyronaut.test.PyronautTestMain;
 import io.micronaut.pyronaut.test.TestProgressReporter;
-import io.micronaut.python.processing.model.ScriptDef;
 import io.micronaut.pyronaut.testresources.DirectSourceTestResourcesSession;
 import io.micronaut.pyronaut.testresources.PyronautTestResourcesServerMain;
 import io.micronaut.pyronaut.validateconfig.PyronautValidateConfigMain;
@@ -916,17 +915,16 @@ public final class PyronautDevMain implements Callable<Integer> {
             // Open the reporter before the Python runtime bootstraps and the test
             // classes load: its "Starting test runtime" row covers that wait too.
             try (TestProgressReporter reporter = TestProgressReporter.create(originalErr, invocation.verbose())) {
-                if (pythonSource) {
-                    GraalPyContextFactory.bootstrapReusableContext(
+                Context pythonContext = pythonSource
+                    ? GraalPyContextFactory.bootstrapReusableContext(
                         InMemoryTargetTypeMappings.expose(applicationClassLoader),
                         Map.of(),
                         GraalPyContextFactory.APPLICATION_MAIN
-                    );
-                }
+                    ) : null;
 
                 now = System.currentTimeMillis();
                 LauncherDiscoveryRequestBuilder requestBuilder = LauncherDiscoveryRequestBuilder.request();
-                List<String> testClassNames = testClassNames(invocation.testSources());
+                List<String> testClassNames = testClassNames(invocation.testSources(), pythonContext);
                 if (testClassNames.isEmpty()) {
                     throw new IllegalArgumentException("No JUnit test classes were found in the supplied test sources");
                 }
@@ -1087,7 +1085,7 @@ public final class PyronautDevMain implements Callable<Integer> {
         return directory;
     }
 
-    private static List<String> testClassNames(List<Path> selectors) throws IOException {
+    private static List<String> testClassNames(List<Path> selectors, Context pythonContext) throws IOException {
         List<String> classNames = new ArrayList<>();
         for (Path file : sourceFiles(selectors)) {
             String source = Files.readString(file);
@@ -1110,7 +1108,7 @@ public final class PyronautDevMain implements Callable<Integer> {
                     Pattern callPattern = Pattern.compile("(?m)^\\s*(?:@?MicronautTest)\\s*(?:\\(|$)");
                     if (callPattern.matcher(source).find()) {
                         String moduleName = file.getFileName().toString().replaceFirst("\\.py$", "");
-                        String className = packageName + "." + ScriptDef.toJavaClassName(moduleName);
+                        String className = packageName + "." + PythonTestModule.javaName(pythonContext, moduleName, source);
                         if (!classNames.contains(className)) {
                             classNames.add(className);
                         }
