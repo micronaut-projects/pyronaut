@@ -210,6 +210,12 @@ class ReloadController:
             shutil.copytree(fixture_dir, project_dir)
             port = self._allocate_port()
             self._write_project_sources(project_dir, port)
+            test_module = project_dir / "tests" / "test_micronaut_integration.py"
+            with test_module.open("a", encoding="utf-8") as source:
+                source.write(
+                    "\nclass TestMicronautIntegration:\n    pass\n"
+                    "\ndef test_not_selected():\n    assert False\n"
+                )
 
             install_result = self._run_cli("install", "--project-dir", str(project_dir))
             self.assertEqual(0, install_result.returncode, install_result.stderr)
@@ -251,6 +257,8 @@ class ReloadController:
                 "test",
                 "--project-dir",
                 str(project_dir),
+                "--tests",
+                "tests/test_micronaut_integration.py::test_pyronaut_test_invocation",
             )
             self.assertEqual(0, test_result.returncode, test_result.stdout + "\n" + test_result.stderr)
             combined_output = test_result.stdout + test_result.stderr
