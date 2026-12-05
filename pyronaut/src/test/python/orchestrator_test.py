@@ -3713,6 +3713,22 @@ mode = "jvm"
             command_line.index("-cp"),
         )
 
+    def test_jvm_dev_keeps_explicit_environment_properties_in_command_line_order(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            command_line, _ = cli._build_dev_delegate_invocation(
+                ["--project-dir", str(project), "-Dmicronaut.environments=qa", "--property", "micronaut.environments=staging"],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+
+        self.assertEqual(
+            ["-Dmicronaut.environments=qa", "-Dmicronaut.environments=staging"],
+            [argument for argument in command_line if argument.startswith("-Dmicronaut.environments=")],
+        )
+
     def test_native_dev_and_test_disable_test_resources_client_when_test_resources_are_disabled(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -7171,6 +7187,105 @@ additional-test-resources = ["test-fixtures"]
                     )
                 self._assert_keeps_running_until_fixed(session, during, config.name)
                 self.assertNotIn(f"application-{inactive}.toml", session.stderr)
+
+    def test_dev_waits_for_the_validation_profile_to_be_readable_before_restarting(self):
+        for custom in (False, True):
+            with self.subTest(custom=custom), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                if custom:
+                    with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
+                        manifest.write(
+                            "\n[tool.pyronaut.validation.run]\nenvironments = ['validation']\n"
+                            "resources-dirs = ['validation-config']\n"
+                        )
+                    directory = project / "validation-config"
+                    directory.mkdir()
+                    config = directory / "application-validation.toml"
+                else:
+                    config = project / "config" / "application-dev.toml"
+
+                def break_config():
+                    config.write_text("[broken", encoding="utf-8")
+                    (project / "src" / "controller.py").write_text("print('changed')\n", encoding="utf-8")
+
+                session, during = self._session_with_broken_file(
+                    project, break_config, config.unlink, args=("-Dmicronaut.environments=staging",)
+                )
+                self._assert_keeps_running_until_fixed(session, during, config.name)
+
+    def test_dev_no_validate_skips_the_validation_profile_on_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            config = project / "config" / "application-dev.toml"
+            session = self._dev_session(
+                project,
+                {2: lambda: config.write_text("[broken", encoding="utf-8"), 10: lambda: None},
+                args=("--no-validate", "-Dmicronaut.environments=staging"),
+            )
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertFalse(any("pyronaut-validate-config" in command[0] for command in session.executed))
+
+    def test_dev_retries_when_the_install_check_cannot_read_requirements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            source = project / "src" / "controller.py"
+            unreadable = False
+            sessions = []
+            stale = cli._stale_install_reason
+
+            def check_install(root):
+                if unreadable:
+                    raise PermissionError(root / "requirements.txt")
+                return stale(root)
+
+            def edit_source():
+                nonlocal unreadable
+                unreadable = True
+                source.write_text("print('changed')\n", encoding="utf-8")
+
+            def read_requirements():
+                nonlocal unreadable
+                self.assertFalse(sessions[0].started[0].terminated)
+                unreadable = False
+
+            with patch.object(cli, "_stale_install_reason", side_effect=check_install):
+                session = self._dev_session(
+                    project, {2: edit_source, 8: read_requirements, 14: lambda: None}, on_start=sessions.append
+                )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+
+    def test_dev_launches_when_the_initial_dependency_snapshot_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            uv_settings = (project / "uv.toml").resolve()
+            uv_settings.touch()
+            sessions = []
+            unreadable = True
+            original = Path.read_bytes
+
+            def read_bytes(path):
+                if path == uv_settings and unreadable:
+                    raise PermissionError(path)
+                return original(path)
+
+            def allow_reading():
+                nonlocal unreadable
+                self.assertEqual(1, len(sessions[0].started))
+                self.assertFalse(sessions[0].started[0].terminated)
+                unreadable = False
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(Path, "read_bytes", read_bytes):
+                session = self._dev_session(
+                    project, {5: allow_reading, 13: lambda: None}, on_start=sessions.append
+                )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
 
     def test_dev_recovers_from_a_source_only_edit_when_the_reload_process_has_stopped(self):
         for edit_during_refresh in (False, True):

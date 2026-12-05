@@ -155,7 +155,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> processorPath = DevReloadFiles.withoutNativeProvidedArtifacts(buildDependencies);
         // and javac compiles what they generate against the compiler jars the image was built with, as pyronaut process
         List<Path> compileClasspath = DevReloadFiles.withNativeCompilerClasspath(runtime);
-        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options);
+        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options, model.pyronaut().processor().pythonIncrementalMode());
 
         // the context class loader of the runtime's threads, and of those they start in turn, such as the event loop
         // threads a stopping server starts as it closes its connections: the run command's own loader also holds the
@@ -185,7 +185,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<Path> additional,
                               List<Path> compileClasspath,
                               List<Path> processorPath,
-                              List<String> options) throws IOException {
+                              List<String> options,
+                              String pythonIncrementalMode) throws IOException {
         // every path list is an argument file, one path per line: an inline list is split on commas and the path
         // separator, which a project directory may contain
         DevReloadFiles.writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
@@ -202,6 +203,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             properties.setProperty("micronaut.dev.sources.python", DevReloadFiles.pathList(devDir, "sources-python", List.of(python)));
             properties.setProperty("micronaut.dev.compile.python.output", classes.toString());
             properties.setProperty("micronaut.dev.compile.python.options", "@options.argfile");
+            // what a reload recompiles, as pyronaut process decides it for the same setting
+            properties.setProperty("micronaut.dev.compile.python.incremental-mode", pythonIncrementalMode);
         }
         if (Files.isDirectory(java)) {
             // compiled with the Python sources, into the same output

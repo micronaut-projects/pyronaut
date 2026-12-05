@@ -768,6 +768,7 @@ def run(
                 process_pass="main",
                 no_install=no_install,
                 processor_args=processor_args,
+                no_validate=no_validate,
             )
 
         if command in {"dev", "run"}:
@@ -3621,6 +3622,116 @@ def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str
     return int(completed.returncode)
 
 
+_GRAALPY_WHEELS_URL = "https://www.graalvm.org/python/wheels/"
+# pip reports a source distribution it fetched for the project being installed
+# with two-space indentation; nested build-dependency output is indented further.
+_PIP_SOURCE_DIST = re.compile(
+    r"^  (?:Downloading|Using cached|Obtaining|Processing) (?:\S*/)?(?P<file>[^/\s]+?)\.(?:tar\.gz|tar\.bz2|tar\.xz|zip|tgz)\b"
+)
+_PIP_BUILDING_WHEEL = re.compile(r"^  Building wheel for (?P<name>\S+) \(")
+
+
+def _source_dist_name(filename: str) -> tuple[str, str]:
+    """``("pyarrow", "24.0.0")`` for ``pyarrow-24.0.0``."""
+    name, _, version = filename.rpartition("-")
+    return (name, version) if name else (filename, "")
+
+
+def _platform_display_name() -> str:
+    system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(sys.platform, sys.platform)
+    return f"{system} {platform.machine().lower()}"
+
+
+class _PipSourceBuildWatcher:
+    """Spot the packages pip builds from source while ``pip install`` runs.
+
+    GraalPy can only install wheels built for GraalPy; everything else is an
+    sdist that pip compiles locally, which for packages with native code can
+    take a long time and needs their native toolchains.
+    """
+
+    def __init__(self) -> None:
+        self.source_builds: dict[str, str] = {}
+
+    def feed(self, line: str) -> tuple[str, str] | None:
+        """Record ``line``; return ``(name, version)`` for a newly seen source build."""
+        match = _PIP_SOURCE_DIST.match(line)
+        if match is None:
+            return None
+        name, version = _source_dist_name(match.group("file"))
+        if name.lower() in (known.lower() for known in self.source_builds):
+            return None
+        self.source_builds[name] = version
+        return name, version
+
+    def building(self, line: str) -> str | None:
+        match = _PIP_BUILDING_WHEEL.match(line)
+        return match.group("name") if match is not None else None
+
+
+def _pip_source_build_warning(name: str, version: str) -> str:
+    package = f"{name} {version}".strip()
+    return (
+        f"No GraalPy wheel of {package} for {_platform_display_name()}; pip is building it from source, "
+        f"which can take a long time and needs the package's native build tools"
+    )
+
+
+def _pip_source_build_failure_hint(source_builds: Sequence[str]) -> str:
+    return (
+        f"pip had to build {', '.join(source_builds)} from source because it found no GraalPy wheel for "
+        f"{_platform_display_name()} on PyPI or {_GRAALPY_WHEELS_URL}. Install the native build tools these packages need, "
+        f"pin versions that have GraalPy wheels, or install on a platform that has them (GraalPy publishes most "
+        f"wheels for Linux x86_64 and aarch64)."
+    )
+
+
+def _run_pip_install(runner: RunnerWithEnv, command_line: list[str], env: dict[str, str] | None, step) -> int:
+    """Run ``pip install`` and say which packages it builds from source.
+
+    The output stays hidden unless pip fails, like
+    :func:`_run_showing_output_on_failure`, but a source build is announced as
+    soon as pip downloads the sdist, before the build starts.
+    """
+    if runner is not _run_subprocess:
+        return runner(command_line, env)
+    console = _progress_console()
+    watcher = _PipSourceBuildWatcher()
+    output: list[str] = []
+    base_label = step.label
+    try:
+        process = subprocess.Popen(
+            command_line, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        )
+    except OSError as exception:
+        print(f"Failed executing delegated command: {exception}", file=sys.stderr)
+        return INTERNAL_ERROR
+    try:
+        assert process.stdout is not None
+        for raw in process.stdout:
+            line = raw.rstrip("\r\n")
+            output.append(line)
+            source_build = watcher.feed(line)
+            if source_build is not None:
+                console.warn(_pip_source_build_warning(*source_build))
+            building = watcher.building(line)
+            if building is not None:
+                step.label = f"{base_label} (building {building} from source)"
+        returncode = process.wait()
+    except KeyboardInterrupt:
+        process.kill()
+        process.wait()
+        return 130
+    finally:
+        step.label = base_label
+    if returncode != 0:
+        for line in output:
+            console.print(line)
+        if watcher.source_builds:
+            console.fail(_pip_source_build_failure_hint(list(watcher.source_builds)))
+    return int(returncode)
+
+
 def _run_fat_jar_build(
     *,
     project_dir: Path,
@@ -6272,8 +6383,8 @@ def _run_with_auto_restart(
     process_pass: str | None = None,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    no_validate: bool = False,
 ) -> int:
-    validate_on_restart = True
     if poll_interval <= 0:
         poll_interval = 0.25
     if debounce_seconds < 0:
@@ -6286,9 +6397,9 @@ def _run_with_auto_restart(
     source_snapshotter = snapshotter
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-    snapshot = snapshotter(project_root)
+    snapshot = _snapshot_if_readable(snapshotter, project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides)
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
     changed_at: float | None = None
     started = False
 
@@ -6345,7 +6456,7 @@ def _run_with_auto_restart(
             java_home_provider=java_home_provider,
             processor_args=processor_args,
         )
-        if code == SUCCESS and validate_on_restart:
+        if code == SUCCESS and not no_validate:
             code = _run_lifecycle_validation(
                 project_dir=str(project_root), scenario="dev",
                 runner=execute, resolver=resolver,
@@ -6411,7 +6522,7 @@ def _run_with_auto_restart(
         if reload_now != reload_in_process:
             reload_in_process = reload_now
             snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-            snapshot = snapshotter(project_root)
+            snapshot = _snapshot_if_readable(snapshotter, project_root)
 
         recovery_before_launch = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
         try:
@@ -6498,7 +6609,7 @@ def _run_with_auto_restart(
                 # application first so the install owns the terminal alone.
                 try:
                     reinstall = _stale_install_reason(project_root) is not None
-                except (RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError):
                     # changed again since the poll: the next poll reports it
                     continue
 
@@ -6570,8 +6681,10 @@ class _ProjectFiles:
         *,
         tests: bool = False,
         env_overrides: dict[str, str] | None = None,
+        validate_dev: bool = False,
     ) -> None:
         self._project_dir = project_dir
+        self._validate_dev = validate_dev
         default_environment = "test" if tests else "dev"
         configured = _micronaut_environments_property(args)
         if configured is None:
@@ -6601,21 +6714,39 @@ class _ProjectFiles:
             layout = _read_pyproject_sources(self._project_dir)
             _read_pyproject_toolchain_spec(self._project_dir)
             _read_pyproject_toolchain_type(self._project_dir)
-        except (RuntimeError, ValueError) as exc:
+            main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+            config_inputs = {(root, name) for root in roots for name in self._config_names}
+            if self._validate_dev:
+                # The dev validator uses its own run profile and resource layout.
+                pyronaut = _read_pyproject_pyronaut_table(self._project_dir) or {}
+                validation = pyronaut.get("validation")
+                if not isinstance(validation, dict):
+                    validation = {}
+                run = validation.get("run")
+                if not isinstance(run, dict):
+                    run = {}
+                if validation.get("enabled") is not False and run.get("enabled") is not False:
+                    validation_roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs")
+                    validation_profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
+                    validation_names = ("application.toml", *(f"application-{name}.toml" for name in validation_profiles))
+                    config_inputs.update(
+                        (root, name)
+                        for root in validation_roots or (*main_roots, "src/main/resources")
+                        for name in validation_names
+                    )
+        except (OSError, RuntimeError, ValueError) as exc:
             return (str(exc),)
-        roots = (layout.resources_dir, *layout.additional_resources_dirs, layout.test_resources_dir,
-                 *layout.additional_test_resources_dirs)
         problems: list[str] = []
-        for root in dict.fromkeys(roots):
-            for name in self._config_names:
-                config = _resolve_layout_dir(self._project_dir, root) / name
-                try:
-                    with config.open("rb") as fp:
-                        _toml_parser(name).load(fp)
-                except (FileNotFoundError, IsADirectoryError):
-                    continue
-                except (OSError, RuntimeError, ValueError) as exc:
-                    problems.append(f"{config} cannot be read: {exc}.")
+        for root, name in sorted(config_inputs):
+            config = _resolve_layout_dir(self._project_dir, root) / name
+            try:
+                with config.open("rb") as fp:
+                    _toml_parser(name).load(fp)
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
 
 
@@ -7438,7 +7569,7 @@ def _build_dev_delegate_invocation(
             ("micronaut.control-panel.security.access", "ANONYMOUS"),
         )):
             command_line.insert(command_line.index("-cp"), f"-D{property_name}={value}")
-    for jvm_arg in reversed(dev_jvm_args):
+    for jvm_arg in dev_jvm_args:
         command_line.insert(command_line.index("-cp"), jvm_arg)
     command_line.insert(command_line.index("-cp"), "-Dpyronaut.external.development=true")
     if reload_in_process:
@@ -13675,7 +13806,10 @@ def _ensure_project_virtualenv(
     if _delegation_trace_enabled():
         print(shlex.join(command_line), file=sys.stderr)
     with progress.step(label, done=done) as step:
-        exit_code = _run_showing_output_on_failure(runner, command_line, env)
+        if uv is not None:
+            exit_code = _run_showing_output_on_failure(runner, command_line, env)
+        else:
+            exit_code = _run_pip_install(runner, command_line, env, step)
         step.failed = exit_code != SUCCESS
     if exit_code != SUCCESS:
         return exit_code
