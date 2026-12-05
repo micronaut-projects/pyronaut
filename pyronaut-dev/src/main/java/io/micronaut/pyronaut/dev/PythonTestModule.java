@@ -27,11 +27,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class PythonTestModule {
-    private static final Pattern PYTHON_TYPE_PATTERN = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_][\\w]*)\\s*[:(]");
+    private static final Pattern PYTHON_TYPE_PATTERN = Pattern.compile("(?m)^\\h*+class\\h++([A-Za-z_][\\w]*)\\h*+[:(]");
     private static final Pattern PYTHON_JUNIT_MODULE_PATTERN = Pattern.compile(
-        "(?m)^\\s*from\\s+micronaut\\.test\\.extensions\\.junit5\\.annotation\\s+import\\s+.*\\bMicronautTest\\b.*$"
+        "(?m)^\\h*+from\\h++micronaut\\.test\\.extensions\\.junit5\\.annotation\\h++import\\h++.*\\bMicronautTest\\b"
     );
-    private static final Pattern PYTHON_JUNIT_MODULE_CALL = Pattern.compile("(?m)^\\s*(?:@?MicronautTest)\\s*(?:\\(|$)");
+    private static final Pattern PYTHON_JUNIT_MODULE_CALL = Pattern.compile("(?m)^\\h*+@?MicronautTest\\h*+(?:\\(|$)");
     private static final Source TOP_LEVEL_CLASS_NAMES = Source.newBuilder("python", """
         (lambda ast: lambda source: [
             node.name for node in ast.parse(source).body if isinstance(node, ast.ClassDef)
