@@ -3713,6 +3713,22 @@ mode = "jvm"
             command_line.index("-cp"),
         )
 
+    def test_jvm_dev_keeps_explicit_environment_properties_in_command_line_order(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            command_line, _ = cli._build_dev_delegate_invocation(
+                ["--project-dir", str(project), "-Dmicronaut.environments=qa", "--property", "micronaut.environments=staging"],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+
+        self.assertEqual(
+            ["-Dmicronaut.environments=qa", "-Dmicronaut.environments=staging"],
+            [argument for argument in command_line if argument.startswith("-Dmicronaut.environments=")],
+        )
+
     def test_native_dev_and_test_disable_test_resources_client_when_test_resources_are_disabled(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -5303,6 +5319,157 @@ type = "{toolchain}"
                 properties.write_bytes(f"micronaut.openapi.enabled\f{value}\r\n".encode())
                 self.assertIn((f"option:micronaut.openapi.enabled={value}", 0, 0),
                               cli._snapshot_dependency_inputs(project))
+
+    def _reloading_session_with_broken_file(self, project_dir, break_it, fix_it):
+        """The session of _session_with_broken_file, with the runtime reloading the sources in one process."""
+        with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+            cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+        ):
+            return self._session_with_broken_file(project_dir, break_it, fix_it)
+
+    def _reload_project_with_options(self, temp_dir):
+        project_dir = self._dev_project(temp_dir)
+        (project_dir / "__pyronaut__" / "annotation-processor-options.properties").write_text(
+            "options=micronaut.openapi.enabled\n", encoding="utf-8"
+        )
+        return project_dir
+
+    def _assert_reloading_process_left_alone(self, session, during, file_name):
+        self._assert_keeps_running_until_fixed(session, during, file_name, restarts=False)
+        self.assertEqual(1, len(session.started), "a new process was started for a file put back as it was")
+
+    def test_dev_reloading_in_process_stays_up_while_application_toml_cannot_be_parsed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            config = project_dir / "config" / "application.toml"
+            good = config.read_text(encoding="utf-8")
+            session, during = self._reloading_session_with_broken_file(
+                project_dir,
+                lambda: config.write_text(good + "\n[datasources.default\nbroken = \n", encoding="utf-8"),
+                lambda: config.write_text(good, encoding="utf-8"),
+            )
+            self._assert_reloading_process_left_alone(session, during, "application.toml")
+
+    def test_dev_reloading_in_process_stays_up_while_pyproject_toml_cannot_be_parsed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._reloading_session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut\nbroken = \n", encoding="utf-8"),
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_reloading_process_left_alone(session, during, "pyproject.toml")
+
+    def test_dev_reloading_in_process_stays_up_while_pyproject_toml_is_deleted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._reloading_session_with_broken_file(
+                project_dir,
+                manifest.unlink,
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_reloading_process_left_alone(session, during, "pyproject.toml")
+
+    def test_dev_reloading_in_process_stays_up_while_pyproject_toml_holds_an_invalid_toolchain(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._reloading_session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut.toolchain]\ndistribution = 'nonsense'\n", encoding="utf-8"),
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_reloading_process_left_alone(session, during, "pyproject.toml")
+
+    def test_dev_reloading_in_process_starts_a_new_process_when_the_corrected_pyproject_toml_differs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._reloading_session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut\nbroken = \n", encoding="utf-8"),
+                lambda: manifest.write_text(good + "\n[tool.pyronaut.dependencies]\nruntime = []\n", encoding="utf-8"),
+            )
+            self.assertFalse(during["terminated"])
+            self.assertEqual(2, len(session.started))
+
+    def test_dev_stays_up_when_processing_fails_after_the_generation_budget_is_spent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project_with_options(temp_dir)
+            source = project_dir / "src" / "controller.py"
+            launched = []
+            preflights = []
+            ticks = {"count": 0}
+            processes = []
+
+            class Process:
+                def __init__(self, status):
+                    self.status = status
+
+                def poll(self):
+                    return self.status
+
+            def process_runner(command_line, env):
+                status = cli.DEV_RELAUNCH_STATUS if not launched else 0
+                launched.append(command_line)
+                if status:
+                    marker = Path(env[cli._DEV_RELAUNCH_MARKER_ENV])
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text("generation budget spent\n", encoding="utf-8")
+                return Process(status)
+
+            def preflight(*args, **kwargs):
+                preflights.append(args)
+                return 7 if len(preflights) == 1 else cli.SUCCESS
+
+            def sleep(seconds):
+                ticks["count"] += 1
+                if ticks["count"] == 2:
+                    # the runtime is gone, and the correction is in a source only it would have seen
+                    source.write_text("print('corrected')\n", encoding="utf-8")
+                if ticks["count"] > 50:
+                    raise AssertionError("the session did not end")
+
+            clock = {"value": 0.0}
+
+            def monotonic():
+                clock["value"] += 0.1
+                return clock["value"]
+
+            stderr = io.StringIO()
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(cli, "_run_preflight", side_effect=preflight), patch.object(
+                cli, "_run_lifecycle_validation", return_value=cli.SUCCESS
+            ), redirect_stderr(stderr):
+                code = cli._run_with_auto_restart(  # noqa: SLF001
+                    project_dir,
+                    ["--project-dir", str(project_dir)],
+                    False,
+                    lambda command_line, env: 0,
+                    process_runner,
+                    self._resolver(),
+                    debug_vm=False,
+                    env_overrides=None,
+                    initial_preflight_done=True,
+                    poll_interval=0.01,
+                    debounce_seconds=0.05,
+                    snapshotter=cli._snapshot_watched_files,  # noqa: SLF001
+                    monotonic=monotonic,
+                    sleep=sleep,
+                    java_home_provider=None,
+                    local_repository=None,
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual(2, len(launched))
+            self.assertIn("exit code 7", stderr.getvalue())
 
     def test_dev_restarts_the_process_for_an_exclusion_inside_a_watched_root(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -7021,6 +7188,105 @@ additional-test-resources = ["test-fixtures"]
                 self._assert_keeps_running_until_fixed(session, during, config.name)
                 self.assertNotIn(f"application-{inactive}.toml", session.stderr)
 
+    def test_dev_waits_for_the_validation_profile_to_be_readable_before_restarting(self):
+        for custom in (False, True):
+            with self.subTest(custom=custom), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                if custom:
+                    with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
+                        manifest.write(
+                            "\n[tool.pyronaut.validation.run]\nenvironments = ['validation']\n"
+                            "resources-dirs = ['validation-config']\n"
+                        )
+                    directory = project / "validation-config"
+                    directory.mkdir()
+                    config = directory / "application-validation.toml"
+                else:
+                    config = project / "config" / "application-dev.toml"
+
+                def break_config():
+                    config.write_text("[broken", encoding="utf-8")
+                    (project / "src" / "controller.py").write_text("print('changed')\n", encoding="utf-8")
+
+                session, during = self._session_with_broken_file(
+                    project, break_config, config.unlink, args=("-Dmicronaut.environments=staging",)
+                )
+                self._assert_keeps_running_until_fixed(session, during, config.name)
+
+    def test_dev_no_validate_skips_the_validation_profile_on_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            config = project / "config" / "application-dev.toml"
+            session = self._dev_session(
+                project,
+                {2: lambda: config.write_text("[broken", encoding="utf-8"), 10: lambda: None},
+                args=("--no-validate", "-Dmicronaut.environments=staging"),
+            )
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertFalse(any("pyronaut-validate-config" in command[0] for command in session.executed))
+
+    def test_dev_retries_when_the_install_check_cannot_read_requirements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            source = project / "src" / "controller.py"
+            unreadable = False
+            sessions = []
+            stale = cli._stale_install_reason
+
+            def check_install(root):
+                if unreadable:
+                    raise PermissionError(root / "requirements.txt")
+                return stale(root)
+
+            def edit_source():
+                nonlocal unreadable
+                unreadable = True
+                source.write_text("print('changed')\n", encoding="utf-8")
+
+            def read_requirements():
+                nonlocal unreadable
+                self.assertFalse(sessions[0].started[0].terminated)
+                unreadable = False
+
+            with patch.object(cli, "_stale_install_reason", side_effect=check_install):
+                session = self._dev_session(
+                    project, {2: edit_source, 8: read_requirements, 14: lambda: None}, on_start=sessions.append
+                )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+
+    def test_dev_launches_when_the_initial_dependency_snapshot_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            uv_settings = (project / "uv.toml").resolve()
+            uv_settings.touch()
+            sessions = []
+            unreadable = True
+            original = Path.read_bytes
+
+            def read_bytes(path):
+                if path == uv_settings and unreadable:
+                    raise PermissionError(path)
+                return original(path)
+
+            def allow_reading():
+                nonlocal unreadable
+                self.assertEqual(1, len(sessions[0].started))
+                self.assertFalse(sessions[0].started[0].terminated)
+                unreadable = False
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(Path, "read_bytes", read_bytes):
+                session = self._dev_session(
+                    project, {5: allow_reading, 13: lambda: None}, on_start=sessions.append
+                )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+
     def test_dev_recovers_from_a_source_only_edit_when_the_reload_process_has_stopped(self):
         for edit_during_refresh in (False, True):
             with self.subTest(edit_during_refresh=edit_during_refresh), tempfile.TemporaryDirectory() as temp_dir:
@@ -7058,6 +7324,57 @@ additional-test-resources = ["test-fixtures"]
                 self.assertEqual(2, len(session.started))
                 self.assertEqual(3, processed)
                 self.assertIn("exit code 7", session.stderr)
+
+    def test_dev_recovers_after_a_requirements_only_fix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            requirements = project / "requirements.txt"
+            installs = []
+
+            def stale(*args):
+                return "requirements changed" if requirements.exists() else None
+
+            def install(*args, **kwargs):
+                if not requirements.exists():
+                    return cli.SUCCESS
+                installs.append(requirements.read_text(encoding="utf-8"))
+                return 7 if installs[-1] == "broken" else cli.SUCCESS
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(cli, "_stale_install_reason", side_effect=stale), patch.object(
+                cli, "_ensure_install_current", side_effect=install
+            ):
+                session = self._dev_session(
+                    project,
+                    {
+                        2: lambda: requirements.write_text("broken", encoding="utf-8"),
+                        9: lambda: requirements.write_text("corrected", encoding="utf-8"),
+                        16: lambda: None,
+                    },
+                )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertEqual(["broken", "corrected"], installs)
+
+    def test_dev_keeps_the_dependency_snapshot_when_an_existing_file_cannot_be_read(self):
+        for name in ("requirements.txt", "uv.lock"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                dependency = (project / name).resolve()
+                dependency.write_text("# valid\n", encoding="utf-8")
+                original = Path.read_bytes
+
+                def read_bytes(path):
+                    if path == dependency:
+                        raise PermissionError(path)
+                    return original(path)
+
+                snapshot = cli._snapshot_dependency_inputs(project)
+                with patch.object(Path, "read_bytes", read_bytes):
+                    self.assertIsNone(cli._snapshot_if_readable(cli._snapshot_dependency_inputs, project))
+                self.assertEqual(snapshot, cli._snapshot_dependency_inputs(project))
 
     def test_dev_stays_up_when_a_retry_of_the_refresh_raises(self):
         with tempfile.TemporaryDirectory() as temp_dir:

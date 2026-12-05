@@ -171,6 +171,12 @@ jobs:
             wrapper/dists
             jdks
 
+      - name: Pull the MySQL Test Resources image
+        # Test Resources uses this image by default. Pull once before the suites
+        # start so the download does not consume their client request timeout.
+        run: timeout 10m docker pull container-registry.oracle.com/mysql/community-server:26.7.1
+
       - name: "🧪 Run Docker-backed E2E and functional tests"
+        # Both suites launch Test Resources and MySQL on this runner.
         run: |
-          ./gradlew :micronaut-pyronaut:testPythonOrchestratorE2EFull :micronaut-functional-test-docker:test -Pdocker=true --no-daemon --continue
+          ./gradlew :micronaut-pyronaut:testPythonOrchestratorE2EFull :micronaut-functional-test-docker:test -Pdocker=true --no-daemon --no-parallel --continue

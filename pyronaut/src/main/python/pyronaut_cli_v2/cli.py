@@ -768,6 +768,7 @@ def run(
                 process_pass="main",
                 no_install=no_install,
                 processor_args=processor_args,
+                no_validate=no_validate,
             )
 
         if command in {"dev", "run"}:
@@ -6382,8 +6383,8 @@ def _run_with_auto_restart(
     process_pass: str | None = None,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    no_validate: bool = False,
 ) -> int:
-    validate_on_restart = True
     if poll_interval <= 0:
         poll_interval = 0.25
     if debounce_seconds < 0:
@@ -6396,9 +6397,9 @@ def _run_with_auto_restart(
     source_snapshotter = snapshotter
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-    snapshot = snapshotter(project_root)
+    snapshot = _snapshot_if_readable(snapshotter, project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides)
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
     changed_at: float | None = None
     started = False
 
@@ -6455,7 +6456,7 @@ def _run_with_auto_restart(
             java_home_provider=java_home_provider,
             processor_args=processor_args,
         )
-        if code == SUCCESS and validate_on_restart:
+        if code == SUCCESS and not no_validate:
             code = _run_lifecycle_validation(
                 project_dir=str(project_root), scenario="dev",
                 runner=execute, resolver=resolver,
@@ -6493,6 +6494,7 @@ def _run_with_auto_restart(
         if initial_preflight_done:
             initial_preflight_done = False
         else:
+            recovery_before_preflight = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
             preflight_code = _run_preflight(
                 str(project_root),
                 no_cache,
@@ -6505,7 +6507,13 @@ def _run_with_auto_restart(
                 processor_args=processor_args,
             )
             if preflight_code != SUCCESS:
-                return preflight_code
+                if not started:
+                    return preflight_code
+                print(f"Failed to refresh artifacts for restart (exit code {preflight_code}).", file=sys.stderr)
+                if not _refresh_on_each_change(recovery_before_preflight):
+                    return 130
+                initial_preflight_done = True
+                continue
 
         # A change to pyproject.toml may switch the toolchain, the reload mode or
         # the dependencies that provide micronaut-dev: decide again, and watch
@@ -6514,7 +6522,7 @@ def _run_with_auto_restart(
         if reload_now != reload_in_process:
             reload_in_process = reload_now
             snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-            snapshot = snapshotter(project_root)
+            snapshot = _snapshot_if_readable(snapshotter, project_root)
 
         recovery_before_launch = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
         try:
@@ -6561,7 +6569,13 @@ def _run_with_auto_restart(
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        next_snapshot = snapshotter(project_root)
+                        recovery_before_relaunch = _snapshot_if_readable(_recovery_inputs, project_root)
+                        next_snapshot = _snapshot_if_readable(snapshotter, project_root)
+                        if next_snapshot is None or project_files.unreadable():
+                            if not _refresh_on_each_change(recovery_before_relaunch):
+                                return 130
+                            initial_preflight_done = True
+                            break
                         if next_snapshot != snapshot:
                             install_code = _ensure_install_current(
                                 project_root,
@@ -6574,7 +6588,10 @@ def _run_with_auto_restart(
                                 java_home_provider=java_home_provider,
                             )
                             if install_code != SUCCESS:
-                                return install_code
+                                if not _refresh_on_each_change(recovery_before_relaunch):
+                                    return 130
+                                initial_preflight_done = True
+                                break
                         snapshot = next_snapshot
                         initial_preflight_done = False
                         break
@@ -6592,7 +6609,7 @@ def _run_with_auto_restart(
                 # application first so the install owns the terminal alone.
                 try:
                     reinstall = _stale_install_reason(project_root) is not None
-                except (RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError):
                     # changed again since the poll: the next poll reports it
                     continue
 
@@ -6664,8 +6681,10 @@ class _ProjectFiles:
         *,
         tests: bool = False,
         env_overrides: dict[str, str] | None = None,
+        validate_dev: bool = False,
     ) -> None:
         self._project_dir = project_dir
+        self._validate_dev = validate_dev
         default_environment = "test" if tests else "dev"
         configured = _micronaut_environments_property(args)
         if configured is None:
@@ -6695,21 +6714,39 @@ class _ProjectFiles:
             layout = _read_pyproject_sources(self._project_dir)
             _read_pyproject_toolchain_spec(self._project_dir)
             _read_pyproject_toolchain_type(self._project_dir)
-        except (RuntimeError, ValueError) as exc:
+            main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+            config_inputs = {(root, name) for root in roots for name in self._config_names}
+            if self._validate_dev:
+                # The dev validator uses its own run profile and resource layout.
+                pyronaut = _read_pyproject_pyronaut_table(self._project_dir) or {}
+                validation = pyronaut.get("validation")
+                if not isinstance(validation, dict):
+                    validation = {}
+                run = validation.get("run")
+                if not isinstance(run, dict):
+                    run = {}
+                if validation.get("enabled") is not False and run.get("enabled") is not False:
+                    validation_roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs")
+                    validation_profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
+                    validation_names = ("application.toml", *(f"application-{name}.toml" for name in validation_profiles))
+                    config_inputs.update(
+                        (root, name)
+                        for root in validation_roots or (*main_roots, "src/main/resources")
+                        for name in validation_names
+                    )
+        except (OSError, RuntimeError, ValueError) as exc:
             return (str(exc),)
-        roots = (layout.resources_dir, *layout.additional_resources_dirs, layout.test_resources_dir,
-                 *layout.additional_test_resources_dirs)
         problems: list[str] = []
-        for root in dict.fromkeys(roots):
-            for name in self._config_names:
-                config = _resolve_layout_dir(self._project_dir, root) / name
-                try:
-                    with config.open("rb") as fp:
-                        _toml_parser(name).load(fp)
-                except (FileNotFoundError, IsADirectoryError):
-                    continue
-                except (OSError, RuntimeError, ValueError) as exc:
-                    problems.append(f"{config} cannot be read: {exc}.")
+        for root, name in sorted(config_inputs):
+            config = _resolve_layout_dir(self._project_dir, root) / name
+            try:
+                with config.open("rb") as fp:
+                    _toml_parser(name).load(fp)
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
 
 
@@ -7532,7 +7569,7 @@ def _build_dev_delegate_invocation(
             ("micronaut.control-panel.security.access", "ANONYMOUS"),
         )):
             command_line.insert(command_line.index("-cp"), f"-D{property_name}={value}")
-    for jvm_arg in reversed(dev_jvm_args):
+    for jvm_arg in dev_jvm_args:
         command_line.insert(command_line.index("-cp"), jvm_arg)
     command_line.insert(command_line.index("-cp"), "-Dpyronaut.external.development=true")
     if reload_in_process:
@@ -7865,9 +7902,12 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     entries: list[tuple[str, int, int]] = []
     for file_path in _dependency_state_files(project_dir):
         try:
-            entries.append(_file_stamp(project_dir, file_path))
+            name, _, _ = _file_stamp(project_dir, file_path)
+            content = file_path.read_bytes()
         except FileNotFoundError:
             continue
+        # A file restored to its original contents needs no new process.
+        entries.append((name, int.from_bytes(hashlib.sha256(content).digest()[:8], "big"), len(content)))
     for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
