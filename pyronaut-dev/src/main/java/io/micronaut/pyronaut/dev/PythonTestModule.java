@@ -28,24 +28,31 @@ import java.util.regex.Pattern;
 
 final class PythonTestModule {
     private static final Pattern PYTHON_TYPE_PATTERN = Pattern.compile("(?m)^\\h*+class\\h++([A-Za-z_][\\w]*)\\h*+[:(]");
-    private static final Pattern PYTHON_JUNIT_MODULE_PATTERN = Pattern.compile(
-        "(?m)^\\h*+from\\h++micronaut\\.test\\.extensions\\.junit5\\.annotation\\h++import\\h++.*\\bMicronautTest\\b"
-    );
     private static final Pattern PYTHON_JUNIT_MODULE_CALL = Pattern.compile("(?m)^\\h*+@?MicronautTest\\h*+(?:\\(|$)");
-    private static final Source TOP_LEVEL_CLASS_NAMES = Source.newBuilder("python", """
-        (lambda ast: lambda source: [
-            node.name for node in ast.parse(source).body if isinstance(node, ast.ClassDef)
-        ])(__import__("ast"))
-        """, "<pyronaut-test-module-class-names>").buildLiteral();
+    private static final Source MODULE_METADATA = Source.newBuilder("python", """
+        (lambda ast: lambda source: (lambda tree: (
+            any(
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module == "micronaut.test.extensions.junit5.annotation"
+                and any(alias.name == "MicronautTest" for alias in node.names)
+                for node in ast.walk(tree)
+            ),
+            [node.name for node in tree.body if isinstance(node, ast.ClassDef)]
+        ))(ast.parse(source)))(__import__("ast"))
+        """, "<pyronaut-test-module-metadata>").buildLiteral();
 
     private PythonTestModule() {
     }
 
     static void addClassNames(Set<String> classNames, String fileName, String packageName, String source) {
         String packagePrefix = packageName + ".";
-        if (PYTHON_JUNIT_MODULE_PATTERN.matcher(source).find() && PYTHON_JUNIT_MODULE_CALL.matcher(source).find()) {
-            String moduleName = fileName.substring(0, fileName.length() - ".py".length());
-            classNames.add(packagePrefix + javaName(moduleName, source));
+        if (PYTHON_JUNIT_MODULE_CALL.matcher(source).find()) {
+            Value metadata = PythonContextRuntime.getContext().eval(MODULE_METADATA).execute(source);
+            if (metadata.getArrayElement(0).asBoolean()) {
+                String moduleName = fileName.substring(0, fileName.length() - ".py".length());
+                classNames.add(packagePrefix + javaName(moduleName, metadata.getArrayElement(1)));
+            }
         }
         if (source.contains("@Test")) {
             Matcher typeMatcher = PYTHON_TYPE_PATTERN.matcher(source);
@@ -55,8 +62,7 @@ final class PythonTestModule {
         }
     }
 
-    private static String javaName(String moduleName, String source) {
-        Value names = PythonContextRuntime.getContext().eval(TOP_LEVEL_CLASS_NAMES).execute(source);
+    private static String javaName(String moduleName, Value names) {
         List<String> topLevelClasses = new ArrayList<>();
         for (long i = 0; i < names.getArraySize(); i++) {
             topLevelClasses.add(names.getArrayElement(i).asString());

@@ -213,7 +213,6 @@ class ReloadController:
             test_module = project_dir / "tests" / "test_micronaut_integration.py"
             with test_module.open("a", encoding="utf-8") as source:
                 source.write(
-                    "\nclass TestMicronautIntegration:\n    pass\n"
                     "\ndef test_not_selected():\n    assert False\n"
                 )
 

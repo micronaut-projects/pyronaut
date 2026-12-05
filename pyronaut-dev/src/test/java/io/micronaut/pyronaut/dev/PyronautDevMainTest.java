@@ -915,7 +915,9 @@ final class PyronautDevMainTest {
             from jakarta.inject import Inject
             from micronaut.context import ApplicationContext
             from micronaut.core.reflect import ClassUtils
-            from micronaut.test.extensions.junit5.annotation import MicronautTest
+            from micronaut.test.extensions.junit5.annotation import (
+                MicronautTest,
+            )
             from app import Item
 
             MicronautTest()
