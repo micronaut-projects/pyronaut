@@ -6798,7 +6798,7 @@ additional-test-resources = ["test-fixtures"]
             self.assertTrue(preflight_entered.is_set())
             self.assertEqual(2, len(started))
 
-    def _dev_session(self, project_dir, edits, runner=None, on_start=None):
+    def _dev_session(self, project_dir, edits, runner=None, on_start=None, args=()):
         """
         Runs dev with fake processes. Each edit runs on its tick and may look at the session; after the last edit the
         running process ends, which ends the session.
@@ -6850,7 +6850,7 @@ additional-test-resources = ["test-fixtures"]
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             session.exit_code = cli.run(
-                ["dev", "--project-dir", str(project_dir)],
+                ["dev", "--project-dir", str(project_dir), *args],
                 runner_with_env=default_runner,
                 process_runner=process_runner,
                 resolver=self._resolver(),
@@ -6877,12 +6877,16 @@ additional-test-resources = ["test-fixtures"]
         self._write_manifests(project_dir)
         return project_dir
 
-    def _assert_keeps_running_until_fixed(self, session, session_during, file_name):
+    def _assert_keeps_running_until_fixed(self, session, session_during, file_name, *, restarts=True):
         self.assertFalse(session_during["terminated"], "the application was stopped for a file that cannot be read")
         self.assertEqual(0, session_during["refreshes"], "the application was refreshed from a file that cannot be read")
         self.assertEqual(0, session.exit_code)
         self.assertIn(file_name, session.stderr)
         self.assertEqual(1, session.stderr.count(file_name), session.stderr)
+        if restarts:
+            self.assertEqual(2, len(session.started))
+            self.assertEqual(1, sum("pyronaut-processor" in command[0] for command in session.executed)
+                             - session_during["processed"])
 
     def test_dev_keeps_running_while_application_toml_cannot_be_parsed(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -6935,7 +6939,7 @@ additional-test-resources = ["test-fixtures"]
             self._assert_keeps_running_until_fixed(session, during, "pyproject.toml")
             self.assertIn("toolchain", session.stderr)
 
-    def _session_with_broken_file(self, project_dir, break_it, fix_it):
+    def _session_with_broken_file(self, project_dir, break_it, fix_it, args=()):
         """Breaks a file on tick 2, looks at the session on tick 7, fixes the file on tick 8, and runs on to tick 14."""
         during = {}
         sessions = []
@@ -6951,7 +6955,7 @@ additional-test-resources = ["test-fixtures"]
             during["terminated"] = sessions[0].started[0].terminated
             during["refreshes"] = processed() - during["processed"]
 
-        session = self._dev_session(project_dir, {2: before, 7: look, 8: fix_it, 14: lambda: None}, on_start=sessions.append)
+        session = self._dev_session(project_dir, {2: before, 7: look, 8: fix_it, 14: lambda: None}, on_start=sessions.append, args=args)
         return session, during
 
     def test_dev_keeps_running_while_pyproject_toml_holds_an_invalid_toolchain_type(self):
@@ -6979,7 +6983,7 @@ additional-test-resources = ["test-fixtures"]
             test_config = project_dir / "tests-config" / "application-test.toml"
             test_config.write_text("[broken\n", encoding="utf-8")
             with redirect_stderr(io.StringIO()):
-                # development mode does not load the test resources
+                # The test profile is inactive in dev mode.
                 self.assertFalse(cli._ProjectFiles(project_dir).unreadable())  # noqa: SLF001
                 self.assertTrue(cli._ProjectFiles(project_dir, tests=True).unreadable())  # noqa: SLF001
                 test_config.unlink()
@@ -6989,6 +6993,71 @@ additional-test-resources = ["test-fixtures"]
                 (project_dir / "extra" / "application.toml").unlink()
                 (project_dir / "config" / "application-production.toml").write_text("[broken\n", encoding="utf-8")
                 self.assertFalse(cli._ProjectFiles(project_dir).unreadable())  # noqa: SLF001
+
+    def test_dev_checks_active_profiles_in_test_resource_roots(self):
+        for extra_args, environ, active, inactive, resource_root in (
+            ((), "", "dev", "staging", "tests-config"),
+            ((), "local", "local", "staging", "extra-test"),
+            (("-Dmicronaut.environments=staging",), "", "staging", "dev", "extra-test"),
+            (("--property", "micronaut.environments=staging"), "", "staging", "dev", "tests-config"),
+        ):
+            with self.subTest(args=extra_args, active=active), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                manifest = project / "pyproject.toml"
+                with manifest.open("a", encoding="utf-8") as stream:
+                    stream.write("test-resources = 'tests-config'\nadditional-test-resources = ['extra-test']\n")
+                for root in ("tests-config", "extra-test"):
+                    (project / root).mkdir()
+                    (project / root / f"application-{inactive}.toml").write_text("[broken", encoding="utf-8")
+                config = project / resource_root / f"application-{active}.toml"
+                config.write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+                with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": environ}):
+                    session, during = self._session_with_broken_file(
+                        project,
+                        lambda: config.write_text("[broken", encoding="utf-8"),
+                        lambda: config.write_text("[micronaut.application]\nname = 'fixed'\n", encoding="utf-8"),
+                        args=extra_args,
+                    )
+                self._assert_keeps_running_until_fixed(session, during, config.name)
+                self.assertNotIn(f"application-{inactive}.toml", session.stderr)
+
+    def test_dev_recovers_from_a_source_only_edit_when_the_reload_process_has_stopped(self):
+        for edit_during_refresh in (False, True):
+            with self.subTest(edit_during_refresh=edit_during_refresh), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                manifest = project / "pyproject.toml"
+                source = project / "src" / "controller.py"
+                processed = 0
+
+                def fix_source():
+                    source.write_text("print('corrected')\n", encoding="utf-8")
+
+                def runner(command_line):
+                    nonlocal processed
+                    if "pyronaut-processor" in command_line[0]:
+                        processed += 1
+                        if processed == 2:
+                            if edit_during_refresh:
+                                fix_source()
+                            return 7
+                    return 0
+
+                def change_dependencies():
+                    with manifest.open("a", encoding="utf-8") as file:
+                        file.write("# changed dependency manifest\n")
+
+                with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                    cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+                ):
+                    session = self._dev_session(
+                        project, {2: change_dependencies, 9: (lambda: None) if edit_during_refresh else fix_source,
+                                  16: lambda: None}, runner=runner,
+                    )
+
+                self.assertEqual(0, session.exit_code)
+                self.assertEqual(2, len(session.started))
+                self.assertEqual(3, processed)
+                self.assertIn("exit code 7", session.stderr)
 
     def test_dev_stays_up_when_a_retry_of_the_refresh_raises(self):
         with tempfile.TemporaryDirectory() as temp_dir:

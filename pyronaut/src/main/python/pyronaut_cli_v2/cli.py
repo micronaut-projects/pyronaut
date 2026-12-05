@@ -6288,19 +6288,26 @@ def _run_with_auto_restart(
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
     snapshot = snapshotter(project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root)
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides)
     changed_at: float | None = None
     started = False
 
-    def _poll_for_change() -> tuple[tuple[str, int, int], ...] | None:
+    def _recovery_inputs(root: Path) -> tuple[tuple[str, int, int], ...]:
+        # Once the child is down, a source edit or a dependency edit may repair the failure.
+        return source_snapshotter(root) + _snapshot_dependency_inputs(root)
+
+    def _poll_for_change(
+        watch: Callable[[Path], tuple[tuple[str, int, int], ...]],
+        previous: tuple[tuple[str, int, int], ...] | None,
+    ) -> tuple[tuple[str, int, int], ...] | None:
         """The state of the watched files once a change has settled; a file that cannot be read is no change yet."""
         nonlocal changed_at
         # read after the snapshot, so that a file broken while it was taken is not acted on
-        next_snapshot = _snapshot_if_readable(snapshotter, project_root)
+        next_snapshot = _snapshot_if_readable(watch, project_root)
         if project_files.unreadable() or next_snapshot is None:
             changed_at = None
             return None
-        if next_snapshot == snapshot:
+        if next_snapshot == previous:
             changed_at = None
             return None
         now = monotonic()
@@ -6347,8 +6354,8 @@ def _run_with_auto_restart(
             )
         return code
 
-    def _refresh_on_each_change() -> bool:
-        """With no application running: refreshes on every change until it succeeds; False if interrupted."""
+    def _refresh_on_each_change(previous: tuple[tuple[str, int, int], ...] | None) -> bool:
+        """Wait for a correction and retry the refresh until it succeeds or is interrupted."""
         nonlocal snapshot
         try:
             while True:
@@ -6356,14 +6363,17 @@ def _run_with_auto_restart(
                 next_snapshot = None
                 while next_snapshot is None:
                     sleep(poll_interval)
-                    next_snapshot = _poll_for_change()
-                snapshot = next_snapshot
+                    next_snapshot = _poll_for_change(_recovery_inputs, previous)
+                previous = next_snapshot
+                watch_snapshot = _snapshot_if_readable(snapshotter, project_root)
                 try:
                     code = _refresh_artifacts(_stale_install_reason(project_root) is not None)
                 except Exception as exc:
                     print(f"Failed to refresh artifacts for restart: {exc}", file=sys.stderr)
                     continue
                 if code == SUCCESS:
+                    if watch_snapshot is not None:
+                        snapshot = watch_snapshot
                     return True
                 print(f"Failed to refresh artifacts for restart (exit code {code}).", file=sys.stderr)
         except KeyboardInterrupt:
@@ -6396,6 +6406,7 @@ def _run_with_auto_restart(
             snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
             snapshot = snapshotter(project_root)
 
+        recovery_before_launch = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
         try:
             command_line, env = _build_dev_delegate_invocation(
                 run_args,
@@ -6410,7 +6421,7 @@ def _run_with_auto_restart(
             print(str(exc), file=sys.stderr)
             if not started:
                 return PRECONDITION_FAILED
-            if not _refresh_on_each_change():
+            if not _refresh_on_each_change(recovery_before_launch):
                 return 130
             initial_preflight_done = True
             continue
@@ -6460,7 +6471,7 @@ def _run_with_auto_restart(
                     return int(code)
 
                 sleep(poll_interval)
-                next_snapshot = _poll_for_change()
+                next_snapshot = _poll_for_change(snapshotter, snapshot)
                 if next_snapshot is None:
                     continue
 
@@ -6473,6 +6484,10 @@ def _run_with_auto_restart(
                     reinstall = _stale_install_reason(project_root) is not None
                 except (RuntimeError, ValueError):
                     # changed again since the poll: the next poll reports it
+                    continue
+
+                recovery_before_refresh = _snapshot_if_readable(_recovery_inputs, project_root)
+                if recovery_before_refresh is None or project_files.unreadable():
                     continue
 
                 def _stop_worker() -> None:
@@ -6504,7 +6519,7 @@ def _run_with_auto_restart(
                         print(f"Failed to refresh artifacts for restart: {refresh_exception}", file=sys.stderr)
                     else:
                         print(f"Failed to refresh artifacts for restart (exit code {refresh_code}).", file=sys.stderr)
-                    if not _refresh_on_each_change():
+                    if not _refresh_on_each_change(recovery_before_refresh):
                         return 130
                 # The refresh worker already completed processing for the next
                 # application launch; do not run the same preflight again at
@@ -6532,9 +6547,22 @@ def _snapshot_if_readable(
 class _ProjectFiles:
     """The files that decide how the application runs, which a watch must be able to read before it acts on a change."""
 
-    def __init__(self, project_dir: Path, *, tests: bool = False) -> None:
+    def __init__(
+        self,
+        project_dir: Path,
+        args: Sequence[str] = (),
+        *,
+        tests: bool = False,
+        env_overrides: dict[str, str] | None = None,
+    ) -> None:
         self._project_dir = project_dir
-        self._tests = tests
+        default_environment = "test" if tests else "dev"
+        configured = _micronaut_environments_property(args)
+        if configured is None:
+            configured = default_environment
+        environment = (env_overrides or {}).get("MICRONAUT_ENVIRONMENTS", os.environ.get("MICRONAUT_ENVIRONMENTS", ""))
+        names = dict.fromkeys(name.strip() for value in (configured, environment) for name in value.split(","))
+        self._config_names = ("application.toml", *(f"application-{name}.toml" for name in names if name))
         self._manifest_required = (project_dir / "pyproject.toml").is_file() and not _is_external_build_project(project_dir)
         self._reported: tuple[str, ...] = ()
 
@@ -6559,20 +6587,17 @@ class _ProjectFiles:
             _read_pyproject_toolchain_type(self._project_dir)
         except (RuntimeError, ValueError) as exc:
             return (str(exc),)
-        roots = [layout.resources_dir, *layout.additional_resources_dirs]
-        if self._tests:
-            roots.extend((layout.test_resources_dir, *layout.additional_test_resources_dirs))
+        roots = (layout.resources_dir, *layout.additional_resources_dirs, layout.test_resources_dir,
+                 *layout.additional_test_resources_dirs)
         problems: list[str] = []
-        # the files this command reads whatever else is active: a file of another environment doesn't stop it
-        names = ("application.toml", "application-test.toml" if self._tests else "application-dev.toml")
         for root in dict.fromkeys(roots):
-            for name in names:
+            for name in self._config_names:
                 config = _resolve_layout_dir(self._project_dir, root) / name
-                if not config.is_file():
-                    continue
                 try:
                     with config.open("rb") as fp:
                         _toml_parser(name).load(fp)
+                except (FileNotFoundError, IsADirectoryError):
+                    continue
                 except (OSError, RuntimeError, ValueError) as exc:
                     problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
@@ -6774,7 +6799,7 @@ def _run_test_continuously(
             install_checked=install_checked,
         )
     snapshot = snapshotter(project_root)
-    project_files = _ProjectFiles(project_root, tests=True)
+    project_files = _ProjectFiles(project_root, delegated_args, tests=True, env_overrides=test_resources_env_overrides)
     watch_mode = False
 
     try:
@@ -7731,7 +7756,7 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     for file_path in _dependency_state_files(project_dir):
         try:
             entries.append(_file_stamp(project_dir, file_path))
-        except OSError:
+        except FileNotFoundError:
             continue
     for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
@@ -7747,7 +7772,7 @@ def _dependency_state_files(project_dir: Path) -> list[Path]:
     """
     files = [
         project_dir / name
-        for name in ("pyproject.toml", "uv.toml", *_REQUIREMENT_FILE_NAMES)
+        for name in ("pyproject.toml", "uv.toml", "uv.lock", *_REQUIREMENT_FILE_NAMES)
     ]
     lock_file = _uv_lock_file(project_dir)
     if lock_file is not None:
@@ -8322,15 +8347,19 @@ def _build_test_resources_jvm_args(env_overrides: dict[str, str] | None) -> list
     return jvm_args
 
 
+def _micronaut_environments_property(args: Sequence[str]) -> str | None:
+    value = None
+    for index, arg in enumerate(args):
+        for prefix in ("-Dmicronaut.environments=", "--property=micronaut.environments="):
+            if arg.startswith(prefix):
+                value = arg.removeprefix(prefix)
+        if arg == "--property" and index + 1 < len(args) and args[index + 1].startswith("micronaut.environments="):
+            value = args[index + 1].removeprefix("micronaut.environments=")
+    return value
+
+
 def _has_micronaut_environments_property(args: Sequence[str]) -> bool:
-    for index, value in enumerate(args):
-        if value.startswith("-Dmicronaut.environments="):
-            return True
-        if value.startswith("--property=micronaut.environments="):
-            return True
-        if value == "--property" and index + 1 < len(args) and args[index + 1].startswith("micronaut.environments="):
-            return True
-    return False
+    return _micronaut_environments_property(args) is not None
 
 
 def _default_environment(command: str, args: Sequence[str]) -> str | None:
