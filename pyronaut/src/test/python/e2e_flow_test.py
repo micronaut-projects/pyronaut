@@ -181,10 +181,13 @@ class ReloadController:
         return str(os.getpid())
 """
             source.write_text(controller.replace("ROUTE", "before"), encoding="utf-8")
+            environment = {"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}
+            install = self._run_cli("install", "--project-dir", str(project), extra_env=environment)
+            self.assertEqual(0, install.returncode, install.stdout + install.stderr)
             port = self._allocate_port()
             process = subprocess.Popen(
                 self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
-                stdout=output, stderr=subprocess.STDOUT, env=self._env({"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}),
+                stdout=output, stderr=subprocess.STDOUT, env=self._env(environment),
                 cwd=project, start_new_session=True,
             )
             try:
