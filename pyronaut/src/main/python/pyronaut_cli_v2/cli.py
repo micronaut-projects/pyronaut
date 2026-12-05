@@ -3848,21 +3848,16 @@ def _toml_parser(source: str) -> ModuleType:
         raise RuntimeError(f"{source} cannot be read: {_TOML_PARSER_FIX}") from exc
 
 
-def _read_pyproject_data(project_dir: Path) -> dict[str, object] | None:
-    """Parse ``pyproject.toml``; ``None`` only when the file does not exist.
-
-    A file that cannot be read or parsed raises ``RuntimeError`` rather than being treated as empty,
-    because ignoring it would silently drop every ``[tool.pyronaut]`` setting.
-    """
-    pyproject = project_dir / "pyproject.toml"
-    if not pyproject.exists():
-        return None
-    tomllib = _toml_parser("pyproject.toml")
+def _read_pyproject_data(project_dir: Path, *, descriptor_name: str = "pyproject.toml") -> dict[str, object] | None:
+    """Parse the project descriptor, returning ``None`` only when it does not exist."""
+    descriptor = project_dir / descriptor_name
     try:
-        with pyproject.open("rb") as fp:
-            data = tomllib.load(fp)
+        with descriptor.open("rb") as fp:
+            data = _toml_parser(descriptor_name).load(fp)
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
-        raise RuntimeError(f"{pyproject} cannot be read: {exc}") from exc
+        raise RuntimeError(f"{descriptor} cannot be read: {exc}") from exc
     return data if isinstance(data, dict) else None
 
 
@@ -5789,8 +5784,10 @@ def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
     return selected
 
 
-def _read_pyproject_pyronaut_table(project_dir: Path) -> dict[str, object] | None:
-    data = _read_pyproject_data(project_dir)
+def _read_pyproject_pyronaut_table(
+    project_dir: Path, *, descriptor_name: str = "pyproject.toml"
+) -> dict[str, object] | None:
+    data = _read_pyproject_data(project_dir, descriptor_name=descriptor_name)
     if not isinstance(data, dict):
         return None
 
@@ -5834,6 +5831,10 @@ def _read_pyproject_string_list(table: dict[str, object], *keys: str) -> tuple[s
     return ()
 
 
+def _external_layout_paths(value: str) -> tuple[str, ...]:
+    return tuple(path.replace("\\=", "=").replace("\\\\", "\\") for path in value.split(os.pathsep) if path.strip())
+
+
 def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
     if _is_external_build_project(project_dir):
         # External Maven/Gradle builds may configure non-standard resource roots.
@@ -5847,14 +5848,16 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
                     if "=" in line and not line.lstrip().startswith("#"):
                         key, value = line.split("=", 1)
                         values[key.strip()] = value.strip()
-                main = values.get("mainResources")
-                test = values.get("testResources")
+                main = _external_layout_paths(values.get("mainResources", ""))
+                test = _external_layout_paths(values.get("testResources", ""))
                 if main or test:
                     return _ProjectLayout(
                         java_source_dir="src/main/java",
                         java_test_dir="src/test/java",
-                        resources_dir=main or "src/main/resources",
-                        test_resources_dir=test or "src/test/resources",
+                        resources_dir=main[0] if main else "src/main/resources",
+                        test_resources_dir=test[0] if test else "src/test/resources",
+                        additional_resources_dirs=main[1:],
+                        additional_test_resources_dirs=test[1:],
                     )
             except OSError:
                 pass
@@ -6394,12 +6397,16 @@ def _run_with_auto_restart(
     # On the JVM toolchain the application runs in the reloading development
     # runtime, which watches and compiles the sources itself: only a change to
     # the dependencies needs a new process.
-    source_snapshotter = snapshotter
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
+    source_inputs = snapshotter
+
+    def source_snapshotter(root: Path) -> tuple[tuple[str, int, int], ...]:
+        return source_inputs(root) + project_files.validation_snapshot()
+
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
     snapshot = _snapshot_if_readable(snapshotter, project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
     changed_at: float | None = None
     started = False
 
@@ -6571,7 +6578,9 @@ def _run_with_auto_restart(
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
                         recovery_before_relaunch = _snapshot_if_readable(_recovery_inputs, project_root)
                         next_snapshot = _snapshot_if_readable(snapshotter, project_root)
-                        if next_snapshot is None or project_files.unreadable():
+                        if project_files.unreadable():
+                            recovery_before_relaunch = None
+                        if next_snapshot is None or recovery_before_relaunch is None:
                             if not _refresh_on_each_change(recovery_before_relaunch):
                                 return 130
                             initial_preflight_done = True
@@ -6717,37 +6726,61 @@ class _ProjectFiles:
             main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
             roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
             config_inputs = {(root, name) for root in roots for name in self._config_names}
-            if self._validate_dev:
-                # The dev validator uses its own run profile and resource layout.
-                pyronaut = _read_pyproject_pyronaut_table(self._project_dir) or {}
-                validation = pyronaut.get("validation")
-                if not isinstance(validation, dict):
-                    validation = {}
-                run = validation.get("run")
-                if not isinstance(run, dict):
-                    run = {}
-                if validation.get("enabled") is not False and run.get("enabled") is not False:
-                    validation_roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs")
-                    validation_profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
-                    validation_names = ("application.toml", *(f"application-{name}.toml" for name in validation_profiles))
-                    config_inputs.update(
-                        (root, name)
-                        for root in validation_roots or (*main_roots, "src/main/resources")
-                        for name in validation_names
-                    )
+            config_files = {_resolve_layout_dir(self._project_dir, root) / name for root, name in config_inputs}
+            config_files.update(self._validation_configs(layout))
         except (OSError, RuntimeError, ValueError) as exc:
             return (str(exc),)
         problems: list[str] = []
-        for root, name in sorted(config_inputs):
-            config = _resolve_layout_dir(self._project_dir, root) / name
+        for config in sorted(config_files):
             try:
                 with config.open("rb") as fp:
-                    _toml_parser(name).load(fp)
+                    _toml_parser(config.name).load(fp)
             except (FileNotFoundError, IsADirectoryError):
                 continue
             except (OSError, RuntimeError, ValueError) as exc:
                 problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
+
+
+    def _validation_configs(self, layout: _ProjectLayout) -> set[Path]:
+        if not self._validate_dev:
+            return set()
+        external = _is_external_build_project(self._project_dir)
+        descriptor = "project.toml" if external else "pyproject.toml"
+        pyronaut = _read_pyproject_pyronaut_table(self._project_dir, descriptor_name=descriptor) or {}
+        validation = pyronaut.get("validation")
+        if not isinstance(validation, dict):
+            validation = {}
+        run = validation.get("run")
+        if not isinstance(run, dict):
+            run = {}
+        if validation.get("enabled") is False or run.get("enabled") is False:
+            return set()
+
+        # The dev validator uses its own run profile and resource layout.
+        main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+        if external:
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+        else:
+            roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs") or (*main_roots, "src/main/resources")
+        profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
+        names = ("application.toml", *(f"application-{name}.toml" for name in profiles))
+        return {_resolve_layout_dir(self._project_dir, root) / name for root in roots for name in names}
+
+    def validation_snapshot(self) -> tuple[tuple[str, int, int], ...]:
+        if not self._validate_dev:
+            return ()
+        paths = self._validation_configs(_read_pyproject_sources(self._project_dir))
+        if _is_external_build_project(self._project_dir):
+            paths.add(self._project_dir / "project.toml")
+        entries = []
+        for path in sorted(paths):
+            try:
+                stat = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            entries.append((str(path), stat.st_mtime_ns, stat.st_size))
+        return tuple(entries)
 
 
 def _run_test_cycle(

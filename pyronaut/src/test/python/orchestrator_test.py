@@ -7213,6 +7213,79 @@ additional-test-resources = ["test-fixtures"]
                 )
                 self._assert_keeps_running_until_fixed(session, during, config.name)
 
+    def test_dev_relaunches_after_fixing_only_a_custom_validation_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write("\n[tool.pyronaut.validation.run]\nresources-dirs = ['validation-config']\n")
+            config = project / "validation-config" / "application-dev.toml"
+            config.parent.mkdir()
+            config.write_text("[micronaut.application]\nname = 'valid'\n", encoding="utf-8")
+            launched = []
+            ticks = 0
+
+            def launch(command, env):
+                launched.append(command)
+                if len(launched) > 1:
+                    return Mock(poll=Mock(return_value=0))
+                marker = Path(env[cli._DEV_RELAUNCH_MARKER_ENV])
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+                config.write_text("[broken", encoding="utf-8")
+                return Mock(poll=Mock(return_value=cli.DEV_RELAUNCH_STATUS))
+
+            def sleep(_):
+                nonlocal ticks
+                ticks += 1
+                if ticks == 3:
+                    config.write_text("[micronaut.application]\nname = 'corrected'\n", encoding="utf-8")
+                self.assertLess(ticks, 12, "dev did not relaunch after the validation file was fixed")
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(cli, "_run_preflight", return_value=0), patch.object(
+                cli, "_run_lifecycle_validation", return_value=0
+            ) as validate, redirect_stderr(io.StringIO()):
+                code = cli._run_with_auto_restart(
+                    project, ["--project-dir", str(project)], False, Mock(), launch, self._resolver(),
+                    debug_vm=False, env_overrides=None, initial_preflight_done=True, poll_interval=0.01,
+                    debounce_seconds=0.0, snapshotter=cli._snapshot_watched_files,
+                    monotonic=lambda: float(ticks), sleep=sleep, java_home_provider=None, local_repository=None,
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual(2, len(launched))
+            validate.assert_called_once()
+
+    def test_external_dev_checks_the_validation_profile_from_project_toml(self):
+        for build_file in ("pom.xml", "build.gradle"):
+            with self.subTest(build_file=build_file), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                (project / build_file).touch()
+                (project / "project.toml").write_text(
+                    "[tool.pyronaut.validation.run]\nenvironments = ['staging']\n", encoding="utf-8"
+                )
+                (project / "__pyronaut__" / "project-layout.properties").write_text(
+                    f"mainResources=config{os.pathsep}custom-resources\n", encoding="utf-8"
+                )
+                config = project / "custom-resources" / "application-staging.toml"
+                config.parent.mkdir()
+                source = project / "src" / "main" / "java" / "App.java"
+                source.parent.mkdir(parents=True)
+                source.write_text("class App {}\n", encoding="utf-8")
+
+                def break_config():
+                    config.write_text("[broken", encoding="utf-8")
+                    source.write_text("class App { int changed; }\n", encoding="utf-8")
+
+                with patch.object(cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})):
+                    session, during = self._session_with_broken_file(project, break_config, config.unlink)
+
+                self.assertFalse(during["terminated"])
+                self.assertEqual(0, session.exit_code)
+                self.assertEqual(2, len(session.started))
+                self.assertIn(config.name, session.stderr)
+
     def test_dev_no_validate_skips_the_validation_profile_on_restart(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._dev_project(temp_dir)
