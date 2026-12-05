@@ -89,6 +89,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -159,10 +160,6 @@ public final class PyronautDevMain implements Callable<Integer> {
     private static final Pattern JAVA_TYPE_PATTERN = Pattern.compile("\\b(?:class|interface|record|enum)\\s+([A-Za-z_][\\w]*)");
     private static final Pattern JAVA_BLOCK_COMMENT_PATTERN = Pattern.compile("(?s)/\\*.*?\\*/");
     private static final Pattern JAVA_LINE_COMMENT_PATTERN = Pattern.compile("(?m)(?:^|(?<=\\s))//[^\\n]*");
-    private static final Pattern PYTHON_TYPE_PATTERN = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_][\\w]*)\\s*[:(]");
-    private static final Pattern PYTHON_JUNIT_MODULE_PATTERN = Pattern.compile(
-        "(?m)^\\s*from\\s+micronaut\\.test\\.extensions\\.junit5\\.annotation\\s+import\\s+.*\\bMicronautTest\\b.*$"
-    );
     private static final List<String> BUNDLED_TEST_RESOURCES_JARS = List.of(
         "micronaut-test-resources-",
         "micronaut-pyronaut-test-resources-server-"
@@ -915,16 +912,17 @@ public final class PyronautDevMain implements Callable<Integer> {
             // Open the reporter before the Python runtime bootstraps and the test
             // classes load: its "Starting test runtime" row covers that wait too.
             try (TestProgressReporter reporter = TestProgressReporter.create(originalErr, invocation.verbose())) {
-                Context pythonContext = pythonSource
-                    ? GraalPyContextFactory.bootstrapReusableContext(
+                if (pythonSource) {
+                    GraalPyContextFactory.bootstrapReusableContext(
                         InMemoryTargetTypeMappings.expose(applicationClassLoader),
                         Map.of(),
                         GraalPyContextFactory.APPLICATION_MAIN
-                    ) : null;
+                    );
+                }
 
                 now = System.currentTimeMillis();
                 LauncherDiscoveryRequestBuilder requestBuilder = LauncherDiscoveryRequestBuilder.request();
-                List<String> testClassNames = testClassNames(invocation.testSources(), pythonContext);
+                List<String> testClassNames = testClassNames(invocation.testSources());
                 if (testClassNames.isEmpty()) {
                     throw new IllegalArgumentException("No JUnit test classes were found in the supplied test sources");
                 }
@@ -1085,45 +1083,28 @@ public final class PyronautDevMain implements Callable<Integer> {
         return directory;
     }
 
-    private static List<String> testClassNames(List<Path> selectors, Context pythonContext) throws IOException {
-        List<String> classNames = new ArrayList<>();
+    private static List<String> testClassNames(List<Path> selectors) throws IOException {
+        Set<String> classNames = new LinkedHashSet<>();
         for (Path file : sourceFiles(selectors)) {
             String source = Files.readString(file);
-            if (file.getFileName().toString().endsWith(".java")) {
-                source = stripJavaComments(source);
-                Matcher packageMatcher = JAVA_PACKAGE_PATTERN.matcher(source);
-                String packageName = packageMatcher.find() ? packageMatcher.group(1) : "";
-                Matcher typeMatcher = JAVA_TYPE_PATTERN.matcher(source);
-                while (typeMatcher.find()) {
-                    String simpleName = typeMatcher.group(1);
-                    String className = packageName.isEmpty() ? simpleName : packageName + "." + simpleName;
-                    if (!classNames.contains(className)) {
-                        classNames.add(className);
-                    }
-                }
-            } else if (file.getFileName().toString().endsWith(".py")) {
-                String packageName = pythonPackageName(file, selectors);
-                Matcher junitModuleMatcher = PYTHON_JUNIT_MODULE_PATTERN.matcher(source);
-                if (junitModuleMatcher.find()) {
-                    Pattern callPattern = Pattern.compile("(?m)^\\s*(?:@?MicronautTest)\\s*(?:\\(|$)");
-                    if (callPattern.matcher(source).find()) {
-                        String moduleName = file.getFileName().toString().replaceFirst("\\.py$", "");
-                        String className = packageName + "." + PythonTestModule.javaName(pythonContext, moduleName, source);
-                        if (!classNames.contains(className)) {
-                            classNames.add(className);
-                        }
-                    }
-                }
-                Matcher typeMatcher = PYTHON_TYPE_PATTERN.matcher(source);
-                while (typeMatcher.find()) {
-                    String className = packageName + "." + typeMatcher.group(1);
-                    if (!classNames.contains(className) && source.contains("@Test")) {
-                        classNames.add(className);
-                    }
-                }
+            String fileName = file.getFileName().toString();
+            if (fileName.endsWith(".java")) {
+                addJavaTestClassNames(classNames, source);
+            } else if (fileName.endsWith(".py")) {
+                PythonTestModule.addClassNames(classNames, fileName, pythonPackageName(file, selectors), source);
             }
         }
-        return classNames;
+        return List.copyOf(classNames);
+    }
+
+    private static void addJavaTestClassNames(Set<String> classNames, String source) {
+        String code = stripJavaComments(source);
+        Matcher packageMatcher = JAVA_PACKAGE_PATTERN.matcher(code);
+        String packagePrefix = packageMatcher.find() ? packageMatcher.group(1) + "." : "";
+        Matcher typeMatcher = JAVA_TYPE_PATTERN.matcher(code);
+        while (typeMatcher.find()) {
+            classNames.add(packagePrefix + typeMatcher.group(1));
+        }
     }
 
     static String stripJavaComments(String source) {
