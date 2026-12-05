@@ -7217,7 +7217,10 @@ additional-test-resources = ["test-fixtures"]
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._dev_project(temp_dir)
             with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
-                manifest.write("\n[tool.pyronaut.validation.run]\nresources-dirs = ['validation-config']\n")
+                manifest.write(
+                    "\n[tool.pyronaut.validation.run]\nresources-dirs = ['validation-config']\n"
+                    "\n[tool.pyronaut.dev]\nrestart-excludes = ['validation-config']\n"
+                )
             config = project / "validation-config" / "application-dev.toml"
             config.parent.mkdir()
             config.write_text("[micronaut.application]\nname = 'valid'\n", encoding="utf-8")
@@ -7258,14 +7261,16 @@ additional-test-resources = ["test-fixtures"]
             validate.assert_called_once()
 
     def test_external_dev_checks_the_validation_profile_from_project_toml(self):
-        for build_file in ("pom.xml", "build.gradle"):
+        for build_file, output_dir in (("pom.xml", "target/pyronaut"), ("build.gradle", "build/pyronaut")):
             with self.subTest(build_file=build_file), tempfile.TemporaryDirectory() as temp_dir:
                 project = self._dev_project(temp_dir)
                 (project / build_file).touch()
                 (project / "project.toml").write_text(
                     "[tool.pyronaut.validation.run]\nenvironments = ['staging']\n", encoding="utf-8"
                 )
-                (project / "__pyronaut__" / "project-layout.properties").write_text(
+                cache = project / output_dir
+                cache.mkdir(parents=True)
+                (cache / "project-layout.properties").write_text(
                     f"mainResources=config{os.pathsep}custom-resources\n", encoding="utf-8"
                 )
                 config = project / "custom-resources" / "application-staging.toml"
@@ -7285,6 +7290,24 @@ additional-test-resources = ["test-fixtures"]
                 self.assertEqual(0, session.exit_code)
                 self.assertEqual(2, len(session.started))
                 self.assertIn(config.name, session.stderr)
+
+    def test_dev_does_not_restart_for_an_excluded_validation_input(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._dev_project(temp_dir)
+            with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write("\n[tool.pyronaut.dev]\nrestart-excludes = ['config/application.toml']\n")
+            config = project / "config" / "application.toml"
+            project_files = cli._ProjectFiles(project.resolve(), validate_dev=True)
+            recovery_before_edit = project_files.validation_snapshot()
+            with patch.object(cli, "_dev_reload_in_process", return_value=False):
+                session = self._dev_session(
+                    project,
+                    {2: lambda: config.write_text("[micronaut.application]\nname = 'changed value'\n", encoding="utf-8"),
+                     10: lambda: None},
+                )
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(1, len(session.started))
+            self.assertNotEqual(recovery_before_edit, project_files.validation_snapshot())
 
     def test_dev_no_validate_skips_the_validation_profile_on_restart(self):
         with tempfile.TemporaryDirectory() as temp_dir:

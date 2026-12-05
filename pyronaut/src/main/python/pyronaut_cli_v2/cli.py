@@ -5840,7 +5840,7 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
         # External Maven/Gradle builds may configure non-standard resource roots.
         # The install layout is the authoritative list used by processing and
         # validation, so include those roots in the dev restart snapshot too.
-        layout_file = project_dir / "__pyronaut__" / "project-layout.properties"
+        layout_file = _pyronaut_output_dir(project_dir) / "project-layout.properties"
         if layout_file.is_file():
             values: dict[str, str] = {}
             try:
@@ -6401,7 +6401,7 @@ def _run_with_auto_restart(
     source_inputs = snapshotter
 
     def source_snapshotter(root: Path) -> tuple[tuple[str, int, int], ...]:
-        return source_inputs(root) + project_files.validation_snapshot()
+        return source_inputs(root) + project_files.validation_snapshot(honor_restart_excludes=True)
 
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
@@ -6411,8 +6411,8 @@ def _run_with_auto_restart(
     started = False
 
     def _recovery_inputs(root: Path) -> tuple[tuple[str, int, int], ...]:
-        # Once the child is down, a source edit or a dependency edit may repair the failure.
-        return source_snapshotter(root) + _snapshot_dependency_inputs(root)
+        # Once the child is down, even a validation file excluded from live restarts may repair it.
+        return source_inputs(root) + project_files.validation_snapshot() + _snapshot_dependency_inputs(root)
 
     def _poll_for_change(
         watch: Callable[[Path], tuple[tuple[str, int, int], ...]],
@@ -6767,19 +6767,21 @@ class _ProjectFiles:
         names = ("application.toml", *(f"application-{name}.toml" for name in profiles))
         return {_resolve_layout_dir(self._project_dir, root) / name for root in roots for name in names}
 
-    def validation_snapshot(self) -> tuple[tuple[str, int, int], ...]:
+    def validation_snapshot(self, *, honor_restart_excludes: bool = False) -> tuple[tuple[str, int, int], ...]:
         if not self._validate_dev:
             return ()
         paths = self._validation_configs(_read_pyproject_sources(self._project_dir))
         if _is_external_build_project(self._project_dir):
             paths.add(self._project_dir / "project.toml")
+        excludes = _read_dev_restart_excludes(self._project_dir) if honor_restart_excludes else ()
         entries = []
         for path in sorted(paths):
+            if _is_restart_excluded(_watched_path_name(self._project_dir, path), excludes):
+                continue
             try:
-                stat = path.stat()
+                entries.append(_file_stamp(self._project_dir, path))
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            entries.append((str(path), stat.st_mtime_ns, stat.st_size))
         return tuple(entries)
 
 
@@ -8154,13 +8156,13 @@ def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]
             values[name] = str(value)
 
 
+def _watched_path_name(project_dir: Path, file_path: Path) -> str:
+    return file_path.relative_to(project_dir).as_posix() if file_path.is_relative_to(project_dir) else file_path.as_posix()
+
+
 def _file_stamp(project_dir: Path, file_path: Path) -> tuple[str, int, int]:
     stat = file_path.stat()
-    try:
-        name = file_path.relative_to(project_dir).as_posix()
-    except ValueError:
-        name = file_path.as_posix()
-    return (name, stat.st_mtime_ns, stat.st_size)
+    return (_watched_path_name(project_dir, file_path), stat.st_mtime_ns, stat.st_size)
 
 
 def _read_dev_restart_excludes(project_dir: Path) -> tuple[str, ...]:
@@ -8243,10 +8245,7 @@ def _snapshot_watched_files(project_dir: Path) -> tuple[tuple[str, int, int], ..
                     stat = file_path.stat()
                 except OSError:
                     continue
-                try:
-                    relative = file_path.relative_to(project_dir).as_posix()
-                except ValueError:
-                    relative = file_path.as_posix()
+                relative = _watched_path_name(project_dir, file_path)
                 if _is_restart_excluded(relative, restart_excludes):
                     continue
                 entries.append((relative, int(stat.st_mtime_ns), int(stat.st_size)))
