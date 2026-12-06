@@ -173,7 +173,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
             Files.createDirectories(settings.outputDir());
             Path cacheFile = (ExternalProjectLayout.isExternal(root) ? ExternalProjectLayout.outputDirectory(root) : root.resolve("__pyronaut__"))
-                .resolve(".config-validation-cache.properties");
+                .resolve(".config-validation-cache-" + normalizedScenario + ".properties");
             String classpathFingerprint = ConfigurationValidationCache.fingerprintClasspath(settings.classpathElements());
             String resourcesFingerprint = ConfigurationValidationCache.fingerprintResources(settings.resourcesDirs(), DEFAULT_CACHE_IGNORE);
             String inputsFingerprint = settings.inputsFingerprint(classpathFingerprint);
@@ -623,12 +623,20 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
     private static boolean isMicronautSecurityClasspathEntry(String entry) {
         String normalized = entry.replace('\\', '/').toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        String fileName = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        if (fileName.startsWith("micronaut-security-annotations")
+            || fileName.startsWith("micronaut-security-bom")) {
+            return false;
+        }
         if (normalized.contains(MICRONAUT_SECURITY_GROUP_PATH)
             && normalized.contains("/" + MICRONAUT_SECURITY_ARTIFACT_PREFIX)) {
             return true;
         }
         return normalized.contains("io.micronaut.security:")
-            && normalized.contains(":" + MICRONAUT_SECURITY_ARTIFACT_PREFIX);
+            && normalized.contains(":" + MICRONAUT_SECURITY_ARTIFACT_PREFIX)
+            && !normalized.contains(":micronaut-security-annotations")
+            && !normalized.contains(":micronaut-security-bom");
     }
 
     interface ConfigurationValidatorExecutor {
@@ -695,7 +703,6 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
      */
     private static final class ValidationProgress implements AutoCloseable {
         private final LiveRegion region;
-        private final long startedNanos = System.nanoTime();
 
         private ValidationProgress(LiveRegion region) {
             this.region = region;
@@ -705,12 +712,12 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             if (!Terminal.isInteractive()) {
                 return new ValidationProgress(null);
             }
-            ValidationProgress[] holder = new ValidationProgress[1];
+            long startedNanos = System.nanoTime();
             LiveRegion region = region((liveRegion, frame, width) -> List.of(
-                liveRegion.headerRow(frame, "Validating configuration", null, System.nanoTime() - holder[0].startedNanos, width)));
-            holder[0] = new ValidationProgress(region);
+                liveRegion.headerRow(frame, "Validating configuration", null, System.nanoTime() - startedNanos, width)));
+            ValidationProgress progress = new ValidationProgress(region);
             region.refresh();
-            return holder[0];
+            return progress;
         }
 
         static LiveRegion region(LiveRegion.Frame frame) {

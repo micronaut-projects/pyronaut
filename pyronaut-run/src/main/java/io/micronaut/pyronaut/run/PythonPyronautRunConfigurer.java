@@ -35,4 +35,9 @@ public final class PythonPyronautRunConfigurer implements PyronautRunConfigurer 
     public void initializeApplicationDefaults(String verboseLogger) {
         PyronautLauncherLogging.initializeApplicationDefaults(verboseLogger);
     }
+
+    @Override
+    public void reapplyVerboseLoggerDefaults(String verboseLogger) {
+        PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
+    }
 }

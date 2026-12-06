@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.toolchain;
 
 import io.micronaut.pyronaut.config.model.PyronautHome;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -29,26 +30,40 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * The JDK the tools and the application of a project run with: a GraalVM of the Java version the project needs or
@@ -62,17 +77,20 @@ import java.util.stream.Stream;
 public final class JavaToolchain {
 
     /**
-     * The Java version Micronaut Core 5.3 and its guest languages need.
+     * The Java version Micronaut Core 5.4 and its guest languages need.
      */
     public static final int JAVA_VERSION = 25;
 
-    private static final String DOWNLOADS = "https://gds.oracle.com/download/graal";
-    // Oracle GraalVM for the JDK above, as its download service names the line
-    private static final String DEFAULT_VERSION = JAVA_VERSION + "i4";
+    private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
+    private static final String SKIP_CHECKSUM_ENV = "MICRONAUT_JDK_SKIP_CHECKSUM";
+    private static final int MAX_REDIRECTS = 5;
+    private static final int MAX_CHECKSUM_BYTES = 8 * 1024;
     // how long a download may go without a byte before it is given up, with the lock on the kept JDKs it holds
     private static final Duration STALLED = Duration.ofSeconds(90);
     // an entry of NO_PROXY that names a port: host:port, *.domain:port or .domain:port
     private static final Pattern HOST_PORT = Pattern.compile("([^:\\[\\]]+):(\\d+)");
+    private static final Pattern SHA256_PATTERN = Pattern.compile("[0-9a-fA-F]{64}");
+    private static final ConcurrentMap<Path, Object> DOWNLOAD_LOCKS = new ConcurrentHashMap<>();
 
     private final Function<String, String> environment;
     private final Path sdks;
@@ -168,27 +186,45 @@ public final class JavaToolchain {
             throw new IllegalStateException("No GraalVM for Java " + javaVersion + " or later: " + why + ", none is kept in " + sdks
                 + ", and --offline downloads none");
         }
-        String url = downloadUrl != null && !downloadUrl.isBlank() ? downloadUrl : defaultDownload();
-        URI from = URI.create(url);
-        String host = from.getHost() == null ? "" : from.getHost();
-        boolean here = host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]");
-        if (!"https".equalsIgnoreCase(from.getScheme()) && !("http".equalsIgnoreCase(from.getScheme()) && here)) {
+        boolean customUrl = downloadUrl != null && !downloadUrl.isBlank();
+        if (!customUrl && javaVersion > JAVA_VERSION) {
+            throw new IllegalStateException("Oracle GraalVM is only downloaded up to Java " + JAVA_VERSION
+                + ", and the project needs Java " + javaVersion + ": install one and name it with JAVA_HOME");
+        }
+        String url = customUrl ? downloadUrl : defaultDownload();
+        URI from;
+        try {
+            from = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run", e);
+        }
+        String scheme = from.getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !("http".equalsIgnoreCase(scheme) && isLoopbackHost(from.getHost()))) {
             throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run");
         }
-        if (sha256 != null && !sha256.isBlank() && !sha256.strip().matches("[0-9a-fA-F]{64}")) {
+        if (sha256 != null && !sha256.isBlank() && !SHA256_PATTERN.matcher(sha256.strip()).matches()) {
             throw new IllegalStateException("Not a SHA-256 checksum for the JDK that is downloaded: " + sha256);
         }
-        Files.createDirectories(sdks);
+        Path normalizedSdks = sdks.toAbsolutePath().normalize();
+        Files.createDirectories(normalizedSdks);
         Jdk downloaded;
-        // One download at a time: a second command that starts meanwhile, as the steps of a build do, waits for
+        // One download at a time: both within this JVM and across processes, a second command waits for
         // the first and finds the JDK it installed
-        try (FileChannel channel = FileChannel.open(sdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE); FileLock lock = channel.lock()) {
-            Optional<Jdk> installed = find(javaVersion);
-            if (installed.isPresent()) {
-                return installed.get();
+        Object jvmLock = DOWNLOAD_LOCKS.computeIfAbsent(normalizedSdks, ignored -> new Object());
+        synchronized (jvmLock) {
+            try (FileChannel channel = FileChannel.open(normalizedSdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 FileLock lock = channel.lock()) {
+                Optional<Jdk> installed = find(javaVersion);
+                if (installed.isPresent()) {
+                    return installed.get();
+                }
+                messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
+                String expectedSha256 = sha256 == null || sha256.isBlank() ? null : sha256.strip().toLowerCase(Locale.ROOT);
+                downloaded = download(from, expectedSha256, javaVersion);
             }
-            messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
-            downloaded = download(from, sha256 == null || sha256.isBlank() ? null : sha256.strip().toLowerCase(Locale.ROOT), javaVersion);
+        }
+        if (!downloaded.serves(javaVersion)) {
+            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
         }
         return downloaded;
     }
@@ -198,102 +234,116 @@ public final class JavaToolchain {
      * @throws IllegalStateException if there is no build for this platform
      */
     static String defaultDownload() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        return defaultDownloadFor(System.getProperty("os.name", ""), System.getProperty("os.arch", ""));
+    }
+
+    static String defaultDownloadFor(String osName, String osArch) {
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        String arch = osArch == null ? "" : osArch.toLowerCase(Locale.ROOT);
         String platform = os.contains("mac") ? "macos" : os.contains("win") ? "windows" : os.contains("linux") ? "linux" : null;
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "aarch64" : arch.equals("x86_64") || arch.equals("amd64") ? "x64" : null;
-        if (platform == null || cpu == null || platform.equals("macos") && cpu.equals("x64")) {
+        if (platform == null || cpu == null
+            || (platform.equals("macos") && cpu.equals("x64"))
+            || (platform.equals("windows") && cpu.equals("aarch64"))) {
             throw new IllegalStateException("No GraalVM is downloaded for " + os + " on " + arch + ": install one and name it with JAVA_HOME");
         }
-        return DOWNLOADS + "/" + DEFAULT_VERSION + "/latest/graalvm-jdk-" + DEFAULT_VERSION + "-" + JAVA_VERSION + "_" + platform + "-" + cpu + "_bin."
+        return DOWNLOADS + "/" + JAVA_VERSION + "/latest/graalvm-jdk-" + JAVA_VERSION + "_" + platform + "-" + cpu + "_bin."
             + (platform.equals("windows") ? "zip" : "tar.gz");
     }
 
     // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones. A JDK that does
     // not serve the version is not kept: kept, it would be found again, and no later download could replace it.
     private Jdk download(URI url, String sha256, int javaVersion) throws IOException {
-        Files.createDirectories(sdks);
-        String path = url.getPath() == null ? "" : url.getPath();
-        String name = path.substring(path.lastIndexOf('/') + 1);
-        if (name.isBlank()) {
-            name = "JDK";
-        }
-        Path working = Files.createTempDirectory(sdks, ".download-");
+        Path normalizedSdks = sdks.toAbsolutePath().normalize();
+        Files.createDirectories(normalizedSdks);
+        validateDownloadUri(url);
+        String urlPath = url.getPath();
+        String rawName = urlPath == null ? "" : urlPath.substring(urlPath.lastIndexOf('/') + 1);
+        String name = rawName.isBlank() || rawName.equals(".") || rawName.equals("..") || rawName.contains("\0")
+            ? "jdk-archive"
+            : rawName;
+        Path working = Files.createTempDirectory(normalizedSdks, ".download-");
         try {
             // under a name of its own: what the address ends in is told to the user and is no name of a file here
             Path archive = working.resolve(name.toLowerCase(Locale.ROOT).endsWith(".zip") ? "archive.zip" : "archive.tar.gz");
-            HttpClient.Builder building = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30));
-            proxy(url).ifPresent(building::proxy);
-            HttpClient client = building.build();
-            HttpResponse<InputStream> response;
-            try {
-                // the time the answer may take to begin: what follows it is watched below
-                response = client.send(HttpRequest.newBuilder(url).timeout(STALLED).header("User-Agent", "micronaut-cli").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while downloading " + url, e);
-            }
-            if (response.statusCode() != 200) {
-                response.body().close();
-                throw new IOException(url + " answered " + response.statusCode());
-            }
-            long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-            messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
             MessageDigest digest = sha256Digest();
-            AtomicLong progressed = new AtomicLong(System.nanoTime());
-            Thread reading = Thread.currentThread();
-            // A download that stops without ending would hold the lock on the kept JDKs for good, and every other
-            // command of the machine with it: one that brings nothing for a while is given up.
-            Thread watch = Thread.ofPlatform().daemon().name("micronaut-jdk-download").start(() -> {
-                try {
-                    while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
-                        Thread.sleep(1000);
-                    }
-                    reading.interrupt();
+            URI resolvedArchiveUri;
+            HttpClient.Builder building = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(30));
+            proxy(url).ifPresent(building::proxy);
+            try (HttpClient client = building.build()) {
+                HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, STALLED);
+                if (response.statusCode() != 200) {
                     response.body().close();
-                } catch (InterruptedException | IOException e) {
-                    // the download ended, or the stream was closed already
+                    throw new IOException(url + " answered " + response.statusCode());
                 }
-            });
-            try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
-                byte[] buffer = new byte[1 << 16];
-                long read = 0;
-                long told = 0;
-                int count;
-                while ((count = in.read(buffer)) >= 0) {
-                    out.write(buffer, 0, count);
-                    digest.update(buffer, 0, count);
-                    progressed.set(System.nanoTime());
-                    read += count;
-                    if (size > 0 && (read - told) * 4 >= size) {
-                        told = read;
-                        messages.accept("  " + read * 100 / size + "%");
+                resolvedArchiveUri = response.uri();
+                long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+                messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
+                AtomicLong progressed = new AtomicLong(System.nanoTime());
+                Thread reading = Thread.currentThread();
+                // A download that stops without ending would hold the lock on the kept JDKs for good, and every other
+                // command of the machine with it: one that brings nothing for a while is given up.
+                Thread watch = Thread.ofPlatform().daemon().name("micronaut-jdk-download").start(() -> {
+                    try {
+                        while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
+                            Thread.sleep(1000);
+                        }
+                        reading.interrupt();
+                        response.body().close();
+                    } catch (InterruptedException | IOException e) {
+                        // the download ended, or the stream was closed already
                     }
+                });
+                try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
+                    byte[] buffer = new byte[1 << 16];
+                    long read = 0;
+                    long told = 0;
+                    while (true) {
+                        int count = in.read(buffer);
+                        if (count < 0) {
+                            break;
+                        }
+                        out.write(buffer, 0, count);
+                        digest.update(buffer, 0, count);
+                        progressed.set(System.nanoTime());
+                        read += count;
+                        if (size > 0 && (read - told) * 4 >= size) {
+                            told = read;
+                            messages.accept("  " + read * 100 / size + "%");
+                        }
+                    }
+                    if (size > 0 && read != size) {
+                        throw new IOException(url + " ended after " + read + " of " + size + " bytes");
+                    }
+                } catch (IOException e) {
+                    if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
+                        Thread.interrupted();
+                        throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
+                    }
+                    throw e;
+                } finally {
+                    watch.interrupt();
                 }
-                if (size > 0 && read != size) {
-                    throw new IOException(url + " ended after " + read + " of " + size + " bytes");
+                String expectedSha256 = sha256;
+                boolean skipChecksum = "true".equalsIgnoreCase(named(SKIP_CHECKSUM_ENV));
+                if (expectedSha256 == null && !skipChecksum) {
+                    expectedSha256 = fetchCompanionSha256(client, resolvedArchiveUri);
                 }
-            } catch (IOException e) {
-                if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
-                    Thread.interrupted();
-                    throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
+                String has = HexFormat.of().formatHex(digest.digest());
+                if (expectedSha256 != null && !expectedSha256.equals(has)) {
+                    throw new IOException(name + " from " + url.getHost() + " is not the archive that was asked for: its SHA-256 checksum is " + has + " and not " + expectedSha256);
                 }
-                throw e;
-            } finally {
-                watch.interrupt();
-            }
-            String has = HexFormat.of().formatHex(digest.digest());
-            if (sha256 != null && !sha256.equals(has)) {
-                throw new IOException(name + " from " + url.getHost() + " is not the archive that was asked for: its SHA-256 checksum is " + has + " and not " + sha256);
-            }
-            if (sha256 == null) {
-                messages.accept("  SHA-256 " + has + " (not checked: no checksum was given for it)");
+                if (expectedSha256 == null) {
+                    messages.accept("  SHA-256 " + has + " (not checked: " + SKIP_CHECKSUM_ENV + "=true)");
+                }
             }
             Path unpacked = Files.createDirectory(working.resolve("unpacked"));
             unpack(archive, unpacked);
             Path top;
             try (Stream<Path> entries = Files.list(unpacked)) {
-                List<Path> directories = entries.filter(Files::isDirectory).toList();
+                List<Path> directories = entries.filter(entry -> Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)).toList();
                 if (directories.size() != 1) {
                     throw new IOException(name + " does not hold one directory");
                 }
@@ -306,13 +356,26 @@ public final class JavaToolchain {
             if (!unpackedJdk.serves(javaVersion)) {
                 throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
             }
-            Path kept = sdks.resolve(top.getFileName().toString());
-            if (!Files.exists(kept)) {
-                try {
-                    Files.move(top, kept, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(top, kept);
+            String topName = top.getFileName().toString();
+            if (topName.isBlank() || topName.equals(".") || topName.equals("..")) {
+                throw new IOException(name + " holds an invalid directory name: " + topName);
+            }
+            Path kept = normalizedSdks.resolve(topName).normalize();
+            if (!kept.getParent().equals(normalizedSdks)) {
+                throw new IOException(name + " resolves outside " + normalizedSdks);
+            }
+            if (Files.exists(kept)) {
+                Jdk existing = Jdk.read(kept);
+                if (existing != null && existing.serves(javaVersion)) {
+                    messages.accept("Using existing " + existing.describe() + " in " + kept);
+                    return existing;
                 }
+                deleteRecursively(kept);
+            }
+            try {
+                Files.move(top, kept, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(top, kept);
             }
             Jdk jdk = Jdk.read(kept);
             if (jdk == null) {
@@ -322,6 +385,46 @@ public final class JavaToolchain {
             return jdk;
         } finally {
             deleteRecursively(working);
+        }
+    }
+
+    private String fetchCompanionSha256(HttpClient client, URI resolvedArchiveUri) throws IOException {
+        URI checksumUri = companionSha256Uri(resolvedArchiveUri);
+        HttpResponse<InputStream> response = sendWithValidatedRedirects(client, checksumUri, Duration.ofSeconds(30));
+        int status = response.statusCode();
+        if (status != 200) {
+            response.body().close();
+            throw new IOException("Cannot verify SHA-256 checksum for " + resolvedArchiveUri
+                + ": " + checksumUri + " answered " + status
+                + ". Set " + SKIP_CHECKSUM_ENV + "=true to bypass checksum verification.");
+        }
+        String text;
+        try (InputStream in = response.body()) {
+            byte[] bytes = in.readNBytes(MAX_CHECKSUM_BYTES + 1);
+            if (bytes.length > MAX_CHECKSUM_BYTES) {
+                throw new IOException("Checksum response from " + checksumUri + " exceeds " + MAX_CHECKSUM_BYTES + " bytes");
+            }
+            text = new String(bytes, StandardCharsets.UTF_8).strip();
+        }
+        String token = text.isEmpty() ? "" : text.split("\\s+")[0];
+        if (!SHA256_PATTERN.matcher(token).matches()) {
+            throw new IOException("Invalid SHA-256 checksum content from " + checksumUri + ": " + text);
+        }
+        return token.toLowerCase(Locale.ROOT);
+    }
+
+    private static URI companionSha256Uri(URI archiveUri) throws IOException {
+        String raw = archiveUri.toString();
+        int queryOrFragment = raw.indexOf('?');
+        int fragment = raw.indexOf('#');
+        if (fragment >= 0 && (queryOrFragment < 0 || fragment < queryOrFragment)) {
+            queryOrFragment = fragment;
+        }
+        String base = queryOrFragment >= 0 ? raw.substring(0, queryOrFragment) : raw;
+        try {
+            return URI.create(base + ".sha256");
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid companion checksum URI for " + archiveUri, e);
         }
     }
 
@@ -342,16 +445,23 @@ public final class JavaToolchain {
             int port = url.getPort() >= 0 ? url.getPort() : "https".equalsIgnoreCase(url.getScheme()) ? 443 : 80;
             for (String pattern : excluded.split(",")) {
                 String suffix = pattern.strip().toLowerCase(Locale.ROOT);
+                if (suffix.equals("*")) {
+                    return Optional.empty();
+                }
                 // host:port excludes the host on that port only
                 Matcher withPort = HOST_PORT.matcher(suffix);
                 if (withPort.matches()) {
-                    if (Integer.parseInt(withPort.group(2)) != port) {
+                    Integer excludedPort = parsePort(withPort.group(2));
+                    if (excludedPort == null || excludedPort != port) {
                         continue;
                     }
                     suffix = withPort.group(1);
                 }
+                if (suffix.equals("*")) {
+                    return Optional.empty();
+                }
                 suffix = suffix.startsWith("*") ? suffix.substring(1) : suffix;
-                if (suffix.equals("*") || !suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix))) {
+                if (!suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix))) {
                     return Optional.empty();
                 }
             }
@@ -367,9 +477,32 @@ public final class JavaToolchain {
             }
             return Optional.of(ProxySelector.of(new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort())));
         } catch (IllegalArgumentException e) {
-            messages.accept("The proxy the environment names is no address and is not used: " + proxy);
+            messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
             return Optional.empty();
         }
+    }
+
+    private static Integer parsePort(String raw) {
+        try {
+            int parsed = Integer.parseInt(raw);
+            return parsed > 0 && parsed <= 65535 ? parsed : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String redactCredentials(String value) {
+        int schemeEnd = value.indexOf("://");
+        int start = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        int at = value.indexOf('@', start);
+        if (at < 0) {
+            return value;
+        }
+        int slash = value.indexOf('/', start);
+        if (slash >= 0 && at > slash) {
+            return value;
+        }
+        return value.substring(0, start) + "***@" + value.substring(at + 1);
     }
 
     private String named(String variable) {
@@ -380,10 +513,121 @@ public final class JavaToolchain {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
-    // With the tar of the system, which every platform a JDK is downloaded for has, and which keeps the links and
-    // the permissions of the archive as they are
-    private static void unpack(Path archive, Path into) throws IOException {
-        Process process = new ProcessBuilder("tar", "-xf", archive.toString(), "-C", into.toString()).redirectErrorStream(true).start();
+    private static HttpResponse<InputStream> sendWithValidatedRedirects(HttpClient client, URI initialUrl, Duration timeout) throws IOException {
+        URI current = initialUrl;
+        for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+            validateDownloadUri(current);
+            HttpRequest request = HttpRequest.newBuilder(current)
+                .header("User-Agent", "micronaut-cli")
+                .timeout(timeout)
+                .GET()
+                .build();
+            HttpResponse<InputStream> response;
+            try {
+                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while downloading " + current, e);
+            }
+            int status = response.statusCode();
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                response.body().close();
+                String location = response.headers().firstValue("Location").orElse(null);
+                if (location == null || location.isBlank()) {
+                    throw new IOException(current + " redirected (" + status + ") without a Location header");
+                }
+                current = current.resolve(location);
+                continue;
+            }
+            return response;
+        }
+        throw new IOException("Too many redirects while downloading " + initialUrl);
+    }
+
+    static void validateDownloadUri(URI uri) throws IOException {
+        String scheme = uri.getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return;
+        }
+        if ("http".equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost())) {
+            return;
+        }
+        throw new IOException("Refusing non-HTTPS JDK download URL: " + uri);
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        String normalized = host.toLowerCase(Locale.ROOT);
+        return normalized.equals("localhost")
+            || normalized.equals("127.0.0.1")
+            || normalized.equals("::1")
+            || normalized.equals("[::1]");
+    }
+
+    static void unpack(Path archive, Path into) throws IOException {
+        Path normalizedInto = into.toAbsolutePath().normalize();
+        String fileName = archive.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (fileName.endsWith(".zip")) {
+            unzip(archive, normalizedInto);
+        } else {
+            untar(archive, normalizedInto);
+        }
+        verifyNoEscapingSymlinks(normalizedInto);
+    }
+
+    private static void unzip(Path archive, Path into) throws IOException {
+        byte[] buffer = new byte[1 << 16];
+        boolean posix = Files.getFileAttributeView(into, PosixFileAttributeView.class) != null;
+        try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
+            while (true) {
+                ZipEntry entry = in.getNextEntry();
+                if (entry == null) {
+                    break;
+                }
+                String entryName = entry.getName();
+                if (entryName.contains("\0") || entryName.contains("\\")) {
+                    throw new IOException("Unsafe zip entry name: " + entryName);
+                }
+                Path target = into.resolve(entryName).normalize();
+                if (!target.startsWith(into)) {
+                    throw new IOException("Zip entry escapes target directory: " + entryName);
+                }
+                if (entry.isDirectory()) {
+                    if (!target.equals(into)) {
+                        Files.createDirectories(target);
+                    }
+                } else {
+                    if (target.equals(into)) {
+                        throw new IOException("Unsafe zip entry name: " + entryName);
+                    }
+                    Files.createDirectories(target.getParent());
+                    try (OutputStream out = Files.newOutputStream(target)) {
+                        while (true) {
+                            int count = in.read(buffer);
+                            if (count < 0) {
+                                break;
+                            }
+                            out.write(buffer, 0, count);
+                        }
+                    }
+                    if (posix && entryName.contains("/bin/")) {
+                        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(target, LinkOption.NOFOLLOW_LINKS);
+                        permissions.add(PosixFilePermission.OWNER_EXECUTE);
+                        Files.setPosixFilePermissions(target, permissions);
+                    }
+                }
+                in.closeEntry();
+            }
+        }
+    }
+
+    // With the tar of the system, which keeps links and permissions on Unix .tar.gz archives
+    private static void untar(Path archive, Path into) throws IOException {
+        Process process = new ProcessBuilder("tar", "-xf", archive.toAbsolutePath().normalize().toString(), "-C", into.toString())
+            .redirectErrorStream(true)
+            .start();
         String said;
         try (InputStream output = process.getInputStream()) {
             said = new String(output.readAllBytes()).strip();
@@ -396,6 +640,32 @@ public final class JavaToolchain {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while unpacking " + archive.getFileName(), e);
         }
+    }
+
+    private static void verifyNoEscapingSymlinks(Path root) throws IOException {
+        Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                checkLink(dir, attrs);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                checkLink(file, attrs);
+                return FileVisitResult.CONTINUE;
+            }
+
+            private void checkLink(Path entry, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isSymbolicLink() || Files.isSymbolicLink(entry)) {
+                    Path linkTarget = Files.readSymbolicLink(entry);
+                    Path resolved = entry.getParent().resolve(linkTarget).normalize();
+                    if (!resolved.startsWith(root)) {
+                        throw new IOException("Archive symlink escapes target directory: " + entry.getFileName() + " -> " + linkTarget);
+                    }
+                }
+            }
+        });
     }
 
     private void deleteRecursively(Path directory) {

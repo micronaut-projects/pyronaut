@@ -296,6 +296,66 @@ class ProjectFileTest {
         assertTrue(macros.contains("\"expander\""));
         assertTrue(macros.contains("Deprecated alias for 'macros'"));
         assertFalse(macros.contains("dialect"));
+        assertFalse(schema.contains("x-taplo"));
+    }
+
+    @Test
+    void readsJsonProjectFileDirectlyAndTreatsJsonNullsAsDefaults() throws IOException {
+        Path file = directory.resolve("project.json");
+        Files.writeString(file, """
+            {
+              "name": "shop",
+              "version": null,
+              "app": {
+                "sources": { "scripts": null },
+                "dev": { "reload": "restart", "restartExcludes": ["dist"] },
+                "toolchain": { "aotCache": true }
+              }
+            }
+            """);
+        ProjectModel model = reader.readProjectDirectory(directory);
+        assertEquals("shop", model.project().name());
+        assertNull(model.project().version());
+        assertEquals("scripts", model.settings().language(Scripts.class).sources());
+        assertEquals(List.of(), model.settings().dependencies().runtime());
+    }
+
+    @Test
+    void validatesAllSpecFieldsAndArtifactExclusionsAliases() {
+        assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of(
+            "app", Map.of("toolchain", Map.of("aotCache", "not-a-boolean"))))));
+        assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of(
+            "app", Map.of("dev", Map.of("restartExcludes", "not-an-array"))))));
+        assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of(
+            "app", Map.of("dev", Map.of("reload", "invalid"))))));
+        assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(Map.of(
+            "app", Map.of("controlPanel", "not-an-object")))));
+
+        ProjectFile aliased = ProjectFile.named("aliased.toml").build();
+        ProjectModel model = new ProjectModelReader(aliased).readTree(JsonNode.from(Map.of(
+            "tool", Map.of("pyronaut", Map.of("dependencies", Map.of(
+                "artifactExclusions", Map.of("com.example:lib", List.of("org.bad:dep"))))))));
+        assertEquals(List.of("org.bad:dep"),
+            model.settings().dependencies().artifactExclusions().get("com.example:lib"));
+    }
+
+    @Test
+    void schemaGeneratorEscapesControlCharactersAndPreservesArtifactExclusionsSchema() {
+        FieldSpec withControl = new FieldSpec(
+            "tool.pyronaut.control-char", ValueType.STRING, "Desc\u0007bell", null, List.of(), List.of());
+        ProjectFile file = ProjectFile.named("project.json")
+            .project("")
+            .settings("app", ProjectFile.Keys.CAMEL)
+            .strict()
+            .fields(null, withControl)
+            .build();
+        String schema = new ProjectJsonSchemaGenerator().generate(file);
+        assertTrue(schema.contains("\\u0007"));
+        int exclusionsIdx = schema.indexOf("\"artifactExclusions\"");
+        assertTrue(exclusionsIdx > 0);
+        String exclusionsSection = schema.substring(exclusionsIdx);
+        assertTrue(exclusionsSection.contains("\"type\": \"array\""));
+        assertFalse(exclusionsSection.substring(0, exclusionsSection.indexOf("\"items\"")).contains("\"additionalProperties\": true"));
     }
 
     private String refused(Map<String, Object> settings) {

@@ -661,9 +661,9 @@ public final class PyronautTestMain implements Callable<Integer> {
 
         LinkedHashSet<URL> urls = new LinkedHashSet<>();
         ParentClasspath parentClasspath = parentClasspathEntries();
-        addManifestEntries(urls, pyronautDir.resolve("resolved-test-dependencies"), parentClasspath);
-        addManifestEntries(urls, pyronautDir.resolve("resolved-runtime-dependencies"), parentClasspath);
-        addManifestEntries(urls, pyronautDir.resolve("resolved-build-dependencies"), parentClasspath);
+        addManifestEntries(urls, root, pyronautDir.resolve("resolved-test-dependencies"), parentClasspath);
+        addManifestEntries(urls, root, pyronautDir.resolve("resolved-runtime-dependencies"), parentClasspath);
+        addManifestEntries(urls, root, pyronautDir.resolve("resolved-build-dependencies"), parentClasspath);
         // Test processing can add imports/decorators to package VFS modules.
         // Put it first so those modules are not shadowed by production output.
         addPathIfDirectory(urls, resolvedTestClassesDir);
@@ -709,7 +709,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             .toList();
     }
 
-    private static void addManifestEntries(LinkedHashSet<URL> urls, Path manifest, ParentClasspath parentClasspath) throws IOException {
+    private static void addManifestEntries(LinkedHashSet<URL> urls, Path root, Path manifest, ParentClasspath parentClasspath) throws IOException {
         if (!Files.exists(manifest)) {
             return;
         }
@@ -718,7 +718,11 @@ public final class PyronautTestMain implements Callable<Integer> {
             if (trimmed.isEmpty()) {
                 continue;
             }
-            Path path = Path.of(trimmed).toAbsolutePath().normalize();
+            Path entry = Path.of(trimmed);
+            if (!entry.isAbsolute()) {
+                entry = root.resolve(entry);
+            }
+            Path path = entry.toAbsolutePath().normalize();
             if (isLauncherProvidedArtifact(path)) {
                 continue;
             }
@@ -1061,22 +1065,53 @@ public final class PyronautTestMain implements Callable<Integer> {
         System.exit(exitCode);
     }
 
-    record ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) implements AutoCloseable {
+    static final class ResolvedProjectLayout implements AutoCloseable {
         private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
 
-        ResolvedProjectLayout {
-            classpathUrls = List.copyOf(classpathUrls);
+        private final Path processedClassesRoot;
+        private final List<URL> classpathUrls;
+        private final List<URLClassLoader> openedClassLoaders = new CopyOnWriteArrayList<>();
+
+        ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) {
+            this.processedClassesRoot = processedClassesRoot;
+            this.classpathUrls = List.copyOf(classpathUrls);
+        }
+
+        Path processedClassesRoot() {
+            return processedClassesRoot;
+        }
+
+        List<URL> classpathUrls() {
+            return classpathUrls;
         }
 
         ClassLoader applicationClassLoader() {
             if (usesNativeSystemClassLoader()) {
                 return ClassLoader.getSystemClassLoader();
             }
-            return new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
+            URLClassLoader loader = new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
+            openedClassLoaders.add(loader);
+            return loader;
         }
 
         @Override
         public void close() throws IOException {
+            IOException first = null;
+            for (URLClassLoader loader : openedClassLoaders) {
+                try {
+                    loader.close();
+                } catch (IOException e) {
+                    if (first == null) {
+                        first = e;
+                    } else {
+                        first.addSuppressed(e);
+                    }
+                }
+            }
+            openedClassLoaders.clear();
+            if (first != null) {
+                throw first;
+            }
         }
 
         private static boolean usesNativeSystemClassLoader() {
