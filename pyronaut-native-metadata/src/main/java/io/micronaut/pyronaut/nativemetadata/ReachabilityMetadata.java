@@ -21,6 +21,7 @@ import org.graalvm.reachability.internal.FileSystemRepository;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,6 +57,9 @@ public final class ReachabilityMetadata {
 
     /** The group and the name of the artifact the repository is published as. */
     public static final String MODULE = "org.graalvm.buildtools:graalvm-reachability-metadata";
+    private static final long MAX_EXTRACTED_BYTES = 256L * 1024 * 1024;
+    private static final int MAX_EXTRACTED_ENTRIES = 50_000;
+    private static final int COPY_BUFFER_SIZE = 8192;
 
     // Metadata the repository tested against Netty 4.2.x, keyed by module. See pinnedVersion.
     private static final Map<String, String> NETTY_4_2_METADATA_VERSIONS = Map.of(
@@ -85,33 +89,93 @@ public final class ReachabilityMetadata {
      * @throws IOException if the archive cannot be read or the directory cannot be written
      */
     public static void extract(InputStream archive, Path extracted) throws IOException {
-        Path temporary = extracted.resolveSibling(extracted.getFileName() + ".extracting");
-        deleteRecursively(temporary);
-        Files.createDirectories(temporary);
-        try (ZipInputStream zip = new ZipInputStream(archive)) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                String normalized = entry.getName().replace('\\', '/');
-                if (normalized.startsWith("/") || normalized.contains("../")) {
-                    continue;
-                }
-                Path target = temporary.resolve(normalized).normalize();
-                if (!target.startsWith(temporary)) {
-                    continue;
-                }
-                if (entry.isDirectory()) {
-                    Files.createDirectories(target);
-                } else {
-                    Path parent = target.getParent();
-                    if (parent != null) {
-                        Files.createDirectories(parent);
+        Path normalizedExtracted = extracted.toAbsolutePath().normalize();
+        Path parentDir = normalizedExtracted.getParent();
+        if (parentDir != null) {
+            Files.createDirectories(parentDir);
+        }
+        Path temporary = Files.createTempDirectory(
+            parentDir != null ? parentDir : Path.of(".").toAbsolutePath().normalize(),
+            normalizedExtracted.getFileName() + ".extracting-"
+        );
+        Path normalizedTemp = temporary.toAbsolutePath().normalize();
+        try {
+            long totalBytes = 0;
+            int totalEntries = 0;
+            byte[] buffer = new byte[COPY_BUFFER_SIZE];
+            try (ZipInputStream zip = new ZipInputStream(archive)) {
+                ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    if (++totalEntries > MAX_EXTRACTED_ENTRIES) {
+                        throw new IOException("Reachability metadata archive exceeds maximum entry count of " + MAX_EXTRACTED_ENTRIES);
                     }
-                    Files.copy(zip, target, StandardCopyOption.REPLACE_EXISTING);
+                    String normalized = entry.getName().replace('\\', '/');
+                    if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains("../") || normalized.equals("..")) {
+                        continue;
+                    }
+                    Path target = normalizedTemp.resolve(normalized).normalize();
+                    if (!target.startsWith(normalizedTemp)) {
+                        continue;
+                    }
+                    if (entry.isDirectory()) {
+                        Files.createDirectories(target);
+                    } else {
+                        Path targetParent = target.getParent();
+                        if (targetParent != null) {
+                            Files.createDirectories(targetParent);
+                        }
+                        totalBytes = copyBoundedEntry(zip, target, buffer, totalBytes);
+                    }
+                }
+            }
+            moveReplacing(normalizedTemp, normalizedExtracted);
+        } finally {
+            deleteRecursively(normalizedTemp);
+        }
+    }
+
+    private static long copyBoundedEntry(ZipInputStream zip, Path target, byte[] buffer, long totalSoFar) throws IOException {
+        long total = totalSoFar;
+        try (var out = Files.newOutputStream(target)) {
+            int read = zip.read(buffer);
+            while (read >= 0) {
+                total += read;
+                if (total > MAX_EXTRACTED_BYTES) {
+                    throw new IOException("Reachability metadata archive exceeds maximum uncompressed size of " + MAX_EXTRACTED_BYTES + " bytes");
+                }
+                out.write(buffer, 0, read);
+                read = zip.read(buffer);
+            }
+        }
+        return total;
+    }
+
+    private static void moveReplacing(Path source, Path target) throws IOException {
+        Path backup = null;
+        if (Files.exists(target)) {
+            backup = Files.createTempDirectory(
+                target.getParent(), target.getFileName() + ".backup-"
+            );
+            deleteRecursively(backup);
+            Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);
+        }
+        boolean moved = false;
+        try {
+            try {
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (backup != null) {
+                if (moved) {
+                    deleteRecursively(backup);
+                } else if (!Files.exists(target)) {
+                    Files.move(backup, target, StandardCopyOption.REPLACE_EXISTING);
                 }
             }
         }
-        deleteRecursively(extracted);
-        Files.move(temporary, extracted, StandardCopyOption.ATOMIC_MOVE);
     }
 
     /**
@@ -160,7 +224,8 @@ public final class ReachabilityMetadata {
         GraalVMReachabilityMetadataRepository repository = new FileSystemRepository(repositoryRoot);
         Set<DirectoryConfiguration> found = repository.findConfigurationsFor(query -> {
             for (String gav : artifacts) {
-                String configVersion = pinnedVersion(repositoryRoot, gav);
+                boolean hasTestedMatch = !repository.findConfigurationsFor(testedQuery -> testedQuery.forArtifacts(gav)).isEmpty();
+                String configVersion = hasTestedMatch ? null : pinnedVersion(repositoryRoot, gav);
                 if (configVersion == null) {
                     query.forArtifacts(gav);
                 } else {

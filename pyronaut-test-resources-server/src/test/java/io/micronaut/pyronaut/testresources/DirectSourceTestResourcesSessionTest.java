@@ -180,10 +180,23 @@ final class DirectSourceTestResourcesSessionTest {
         assertTrue(Files.exists(projectRoot.resolve(".micronaut/test-resources/test-resources.properties")));
     }
 
+    @Test
+    void malformedPyprojectFallsBackToDefaultTimeoutAndSetsIdleTimeout(@TempDir Path projectRoot) throws Exception {
+        Files.writeString(projectRoot.resolve("pyproject.toml"), "[invalid toml");
+        RecordingServerManager manager = new RecordingServerManager();
+
+        try (DirectSourceTestResourcesSession session =
+                 DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { })) {
+            assertEquals("60", session.clientProperties().get("micronaut.test.resources.server.client.read.timeout"));
+            assertEquals(Integer.valueOf(60), manager.lastIdleTimeoutMinutes);
+        }
+    }
+
     private static final class RecordingServerManager implements PyronautTestResourcesServerMain.ServerManager {
         private boolean running;
         private int stopCalls;
         private String startedToken;
+        private Integer lastIdleTimeoutMinutes;
         private boolean failStart;
         private boolean externalTokenOnStart;
 
@@ -193,6 +206,7 @@ final class DirectSourceTestResourcesSessionTest {
         ) throws IOException {
             running = true;
             startedToken = request.accessToken();
+            lastIdleTimeoutMinutes = request.idleTimeoutMinutes();
             String persistedToken = externalTokenOnStart ? "external-token" : startedToken;
             ServerUtils.writeServerSettings(
                 request.settingsDir(),

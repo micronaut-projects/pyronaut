@@ -64,6 +64,11 @@ class FrontEndTest {
         List<String> watched = FrontEnd.bundle(esbuild, Path.of("/web/client.tsx"), Path.of("/out/static/client.js"), false, true, true);
         assertTrue(watched.containsAll(List.of("--define:process.env.NODE_ENV=\"development\"", "--sourcemap=inline", "--watch=forever")), watched.toString());
         assertFalse(watched.contains("--minify"));
+
+        // server SSR bundles also include inline sourcemaps in development mode
+        List<String> serverDev = FrontEnd.bundle(esbuild, entry, output, true, true, false);
+        assertTrue(serverDev.containsAll(List.of("--format=esm", "--keep-names", "--sourcemap=inline")), serverDev.toString());
+        assertFalse(serverDev.contains("--minify"));
     }
 
     @Test
@@ -127,5 +132,70 @@ class FrontEndTest {
         assertTrue(FrontEnd.stale(written, directory.resolve("src")));
         // a project without sources has nothing that could be newer
         assertFalse(FrontEnd.stale(written, directory.resolve("nothing")));
+    }
+
+    @Test
+    void testsSkipGeneratedGitDistAndNodeModulesAndNormalizeVitestFiltersAndBin() throws IOException {
+        Path web = Files.createDirectories(directory.resolve("web-filter/pages"));
+        Path root = web.getParent();
+        Files.writeString(Files.createDirectories(root.resolve(".git/hooks")).resolve("pre.test.ts"), "");
+        Files.writeString(Files.createDirectories(root.resolve("dist")).resolve("bundle.test.js"), "");
+        Files.writeString(Files.createDirectories(root.resolve("generated")).resolve("client.test.ts"), "");
+        Files.writeString(Files.createDirectories(root.resolve("node_modules/pkg")).resolve("pkg.test.ts"), "");
+        Path unit = Files.writeString(web.resolve("Card.test.tsx"), "");
+        Path integration = Files.writeString(web.resolve("Card.integration.test.tsx"), "");
+
+        assertEquals(List.of(integration, unit), FrontEnd.tests(root));
+
+        Path modules = Files.createDirectories(directory.resolve("nm-bin"));
+        Path vitestDir = Files.createDirectories(modules.resolve("vitest"));
+        Files.writeString(vitestDir.resolve("package.json"), "{\"name\":\"vitest\",\"bin\":{\"vitest\":\"dist/cli.mjs\"}}");
+
+        List<String> cmd = FrontEnd.runTests(modules, root, null,
+            List.of("pages\\Card.integration.test.tsx", root.resolve("pages/Card.test.tsx").toString(), root.toString()));
+        assertEquals(
+            List.of("node", vitestDir.resolve("dist/cli.mjs").toString(), "run", "--root", root.toString(),
+                "pages/Card.integration.test.tsx", "pages/Card.test.tsx"),
+            cmd);
+
+        assertTrue(FrontEnd.needsApplication(root, List.of(unit, integration), List.of("pages\\Card.integration.test.tsx")));
+        assertFalse(FrontEnd.needsApplication(root, List.of(unit, integration), List.of("pages/Card.test.tsx")));
+        assertTrue(FrontEnd.needsApplication(List.of(unit, integration), List.of("pages\\Card.integration.test.tsx")));
+    }
+
+    @Test
+    void staleDetectsWorkedLibraryEditsAndSourceDeletions() throws IOException {
+        Path appSrc = Files.createDirectories(directory.resolve("app/src"));
+        Path libSrc = Files.createDirectories(directory.resolve("lib/src"));
+        Path appFile = Files.writeString(appSrc.resolve("app.ts"), "a");
+        Path extraFile = Files.writeString(appSrc.resolve("removed.ts"), "r");
+        Path libFile = Files.writeString(libSrc.resolve("lib.ts"), "l");
+        Path written = directory.resolve("app/web/generated/server.ts");
+        Path stamp = directory.resolve("app/.micronaut/front-end-client.inputs");
+        Files.createDirectories(written.getParent());
+        Files.writeString(written, "");
+
+        List<Path> roots = List.of(appSrc, libSrc);
+        FrontEnd.recordInputs(stamp, roots);
+        FileTime t1 = FileTime.from(Instant.parse("2026-11-27T10:00:00Z"));
+        FileTime t2 = FileTime.from(Instant.parse("2026-11-27T10:00:05Z"));
+        Files.setLastModifiedTime(appFile, t1);
+        Files.setLastModifiedTime(extraFile, t1);
+        Files.setLastModifiedTime(libFile, t1);
+        Files.setLastModifiedTime(written, t2);
+        FrontEnd.recordInputs(stamp, roots);
+        assertFalse(FrontEnd.stale(written, roots, stamp));
+
+        // worked library edit makes generated client stale even when app sources didn't change
+        Files.setLastModifiedTime(libFile, FileTime.from(Instant.parse("2026-11-27T10:00:10Z")));
+        assertTrue(FrontEnd.stale(written, roots, stamp));
+
+        FrontEnd.recordInputs(stamp, roots);
+        Files.setLastModifiedTime(written, FileTime.from(Instant.parse("2026-11-27T10:00:15Z")));
+        assertFalse(FrontEnd.stale(written, roots, stamp));
+
+        // deleting a source file also makes generated client stale
+        Files.delete(extraFile);
+        assertTrue(FrontEnd.stale(written, roots, stamp));
     }
 }

@@ -19,9 +19,9 @@ import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
-import io.micronaut.pyronaut.install.GuestLanguage;
-import io.micronaut.pyronaut.install.InstallScope;
-import io.micronaut.pyronaut.install.ProjectDependencies;
+import io.micronaut.pyronaut.resolve.GuestLanguage;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
 import io.micronaut.pyronaut.nativemetadata.NativeLogback;
@@ -744,7 +744,13 @@ public final class MicronautMain {
         if (named != null && !named.isBlank()) {
             more.addAll(List.of(named.strip().split("\\s+")));
         }
-        int status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more));
+        Path argsFile = project.state().resolve("native-image.args");
+        int status;
+        try {
+            status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more, argsFile));
+        } finally {
+            Files.deleteIfExists(argsFile);
+        }
         if (status == 0) {
             timed("executable built", started);
             System.out.println(project.directory().relativize(executable));
@@ -882,7 +888,7 @@ public final class MicronautMain {
         }
         long started = System.nanoTime();
         boolean writesClient = classpath("build").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
-        if (!compiled && writesClient && FrontEnd.stale(project.clientDirectory().resolve(FrontEnd.CLIENT), project.sources())) {
+        if (!compiled && writesClient && FrontEnd.clientStale(project, libraries())) {
             int status = compile("main", project.sources(), classpath("runtime"), true);
             if (status != 0 && !lenient) {
                 return status;
@@ -1133,9 +1139,10 @@ public final class MicronautMain {
         List<String> pages = new ArrayList<>();
         Path web = project.web();
         if (web != null) {
+            Path normalizedWeb = web.toAbsolutePath().normalize();
             selected.removeIf(asked -> {
-                Path path = project.directory().resolve(asked).normalize();
-                if (path.startsWith(web)) {
+                Path path = project.directory().toAbsolutePath().normalize().resolve(asked).normalize();
+                if (path.startsWith(normalizedWeb)) {
                     pages.add(path.toString());
                     return true;
                 }
@@ -1214,13 +1221,17 @@ public final class MicronautMain {
     // The tests of the pages of the front end, where it has any: once, on Node.js, with the Vitest of the project
     private int pageTests(List<String> files) throws IOException, InterruptedException {
         Path web = project.web();
-        if (web == null || !Files.isDirectory(web) || FrontEnd.tests(web).isEmpty()) {
+        if (web == null || !Files.isDirectory(web)) {
+            return 0;
+        }
+        List<Path> discoveredTests = FrontEnd.tests(web);
+        if (discoveredTests.isEmpty()) {
             return 0;
         }
         long started = System.nanoTime();
         Process application = null;
         Map<String, String> environment = new LinkedHashMap<>();
-        if (FrontEnd.needsApplication(FrontEnd.tests(web), files)) {
+        if (FrontEnd.needsApplication(web, discoveredTests, files)) {
             int port;
             try (ServerSocket free = new ServerSocket(0)) {
                 port = free.getLocalPort();
@@ -1447,6 +1458,9 @@ public final class MicronautMain {
             command.add(String.join(File.pathSeparator, documented));
         }
         int status = execute(command);
+        if (status == 0 && application && "main".equals(kind)) {
+            FrontEnd.recordClientInputs(project, libraries());
+        }
         timed("sources compiled", started);
         return status;
     }

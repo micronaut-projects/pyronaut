@@ -15,13 +15,21 @@
  */
 package io.micronaut.pyronaut.nativemetadata;
 
+import java.io.StringReader;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.xml.XMLConstants;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
 /**
  * The classes a configuration of Logback names, which a native executable is told of. Logback makes an appender, an
@@ -35,9 +43,11 @@ public final class NativeLogback {
     /** The name of the file of the configuration, in a directory {@code native-image} is given. */
     public static final String FILE_NAME = "reflect-config.json";
 
-    private static final Pattern CLASS = Pattern.compile("\\bclass\\s*=\\s*([\"'])([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+)\\1");
+    private static final Pattern FQCN = Pattern.compile("[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+");
+    private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
+    private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
-    private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\bresource\\s*=\\s*([\"'])([^\"']+)\\1");
+    private static final Pattern INCLUDE_RESOURCE = Pattern.compile("<include\\b[^>]*?\\bresource\\s*=\\s*([\"'])([^\"']+)\\1");
 
     private NativeLogback() {
     }
@@ -54,31 +64,70 @@ public final class NativeLogback {
 
     /**
      * @param configuration a configuration of Logback, as XML
-     * @return the resources it includes with {@code <include resource="..."/>}, whose classes Logback makes as
-     *     well: those of an included file are any name
+     * @return the resources it includes with {@code <include resource="..."/>} or project-relative {@code file="..."}
      */
     public static Set<String> includes(String configuration) {
         Set<String> included = new LinkedHashSet<>();
-        Matcher matcher = INCLUDE.matcher(COMMENT.matcher(configuration).replaceAll(""));
-        while (matcher.find()) {
-            String resource = matcher.group(2).strip();
-            included.add(resource.startsWith("/") ? resource.substring(1) : resource);
+        XMLInputFactory factory = secureXmlFactory();
+        try {
+            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(configuration));
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.START_ELEMENT && "include".equals(reader.getLocalName())) {
+                    String resource = reader.getAttributeValue(null, "resource");
+                    if (resource != null && !resource.isBlank()) {
+                        String normalized = normalizeRelativeResource(resource);
+                        if (normalized != null) {
+                            included.add(normalized);
+                        }
+                    }
+                    String file = reader.getAttributeValue(null, "file");
+                    if (file != null && !file.isBlank()) {
+                        String safeFile = normalizeProjectRelativeIncludeFile(file);
+                        if (safeFile != null) {
+                            included.add(safeFile);
+                        }
+                    }
+                }
+            }
+            return included;
+        } catch (XMLStreamException ignored) {
+            Matcher matcher = INCLUDE_RESOURCE.matcher(COMMENT.matcher(configuration).replaceAll(""));
+            while (matcher.find()) {
+                String normalized = normalizeRelativeResource(matcher.group(2));
+                if (normalized != null) {
+                    included.add(normalized);
+                }
+            }
+            return included;
         }
-        return included;
     }
 
     /**
      * @param configuration a configuration of Logback, as XML
-     * @return the classes it names in a {@code class} attribute, but for a name that a property gives when the
-     *     application starts, which nothing here can know
+     * @return the classes it names in a {@code class} or {@code converterClass} attribute, including
+     *     {@code ${VAR:-defaultClass}} fallbacks
      */
     public static Set<String> classes(String configuration) {
         Set<String> classes = new TreeSet<>();
-        Matcher named = CLASS.matcher(COMMENT.matcher(configuration).replaceAll(""));
-        while (named.find()) {
-            classes.add(named.group(2));
+        XMLInputFactory factory = secureXmlFactory();
+        try {
+            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(configuration));
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    collectClassAttribute(reader.getAttributeValue(null, "class"), classes);
+                    collectClassAttribute(reader.getAttributeValue(null, "converterClass"), classes);
+                }
+            }
+            return classes;
+        } catch (XMLStreamException ignored) {
+            Matcher named = CLASS_ATTR.matcher(COMMENT.matcher(configuration).replaceAll(""));
+            while (named.find()) {
+                collectClassAttribute(named.group(2), classes);
+            }
+            return classes;
         }
-        return classes;
     }
 
     /**
@@ -89,11 +138,106 @@ public final class NativeLogback {
     public static String configuration(Collection<String> classes) {
         StringBuilder builder = new StringBuilder("[\n");
         for (Iterator<String> each = classes.iterator(); each.hasNext();) {
-            // a name is one the pattern above took: letters, digits, dots, underscores and dollar signs
-            builder.append("  {\n    \"name\": \"").append(each.next()).append("\",\n")
+            builder.append("  {\n    \"name\": \"").append(escapeJson(each.next())).append("\",\n")
                 .append("    \"allPublicConstructors\": true,\n    \"allPublicMethods\": true\n  }")
                 .append(each.hasNext() ? ",\n" : "\n");
         }
         return builder.append("]\n").toString();
+    }
+
+    /**
+     * Renders the GraalVM v1 unified {@code reachability-metadata.json} reflection object for {@code classes}.
+     *
+     * @param classes the class names to register for reflection
+     * @return the JSON content of {@code reachability-metadata.json}
+     */
+    public static String reachabilityMetadataConfiguration(Collection<String> classes) {
+        StringBuilder builder = new StringBuilder("{\n  \"reflection\": [\n");
+        for (Iterator<String> each = classes.iterator(); each.hasNext();) {
+            builder.append("    {\n      \"type\": \"").append(escapeJson(each.next())).append("\",\n")
+                .append("      \"allPublicConstructors\": true,\n      \"allPublicMethods\": true\n    }")
+                .append(each.hasNext() ? ",\n" : "\n");
+        }
+        return builder.append("  ]\n}\n").toString();
+    }
+
+    private static XMLInputFactory secureXmlFactory() {
+        XMLInputFactory factory = XMLInputFactory.newInstance();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, Boolean.FALSE);
+        factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        return factory;
+    }
+
+    private static void collectClassAttribute(String raw, Set<String> classes) {
+        if (raw == null || raw.isBlank()) {
+            return;
+        }
+        String candidate = raw.strip();
+        if (FQCN.matcher(candidate).matches()) {
+            classes.add(candidate);
+            return;
+        }
+        Matcher fallback = PLACEHOLDER_DEFAULT.matcher(candidate);
+        if (fallback.matches()) {
+            String defaulted = fallback.group(1).strip();
+            if (FQCN.matcher(defaulted).matches()) {
+                classes.add(defaulted);
+            }
+        }
+    }
+
+    private static String normalizeRelativeResource(String resource) {
+        String stripped = resource.strip().replace('\\', '/');
+        while (stripped.startsWith("/")) {
+            stripped = stripped.substring(1);
+        }
+        if (stripped.isEmpty() || stripped.equals("..") || stripped.startsWith("../") || stripped.contains("/../")) {
+            return null;
+        }
+        return stripped;
+    }
+
+    private static String normalizeProjectRelativeIncludeFile(String file) {
+        String trimmed = file.strip().replace('\\', '/');
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.contains("://")) {
+            return null;
+        }
+        try {
+            if (Path.of(trimmed).isAbsolute()) {
+                return null;
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (trimmed.equals("..") || trimmed.startsWith("../") || trimmed.contains("/../")) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    private static String escapeJson(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '\\' -> out.append("\\\\");
+                case '"' -> out.append("\\\"");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 }

@@ -23,6 +23,13 @@ import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
+import io.micronaut.pyronaut.resolve.ChecksumWarningFilter;
+import io.micronaut.pyronaut.resolve.DependencyLock;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import picocli.CommandLine;
 
 import java.io.IOException;
@@ -146,7 +153,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
                         PythonEditorSupport pythonEditorSupport,
                         ExternalBuildResolver externalBuildResolver) {
         this(modelReader, resolver, editorSupport, pythonEditorSupport, externalBuildResolver,
-            new ToolClasspathInstaller()::install);
+            new ToolClasspathInstaller(resolver)::install);
     }
 
     PyronautInstallMain(ProjectModelReader modelReader,
@@ -170,7 +177,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
             Path root = projectDir.toAbsolutePath().normalize();
             Path pyproject = root.resolve(PythonProject.FILE_NAME);
             DependencyLock lock = openLock(root);
-            DependencyLock.activate(lock);
+            resolver.withLock(lock);
             try {
                 int exitCode = install(root, pyproject, lock);
                 if (exitCode == InstallExitCode.SUCCESS.code()) {
@@ -178,7 +185,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 }
                 return exitCode;
             } finally {
-                DependencyLock.activate(null);
+                resolver.withLock(DependencyLock.off());
             }
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
@@ -414,10 +421,9 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 return renderDependencyTrees(root, activeScopes, progressReporter);
             }
             boolean bypassRequested = refresh || noCache;
-            // Recording a lock has to observe every artifact, so the
-            // manifests of an earlier install are never reused.
-            boolean recordLock = lock.mode() == DependencyLock.Mode.RECORD;
-            if (!bypassRequested && !recordLock && ResolutionCache.cacheHit(cacheDir, hash, activeScopes)) {
+            // Recording, updating, or strictly verifying a lock has to observe every artifact,
+            // so cached manifests from earlier installs must not bypass verification.
+            if (!bypassRequested && ResolutionCache.cacheHit(cacheDir, hash, activeScopes, lock)) {
                 installFromCachedManifests(root, cacheDir, model, activeScopes, progressReporter);
                 return InstallExitCode.SUCCESS.code();
             }
@@ -471,11 +477,13 @@ public final class PyronautInstallMain implements Callable<Integer> {
         Map<InstallScope, List<MavenClasspathResolver.ResolvedEditorArtifact>> resolvedEditorArtifacts = new EnumMap<>(InstallScope.class);
         List<MavenArtifactVerification.VerifiedArtifact> verifiedArtifacts = new ArrayList<>();
         Map<InstallScope, Future<MavenClasspathResolver.ResolvedScopeDetails>> futures = new EnumMap<>(InstallScope.class);
+        List<Future<MavenClasspathResolver.ResolvedScopeDetails>> elsewhere = new ArrayList<>();
         for (InstallScope installScope : activeScopes) {
             progressReporter.startScope(installScope);
         }
         RuntimeException firstFailure = null;
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            boolean recordAllPlatforms = resolver.lock().mode() == DependencyLock.Mode.RECORD;
             for (InstallScope installScope : activeScopes) {
                 futures.put(installScope, executor.submit(() -> resolver.resolveScopeDetails(
                     model,
@@ -486,6 +494,18 @@ public final class PyronautInstallMain implements Callable<Integer> {
                     progressListener(progressReporter, installScope),
                     root
                 )));
+                if (recordAllPlatforms && !MavenClasspathResolver.samePlatforms(installScope)) {
+                    MavenClasspathResolver every = resolver.everyPlatform();
+                    elsewhere.add(executor.submit(() -> every.resolveScopeDetails(
+                        model,
+                        installScope,
+                        localRepo,
+                        offline,
+                        bypassRequested,
+                        null,
+                        root
+                    )));
+                }
             }
             for (InstallScope installScope : activeScopes) {
                 MavenClasspathResolver.ResolvedScopeDetails details;
@@ -504,6 +524,16 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 resolved.put(installScope, classpath);
                 resolvedEditorArtifacts.put(installScope, details.editorArtifacts());
                 verifiedArtifacts.addAll(details.verifiedArtifacts());
+            }
+            for (Future<MavenClasspathResolver.ResolvedScopeDetails> extra : elsewhere) {
+                try {
+                    extra.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Dependency resolution was interrupted", e);
+                } catch (ExecutionException e) {
+                    firstFailure = withSuppressed(firstFailure, resolutionFailure(e));
+                }
             }
         }
         if (firstFailure != null) {

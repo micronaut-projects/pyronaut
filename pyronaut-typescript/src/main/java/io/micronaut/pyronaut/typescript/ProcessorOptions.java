@@ -49,13 +49,14 @@ final class ProcessorOptions {
      * @throws IOException if the configuration cannot be read
      */
     static List<String> of(List<Path> resourceRoots) throws IOException {
+        Map<String, Boolean> merged = new TreeMap<>();
         for (Path root : resourceRoots) {
             Path file = root.resolve(FILE);
             if (Files.isRegularFile(file)) {
-                return of(Files.readString(file, StandardCharsets.UTF_8));
+                collectOptions(Files.readString(file, StandardCharsets.UTF_8)).forEach(merged::putIfAbsent);
             }
         }
-        return List.of();
+        return toArguments(merged);
     }
 
     /**
@@ -63,29 +64,49 @@ final class ProcessorOptions {
      * @return the options, each as {@code -Akey=value}, in the order of their keys
      */
     static List<String> of(String configuration) {
+        return toArguments(collectOptions(configuration));
+    }
+
+    private static Map<String, Boolean> collectOptions(String configuration) {
         Object parsed;
         try {
             parsed = Json.parse(configuration);
         } catch (RuntimeException e) {
             // a file that is no JSON is reported where the application reads it
-            return List.of();
+            return Map.of();
         }
         Map<String, Boolean> switches = new TreeMap<>();
-        Object security = parsed;
-        for (String part : PREFIX.split("\\.")) {
-            security = security instanceof Map<?, ?> object ? object.get(part) : null;
-        }
-        collect(PREFIX, security, switches);
-        List<String> options = new ArrayList<>();
+        collect("", parsed, switches);
+        return switches;
+    }
+
+    private static List<String> toArguments(Map<String, Boolean> switches) {
+        List<String> options = new ArrayList<>(switches.size());
         switches.forEach((key, value) -> options.add("-A" + key + "=" + value));
         return options;
     }
 
     private static void collect(String key, Object value, Map<String, Boolean> switches) {
         if (value instanceof Boolean on) {
-            switches.put(key, on);
+            if (key.startsWith(PREFIX + ".")) {
+                validateOptionKey(key);
+                switches.put(key, on);
+            }
         } else if (value instanceof Map<?, ?> object) {
-            object.forEach((name, inner) -> collect(key + "." + name, inner, switches));
+            object.forEach((name, inner) -> {
+                String segment = String.valueOf(name);
+                String nextKey = key.isEmpty() ? segment : key + "." + segment;
+                collect(nextKey, inner, switches);
+            });
+        }
+    }
+
+    private static void validateOptionKey(String key) {
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c < 0x20 || c == 0x7F || c == '=') {
+                throw new IllegalArgumentException("Invalid annotation processor option key: '" + key + "'");
+            }
         }
     }
 }

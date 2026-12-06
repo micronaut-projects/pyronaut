@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.install.MicronautApplicationJsonSchemaBundler;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -71,7 +71,7 @@ final class ConfigurationSchema {
         try (Stream<Path> all = Files.list(resources)) {
             files = all.filter(file -> file.getFileName().toString().matches("application(-[^.]+)?\\.json") && Files.isRegularFile(file)).sorted().toList();
         }
-        String reference = resources.toAbsolutePath().normalize().relativize(schema.toAbsolutePath().normalize()).toString().replace('\\', '/');
+        String reference = relativeSchemaReference(resources, schema);
         for (Path file : files) {
             String text = Files.readString(file, StandardCharsets.UTF_8);
             String with = named(text, reference);
@@ -83,6 +83,17 @@ final class ConfigurationSchema {
         return named;
     }
 
+    static String relativeSchemaReference(Path resources, Path schema) {
+        Path normalizedResources = resources.toAbsolutePath().normalize();
+        Path normalizedSchema = schema.toAbsolutePath().normalize();
+        try {
+            return normalizedResources.relativize(normalizedSchema).toString().replace('\\', '/');
+        } catch (IllegalArgumentException e) {
+            // Different drive roots on Windows cannot be relativized
+            return normalizedSchema.toUri().toString();
+        }
+    }
+
     /**
      * @param json      a configuration in JSON
      * @param reference where its schema is, from the file
@@ -91,20 +102,48 @@ final class ConfigurationSchema {
      *     names no schema of the file
      */
     static String named(String json, String reference) {
-        int open = json.indexOf('{');
-        if (open < 0 || !json.substring(0, open).isBlank()) {
+        String bom = json.startsWith("\uFEFF") ? "\uFEFF" : "";
+        String body = bom.isEmpty() ? json : json.substring(1);
+        int open = body.indexOf('{');
+        if (open < 0 || !body.substring(0, open).isBlank()) {
             return json;
         }
         try {
-            if (!(Json.parse(json) instanceof Map<?, ?> object) || object.containsKey(ENTRY.substring(1, ENTRY.length() - 1))) {
+            if (!(Json.parse(body) instanceof Map<?, ?> object) || object.containsKey(ENTRY.substring(1, ENTRY.length() - 1))) {
                 return json;
             }
         } catch (IllegalArgumentException e) {
             // no JSON: it is the application's to say what is wrong with it, not this
             return json;
         }
-        String rest = json.substring(open + 1);
-        String entry = "\n  " + ENTRY + ": \"" + reference.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-        return json.substring(0, open + 1) + entry + (rest.stripLeading().startsWith("}") ? "\n" + rest.stripLeading() : "," + rest);
+        String lineBreak = body.contains("\r\n") ? "\r\n" : "\n";
+        String rest = body.substring(open + 1);
+        String entry = lineBreak + "  " + ENTRY + ": \"" + escapeJsonString(reference) + "\"";
+        return bom + body.substring(0, open + 1) + entry
+            + (rest.stripLeading().startsWith("}") ? lineBreak + rest.stripLeading() : "," + rest);
+    }
+
+    private static String escapeJsonString(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '\\' -> out.append("\\\\");
+                case '"' -> out.append("\\\"");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 }

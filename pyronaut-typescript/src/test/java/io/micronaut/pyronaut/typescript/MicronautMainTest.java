@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.install.InstallScope;
-import io.micronaut.pyronaut.install.ProjectDependencies;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

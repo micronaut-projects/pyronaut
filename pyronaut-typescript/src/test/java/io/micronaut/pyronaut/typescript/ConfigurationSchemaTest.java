@@ -84,4 +84,11 @@ class ConfigurationSchemaTest {
     void aClassPathThatDescribesNoConfigurationHasNoSchema(@TempDir Path directory) throws IOException {
         assertNull(ConfigurationSchema.write(directory.resolve("schemas"), List.of()));
     }
+
+    @Test
+    void preservesBomCrlfAndEscapesSchemaReference() {
+        String input = "\uFEFF{\r\n  \"a\": 1\r\n}\r\n";
+        String updated = ConfigurationSchema.named(input, "../s\"x.json");
+        assertEquals("\uFEFF{\r\n  \"$schema\": \"../s\\\"x.json\",\r\n  \"a\": 1\r\n}\r\n", updated);
+    }
 }

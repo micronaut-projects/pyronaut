@@ -17,13 +17,21 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Waits for an application that was started in a process of its own, with what it logs written to a file, to listen
@@ -53,31 +61,64 @@ final class ApplicationStart {
      * @throws InterruptedException if the thread is interrupted while it waits
      */
     static Optional<String> await(Process application, int port, Path log, Duration timeout) throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
+        long start = System.nanoTime();
+        long limitNanos = Math.max(0L, timeout.toNanos());
         LogScan scan = new LogScan(log);
-        while (System.nanoTime() < deadline) {
+        while (System.nanoTime() - start < limitNanos) {
             if (!application.isAlive()) {
                 return Optional.of("it ended with the exit status " + application.exitValue());
             }
             if (scan.found(MAIN_FAILED)) {
                 return Optional.of("its main method failed");
             }
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("localhost", port), CONNECT_MILLIS);
+            if (isListening(port)) {
                 return Optional.empty();
-            } catch (IOException e) {
-                Thread.sleep(POLL_MILLIS);
             }
+            Thread.sleep(POLL_MILLIS);
         }
         return Optional.of("it did not listen on port " + port + " within " + timeout.toSeconds() + " s");
     }
 
+    static boolean isListening(int port) {
+        Set<InetAddress> addresses = new LinkedHashSet<>();
+        try {
+            for (InetAddress address : InetAddress.getAllByName("localhost")) {
+                addresses.add(address);
+            }
+        } catch (UnknownHostException ignored) {
+            // Fall through to explicit IPv4/IPv6 loopback probes.
+        }
+        for (String loopback : new String[] {"127.0.0.1", "::1"}) {
+            try {
+                addresses.add(InetAddress.getByName(loopback));
+            } catch (UnknownHostException ignored) {
+                // IPv4 or IPv6 stack unavailable on this host.
+            }
+        }
+        for (InetAddress address : addresses) {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(address, port), CONNECT_MILLIS);
+                return true;
+            } catch (IOException ignored) {
+                // Try the remaining loopback family.
+            }
+        }
+        return false;
+    }
+
     /**
-     * Reads what was added to a file since it was last read, and keeps the end of what it read before, so that a line
-     * that was written in two parts is found all the same.
+     * Reads what was added to a file since it was last read in bounded chunks, keeping trailing UTF-8 bytes and tail
+     * characters so lines or multi-byte characters split across reads are still detected without loading huge logs
+     * into memory or failing on log truncation.
      */
     private static final class LogScan {
+        private static final int CHUNK_BYTES = 65_536;
         private final Path file;
+        private final CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        private final byte[] pending = new byte[4];
+        private int pendingLength;
         private long read;
         private String tail = "";
 
@@ -86,20 +127,51 @@ final class ApplicationStart {
         }
 
         boolean found(String text) {
+            if (text.isEmpty()) {
+                return true;
+            }
             try {
-                if (!Files.isRegularFile(file) || Files.size(file) <= read) {
+                if (!Files.isRegularFile(file)) {
                     return false;
                 }
-                byte[] added;
                 try (RandomAccessFile in = new RandomAccessFile(file.toFile(), "r")) {
+                    long length = in.length();
+                    if (length < read) {
+                        read = 0;
+                        pendingLength = 0;
+                        tail = "";
+                        decoder.reset();
+                    }
+                    if (length <= read) {
+                        return false;
+                    }
                     in.seek(read);
-                    added = new byte[(int) Math.min(Integer.MAX_VALUE, in.length() - read)];
-                    in.readFully(added);
+                    byte[] buffer = new byte[CHUNK_BYTES + pending.length];
+                    while (read < length) {
+                        System.arraycopy(pending, 0, buffer, 0, pendingLength);
+                        int maxRead = (int) Math.min(CHUNK_BYTES, length - read);
+                        int n = in.read(buffer, pendingLength, maxRead);
+                        if (n <= 0) {
+                            break;
+                        }
+                        read += n;
+                        int total = pendingLength + n;
+                        ByteBuffer bytes = ByteBuffer.wrap(buffer, 0, total);
+                        CharBuffer chars = CharBuffer.allocate(total);
+                        decoder.decode(bytes, chars, false);
+                        pendingLength = bytes.remaining();
+                        if (pendingLength > 0) {
+                            bytes.get(pending, 0, pendingLength);
+                        }
+                        chars.flip();
+                        String scanned = tail + chars;
+                        if (scanned.contains(text)) {
+                            return true;
+                        }
+                        tail = scanned.substring(Math.max(0, scanned.length() - text.length()));
+                    }
                 }
-                read += added.length;
-                String scanned = tail + new String(added, StandardCharsets.UTF_8);
-                tail = scanned.substring(Math.max(0, scanned.length() - text.length()));
-                return scanned.contains(text);
+                return false;
             } catch (IOException e) {
                 // the file is read again on the next poll
                 return false;

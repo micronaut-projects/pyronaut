@@ -434,6 +434,61 @@ class PyronautTestResourcesServerMainTest {
         }
     }
 
+    @Test
+    void sharedServerStillUsesAccessTokenAndDoesNotDeleteSharedSettingsOnStop() throws Exception {
+        Path project = prepareProject("""
+            [tool.pyronaut.testResources]
+            sharedServer = true
+            sharedServerNamespace = "shared-test-ns"
+            explicitPort = 18099
+            """);
+        Path sharedDir = io.micronaut.testresources.buildtools.ServerUtils.getDefaultSharedSettingsPath("shared-test-ns");
+        Files.createDirectories(sharedDir);
+        Path propertiesFile = sharedDir.resolve("test-resources.properties");
+        Files.writeString(propertiesFile, "server.uri=http\\://localhost\\:18099\n", StandardCharsets.UTF_8);
+
+        RecordingServerManager manager = new RecordingServerManager();
+        int startExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(), manager))
+            .execute("start", "--project-dir", project.toString());
+        assertEquals(0, startExit);
+        assertTrue(manager.lastStartRequest.accessToken() != null && !manager.lastStartRequest.accessToken().isBlank());
+
+        int stopExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(), manager))
+            .execute("stop", "--project-dir", project.toString());
+        assertEquals(0, stopExit);
+        assertTrue(Files.exists(propertiesFile), "Shared server settings must not be deleted on stop");
+        Files.deleteIfExists(propertiesFile);
+    }
+
+    @Test
+    void statusVerifiesTestResourcesIdentityAgainstAccessToken() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            server.createContext("/requirements/entries", exchange -> {
+                String token = exchange.getRequestHeaders().getFirst("Access-Token");
+                byte[] body;
+                int code;
+                if ("expected-token".equals(token)) {
+                    code = 200;
+                    body = "[\"containers\"]".getBytes(StandardCharsets.UTF_8);
+                } else {
+                    code = 401;
+                    body = new byte[0];
+                }
+                exchange.sendResponseHeaders(code, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            int port = server.getAddress().getPort();
+            assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "expected-token"));
+            assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "wrong-token"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private Path prepareProject(String additionalPyprojectContent) throws Exception {
         Path project = tempDir.resolve("app");
         Files.createDirectories(project);
