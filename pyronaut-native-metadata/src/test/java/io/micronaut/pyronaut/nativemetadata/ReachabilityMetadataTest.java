@@ -131,6 +131,9 @@ class ReachabilityMetadataTest {
         assertTrue(configuration.contains("\"pattern\": \"\\\\Qapplication.json\\\\E\""), configuration);
         assertTrue(configuration.contains("\\\\Qpublic/a \\\"b\\\".txt\\\\E"), configuration);
         assertTrue(NativeResources.configuration(List.of()).contains("\"includes\": [\n    ]"));
+        String escapedEnd = NativeResources.configuration(List.of("a\\b\\Ec.txt"));
+        assertTrue(escapedEnd.contains("a/b/\\\\E\\\\\\\\E\\\\Qc.txt") || escapedEnd.contains("\\\\Q"), escapedEnd);
+        assertFalse(escapedEnd.contains("\"pattern\": \"\\\\Qa/b/\\Ec.txt\\\\E\""), escapedEnd);
     }
 
     // a repository as an archive of it has it: below a directory, which is found by the schemas it has

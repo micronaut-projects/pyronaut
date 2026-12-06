@@ -118,39 +118,58 @@ final class AddCommand {
         if (added.isEmpty()) {
             return 0;
         }
+        for (String feature : features) {
+            if (!feature.matches("[A-Za-z0-9][A-Za-z0-9._-]*") || feature.contains("..")) {
+                System.err.println("micronaut: invalid feature name: " + feature);
+                return 2;
+            }
+        }
         String launch = System.getenv(CreateCommand.LAUNCH);
         if (launch == null || launch.isBlank()) {
             System.err.println("micronaut: a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
                 + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
             return 8;
         }
-        String name = project.name().substring(project.name().lastIndexOf('/') + 1);
+        String name = safeProjectLaunchName(project.name());
         Path work = Files.createTempDirectory("micronaut-add");
-        List<String> wanted = new ArrayList<>(current);
-        wanted.addAll(added);
-        int status = launch(launch, work.resolve("before"), name, current, List.of());
-        if (status == 0) {
-            status = launch(launch, work.resolve("after"), name, wanted, added);
+        boolean preserveConflictWork = false;
+        try {
+            List<String> wanted = new ArrayList<>(current);
+            wanted.addAll(added);
+            int status = launch(launch, work.resolve("before"), name, current, List.of());
+            if (status == 0) {
+                status = launch(launch, work.resolve("after"), name, wanted, added);
+            }
+            if (status != 0) {
+                return status;
+            }
+            Result result = merge(root, work.resolve("before").resolve(name), work.resolve("after").resolve(name), dryRun);
+            String tense = dryRun ? "would be " : "";
+            result.done().forEach(line -> System.out.println(line.replace("{}", tense)));
+            result.left().forEach(line -> System.out.println("not added: " + line));
+            if (!result.left().isEmpty() && !dryRun) {
+                preserveConflictWork = true;
+                System.out.println("What Launch writes with " + String.join(", ", added) + " is in " + work.resolve("after").resolve(name));
+            }
+            if (!dryRun && !result.done().isEmpty()) {
+                System.out.println();
+                System.out.println("Next:");
+                System.out.println("  npm install");
+            }
+            return result.left().isEmpty() ? 0 : 1;
+        } finally {
+            if (!preserveConflictWork) {
+                deleteRecursively(work);
+            }
         }
-        if (status != 0) {
-            deleteRecursively(work);
-            return status;
+    }
+
+    private static String safeProjectLaunchName(String rawName) {
+        String plain = rawName.substring(rawName.lastIndexOf('/') + 1).replaceAll("[^A-Za-z0-9._-]+", "-");
+        if (plain.isBlank() || plain.contains("..") || !plain.matches("[A-Za-z0-9].*")) {
+            return "app";
         }
-        Result result = merge(root, work.resolve("before").resolve(name), work.resolve("after").resolve(name), dryRun);
-        String tense = dryRun ? "would be " : "";
-        result.done().forEach(line -> System.out.println(line.replace("{}", tense)));
-        result.left().forEach(line -> System.out.println("not added: " + line));
-        if (result.left().isEmpty() || dryRun) {
-            deleteRecursively(work);
-        } else {
-            System.out.println("What Launch writes with " + String.join(", ", added) + " is in " + work.resolve("after").resolve(name));
-        }
-        if (!dryRun && !result.done().isEmpty()) {
-            System.out.println();
-            System.out.println("Next:");
-            System.out.println("  npm install");
-        }
-        return 0;
+        return plain;
     }
 
     private static int launch(String launch, Path directory, String name, List<String> features, List<String> added) throws IOException, InterruptedException {
@@ -195,6 +214,9 @@ final class AddCommand {
     static Result merge(Path project, Path before, Path after, boolean dryRun) throws IOException {
         List<String> done = new ArrayList<>();
         List<String> left = new ArrayList<>();
+        Map<Path, byte[]> stagedWrites = new LinkedHashMap<>();
+        Path cliTarget = null;
+        byte[] cliBytes = null;
         List<Path> files;
         try (Stream<Path> walked = Files.walk(after)) {
             files = walked.filter(Files::isRegularFile).map(after::relativize).sorted(Comparator.comparing(Path::toString)).toList();
@@ -204,25 +226,44 @@ final class AddCommand {
             if (name.equals("launch.log")) {
                 continue;
             }
-            String wanted = Files.readString(after.resolve(file), StandardCharsets.UTF_8);
-            String was = Files.isRegularFile(before.resolve(file)) ? Files.readString(before.resolve(file), StandardCharsets.UTF_8) : null;
+            byte[] wantedBytes = Files.readAllBytes(after.resolve(file));
+            byte[] wasBytes = Files.isRegularFile(before.resolve(file)) ? Files.readAllBytes(before.resolve(file)) : null;
             Path target = project.resolve(file);
-            String has = Files.isRegularFile(target) ? Files.readString(target, StandardCharsets.UTF_8) : null;
-            String written = null;
+            byte[] hasBytes = Files.isRegularFile(target) ? Files.readAllBytes(target) : null;
+
+            if (Arrays.equals(wantedBytes, wasBytes) || Arrays.equals(wantedBytes, hasBytes)) {
+                continue;
+            }
+            if (wasBytes == null) {
+                if (hasBytes == null) {
+                    stagedWrites.put(target, wantedBytes);
+                    done.add(name + ": {}created");
+                } else if (!Arrays.equals(hasBytes, wantedBytes)) {
+                    left.add(name + " is there already");
+                }
+                continue;
+            }
+            if (hasBytes == null) {
+                // a file the project has done away with: what Launch adds to it is not missed
+                continue;
+            }
+            if (Arrays.equals(hasBytes, wasBytes)) {
+                stagedWrites.put(target, wantedBytes);
+                done.add(name + ": {}brought up to what Launch writes");
+                continue;
+            }
+            if (!isUtf8Text(wantedBytes) || !isUtf8Text(wasBytes) || !isUtf8Text(hasBytes)) {
+                left.add(name + " differs from what Launch wrote, and what Launch writes for it changed");
+                continue;
+            }
+            String wanted = normalizeLineEndings(new String(wantedBytes, StandardCharsets.UTF_8));
+            String was = normalizeLineEndings(new String(wasBytes, StandardCharsets.UTF_8));
+            String has = normalizeLineEndings(new String(hasBytes, StandardCharsets.UTF_8));
             if (wanted.equals(was) || wanted.equals(has)) {
                 continue;
             }
-            if (was == null) {
-                if (has == null) {
-                    written = wanted;
-                    done.add(name + ": {}created");
-                } else if (!has.equals(wanted)) {
-                    left.add(name + " is there already");
-                }
-            } else if (has == null) {
-                // a file the project has done away with: what Launch adds to it is not missed
-                continue;
-            } else if (name.endsWith(".json")) {
+            String written = null;
+            if (name.endsWith(".json")) {
                 written = mergedJson(name, has, was, wanted, done, left);
             } else if (name.equals(FEATURES_FILE)) {
                 Matcher listed = FEATURES.matcher(has);
@@ -244,14 +285,54 @@ final class AddCommand {
             } else {
                 left.add(name + " differs from what Launch wrote, and what Launch writes for it changed");
             }
-            if (written != null && !written.equals(has) && !dryRun) {
+            if (written != null && !written.equals(has)) {
+                byte[] out = written.getBytes(StandardCharsets.UTF_8);
+                if (name.equals(FEATURES_FILE)) {
+                    cliTarget = target;
+                    cliBytes = out;
+                } else {
+                    stagedWrites.put(target, out);
+                }
+            }
+        }
+        if (!dryRun) {
+            for (Map.Entry<Path, byte[]> entry : stagedWrites.entrySet()) {
+                Path target = entry.getKey();
                 if (target.getParent() != null) {
                     Files.createDirectories(target.getParent());
                 }
-                Files.writeString(target, written, StandardCharsets.UTF_8);
+                Files.write(target, entry.getValue());
+            }
+            // Write micronaut-cli.yml last so a failed write does not mark unmerged features as installed
+            if (cliTarget != null && cliBytes != null) {
+                if (cliTarget.getParent() != null) {
+                    Files.createDirectories(cliTarget.getParent());
+                }
+                Files.write(cliTarget, cliBytes);
             }
         }
         return new Result(List.copyOf(done), List.copyOf(left));
+    }
+
+    private static String normalizeLineEndings(String text) {
+        return text.replace("\r\n", "\n");
+    }
+
+    private static boolean isUtf8Text(byte[] bytes) {
+        for (byte b : bytes) {
+            if (b == 0) {
+                return false;
+            }
+        }
+        try {
+            var decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes));
+            return true;
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return false;
+        }
     }
 
     // A file of JSON with what the second of two has and the first has not; null if the file is no JSON object
@@ -329,6 +410,9 @@ final class AddCommand {
     }
 
     private static boolean isSorted(List<Object> elements) {
+        if (elements.isEmpty()) {
+            return false;
+        }
         for (int i = 1; i < elements.size(); i++) {
             if (String.valueOf(elements.get(i - 1)).compareTo(String.valueOf(elements.get(i))) > 0) {
                 return false;

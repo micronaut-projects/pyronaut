@@ -216,4 +216,23 @@ class AddCommandTest {
             + "  \"nested\": [\n    {\n      \"line\": \"one\\ntwo\"\n    },\n    2\n  ]\n}\n";
         assertEquals(text, Json.write(Json.parse(text)));
     }
+
+    @Test
+    void binaryFilesAndEmptyArraysMergeWithoutCorruptingOrResorting(@TempDir Path dir) throws IOException {
+        Path project = Files.createDirectories(dir.resolve("project"));
+        Path before = Files.createDirectories(dir.resolve("before"));
+        Path after = Files.createDirectories(dir.resolve("after"));
+        Files.writeString(before.resolve("package.json"), "{ \"micronaut\": { \"dependencies\": { \"runtime\": [] } } }\n");
+        Files.writeString(after.resolve("package.json"), "{ \"micronaut\": { \"dependencies\": { \"runtime\": [\"z\", \"a\"] } } }\n");
+        Files.writeString(project.resolve("package.json"), "{ \"micronaut\": { \"dependencies\": { \"runtime\": [] } } }\n");
+        byte[] binary = new byte[] {0, (byte) 0xff, (byte) 0x89, 0x50};
+        Files.write(after.resolve("icon.bin"), binary);
+
+        AddCommand.Result result = AddCommand.merge(project, before, after, false);
+        assertTrue(result.left().isEmpty());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(binary, Files.readAllBytes(project.resolve("icon.bin")));
+        assertEquals(List.of("z", "a"),
+            ((Map<?, ?>) ((Map<?, ?>) ((Map<?, ?>) Json.parse(Files.readString(project.resolve("package.json"))))
+                .get("micronaut")).get("dependencies")).get("runtime"));
+    }
 }

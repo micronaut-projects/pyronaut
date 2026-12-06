@@ -15,18 +15,18 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.ProjectModel;
+
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * {@code micronaut generate}: writes the sources a developer would otherwise copy from another class, a controller,
@@ -58,311 +58,7 @@ final class GenerateCommand {
           --project-dir <dir>   The project, the working directory by default
         """;
     private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9]*(?:-[a-z0-9]+)*");
-    private static final Pattern MIGRATION = Pattern.compile("V(\\d+)__.*\\.sql");
     private static final String HTTP_CLIENT = "io.micronaut:micronaut-http-client";
-
-    private static final String CONTROLLER = """
-        import { Controller, Get } from "java:io.micronaut.http.annotation";
-
-        @Controller("{{path}}")
-        export class {{Plural}}Controller {
-            @Get("/")
-            index(): { message: string } {
-                return { message: "{{words}}" };
-            }
-        }
-        """;
-
-    private static final String CONTROLLER_TEST = """
-        import { beforeAll, describe, expect, it } from "vitest";
-        import { inject } from "micronaut/test";
-        import { EmbeddedServer } from "java:io.micronaut.runtime.server";
-
-        // The test runs inside the application and calls it over HTTP, as a client would
-        let url: string;
-
-        beforeAll(() => {
-            url = String(inject(EmbeddedServer).getURL());
-        });
-
-        describe("{{Plural}}Controller", () => {
-            it("answers GET {{path}}", async () => {
-                const response = await fetch(url + "{{path}}");
-
-                expect(response.status).toBe(200);
-                expect(await response.json()).toEqual({ message: "{{words}}" });
-            });
-        });
-        """;
-
-    private static final String BEAN = """
-        import { Singleton } from "java:jakarta.inject";
-
-        @Singleton
-        export class {{Plural}}Service {
-            describe(): string {
-                return "{{words}}";
-            }
-        }
-        """;
-
-    private static final String BEAN_TEST = """
-        import { describe, expect, it } from "vitest";
-        import { inject } from "micronaut/test";
-        import { {{Plural}}Service } from "./{{file}}.service";
-
-        // The test runs inside the application: it asks it for the bean
-        describe("{{Plural}}Service", () => {
-            it("is a bean of the application", () => {
-                expect(inject({{Plural}}Service).describe()).toBe("{{words}}");
-            });
-        });
-        """;
-
-    private static final String CLIENT = """
-        import { Get } from "java:io.micronaut.http.annotation";
-        import { Client } from "java:io.micronaut.http.client.annotation";
-        import { provided } from "micronaut";
-
-        /**
-         * A client of the routes below {{path}}. The framework implements each method from its annotation: a method
-         * returns a promise of what the server answers. The address is a path of this application, the URL of another,
-         * or the id of a service that the configuration has under micronaut.http.services.
-         */
-        @Client("{{path}}")
-        export class {{Plural}}Client {
-            @Get("/")
-            index(): Promise<{ message: string }> {
-                return provided();
-            }
-        }
-        """;
-
-    private static final String TEST = """
-        import { describe, expect, it } from "vitest";
-        import { inject } from "micronaut/test";
-        import { ApplicationContext } from "java:io.micronaut.context";
-
-        // The test runs inside the application: inject() answers a bean of it
-        describe("{{words}}", () => {
-            it("runs in the application", () => {
-                expect(inject(ApplicationContext).isRunning()).toBe(true);
-            });
-        });
-        """;
-
-    private static final String MEMORY_RESOURCE = """
-        import { OneObject } from "java:io.micronaut.context.typescript";
-        import { Singleton } from "java:jakarta.inject";
-        import type { int } from "micronaut";
-
-        /** One of the {{words}}, as it is kept. */
-        export interface {{Singular}} {
-            id: int;
-            name: string;
-        }
-
-        /** What a client sends to add one of the {{words}}, or to change one. */
-        export interface {{Singular}}Draft {
-            name: string;
-        }
-
-        /** The {{words}}, kept in memory by one object: a bean otherwise has an object on every event loop. */
-        @Singleton
-        @OneObject
-        export class {{Singular}}Store {
-            private readonly kept = new Map<int, {{Singular}}>();
-            private last: int = 0;
-
-            list(): {{Singular}}[] {
-                return [...this.kept.values()];
-            }
-
-            find(id: int): {{Singular}} | null {
-                return this.kept.get(id) ?? null;
-            }
-
-            add(draft: {{Singular}}Draft): {{Singular}} {
-                const {{singular}} = { id: ++this.last, name: draft.name };
-                this.kept.set({{singular}}.id, {{singular}});
-                return {{singular}};
-            }
-
-            change(id: int, draft: {{Singular}}Draft): {{Singular}} | null {
-                if (!this.kept.has(id)) {
-                    return null;
-                }
-                const {{singular}} = { id, name: draft.name };
-                this.kept.set(id, {{singular}});
-                return {{singular}};
-            }
-
-            remove(id: int): boolean {
-                return this.kept.delete(id);
-            }
-        }
-        """;
-
-    private static final String MEMORY_RESOURCE_CONTROLLER = """
-        import { HttpStatus } from "java:io.micronaut.http";
-        import { Body, Controller, Delete, Get, PathVariable, Post, Put, Status } from "java:io.micronaut.http.annotation";
-        import type { int } from "micronaut";
-        import { type {{Singular}}, type {{Singular}}Draft, {{Singular}}Store } from "./{{file}}";
-
-        @Controller("{{path}}")
-        export class {{Singular}}Controller {
-            constructor(private readonly {{plural}}: {{Singular}}Store) {
-            }
-
-            @Get("/")
-            list(): {{Singular}}[] {
-                return this.{{plural}}.list();
-            }
-
-            /** Answers 404 where there is none of the id. */
-            @Get("/{id}")
-            find(@PathVariable id: int): {{Singular}} | null {
-                return this.{{plural}}.find(id);
-            }
-
-            @Post("/")
-            @Status(HttpStatus.CREATED)
-            add(@Body draft: {{Singular}}Draft): {{Singular}} {
-                return this.{{plural}}.add(draft);
-            }
-
-            @Put("/{id}")
-            change(@PathVariable id: int, @Body draft: {{Singular}}Draft): {{Singular}} | null {
-                return this.{{plural}}.change(id, draft);
-            }
-
-            @Delete("/{id}")
-            @Status(HttpStatus.NO_CONTENT)
-            remove(@PathVariable id: int): void {
-                this.{{plural}}.remove(id);
-            }
-        }
-        """;
-
-    private static final String DATA_RESOURCE = """
-        import { GeneratedValue, Id, MappedEntity } from "java:io.micronaut.data.annotation";
-        import { JdbcRepository } from "java:io.micronaut.data.jdbc.annotation";
-        import { Dialect } from "java:io.micronaut.data.model.query.builder.sql";
-        import { CrudRepository } from "java:io.micronaut.data.repository";
-        import { Serdeable } from "java:io.micronaut.serde.annotation";
-        import type { long } from "micronaut";
-
-        /** One of the {{words}}: a row of the table {{table}}. */
-        @Serdeable
-        @MappedEntity("{{table}}")
-        export class {{Singular}} {
-            constructor(@Id @GeneratedValue public id: long | null, public name: string) {
-            }
-        }
-
-        /** What a client sends to add one of the {{words}}, or to change one. */
-        export interface {{Singular}}Draft {
-            name: string;
-        }
-
-        // The methods every repository has: save, update, findById, findAll, existsById, deleteById, count
-        export interface {{Singular}}Repository extends CrudRepository<{{Singular}}, long> {
-        }
-
-        /** Micronaut Data implements the methods, each from its name. */
-        @JdbcRepository({ dialect: Dialect.{{DIALECT}} })
-        export abstract class {{Singular}}Repository {
-            abstract findByName(name: string): Promise<{{Singular}} | null>;
-        }
-        """;
-
-    private static final String DATA_RESOURCE_CONTROLLER = """
-        import { HttpStatus } from "java:io.micronaut.http";
-        import { Body, Controller, Delete, Get, PathVariable, Post, Put, Status } from "java:io.micronaut.http.annotation";
-        import type { long } from "micronaut";
-        import { {{Singular}}, type {{Singular}}Draft, {{Singular}}Repository } from "./{{file}}";
-
-        @Controller("{{path}}")
-        export class {{Singular}}Controller {
-            constructor(private readonly {{plural}}: {{Singular}}Repository) {
-            }
-
-            @Get("/")
-            async list(): Promise<{{Singular}}[]> {
-                return [...await this.{{plural}}.findAll()];
-            }
-
-            /** Answers 404 where there is none of the id. */
-            @Get("/{id}")
-            async find(@PathVariable id: long): Promise<{{Singular}} | null> {
-                return (await this.{{plural}}.findById(id)).orElse(null);
-            }
-
-            @Post("/")
-            @Status(HttpStatus.CREATED)
-            add(@Body draft: {{Singular}}Draft): Promise<{{Singular}}> {
-                return this.{{plural}}.save(new {{Singular}}(null, draft.name));
-            }
-
-            @Put("/{id}")
-            async change(@PathVariable id: long, @Body draft: {{Singular}}Draft): Promise<{{Singular}} | null> {
-                if (!await this.{{plural}}.existsById(id)) {
-                    return null;
-                }
-                return this.{{plural}}.update(new {{Singular}}(id, draft.name));
-            }
-
-            @Delete("/{id}")
-            @Status(HttpStatus.NO_CONTENT)
-            remove(@PathVariable id: long): Promise<void> {
-                return this.{{plural}}.deleteById(id);
-            }
-        }
-        """;
-
-    // The names are written without quotes, as Micronaut Data writes them for a database that folds a name to upper
-    // case; the table has the name of all of what it keeps, which is seldom a word of SQL as that of one is.
-    private static final String MIGRATION_SQL = """
-        CREATE TABLE {{table}} (
-            id {{IDENTITY}},
-            name VARCHAR(255) NOT NULL
-        );
-        """;
-
-    private static final String RESOURCE_TEST = """
-        import { beforeAll, describe, expect, it } from "vitest";
-        import { inject } from "micronaut/test";
-        import { EmbeddedServer } from "java:io.micronaut.runtime.server";
-
-        // The test runs inside the application and calls it over HTTP, as a client would
-        let url: string;
-
-        function send(method: string, path: string, body?: unknown): Promise<Response> {
-            return fetch(url + path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-        }
-
-        beforeAll(() => {
-            url = String(inject(EmbeddedServer).getURL());
-        });
-
-        describe("the {{words}}", () => {
-            it("are added, read, changed, listed and removed", async () => {
-                const added = await send("POST", "{{path}}", { name: "first" });
-                expect(added.status).toBe(201);
-                const {{singular}} = await added.json();
-                expect({{singular}}).toEqual({ id: {{singular}}.id, name: "first" });
-
-                expect(await (await send("GET", "{{path}}/" + {{singular}}.id)).json()).toEqual({{singular}});
-
-                const changed = await send("PUT", "{{path}}/" + {{singular}}.id, { name: "second" });
-                expect(await changed.json()).toEqual({ id: {{singular}}.id, name: "second" });
-                expect(await (await send("GET", "{{path}}")).json()).toContainEqual({ id: {{singular}}.id, name: "second" });
-
-                expect((await send("DELETE", "{{path}}/" + {{singular}}.id)).status).toBe(204);
-                expect((await send("GET", "{{path}}/" + {{singular}}.id)).status).toBe(404);
-            });
-        });
-        """;
 
     private GenerateCommand() {
     }
@@ -397,7 +93,7 @@ final class GenerateCommand {
         generated.tests().forEach((path, text) -> files.put(project.tests().resolve(path), text));
         if (generated.migration() != null) {
             Path migrations = project.resources().resolve("db").resolve("migration");
-            files.put(migrations.resolve("V" + nextMigration(migrations) + "__create_" + generated.table() + ".sql"), generated.migration());
+            files.put(migrations.resolve("V" + FlywayMigrations.nextVersion(migrations) + "__create_" + generated.table() + ".sql"), generated.migration());
         }
         List<Path> there = files.keySet().stream().filter(Files::exists).toList();
         if (!there.isEmpty()) {
@@ -418,18 +114,8 @@ final class GenerateCommand {
 
     // The number of the next migration: one more than the highest a file of the directory has
     static int nextMigration(Path migrations) throws IOException {
-        int highest = 0;
-        if (Files.isDirectory(migrations)) {
-            try (Stream<Path> files = Files.list(migrations)) {
-                for (Path file : files.toList()) {
-                    Matcher numbered = MIGRATION.matcher(file.getFileName().toString());
-                    if (numbered.matches()) {
-                        highest = Math.max(highest, Integer.parseInt(numbered.group(1)));
-                    }
-                }
-            }
-        }
-        return highest + 1;
+        BigInteger next = FlywayMigrations.nextVersion(migrations);
+        return next.intValueExact();
     }
 
     /**
@@ -447,32 +133,32 @@ final class GenerateCommand {
         String migration = null;
         switch (kind) {
             case "controller" -> {
-                sources.put(names.file("controller.ts"), names.fill(CONTROLLER));
-                tests.put(names.file("controller.test.ts"), names.fill(CONTROLLER_TEST));
+                sources.put(names.file("controller.ts"), names.fill(GenerateTemplates.CONTROLLER));
+                tests.put(names.file("controller.test.ts"), names.fill(GenerateTemplates.CONTROLLER_TEST));
                 if (!dependencies.has(HTTP_CLIENT)) {
                     notes.add("the test calls the application with fetch, which needs an HTTP client: add \"" + HTTP_CLIENT + "\" to the test dependencies of the "
                         + "\"micronaut\" field of package.json");
                 }
             }
             case "bean" -> {
-                sources.put(names.file("service.ts"), names.fill(BEAN));
-                tests.put(names.file("service.test.ts"), names.fill(BEAN_TEST));
+                sources.put(names.file("service.ts"), names.fill(GenerateTemplates.BEAN));
+                tests.put(names.file("service.test.ts"), names.fill(GenerateTemplates.BEAN_TEST));
             }
             case "client" -> {
-                sources.put(names.file("client.ts"), names.fill(CLIENT));
+                sources.put(names.file("client.ts"), names.fill(GenerateTemplates.CLIENT));
                 if (!dependencies.runtime(HTTP_CLIENT)) {
                     notes.add("a declarative client needs the HTTP client when the application runs: add \"" + HTTP_CLIENT + "\" to the runtime dependencies of the "
                         + "\"micronaut\" field of package.json");
                 }
             }
-            case "test" -> tests.put(names.file("test.ts"), names.fill(TEST));
+            case "test" -> tests.put(names.file("test.ts"), names.fill(GenerateTemplates.TEST));
             case "resource" -> {
                 String dialect = dependencies.dialect();
                 if (dialect != null) {
-                    sources.put(names.file("ts"), names.fill(DATA_RESOURCE).replace("{{DIALECT}}", dialect));
-                    sources.put(names.file("controller.ts"), names.fill(DATA_RESOURCE_CONTROLLER));
+                    sources.put(names.file("ts"), names.fill(GenerateTemplates.DATA_RESOURCE).replace("{{DIALECT}}", dialect));
+                    sources.put(names.file("controller.ts"), names.fill(GenerateTemplates.DATA_RESOURCE_CONTROLLER));
                     if (dependencies.has("micronaut-flyway")) {
-                        migration = names.fill(MIGRATION_SQL).replace("{{IDENTITY}}", switch (dialect) {
+                        migration = names.fill(GenerateTemplates.MIGRATION_SQL).replace("{{IDENTITY}}", switch (dialect) {
                             case "MYSQL" -> "BIGINT AUTO_INCREMENT PRIMARY KEY";
                             case "SQL_SERVER" -> "BIGINT IDENTITY PRIMARY KEY";
                             case "ORACLE" -> "NUMBER(19) GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY";
@@ -482,11 +168,11 @@ final class GenerateCommand {
                         notes.add("the repository reads and writes the table " + names.table() + ", with the columns id and name: the project has no Flyway to create it with");
                     }
                 } else {
-                    sources.put(names.file("ts"), names.fill(MEMORY_RESOURCE));
-                    sources.put(names.file("controller.ts"), names.fill(MEMORY_RESOURCE_CONTROLLER));
+                    sources.put(names.file("ts"), names.fill(GenerateTemplates.MEMORY_RESOURCE));
+                    sources.put(names.file("controller.ts"), names.fill(GenerateTemplates.MEMORY_RESOURCE_CONTROLLER));
                     notes.add("the project has no Micronaut Data for JDBC, so the " + names.plainPlural() + " are kept in memory");
                 }
-                tests.put(names.file("controller.test.ts"), names.fill(RESOURCE_TEST));
+                tests.put(names.file("controller.test.ts"), names.fill(GenerateTemplates.RESOURCE_TEST));
                 if (!dependencies.has(HTTP_CLIENT)) {
                     notes.add("the test calls the application with fetch, which needs an HTTP client: add \"" + HTTP_CLIENT + "\" to the test dependencies of the "
                         + "\"micronaut\" field of package.json");
@@ -511,7 +197,7 @@ final class GenerateCommand {
 
     /**
      * The forms of a name: {@code shop/order-lines} is the directory {@code shop/orderLines}, the file
-     * {@code order-lines}, the classes {@code OrderLines…} and {@code OrderLine}, and the path
+     * {@code order-lines}, the classes {@code OrderLines...} and {@code OrderLine}, and the path
      * {@code /shop/order-lines}.
      *
      * @param directory the directory of the files, below the sources and below the tests
@@ -530,35 +216,16 @@ final class GenerateCommand {
                     throw new IllegalArgumentException("A name is written in lower case with dashes, as order-lines, with directories before it or none: " + name);
                 }
                 // a directory is a package of Java, which takes no dash
-                directory.append(directory.isEmpty() ? "" : "/").append(camel(part, false));
+                directory.append(directory.isEmpty() ? "" : "/").append(TypeScriptIdentifiers.camel(part, false));
             }
             String last = parts[parts.length - 1];
-            String plural = camel(last, true);
-            return new Names(directory.toString(), last, plural, singular(plural), "/" + name);
-        }
-
-        private static String camel(String dashed, boolean capital) {
-            StringBuilder text = new StringBuilder();
-            for (String word : dashed.split("-")) {
-                text.append(text.isEmpty() && !capital ? word : word.substring(0, 1).toUpperCase(Locale.ROOT) + word.substring(1));
-            }
-            return text.toString();
+            String plural = TypeScriptIdentifiers.camel(last, true);
+            return new Names(directory.toString(), last, plural, TypeScriptIdentifiers.singular(plural), "/" + name);
         }
 
         // One of what a plural names, as far as the ending of the word tells
         static String singular(String plural) {
-            if (plural.endsWith("ies") && plural.length() > 4) {
-                return plural.substring(0, plural.length() - 3) + "y";
-            }
-            for (String ending : List.of("sses", "xes", "ches", "shes")) {
-                if (plural.endsWith(ending)) {
-                    return plural.substring(0, plural.length() - 2);
-                }
-            }
-            if (plural.endsWith("s") && !plural.endsWith("ss") && plural.length() > 2) {
-                return plural.substring(0, plural.length() - 1);
-            }
-            return plural + "Item";
+            return TypeScriptIdentifiers.singular(plural);
         }
 
         String file(String ending) {
@@ -575,8 +242,8 @@ final class GenerateCommand {
         }
 
         String fill(String template) {
-            String variable = singular.substring(0, 1).toLowerCase(Locale.ROOT) + singular.substring(1);
-            String variables = plural.substring(0, 1).toLowerCase(Locale.ROOT) + plural.substring(1);
+            String variable = TypeScriptIdentifiers.safeVariableName(singular);
+            String variables = TypeScriptIdentifiers.safeVariableName(plural);
             return template.replace("{{Plural}}", plural).replace("{{Singular}}", singular).replace("{{singular}}", variable).replace("{{plural}}", variables)
                 .replace("{{file}}", file).replace("{{path}}", path).replace("{{table}}", table()).replace("{{words}}", plainPlural());
         }
@@ -591,17 +258,20 @@ final class GenerateCommand {
     record Dependencies(List<String> runtime, List<String> other) {
 
         static Dependencies of(Project project) throws IOException {
-            List<String> runtime = new ArrayList<>();
+            ProjectModel effectiveModel = Libraries.of(project).merged(project.model());
+            ProjectModel.Dependencies deps = effectiveModel.settings().dependencies();
+            List<String> runtime = deps.runtime() == null ? List.of() : List.copyOf(deps.runtime());
             List<String> other = new ArrayList<>();
-            Object described = Json.parse(Files.readString(project.directory().resolve(Project.FILE_NAME), StandardCharsets.UTF_8));
-            if (described instanceof Map<?, ?> file && file.get("micronaut") instanceof Map<?, ?> field && field.get("dependencies") instanceof Map<?, ?> scopes) {
-                scopes.forEach((scope, artifacts) -> {
-                    if (artifacts instanceof List<?> listed) {
-                        listed.forEach(artifact -> ("runtime".equals(scope) ? runtime : other).add(String.valueOf(artifact)));
-                    }
-                });
+            if (deps.developmentRuntime() != null) {
+                other.addAll(deps.developmentRuntime());
             }
-            return new Dependencies(List.copyOf(runtime), List.copyOf(other));
+            if (deps.build() != null) {
+                other.addAll(deps.build());
+            }
+            if (deps.test() != null) {
+                other.addAll(deps.test());
+            }
+            return new Dependencies(runtime, List.copyOf(other));
         }
 
         boolean runtime(String artifact) {

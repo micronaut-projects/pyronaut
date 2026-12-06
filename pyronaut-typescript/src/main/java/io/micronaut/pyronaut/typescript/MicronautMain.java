@@ -713,7 +713,13 @@ public final class MicronautMain {
         if (named != null && !named.isBlank()) {
             more.addAll(List.of(named.strip().split("\\s+")));
         }
-        int status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more));
+        Path argsFile = project.state().resolve("native-image.args");
+        int status;
+        try {
+            status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more, argsFile));
+        } finally {
+            Files.deleteIfExists(argsFile);
+        }
         if (status == 0) {
             timed("executable built", started);
             System.out.println(project.directory().relativize(executable));
