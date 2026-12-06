@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.typescript;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -46,21 +48,42 @@ final class Packaging {
      * @return the text of a Dockerfile that runs the jar
      */
     static String dockerfile(String baseImage, String jar, List<String> jvmOptions) {
+        String safeBase = requireNoControlCharacters(baseImage, "baseImage");
+        String safeJar = requireNoControlCharacters(jar, "jar");
+        if (safeJar.contains("/") || safeJar.contains("\\") || safeJar.contains("..")) {
+            throw new IllegalArgumentException("Invalid Dockerfile jar filename: " + safeJar);
+        }
         List<String> command = new ArrayList<>(List.of("java"));
         command.addAll(JVM_FLAGS);
-        command.addAll(jvmOptions);
+        for (String option : jvmOptions) {
+            command.add(requireNoControlCharacters(option, "jvmOption"));
+        }
         command.addAll(List.of("-jar", "/app/application.jar"));
         StringBuilder entry = new StringBuilder();
         for (String argument : command) {
             entry.append(entry.isEmpty() ? "" : ", ").append('"').append(argument.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
         }
         return "# Written by micronaut build. The application is the jar beside this file: what it runs with is in it.\n"
-            + "FROM " + baseImage + "\n"
+            + "FROM " + safeBase + "\n"
             + "WORKDIR /app\n"
-            + "COPY " + jar + " /app/application.jar\n"
+            + "COPY " + safeJar + " /app/application.jar\n"
             // the port the server listens on where the configuration names none
             + "EXPOSE 8080\n"
+            + "USER 65532\n"
             + "ENTRYPOINT [" + entry + "]\n";
+    }
+
+    private static String requireNoControlCharacters(String value, String field) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("Dockerfile " + field + " must not be blank");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                throw new IllegalArgumentException("Dockerfile " + field + " contains invalid control character");
+            }
+        }
+        return value;
     }
 
     /**
@@ -70,18 +93,33 @@ final class Packaging {
     static String containerTool() {
         String named = System.getenv("MICRONAUT_CONTAINER_TOOL");
         if (named != null && !named.isBlank()) {
-            return named;
+            return named.strip();
         }
         String path = System.getenv("PATH");
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        List<String> suffixes = windows ? List.of(".exe", ".cmd", ".bat") : List.of("");
         for (String tool : List.of("docker", "podman")) {
-            for (String directory : path == null ? new String[0] : path.split(File.pathSeparator)) {
-                if (!directory.isBlank() && Files.isExecutable(Path.of(directory, windows ? tool + ".exe" : tool))) {
-                    return tool;
+            for (String rawDirectory : path == null ? new String[0] : path.split(File.pathSeparator)) {
+                String directory = stripQuotes(rawDirectory.trim());
+                if (directory.isBlank()) {
+                    continue;
+                }
+                for (String suffix : suffixes) {
+                    Path candidate = Path.of(directory, tool + suffix);
+                    if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) {
+                        return candidate.toString();
+                    }
                 }
             }
         }
         return null;
+    }
+
+    private static String stripQuotes(String value) {
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
     }
 
     /**
@@ -91,8 +129,25 @@ final class Packaging {
      *     the version as its tag
      */
     static String imageName(String name, String version) {
-        String plain = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "-");
-        return plain + ":" + version.replaceAll("[^A-Za-z0-9._-]", "-");
+        String plain = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT)
+            .replaceAll("[^a-z0-9._-]+", "-")
+            .replaceAll("\\.{2,}", "-")
+            .replaceAll("_{3,}", "-")
+            .replaceAll("-{2,}", "-")
+            .replaceAll("^[._-]+|[._-]+$", "");
+        if (plain.isEmpty()) {
+            plain = "app";
+        } else if (plain.length() > 128) {
+            plain = plain.substring(0, 128).replaceAll("[._-]+$", "");
+        }
+        String tag = version.replaceAll("[^A-Za-z0-9._-]+", "-")
+            .replaceAll("^[._-]+", "");
+        if (tag.isEmpty()) {
+            tag = "latest";
+        } else if (tag.length() > 128) {
+            tag = tag.substring(0, 128);
+        }
+        return plain + ":" + tag;
     }
 
     /**
@@ -107,14 +162,56 @@ final class Packaging {
     static List<String> nativeImage(Path nativeImage, List<Path> classpath, String mainClass, Path executable, List<String> options) {
         List<String> command = new ArrayList<>();
         command.add(nativeImage.toString());
-        command.addAll(JVM_FLAGS.subList(0, 1));
-        command.addAll(options);
-        command.add("-cp");
-        command.add(String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList()));
-        command.add("-o");
-        command.add(executable.toString());
-        command.add(mainClass);
+        command.addAll(nativeImageArguments(classpath, mainClass, executable, options));
         return command;
+    }
+
+    static List<String> nativeImage(Path nativeImage,
+                                    List<Path> classpath,
+                                    String mainClass,
+                                    Path executable,
+                                    List<String> options,
+                                    Path argsFile) throws IOException {
+        List<String> arguments = nativeImageArguments(classpath, mainClass, executable, options);
+        StringBuilder content = new StringBuilder();
+        for (String argument : arguments) {
+            content.append(quoteArgfileEntry(argument)).append(System.lineSeparator());
+        }
+        if (argsFile.getParent() != null) {
+            Files.createDirectories(argsFile.getParent());
+        }
+        Files.writeString(argsFile, content.toString(), StandardCharsets.UTF_8);
+        return List.of(nativeImage.toString(), "@" + argsFile.toAbsolutePath().normalize());
+    }
+
+    private static List<String> nativeImageArguments(List<Path> classpath, String mainClass, Path executable, List<String> options) {
+        List<String> arguments = new ArrayList<>();
+        arguments.addAll(JVM_FLAGS.subList(0, 1));
+        arguments.addAll(options);
+        arguments.add("-cp");
+        arguments.add(String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList()));
+        arguments.add("-o");
+        arguments.add(executable.toString());
+        arguments.add(mainClass);
+        return arguments;
+    }
+
+    private static String quoteArgfileEntry(String argument) {
+        if (argument.isEmpty()) {
+            return "\"\"";
+        }
+        boolean quote = false;
+        for (int i = 0; i < argument.length(); i++) {
+            char c = argument.charAt(i);
+            if (Character.isWhitespace(c) || c == '"' || c == '\'' || c == '\\' || c == '#') {
+                quote = true;
+                break;
+            }
+        }
+        if (!quote) {
+            return argument;
+        }
+        return "\"" + argument.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     /**
@@ -129,7 +226,7 @@ final class Packaging {
                      a logback.xml among the resources of the project takes its place. -->
                 <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
                     <encoder>
-                        <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg %kvp%n</pattern>
+                        <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%replace( %kvp){'^ $', ''}%n</pattern>
                     </encoder>
                 </appender>
                 <root level="info">

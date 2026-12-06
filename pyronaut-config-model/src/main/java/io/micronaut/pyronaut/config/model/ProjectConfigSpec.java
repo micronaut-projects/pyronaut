@@ -146,7 +146,7 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_DEVELOPMENT_RUNTIME = stringArray(
         "tool.pyronaut.dependencies.development-runtime",
-        "Development runtime dependencies used by pyronaut run."
+        "Development runtime dependencies used when running in development mode."
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_BUILD = stringArray(
         "tool.pyronaut.dependencies.build",
@@ -169,7 +169,9 @@ public final class ProjectConfigSpec {
         "tool.pyronaut.dependencies.exclusions", "Globally excluded transitive modules (group:artifact)."
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_ARTIFACT_EXCLUSIONS = stringArrayMap(
-        "tool.pyronaut.dependencies.artifact-exclusions", "Transitive exclusions keyed by direct group:artifact dependency."
+        "tool.pyronaut.dependencies.artifact-exclusions",
+        "Transitive exclusions keyed by direct group:artifact dependency.",
+        List.of("tool.pyronaut.dependencies.artifactExclusions")
     );
     public static final FieldSpec PYRONAUT_PACKAGING_FORMAT = enumString(
         "tool.pyronaut.packaging.format",
@@ -180,7 +182,7 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_BUILD_NATIVE_BASE = string(
         "tool.pyronaut.build.native-base",
-        "Reusable Pyronaut native runtime used by the Crema formats: a launcher path (written by pyronaut build --native-base=<path>), an HTTP(S) URL, or 'default' for the configured language-specific runtime for the target platform.",
+        "Reusable Micronaut native runtime used by the Crema formats: a launcher path, an HTTP(S) URL, or 'default' for the configured language-specific runtime for the target platform.",
         null,
         List.of(),
         List.of()
@@ -198,7 +200,7 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_TEST_CONTINUOUS = enumString(
         "tool.pyronaut.test.continuous",
-        "How 'pyronaut test -t' reruns tests. 'restart' uses the development runtime to compile edits in "
+        "How continuous testing reruns tests. 'restart' uses the development runtime to compile edits in "
             + "the running JVM or native executable when it supports test mode. The native executable relaunches "
             + "when it reaches the generation limit. 'process' starts a fresh test process on every run, as do "
             + "external Maven or Gradle builds and launchers without test mode.",
@@ -216,6 +218,11 @@ public final class ProjectConfigSpec {
         "tool.pyronaut.run.banner-enabled",
         "Whether the Micronaut banner is printed when running the application.",
         true
+    );
+    public static final SectionSpec PYRONAUT_CONTROL_PANEL_SECTION = section(
+        "tool.pyronaut.control-panel",
+        true,
+        "tool.pyronaut.controlPanel"
     );
     public static final FieldSpec PYRONAUT_CONTROL_PANEL_ENABLED = bool(
         "tool.pyronaut.control-panel.enabled",
@@ -290,7 +297,7 @@ public final class ProjectConfigSpec {
         "tool.pyronaut.dev.reload",
         "How dev mode applies a change on the JVM toolchain. 'restart' compiles the change in the running "
             + "process and starts the application again in a new class loader, keeping the JVM, the dependencies "
-            + "and the GraalPy engine loaded; 'process' starts a new process for every change. The native "
+            + "and the guest language runtime loaded; 'process' starts a new process for every change. The native "
             + "toolchain always starts a new process.",
         "restart",
         List.of("restart", "process")
@@ -423,7 +430,7 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_BUILD_DOCKER_BASE_IMAGE = string(
         "tool.pyronaut.build.docker.base-image",
-        "Reusable Pyronaut native Docker base image used by docker-crema (written by pyronaut build --docker --native-base=<image>).",
+        "Reusable Micronaut native Docker base image used by docker-crema.",
         null,
         List.of(),
         List.of("tool.pyronaut.build.docker.baseImage")
@@ -875,7 +882,7 @@ public final class ProjectConfigSpec {
         section("tool.pyronaut.test", true),
         section("tool.pyronaut.run", true),
         section("tool.pyronaut.dev", true),
-        section("tool.pyronaut.control-panel", true, "tool.pyronaut.controlPanel"),
+        PYRONAUT_CONTROL_PANEL_SECTION,
         PYRONAUT_SOURCES_SECTION,
         section("tool.pyronaut.toolchain", true),
         section("tool.pyronaut.build.metadata", true),
@@ -923,8 +930,8 @@ public final class ProjectConfigSpec {
         return new FieldSpec(canonicalPath, ValueType.STRING_MAP, description, null, List.of(), aliases);
     }
 
-    private static FieldSpec stringArrayMap(String canonicalPath, String description) {
-        return new FieldSpec(canonicalPath, ValueType.STRING_ARRAY_MAP, description, null, List.of(), List.of());
+    private static FieldSpec stringArrayMap(String canonicalPath, String description, List<String> aliases) {
+        return new FieldSpec(canonicalPath, ValueType.STRING_ARRAY_MAP, description, null, List.of(), aliases);
     }
 
     private static FieldSpec enumString(String canonicalPath, String description, Object defaultValue, List<String> enumValues) {

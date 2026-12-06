@@ -18,6 +18,10 @@ package io.micronaut.pyronaut.install;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 
@@ -44,9 +48,11 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /** Materializes the non-installer launcher classpaths omitted from the SDK wheel. */
 final class ToolClasspathInstaller {
@@ -68,6 +74,10 @@ final class ToolClasspathInstaller {
 
     ToolClasspathInstaller() {
         this(new MavenClasspathResolver(), findPackagedTools(), findCacheBase());
+    }
+
+    ToolClasspathInstaller(MavenClasspathResolver resolver) {
+        this(resolver, findPackagedTools(), findCacheBase());
     }
 
     ToolClasspathInstaller(MavenClasspathResolver resolver, Path packagedTools, Path cacheBase) {
@@ -106,7 +116,7 @@ final class ToolClasspathInstaller {
                  FileLock ignored = channel.lock()) {
                 Path current = versionRoot.resolve("current");
                 if (!refresh && completeLayout(current, descriptors, sdkVersion, descriptorHash, localRepository)) {
-                    if (DependencyLock.current().requiresResolution() || MavenArtifactVerification.requiresResolution()) {
+                    if (resolver.lock().requiresResolution() || MavenArtifactVerification.requiresResolution()) {
                         // Recording or enforcing a dependency lock has to observe
                         // every artifact, also when the layout is already complete.
                         resolver.resolveToolArtifacts(model == null ? defaultModel() : model, mavenArtifacts(descriptors),
@@ -344,12 +354,58 @@ final class ToolClasspathInstaller {
         Path current = versionRoot.resolve("current");
         Path pending = versionRoot.resolve(".current-" + ProcessHandle.current().pid());
         Files.deleteIfExists(pending);
-        Files.createSymbolicLink(pending, layoutName);
         try {
-            Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
+            Files.createSymbolicLink(pending, layoutName);
+            try {
+                Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return;
+        } catch (IOException | UnsupportedOperationException symlinkFailure) {
+            Files.deleteIfExists(pending);
+            Path target = versionRoot.resolve(layoutName);
+            if (!isWindows() || !tryCreateJunction(pending, target)) {
+                copyDirectory(target, pending);
+            }
+            replaceDirectory(pending, current);
         }
+    }
+
+    private static boolean tryCreateJunction(Path link, Path target) {
+        try {
+            Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true)
+                .start();
+            try (InputStream in = process.getInputStream()) {
+                in.readAllBytes();
+            }
+            return process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void replaceDirectory(Path source, Path destination) throws IOException {
+        if (!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+            moveAtomically(source, destination);
+            return;
+        }
+        Path backup = Files.createTempDirectory(destination.getParent(), ".current-old-");
+        Path movedOld = backup.resolve("old");
+        moveAtomically(destination, movedOld);
+        try {
+            moveAtomically(source, destination);
+        } finally {
+            deleteDirectory(backup);
+        }
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 
     private static List<ToolDescriptor> readDescriptors(Path toolsRoot) throws IOException {

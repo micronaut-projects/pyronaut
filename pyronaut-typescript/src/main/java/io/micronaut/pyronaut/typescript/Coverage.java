@@ -69,7 +69,7 @@ final class Coverage {
         Map<String, Integer> called = new HashMap<>();
         for (String line : report) {
             if (line.startsWith("SF:")) {
-                current = sources.computeIfAbsent(line.substring(3).strip(), source -> new Source());
+                current = sources.computeIfAbsent(normalizeSourcePath(line.substring(3).strip()), source -> new Source());
                 declared.clear();
                 called.clear();
             } else if (line.equals("end_of_record")) {
@@ -77,14 +77,40 @@ final class Coverage {
             } else if (current != null) {
                 int comma = line.indexOf(',');
                 if (line.startsWith("DA:") && comma > 0) {
-                    current.lines.merge(Integer.parseInt(line.substring(3, comma)), Long.parseLong(line.substring(comma + 1)), Long::sum);
+                    int lineNumber = Integer.parseInt(line.substring(3, comma).strip());
+                    int secondComma = line.indexOf(',', comma + 1);
+                    String countToken = (secondComma > 0 ? line.substring(comma + 1, secondComma) : line.substring(comma + 1)).strip();
+                    current.lines.merge(lineNumber, Long.parseLong(countToken), Long::sum);
                 } else if (line.startsWith("FNDA:") && comma > 0) {
-                    current.calls.merge(Source.function(line.substring(comma + 1), called), Long.parseLong(line.substring(5, comma)), Long::sum);
+                    current.calls.merge(Source.function(line.substring(comma + 1), called), Long.parseLong(line.substring(5, comma).strip()), Long::sum);
                 } else if (line.startsWith("FN:") && comma > 0) {
-                    current.functions.putIfAbsent(Source.function(line.substring(comma + 1), declared), Integer.parseInt(line.substring(3, comma)));
+                    int startLine = Integer.parseInt(line.substring(3, comma).strip());
+                    String namePart = line.substring(comma + 1);
+                    int endComma = namePart.indexOf(',');
+                    if (endComma > 0 && isDigits(namePart.substring(0, endComma).strip())) {
+                        // LCOV 2.0 format: FN:<startLine>,<endLine>,<name>
+                        namePart = namePart.substring(endComma + 1);
+                    }
+                    current.functions.putIfAbsent(Source.function(namePart, declared), startLine);
                 }
             }
         }
+    }
+
+    private static String normalizeSourcePath(String raw) {
+        return raw.replace('\\', '/');
+    }
+
+    private static boolean isDigits(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -96,18 +122,21 @@ final class Coverage {
      *     a library the application has
      */
     Coverage of(Path directory, Path project) {
+        Path normalizedDirectory = directory.toAbsolutePath().normalize();
+        Path normalizedProject = project.toAbsolutePath().normalize();
         Coverage kept = new Coverage();
         sources.forEach((source, counted) -> {
-            Path file = directory.resolve(source).normalize();
-            if (file.startsWith(directory) && Files.isRegularFile(file) && !isTest(source)) {
-                kept.sources.put(project.relativize(file).toString().replace('\\', '/'), counted);
+            Path file = normalizedDirectory.resolve(source).normalize();
+            if (file.startsWith(normalizedDirectory) && Files.isRegularFile(file) && !isTest(source)) {
+                String relative = normalizedProject.relativize(file).toString().replace('\\', '/');
+                kept.sources.computeIfAbsent(relative, ignored -> new Source()).mergeFrom(counted);
             }
         });
         return kept;
     }
 
     private static boolean isTest(String source) {
-        return source.endsWith(".test.ts") || source.endsWith(".spec.ts");
+        return source.matches(".*\\.(?:test|spec)\\.[cm]?[jt]sx?");
     }
 
     boolean isEmpty() {
@@ -172,6 +201,12 @@ final class Coverage {
 
         static String name(String function) {
             return function.substring(0, function.lastIndexOf('\0'));
+        }
+
+        void mergeFrom(Source other) {
+            other.lines.forEach((line, count) -> lines.merge(line, count, Long::sum));
+            other.functions.forEach(functions::putIfAbsent);
+            other.calls.forEach((fn, count) -> calls.merge(fn, count, Long::sum));
         }
 
         long run() {

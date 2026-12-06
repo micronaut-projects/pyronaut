@@ -15,19 +15,22 @@
  */
 package io.micronaut.pyronaut.config.model;
 
+import io.micronaut.jackson.core.tree.JsonNodeTreeCodec;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Reader that validates and maps a project file into {@link ProjectModel}: the file of the kind it is made for,
@@ -35,7 +38,10 @@ import java.util.Set;
  */
 public final class ProjectModelReader {
 
+    private static final JsonFactory JSON_FACTORY = JsonFactory.builder().build();
+
     private final ProjectFile kind;
+    private final ProjectTreeValidator validator;
 
     /**
      * A reader of the project file of a kind.
@@ -44,10 +50,11 @@ public final class ProjectModelReader {
      */
     public ProjectModelReader(ProjectFile kind) {
         this.kind = kind;
+        this.validator = new ProjectTreeValidator(kind);
     }
 
     /**
-     * Reads the project file of a directory, where the file is written in TOML.
+     * Reads the project file of a directory.
      *
      * @param projectDirectory the directory of a project
      * @return the project model
@@ -57,7 +64,7 @@ public final class ProjectModelReader {
     }
 
     /**
-     * Reads a project file that is written in TOML.
+     * Reads a project file (TOML or JSON, matching the extension of {@link ProjectFile#name()}).
      *
      * @param file a file that is named as files of this kind are
      * @return the project model
@@ -78,9 +85,7 @@ public final class ProjectModelReader {
      * @return the project model
      */
     public ProjectModel readTree(JsonNode tree) {
-        if (kind.strict()) {
-            refuseUnknown(tree);
-        }
+        validator.validate(tree);
         return map(tree);
     }
 
@@ -95,12 +100,31 @@ public final class ProjectModelReader {
             throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
         }
         JsonNode parsed;
-        try {
-            parsed = Parser.parse(contents);
-        } catch (TomlStreamReadException e) {
-            throw new ProjectModelException("Invalid TOML in " + file + ": " + e.getMessage(), e);
-        } catch (IOException e) {
-            throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
+        if (kind.isJson()) {
+            try (JsonParser parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), contents)) {
+                if (parser.nextToken() == null) {
+                    throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
+                }
+                parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
+                if (parser.nextToken() != null) {
+                    throw new ProjectModelException("Invalid JSON in " + file + ": unexpected trailing token");
+                }
+            } catch (ProjectModelException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                throw new ProjectModelException("Invalid JSON in " + file + ": " + e.getMessage(), e);
+            }
+            if (parsed == null || !parsed.isObject()) {
+                throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
+            }
+        } else {
+            try {
+                parsed = Parser.parse(contents);
+            } catch (TomlStreamReadException e) {
+                throw new ProjectModelException("Invalid TOML in " + file + ": " + e.getMessage(), e);
+            } catch (IOException e) {
+                throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
+            }
         }
         return readTree(parsed);
     }
@@ -151,7 +175,7 @@ public final class ProjectModelReader {
             resolveToolchain(parsed),
             resolveValidation(parsed, sources),
             resolveTestResources(parsed),
-            contains(parsed, kind.path("tool.pyronaut.control-panel")) || contains(parsed, kind.path("tool.pyronaut.controlPanel")),
+            hasSection(parsed, ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_SECTION),
             kind.language(new FileValues(parsed))
         );
 
@@ -176,7 +200,7 @@ public final class ProjectModelReader {
     private String readString(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
         for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
-            if (value == null) {
+            if (value == null || value.isNull()) {
                 continue;
             }
             if (!value.isString()) {
@@ -188,7 +212,7 @@ public final class ProjectModelReader {
             // "platform": "5.2.4" for a section that has a version alone
             String section = kind.path(field.canonicalPath());
             JsonNode value = node(parsed, section.substring(0, section.lastIndexOf('.')));
-            if (value != null && value.isString()) {
+            if (value != null && !value.isNull() && value.isString()) {
                 return value.getStringValue();
             }
         }
@@ -212,7 +236,7 @@ public final class ProjectModelReader {
     private List<String> readStringList(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
         for (String path : kind.paths(field)) {
             JsonNode array = node(parsed, path);
-            if (array == null) {
+            if (array == null || array.isNull()) {
                 continue;
             }
             if (!array.isArray()) {
@@ -279,7 +303,7 @@ public final class ProjectModelReader {
         if (mode == null || mode.isBlank()) {
             return (String) ProjectConfigSpec.PYRONAUT_TEST_MODE.defaultValue();
         }
-        String normalized = mode.trim().toLowerCase();
+        String normalized = mode.trim().toLowerCase(Locale.ROOT);
         if (ProjectConfigSpec.PYRONAUT_TEST_MODE.enumValues().contains(normalized)) {
             return normalized;
         }
@@ -443,7 +467,7 @@ public final class ProjectModelReader {
     private Boolean readBoolean(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
         for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
-            if (value == null) {
+            if (value == null || value.isNull()) {
                 continue;
             }
             if (!value.isBoolean()) {
@@ -469,7 +493,7 @@ public final class ProjectModelReader {
     private Integer readInteger(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
         for (String path : kind.paths(field)) {
             JsonNode value = node(parsed, path);
-            if (value == null) {
+            if (value == null || value.isNull()) {
                 continue;
             }
             Number raw = value.isNumber() ? value.getNumberValue() : null;
@@ -494,7 +518,7 @@ public final class ProjectModelReader {
     private Map<String, String> readStringMap(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
         for (String path : kind.paths(field)) {
             JsonNode table = node(parsed, path);
-            if (table == null) {
+            if (table == null || table.isNull()) {
                 continue;
             }
             if (!table.isObject()) {
@@ -502,7 +526,7 @@ public final class ProjectModelReader {
             }
             var out = new java.util.LinkedHashMap<String, String>(table.size());
             for (Map.Entry<String, JsonNode> entry : table.entries()) {
-                if (!entry.getValue().isString()) {
+                if (entry.getValue() == null || !entry.getValue().isString()) {
                     throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string");
                 }
                 out.put(entry.getKey(), entry.getValue().getStringValue());
@@ -513,29 +537,32 @@ public final class ProjectModelReader {
     }
 
     private Map<String, List<String>> readStringArrayMap(JsonNode parsed, ProjectConfigSpec.FieldSpec field) {
-        JsonNode table = node(parsed, kind.path(field.canonicalPath()));
-        if (table == null) {
-            return Map.of();
-        }
-        if (!table.isObject()) {
-            throw invalidType(field.canonicalPath(), kind.table());
-        }
-        var out = new java.util.LinkedHashMap<String, List<String>>();
-        for (Map.Entry<String, JsonNode> entry : table.entries()) {
-            JsonNode array = entry.getValue();
-            if (!array.isArray()) {
-                throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected array");
+        for (String path : kind.paths(field)) {
+            JsonNode table = node(parsed, path);
+            if (table == null || table.isNull()) {
+                continue;
             }
-            var values = new ArrayList<String>();
-            for (JsonNode value : array.values()) {
-                if (!value.isString()) {
-                    throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string array");
+            if (!table.isObject()) {
+                throw invalidType(field.canonicalPath(), kind.table());
+            }
+            var out = new java.util.LinkedHashMap<String, List<String>>();
+            for (Map.Entry<String, JsonNode> entry : table.entries()) {
+                JsonNode array = entry.getValue();
+                if (array == null || !array.isArray()) {
+                    throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected array");
                 }
-                values.add(value.getStringValue());
+                var values = new ArrayList<String>();
+                for (JsonNode value : array.values()) {
+                    if (value == null || !value.isString()) {
+                        throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string array");
+                    }
+                    values.add(value.getStringValue());
+                }
+                out.put(entry.getKey(), List.copyOf(values));
             }
-            out.put(entry.getKey(), List.copyOf(values));
+            return Map.copyOf(out);
         }
-        return Map.copyOf(out);
+        return Map.of();
     }
 
     private ProjectModel.TestResources resolveTestResources(JsonNode parsed) {
@@ -581,7 +608,7 @@ public final class ProjectModelReader {
     private boolean hasSection(JsonNode parsed, ProjectConfigSpec.SectionSpec section) {
         for (String path : kind.paths(section)) {
             JsonNode value = node(parsed, path);
-            if (value != null) {
+            if (value != null && !value.isNull()) {
                 if (!value.isObject()) {
                     throw invalidType(section.canonicalPath(), kind.table());
                 }
@@ -592,10 +619,11 @@ public final class ProjectModelReader {
     }
 
     private boolean contains(JsonNode parsed, String path) {
-        return node(parsed, path) != null;
+        JsonNode value = node(parsed, path);
+        return value != null && !value.isNull();
     }
 
-    private JsonNode node(JsonNode parsed, String path) {
+    static JsonNode node(JsonNode parsed, String path) {
         JsonNode current = parsed;
         for (String segment : path.split("\\.")) {
             if (current == null || !current.isObject()) {
@@ -609,62 +637,6 @@ public final class ProjectModelReader {
     // A setting as this kind of file has it, for a message
     private String name(String specified) {
         return kind.path(specified);
-    }
-
-    // A key of the settings that no setting has is an error where nothing else reads them
-    private void refuseUnknown(JsonNode tree) {
-        JsonNode settings = node(tree, kind.settings());
-        if (settings == null) {
-            return;
-        }
-        if (!settings.isObject()) {
-            throw new ProjectModelException("Invalid type for '" + kind.settings() + "': expected " + kind.table());
-        }
-        Set<String> fields = new HashSet<>();
-        Set<String> sections = new HashSet<>();
-        Set<String> shorthands = new HashSet<>();
-        for (ProjectConfigSpec.FieldSpec field : kind.fields()) {
-            for (String path : kind.paths(field)) {
-                fields.add(path);
-                for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
-                    sections.add(path.substring(0, dot));
-                }
-                if (kind.shorthand(field)) {
-                    shorthands.add(path.substring(0, path.lastIndexOf('.')));
-                }
-            }
-        }
-        refuseUnknown(settings, kind.settings(), fields, sections, shorthands);
-    }
-
-    private void refuseUnknown(JsonNode table, String path, Set<String> fields, Set<String> sections, Set<String> shorthands) {
-        for (Map.Entry<String, JsonNode> entry : table.entries()) {
-            String at = path + "." + entry.getKey();
-            if (fields.contains(at)) {
-                continue;
-            }
-            JsonNode value = entry.getValue();
-            if (!sections.contains(at)) {
-                throw new ProjectModelException("Unknown setting '" + at + "'" + known(path, entry.getKey(), fields, sections));
-            }
-            if (value.isObject()) {
-                refuseUnknown(value, at, fields, sections, shorthands);
-            } else if (!(value.isString() && shorthands.contains(at))) {
-                throw new ProjectModelException("Invalid type for '" + at + "': expected " + (shorthands.contains(at) ? "string or " : "") + kind.table());
-            }
-        }
-    }
-
-    // What a key that is not known may have been meant as
-    private String known(String path, String key, Set<String> fields, Set<String> sections) {
-        String respelled = path + "." + ProjectFile.Keys.CAMEL.of(key.replace('_', '-'));
-        if (fields.contains(respelled) || sections.contains(respelled)) {
-            return ": it is written '" + respelled + "'";
-        }
-        if (kind.leftOut(path + "." + key)) {
-            return ": a project that is described in " + kind.name() + " does not have it";
-        }
-        return kind.elsewhere(path + "." + key) ? ": it is a setting of the projects of another language" : "";
     }
 
     // The settings of a file, as its language reads them

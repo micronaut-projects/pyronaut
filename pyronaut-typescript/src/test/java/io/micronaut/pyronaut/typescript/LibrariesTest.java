@@ -19,10 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarFile;
 
@@ -220,5 +222,78 @@ class LibrariesTest {
             // of a file two directories have, that of the first
             assertEquals("classes", new String(jar.getInputStream(jar.getEntry("shared/Audit.class")).readAllBytes()));
         }
+    }
+
+    @Test
+    void libraryJarMergesServicesAcrossRootsAndRejectsControlCharacters(@TempDir Path tempDir) throws IOException {
+        Path firstRoot = Files.createDirectories(tempDir.resolve("r1/META-INF/services"));
+        Files.writeString(firstRoot.resolve("example.Service"), "# comment\nexample.One\n");
+        Path secondRoot = Files.createDirectories(tempDir.resolve("r2/META-INF/services"));
+        Files.writeString(secondRoot.resolve("example.Service"), "example.One\nexample.Two\n");
+
+        Path out = tempDir.resolve("merged.jar");
+        LibraryJar.write(out, List.of(tempDir.resolve("r1"), tempDir.resolve("r2")), "lib", "1.0");
+        try (JarFile jar = new JarFile(out.toFile())) {
+            String merged = new String(jar.getInputStream(jar.getEntry("META-INF/services/example.Service")).readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals("example.One\nexample.Two\n", merged);
+        }
+        assertThrows(IllegalArgumentException.class, () -> LibraryJar.write(out, List.of(), "bad\nname", "1.0"));
+    }
+
+    @Test
+    void hoistedLibraryAndLibraryBomsExclusionsRepositoriesAreMerged(@TempDir Path tempDir) throws IOException {
+        Path ws = Files.createDirectories(tempDir.resolve("ws")).toRealPath();
+        Files.writeString(ws.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"app\", \"lib-a\"] }");
+        Files.createDirectories(ws.resolve("node_modules/lib-b/dist"));
+        Files.writeString(ws.resolve("node_modules/lib-b/dist/lib-b-1.0.0.jar"), "");
+        Files.writeString(ws.resolve("node_modules/lib-b/package.json"), """
+            {
+              "name": "lib-b",
+              "version": "1.0.0",
+              "micronaut": {
+                "packaging": { "format": "library" },
+                "repositories": ["https://repo.example.com"],
+                "dependencies": {
+                  "boms": ["com.example:lib-bom:1.0.0"],
+                  "exclusions": ["commons-logging:commons-logging"],
+                  "artifactExclusions": { "io.micronaut:micronaut-http": ["org.slf4j:slf4j-api"] },
+                  "runtime": ["com.example:dep:1.0.0"]
+                }
+              }
+            }
+            """);
+        Path libA = Files.createDirectories(ws.resolve("lib-a"));
+        Files.writeString(libA.resolve("package.json"), """
+            {
+              "name": "lib-a",
+              "version": "1.0.0",
+              "dependencies": { "lib-b": "1.0.0" },
+              "micronaut": {
+                "packaging": { "format": "library" },
+                "dependencies": { "runtime": [] }
+              }
+            }
+            """);
+        link(ws.resolve("node_modules"), "lib-a", libA);
+        Path app = Files.createDirectories(ws.resolve("app"));
+        Files.writeString(app.resolve("package.json"), """
+            {
+              "name": "app",
+              "version": "1.0.0",
+              "dependencies": { "lib-a": "*" },
+              "micronaut": {
+                "platform": "5.2.6",
+                "dependencies": { "runtime": [] }
+              }
+            }
+            """);
+        Project loaded = Project.load(app);
+        Libraries libs = Libraries.of(loaded);
+        assertEquals(List.of("lib-b", "lib-a"), libs.all().stream().map(Libraries.Library::name).toList());
+        var merged = libs.merged(loaded.model()).settings();
+        assertTrue(merged.repositories().contains("https://repo.example.com"));
+        assertTrue(merged.dependencies().boms().contains("com.example:lib-bom:1.0.0"));
+        assertTrue(merged.dependencies().exclusions().contains("commons-logging:commons-logging"));
+        assertEquals(List.of("org.slf4j:slf4j-api"), merged.dependencies().artifactExclusions().get("io.micronaut:micronaut-http"));
     }
 }

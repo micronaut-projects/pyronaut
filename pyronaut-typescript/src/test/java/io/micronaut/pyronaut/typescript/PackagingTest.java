@@ -43,10 +43,13 @@ class PackagingTest {
             WORKDIR /app
             COPY shop-1.0.0.jar /app/application.jar
             EXPOSE 8080
+            USER 65532
             ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow", "-Xmx384m", "-Dgreeting=say \\"hi\\"", "-jar", "/app/application.jar"]
             """, Packaging.dockerfile(TypeScriptProject.BASE_IMAGE, "shop-1.0.0.jar", List.of("-Xmx384m", "-Dgreeting=say \"hi\"")));
         assertEquals("shop:1.0.0", Packaging.imageName("@acme/Shop", "1.0.0"));
         assertEquals("order-lines:0.1.0-SNAPSHOT", Packaging.imageName("order lines", "0.1.0-SNAPSHOT"));
+        assertEquals("my-app:1.0", Packaging.imageName("---my..app---", "..1.0"));
+        assertThrows(IllegalArgumentException.class, () -> Packaging.dockerfile("jdk\nRUN evil", "app.jar", List.of()));
     }
 
     @Test

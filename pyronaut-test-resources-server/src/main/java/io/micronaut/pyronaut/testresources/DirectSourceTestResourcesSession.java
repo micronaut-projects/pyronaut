@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.testresources;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.testresources.buildtools.ServerSettings;
@@ -23,8 +25,11 @@ import io.micronaut.testresources.buildtools.ServerUtils;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -38,7 +43,9 @@ import java.util.function.Consumer;
 @Internal
 public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static final int DEFAULT_CLIENT_TIMEOUT_SECONDS = 60;
+    private static final int DEFAULT_IDLE_TIMEOUT_MINUTES = 60;
     private static final String SETTINGS_DIRECTORY = ".micronaut/test-resources";
+    private static final String LOCK_FILE = "start.lock";
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
     private static final String SERVER_CLASSPATH_MANIFEST =
@@ -102,68 +109,73 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                                                  Consumer<String> statusSink) throws IOException {
         Path root = projectRoot.toAbsolutePath().normalize();
         Path settingsDirectory = root.resolve(SETTINGS_DIRECTORY).normalize();
-        PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
-        if (existing.running()) {
-            statusSink.accept("[test-resources] attach external server");
-            ServerSettings settings = readSettings(settingsDirectory);
-            return new DirectSourceTestResourcesSession(
-                serverManager,
-                settingsDirectory,
-                false,
-                clientProperties(existing.uri(), settings),
-                statusSink,
-                null
-            );
-        }
-
-        String requestedToken = UUID.randomUUID().toString();
-        Path logsDirectory = settingsDirectory.resolve(LOGS_DIRECTORY);
-        // Watch before the server starts so a failure it logs on the way up is
-        // reported rather than skipped.
-        TestResourcesLogMirror logMirror =
-            TestResourcesLogMirror.watch(logsDirectory, entry -> statusSink.accept(entry.message()));
-        PyronautTestResourcesServerMain.ServerStartRequest request =
-            new PyronautTestResourcesServerMain.ServerStartRequest(
-                settingsDirectory,
-                logsDirectory,
-                settingsDirectory.resolve("server.port"),
-                root.resolve(SERVER_CLASSPATH_MANIFEST),
-                null,
-                requestedToken,
-                null,
-                clientTimeout(root),
-                null,
-                Map.of(),
-                Map.of(),
-                false,
-                null
-            );
-        statusSink.accept("[test-resources] start owned server");
-        try {
-            PyronautTestResourcesServerMain.ServerStatus started = serverManager.start(request);
-            ServerSettings settings = readSettings(settingsDirectory);
-            boolean owned = settings.getAccessToken().filter(requestedToken::equals).isPresent();
-            if (owned && Boolean.getBoolean(RESTARTABLE_PROPERTY)) {
-                // The server outlives this JVM across restarts; the parent CLI
-                // stops it on exit with `stop --owner-token` using this session.
-                writeOwnedSession(root, requestedToken);
+        Files.createDirectories(settingsDirectory);
+        try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                FileLock ignored = channel.lock()) {
+            PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
+            if (existing.running()) {
+                statusSink.accept("[test-resources] attach external server");
+                ServerSettings settings = readSettings(settingsDirectory);
+                return new DirectSourceTestResourcesSession(
+                    serverManager,
+                    settingsDirectory,
+                    false,
+                    clientProperties(existing.uri(), settings),
+                    statusSink,
+                    null
+                );
             }
-            statusSink.accept("[test-resources] server running on port " + started.port()
-                + " (" + started.uri() + "); logs: " + logsDirectory);
-            logMirror.start();
-            DirectSourceTestResourcesSession session = new DirectSourceTestResourcesSession(
-                serverManager,
-                settingsDirectory,
-                owned,
-                clientProperties(started.uri(), settings),
-                statusSink,
-                logMirror
-            );
-            return session;
-        } catch (IOException | RuntimeException e) {
-            logMirror.close();
-            cleanupFailedStart(serverManager, settingsDirectory, requestedToken);
-            throw e;
+
+            String requestedToken = UUID.randomUUID().toString();
+            Path logsDirectory = settingsDirectory.resolve(LOGS_DIRECTORY);
+            // Watch before the server starts so a failure it logs on the way up is
+            // reported rather than skipped.
+            TestResourcesLogMirror logMirror =
+                TestResourcesLogMirror.watch(logsDirectory, entry -> statusSink.accept(entry.message()));
+            PyronautTestResourcesServerMain.ServerStartRequest request =
+                new PyronautTestResourcesServerMain.ServerStartRequest(
+                    settingsDirectory,
+                    logsDirectory,
+                    settingsDirectory.resolve("server.port"),
+                    root.resolve(SERVER_CLASSPATH_MANIFEST),
+                    null,
+                    requestedToken,
+                    null,
+                    clientTimeout(root),
+                    DEFAULT_IDLE_TIMEOUT_MINUTES,
+                    Map.of(),
+                    Map.of(),
+                    false,
+                    null
+                );
+            statusSink.accept("[test-resources] start owned server");
+            try {
+                PyronautTestResourcesServerMain.ServerStatus started = serverManager.start(request);
+                ServerSettings settings = readSettings(settingsDirectory);
+                boolean owned = settings.getAccessToken().filter(requestedToken::equals).isPresent();
+                if (owned && Boolean.getBoolean(RESTARTABLE_PROPERTY)) {
+                    // The server outlives this JVM across restarts; the parent CLI
+                    // stops it on exit with `stop --owner-token` using this session.
+                    writeOwnedSession(root, requestedToken);
+                }
+                statusSink.accept("[test-resources] server running on port " + started.port()
+                    + " (" + started.uri() + "); logs: " + logsDirectory);
+                logMirror.start();
+                DirectSourceTestResourcesSession session = new DirectSourceTestResourcesSession(
+                    serverManager,
+                    settingsDirectory,
+                    owned,
+                    clientProperties(started.uri(), settings),
+                    statusSink,
+                    logMirror
+                );
+                return session;
+            } catch (IOException | RuntimeException e) {
+                logMirror.close();
+                cleanupFailedStart(serverManager, settingsDirectory, requestedToken);
+                throw e;
+            }
         }
     }
 
@@ -172,12 +184,15 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         if (!Files.isRegularFile(pyproject)) {
             return DEFAULT_CLIENT_TIMEOUT_SECONDS;
         }
-        Integer configured = PythonProject.reader()
-            .readFile(pyproject)
-            .settings()
-            .testResources()
-            .clientTimeout();
-        return configured == null ? DEFAULT_CLIENT_TIMEOUT_SECONDS : configured;
+        try {
+            ProjectModel model = PythonProject.reader().readFile(pyproject);
+            Integer configured = model.settings() == null || model.settings().testResources() == null
+                ? null
+                : model.settings().testResources().clientTimeout();
+            return configured == null ? DEFAULT_CLIENT_TIMEOUT_SECONDS : configured;
+        } catch (ProjectModelException e) {
+            return DEFAULT_CLIENT_TIMEOUT_SECONDS;
+        }
     }
 
     /**
@@ -222,7 +237,10 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             return;
         }
         statusSink.accept("[test-resources] stop owned server");
-        try {
+        try (FileChannel channel = Files.isDirectory(settingsDirectory)
+                ? FileChannel.open(settingsDirectory.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+                : null;
+                FileLock ignored = channel == null ? null : channel.lock()) {
             serverManager.stop(settingsDirectory);
         } catch (IOException e) {
             if (!isAlreadyStoppedFailure(e)) {
@@ -263,7 +281,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             if (settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent()) {
                 serverManager.stop(settingsDirectory);
             }
-        } catch (IOException ignored) {
+        } catch (IOException | RuntimeException ignored) {
         } finally {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.isEmpty()

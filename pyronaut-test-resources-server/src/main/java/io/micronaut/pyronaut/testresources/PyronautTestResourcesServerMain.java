@@ -117,7 +117,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             return switch (normalizedAction) {
                 case START -> start(root, settingsDir, logsDir, portFile, config);
                 case STATUS -> status(settingsDir);
-                case STOP -> stop(settingsDir, sessionFile);
+                case STOP -> stop(settingsDir, sessionFile, isSharedServer(config));
             };
         } catch (ProjectModelException e) {
             System.err.println(e.getMessage());
@@ -183,7 +183,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return SUCCESS;
     }
 
-    private Integer stop(Path settingsDir, Path sessionFile) throws IOException {
+    private Integer stop(Path settingsDir, Path sessionFile, boolean shared) throws IOException {
         if (!matchesOwningSession(sessionFile)) {
             if (!isOrchestratedRequest()) {
                 System.out.println("stop-skipped-ownership-mismatch");
@@ -203,7 +203,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             }
         }
         Files.deleteIfExists(sessionFile);
-        deleteServerSettings(settingsDir);
+        if (!shared) {
+            deleteServerSettings(settingsDir);
+        }
         if (!isOrchestratedRequest()) {
             System.out.println(stopped ? "stopped" : "already-stopped");
         }
@@ -378,11 +380,11 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return PyronautTestResourcesServerMain.class.getClassLoader().getResource(LOGBACK_CONFIGURATION_RESOURCE);
     }
 
+    private static boolean isSharedServer(ProjectModel.TestResources config) {
+        return config != null && Boolean.TRUE.equals(config.sharedServer());
+    }
+
     private static String accessToken(ProjectModel.TestResources config) {
-        boolean shared = config.sharedServer() != null && config.sharedServer();
-        if (shared && config.explicitPort() != null) {
-            return null;
-        }
         return UUID.randomUUID().toString();
     }
 
@@ -509,8 +511,39 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 return new ServerStatus(false, -1, "");
             }
             int port = settings.get().getPort();
-            boolean running = ServerUtils.isServerStarted(port);
+            boolean running = ServerUtils.isServerStarted(port)
+                && matchesServerIdentity(port, settings.get().getAccessToken().orElse(null));
             return new ServerStatus(running, port, running ? "http://localhost:" + port : "");
+        }
+
+        static boolean matchesServerIdentity(int port, String accessToken) {
+            if (port <= 0) {
+                return false;
+            }
+            try {
+                java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(1))
+                    .build();
+                java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder()
+                    .uri(java.net.URI.create("http://localhost:" + port + "/requirements/entries"))
+                    .timeout(java.time.Duration.ofSeconds(1))
+                    .GET();
+                if (accessToken != null && !accessToken.isBlank()) {
+                    request.header("Access-Token", accessToken);
+                }
+                java.net.http.HttpResponse<String> response = client.send(
+                    request.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    return false;
+                }
+                String body = response.body();
+                return body != null && body.trim().startsWith("[");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
         }
 
         @Override

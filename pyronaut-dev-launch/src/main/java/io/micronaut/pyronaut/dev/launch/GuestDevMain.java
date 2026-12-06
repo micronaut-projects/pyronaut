@@ -50,22 +50,33 @@ public class GuestDevMain extends MicronautDevMain {
         // either spelling, so that the directory that is marked for a relaunch is the one of the manifest it runs
         Path manifest = null;
         for (int i = 0; i < args.length; i++) {
+            if ("--".equals(args[i])) {
+                break;
+            }
             if (MANIFEST_OPTION.equals(args[i]) && i + 1 < args.length) {
-                manifest = Path.of(args[++i]);
+                if (!args[i + 1].isBlank()) {
+                    manifest = Path.of(args[i + 1]);
+                }
+                i++;
             } else if (args[i].startsWith(MANIFEST_OPTION + "=")) {
-                manifest = Path.of(args[i].substring(MANIFEST_OPTION.length() + 1));
+                String value = args[i].substring(MANIFEST_OPTION.length() + 1);
+                if (!value.isBlank()) {
+                    manifest = Path.of(value);
+                }
             }
         }
-        if (manifest == null) {
+        Path directory = manifest == null ? null : manifest.toAbsolutePath().normalize().getParent();
+        if (directory == null) {
             System.err.println("Usage: --manifest <file> [arguments of the application]");
             System.exit(2);
             return;
         }
-        Path directory = manifest.toAbsolutePath().normalize().getParent();
         int status = new GuestDevMain(directory).runForStatus(args);
         if (status == RELAUNCH) {
             // test mode returns the status where development mode calls relaunch: marked either way
             RelaunchMarker.mark(directory, "the development runtime asked to be started again");
+        } else {
+            RelaunchMarker.clear(directory);
         }
         if (status != RUNNING) {
             System.exit(status);

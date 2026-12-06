@@ -20,12 +20,15 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 /**
@@ -93,7 +96,7 @@ final class NodeModules {
      * @param state   the directory the command keeps what it writes for the project in
      * @return the one directory that has the packages of the project
      */
-    static Path of(Path project, Path state) {
+    static synchronized Path of(Path project, Path state) {
         List<Path> roots = installations(project);
         if (roots.size() <= 1) {
             return roots.isEmpty() ? project.resolve(DIRECTORY) : roots.get(0);
@@ -112,12 +115,22 @@ final class NodeModules {
         return joined;
     }
 
-    // What tells that npm installed in the roots: the time each directory and its .package-lock.json, which npm
-    // writes on every install, were last written
+    // What tells that npm installed in the roots: the time each directory, lockfile markers (.package-lock.json,
+    // .modules.yaml, .yarn-integrity), and @scope subdirectories were last written
     static String installed(List<Path> roots) {
         StringBuilder state = new StringBuilder();
         for (Path root : roots) {
-            state.append(root).append('@').append(modified(root)).append('/').append(modified(root.resolve(".package-lock.json"))).append('\n');
+            state.append(root).append('@').append(modified(root))
+                .append('/').append(modified(root.resolve(".package-lock.json")))
+                .append('/').append(modified(root.resolve(".modules.yaml")))
+                .append('/').append(modified(root.resolve(".yarn-integrity")));
+            try (Stream<Path> entries = Files.isDirectory(root) ? Files.list(root) : Stream.empty()) {
+                entries.filter(entry -> entry.getFileName().toString().startsWith("@"))
+                    .sorted()
+                    .forEach(scopeDir -> state.append('/').append(scopeDir.getFileName()).append('@').append(modified(scopeDir)));
+            } catch (IOException ignored) {
+            }
+            state.append('\n');
         }
         return state.toString();
     }
@@ -163,18 +176,51 @@ final class NodeModules {
         }
         for (Map.Entry<String, Path> named : packages.entrySet()) {
             Path link = joined.resolve(named.getKey());
-            if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectories(link.getParent());
-                // to the package itself, and not to the link the package manager made of it
-                Files.createSymbolicLink(link, named.getValue().toRealPath());
+            if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS) && Files.exists(named.getValue())) {
+                Path target = resolveTargetRealPath(named.getValue());
+                if (target != null) {
+                    Files.createDirectories(link.getParent());
+                    createDirectoryLink(link, target);
+                }
+            }
+        }
+    }
+
+    private static Path resolveTargetRealPath(Path candidate) {
+        try {
+            return candidate.toRealPath();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static void createDirectoryLink(Path link, Path target) throws IOException {
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException e) {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+                throw e;
+            }
+            Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true)
+                .start();
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                    throw new IOException("Failed creating Windows directory junction from " + link + " to " + target, e);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted creating Windows directory junction from " + link + " to " + target, interrupted);
             }
         }
     }
 
     private static void removeUnless(Path link, Path wanted) throws IOException {
-        if (Files.isSymbolicLink(link)) {
-            if (wanted == null || !Files.exists(link) || !Files.isSameFile(link, wanted)) {
-                Files.delete(link);
+        BasicFileAttributes attrs = Files.readAttributes(link, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (attrs.isSymbolicLink() || attrs.isOther()) {
+            boolean dangling = !Files.exists(link);
+            if (wanted == null || dangling || !Files.exists(wanted) || !Files.isSameFile(link, wanted)) {
+                Files.deleteIfExists(link);
             }
         } else {
             try (Stream<Path> walked = Files.walk(link)) {

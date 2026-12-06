@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.nativemetadata;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * The resources of an application that a native executable is told of. An image has a resource of its class path
@@ -43,10 +44,11 @@ public final class NativeResources {
         builder.append("  \"resources\": {\n");
         builder.append("    \"includes\": [\n");
         for (Iterator<String> each = resources.iterator(); each.hasNext();) {
+            String normalized = each.next().replace('\\', '/');
             builder.append("      {\n");
-            builder.append("        \"pattern\": \"\\\\Q");
-            builder.append(escapeJson(each.next()));
-            builder.append("\\\\E\"\n");
+            builder.append("        \"pattern\": \"");
+            builder.append(escapeJson(Pattern.quote(normalized)));
+            builder.append("\"\n");
             builder.append("      }");
             if (each.hasNext()) {
                 builder.append(',');

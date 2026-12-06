@@ -74,7 +74,10 @@ public final class ProjectJsonSchemaGenerator {
             // the table of a pyproject.toml that names what builds the project
             ensureObject(root, file.path("build-system"));
         }
-        ensureObject(root, file.settings());
+        ObjectSchema settingsSchema = ensureObject(root, file.settings());
+        if (file.strict()) {
+            closeStrictContainers(settingsSchema);
+        }
 
         return JsonWriter.write(root.values);
     }
@@ -114,7 +117,9 @@ public final class ProjectJsonSchemaGenerator {
         }
         if (alias) {
             schema.put("deprecated", Boolean.TRUE);
-            schema.put("x-taplo", Map.of("hidden", Boolean.TRUE));
+            if (!file.isJson()) {
+                schema.put("x-taplo", Map.of("hidden", Boolean.TRUE));
+            }
         }
         return schema;
     }
@@ -129,7 +134,37 @@ public final class ProjectJsonSchemaGenerator {
     }
 
     private static void markSection(ObjectSchema root, String path, boolean strict) {
-        ensureObject(root, path).setAdditionalProperties(strict ? Boolean.FALSE : Boolean.TRUE);
+        ObjectSchema section = ensureObjectIfNotMapField(root, path);
+        if (section != null) {
+            section.setAdditionalProperties(strict ? Boolean.FALSE : Boolean.TRUE);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectSchema ensureObjectIfNotMapField(ObjectSchema root, String path) {
+        String[] segments = path.split("\\.");
+        ObjectSchema current = root;
+        for (int i = 0; i < segments.length; i++) {
+            Object existing = current.properties().get(segments[i]);
+            if (i == segments.length - 1
+                && existing instanceof Map<?, ?> map
+                && !(map.get("additionalProperties") instanceof Boolean)
+                && !map.containsKey("properties")) {
+                return null;
+            }
+            current = current.child(segments[i]);
+        }
+        return current;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void closeStrictContainers(ObjectSchema schema) {
+        schema.setAdditionalProperties(Boolean.FALSE);
+        for (Object childValue : schema.properties().values()) {
+            if (childValue instanceof LinkedHashMap<?, ?> childMap && childMap.containsKey("properties")) {
+                closeStrictContainers(new ObjectSchema((LinkedHashMap<String, Object>) childMap));
+            }
+        }
     }
 
     private static ObjectSchema ensureObject(ObjectSchema root, String path) {
@@ -258,10 +293,18 @@ public final class ProjectJsonSchemaGenerator {
                 switch (ch) {
                     case '\\' -> escaped.append("\\\\");
                     case '"' -> escaped.append("\\\"");
+                    case '\b' -> escaped.append("\\b");
+                    case '\f' -> escaped.append("\\f");
                     case '\n' -> escaped.append("\\n");
                     case '\r' -> escaped.append("\\r");
                     case '\t' -> escaped.append("\\t");
-                    default -> escaped.append(ch);
+                    default -> {
+                        if (ch < 0x20) {
+                            escaped.append(String.format("\\u%04x", (int) ch));
+                        } else {
+                            escaped.append(ch);
+                        }
+                    }
                 }
             }
             return escaped.toString();
