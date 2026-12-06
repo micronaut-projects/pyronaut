@@ -198,7 +198,8 @@ final class ProcessorOptions {
      *
      * @param root  The project root
      * @param model The project model, or {@code null}
-     * @return The directory, resolved against the project root, or {@code null} when the configuration names none
+     * @return The directory as the compiler receives it, so a relative one is relative to the working directory, or
+     *     {@code null} when the configuration names none
      */
     static Path applicationStaticCompilationReport(Path root, PyprojectModel model) {
         Map<String, String> values = new TreeMap<>();
@@ -207,8 +208,7 @@ final class ProcessorOptions {
         if (report == null || report.isBlank()) {
             return null;
         }
-        Path path = Path.of(report.trim());
-        return (path.isAbsolute() ? path : root.resolve(path)).normalize();
+        return Path.of(report);
     }
 
     private static void loadApplicationOptions(Path root,

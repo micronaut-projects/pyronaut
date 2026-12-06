@@ -119,7 +119,8 @@ class ProcessorOptionsTest {
         Files.writeString(resources.resolve("application.toml"),
             "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \"custom-report\"\n");
 
-        assertEquals(root.resolve("custom-report").normalize(), ProcessorOptions.applicationStaticCompilationReport(root, null));
+        // as the compiler receives it, relative to the working directory
+        assertEquals(Path.of("custom-report"), ProcessorOptions.applicationStaticCompilationReport(root, null));
     }
 
     @Test

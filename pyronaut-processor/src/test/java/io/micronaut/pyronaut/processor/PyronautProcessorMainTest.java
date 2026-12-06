@@ -796,10 +796,11 @@ class PyronautProcessorMainTest {
         Files.delete(project.resolve("tests/sample_test.py"));
         // the resources directory of a Pyronaut project
         Path resources = Files.createDirectories(project.resolve("config"));
-        Files.writeString(resources.resolve("application.toml"),
-            "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \"custom-report\"\n");
+        Path report = project.resolve("custom-report").toAbsolutePath();
+        Files.writeString(resources.resolve("application.toml"), "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \""
+            + report.toString().replace('\\', '/') + "\"\n");
         // what a run with static compilation switched on in the application configuration left there
-        Path report = Files.createDirectories(project.resolve("custom-report"));
+        Files.createDirectories(report);
         Files.writeString(report.resolve("decisions.jsonl"), DECISIONS, StandardCharsets.UTF_8);
         Files.writeString(report.resolve("summary.txt"), "1 compiled\n", StandardCharsets.UTF_8);
         StaticCompilationReportPage.write(report);
