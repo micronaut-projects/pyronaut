@@ -9,4 +9,11 @@ repositories {
 
 dependencies {
     implementation(providers.gradleProperty("micronaut-build-version").map { "io.micronaut.build.internal:micronaut-gradle-plugins:${it}" }.get())
+    testImplementation(platform(libs.junit.bom))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.named("test") {
+    useJUnitPlatform()
 }
