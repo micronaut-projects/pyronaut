@@ -382,7 +382,6 @@ public final class TestProgressReporter implements TestExecutionListener, AutoCl
         return region.glyphs();
     }
 
-
     private List<String> frameLines(LiveRegion region, int spinnerFrame, int width) {
         List<String> lines = new ArrayList<>();
         synchronized (lock) {

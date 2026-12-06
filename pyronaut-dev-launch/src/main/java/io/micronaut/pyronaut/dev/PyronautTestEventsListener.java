@@ -26,6 +26,7 @@ import org.junit.platform.engine.UniqueId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -33,9 +34,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -80,7 +84,12 @@ public final class PyronautTestEventsListener implements TestReportListener {
     private final Path projectDir;
     private final String testsRoot;
     private final Supplier<String> runIds;
-    private final Map<String, String> sources;
+    private final Path sourcesFile;
+    private Map<String, String> sources;
+    private long sourcesLastModified = Long.MIN_VALUE;
+    private final Map<String, String> dynamicIds = new HashMap<>();
+    private final Set<String> usedDynamicIds = new HashSet<>();
+    private BufferedWriter writer;
     private String runId = "";
     private long sequence;
 
@@ -92,31 +101,57 @@ public final class PyronautTestEventsListener implements TestReportListener {
             path(System.getProperty(PROJECT_DIR_PROPERTY)),
             System.getProperty(TESTS_ROOT_PROPERTY, ""),
             () -> UUID.randomUUID().toString(),
-            sources(path(System.getProperty(SOURCES_PROPERTY))));
+            path(System.getProperty(SOURCES_PROPERTY)),
+            null);
     }
 
     PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds) {
-        this(file, projectDir, testsRoot, runIds, Map.of());
+        this(file, projectDir, testsRoot, runIds, null, Map.of());
     }
 
     PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds, Map<String, String> sources) {
-        this.sources = sources;
+        this(file, projectDir, testsRoot, runIds, null, sources);
+    }
+
+    PyronautTestEventsListener(Path file, Path projectDir, String testsRoot, Supplier<String> runIds, Path sourcesFile) {
+        this(file, projectDir, testsRoot, runIds, sourcesFile, null);
+    }
+
+    private PyronautTestEventsListener(Path file,
+                                       Path projectDir,
+                                       String testsRoot,
+                                       Supplier<String> runIds,
+                                       Path sourcesFile,
+                                       Map<String, String> initialSources) {
+        this.sourcesFile = sourcesFile;
+        this.sources = initialSources != null ? initialSources : Map.of();
+        if (initialSources == null && sourcesFile != null) {
+            refreshSources();
+        }
         this.file = file;
         this.projectDir = projectDir == null ? null : projectDir.toAbsolutePath().normalize();
-        this.testsRoot = testsRoot.isEmpty() || testsRoot.endsWith("/") ? testsRoot : testsRoot + "/";
+        String normalizedRoot = testsRoot == null ? "" : testsRoot.replace('\\', '/');
+        this.testsRoot = normalizedRoot.isEmpty() || normalizedRoot.endsWith("/") ? normalizedRoot : normalizedRoot + "/";
         this.runIds = runIds;
     }
 
     @Override
     public synchronized void runStarted(TestRunStarted event) {
+        closeWriter();
+        dynamicIds.clear();
+        usedDynamicIds.clear();
+        refreshSources();
         if (file == null) {
             return;
         }
         runId = runIds.get();
         sequence = 0;
         try {
-            Files.createDirectories(file.toAbsolutePath().getParent());
-            Files.writeString(file, "", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            Path parent = file.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
         } catch (IOException e) {
             LOG.debug("Cannot start the events report {}: {}", file, e.getMessage());
         }
@@ -161,6 +196,7 @@ public final class PyronautTestEventsListener implements TestReportListener {
         payload.put("failed", Integer.toString(summary.failed() + summary.errored()));
         payload.put("skipped", Integer.toString(summary.skipped()));
         write("session_finished", null, summary.isSuccess() ? "SUCCESSFUL" : "FAILED", payload);
+        closeWriter();
     }
 
     /**
@@ -169,9 +205,10 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * engine gives it, or relative to the tests directory.
      */
     String testId(TestId test) {
-        String className = test.className();
-        if (className.endsWith(".py") && test.uniqueId().startsWith("[engine:pyronaut-pytest]")) {
-            UniqueId.Segment segment = UniqueId.parse(test.uniqueId()).getLastSegment();
+        String className = test.className() == null ? "" : test.className();
+        String uniqueId = test.uniqueId() == null ? "" : test.uniqueId();
+        if (className.endsWith(".py") && uniqueId.startsWith("[engine:pyronaut-pytest]")) {
+            UniqueId.Segment segment = UniqueId.parse(uniqueId).getLastSegment();
             String value = segment.getValue();
             if ("invocation".equals(segment.getType())) {
                 int node = value.indexOf("::");
@@ -184,11 +221,60 @@ public final class PyronautTestEventsListener implements TestReportListener {
         }
         String source = sources.get(className);
         if (source != null) {
-            // What JUnit calls a test it was handed while the file ran is its position among the others, which says
-            // nothing to whoever reads the file: the name it shows is the one the file gives it
-            return source + "::" + (test.uniqueId().contains(DYNAMIC_TEST_SEGMENT) ? test.displayName() : test.name());
+            if (uniqueId.contains(DYNAMIC_TEST_SEGMENT)) {
+                String existing = dynamicIds.get(uniqueId);
+                if (existing != null) {
+                    return existing;
+                }
+                // What JUnit calls a test it was handed while the file ran is its position among the others, which says
+                // nothing to whoever reads the file: the name it shows is the one the file gives it. If nested
+                // describe blocks share a test name, disambiguate colliding uniqueIds deterministically within the run.
+                String base = source + "::" + test.displayName();
+                String resolved = base;
+                int duplicate = 2;
+                while (!usedDynamicIds.add(resolved)) {
+                    resolved = base + " (" + duplicate++ + ")";
+                }
+                dynamicIds.put(uniqueId, resolved);
+                return resolved;
+            }
+            return source + "::" + test.name();
         }
         return className + "::" + test.name();
+    }
+
+    private void refreshSources() {
+        if (sourcesFile == null) {
+            return;
+        }
+        if (!Files.isRegularFile(sourcesFile)) {
+            if (sourcesLastModified != Long.MIN_VALUE) {
+                sources = Map.of();
+                sourcesLastModified = Long.MIN_VALUE;
+            }
+            return;
+        }
+        try {
+            long mtime = Files.getLastModifiedTime(sourcesFile).toMillis();
+            if (mtime != sourcesLastModified) {
+                sources = sources(sourcesFile);
+                sourcesLastModified = mtime;
+            }
+        } catch (IOException e) {
+            LOG.debug("Cannot inspect sources modification time {}: {}", sourcesFile, e.getMessage());
+        }
+    }
+
+    private void closeWriter() {
+        if (writer != null) {
+            try {
+                writer.close();
+            } catch (IOException e) {
+                LOG.debug("Cannot close the events report {}: {}", file, e.getMessage());
+            } finally {
+                writer = null;
+            }
+        }
     }
 
     // The source file of each test class, from the properties file a launcher wrote; none where it wrote none
@@ -242,7 +328,12 @@ public final class PyronautTestEventsListener implements TestReportListener {
         }
         line.append("}}\n");
         try {
-            Files.writeString(file, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            if (writer != null) {
+                writer.write(line.toString());
+                writer.flush();
+            } else {
+                Files.writeString(file, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            }
         } catch (IOException e) {
             LOG.debug("Cannot append to the events report {}: {}", file, e.getMessage());
         }
