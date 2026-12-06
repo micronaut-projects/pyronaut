@@ -116,4 +116,12 @@ class PythonProjectTest {
         assertNull(PythonSettings.of(made).sources());
         assertTrue(PythonSettings.DEFAULT.ideStubs().enabled());
     }
+
+    @Test
+    void invalidIdeStubsChoiceAndInvalidManageDependenciesAreRejected() {
+        assertThrows(ProjectModelException.class, () -> PythonProject.reader().readTree(JsonNode.from(Map.of(
+            "tool", Map.of("pyronaut", Map.of("ide-stubs", Map.of("ide", "eclipse")))))));
+        assertThrows(ProjectModelException.class, () -> PythonProject.reader().readTree(JsonNode.from(Map.of(
+            "tool", Map.of("pyronaut", Map.of("python", Map.of("manage-dependencies", "yes")))))));
+    }
 }

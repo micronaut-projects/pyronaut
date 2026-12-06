@@ -376,7 +376,6 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 ? root.resolve(DEFAULT_PYRONAUT_DIR)
                 : ExternalProjectLayout.outputDirectory(root)).normalize();
             boolean compilePythonBytecode = model != null
-            boolean compilePythonBytecode = model != null
                 && Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled());
             boolean incrementalCompilation = !noCache && (incremental != null
                 ? incremental

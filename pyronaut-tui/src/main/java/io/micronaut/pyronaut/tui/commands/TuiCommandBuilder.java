@@ -196,10 +196,10 @@ final class TuiCommandBuilder {
         }
         try {
             ProjectModel model = modelReader.readProjectDirectory(project);
-            if (model.controlPanel() == null) {
+            if (model.settings() == null || model.settings().controlPanel() == null) {
                 return ControlPanelSettings.disabled();
             }
-            ProjectModel.ControlPanel panel = model.controlPanel();
+            ProjectModel.ControlPanel panel = model.settings().controlPanel();
             if (!Boolean.TRUE.equals(panel.enabled())) {
                 return ControlPanelSettings.disabled();
             }

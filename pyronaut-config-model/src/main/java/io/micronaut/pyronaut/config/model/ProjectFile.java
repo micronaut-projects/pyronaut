@@ -139,12 +139,21 @@ public final class ProjectFile {
     }
 
     /**
+     * Whether this kind of file is written in JSON.
+     *
+     * @return whether the file name ends with {@code .json}
+     */
+    public boolean isJson() {
+        return name.toLowerCase(Locale.ROOT).endsWith(".json");
+    }
+
+    /**
      * The word of the file's format for a section.
      *
      * @return what the file calls a value that has keys
      */
     public String table() {
-        return name.toLowerCase(Locale.ROOT).endsWith(".json") ? "object" : "table";
+        return isJson() ? "object" : "table";
     }
 
     /**
