@@ -45,7 +45,6 @@ import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.processor.PyronautProcessorMain;
 import io.micronaut.pyronaut.test.PyronautTestMain;
 import io.micronaut.pyronaut.test.TestProgressReporter;
-import io.micronaut.python.processing.model.ScriptDef;
 import io.micronaut.pyronaut.testresources.DirectSourceTestResourcesSession;
 import io.micronaut.pyronaut.testresources.PyronautTestResourcesServerMain;
 import io.micronaut.pyronaut.validateconfig.PyronautValidateConfigMain;
@@ -90,6 +89,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -156,14 +156,12 @@ public final class PyronautDevMain implements Callable<Integer> {
     private static final String PYRONAUT_TEST_RESOURCES_PACKAGE = "io.micronaut.pyronaut.testresources.";
     private static final String MICRONAUT_PYTHON_PACKAGE = "io.micronaut.context.python.";
     private static final String MICRONAUT_PYTHON_ENABLED = "micronaut.python.enabled";
+    private static final String JAVA_SOURCE_EXTENSION = ".java";
+    private static final String PYTHON_SOURCE_EXTENSION = ".py";
     private static final Pattern JAVA_PACKAGE_PATTERN = Pattern.compile("(?m)^\\s*package\\s+([A-Za-z_][\\w.]*)\\s*;");
     private static final Pattern JAVA_TYPE_PATTERN = Pattern.compile("\\b(?:class|interface|record|enum)\\s+([A-Za-z_][\\w]*)");
     private static final Pattern JAVA_BLOCK_COMMENT_PATTERN = Pattern.compile("(?s)/\\*.*?\\*/");
     private static final Pattern JAVA_LINE_COMMENT_PATTERN = Pattern.compile("(?m)(?:^|(?<=\\s))//[^\\n]*");
-    private static final Pattern PYTHON_TYPE_PATTERN = Pattern.compile("(?m)^\\s*class\\s+([A-Za-z_][\\w]*)\\s*[:(]");
-    private static final Pattern PYTHON_JUNIT_MODULE_PATTERN = Pattern.compile(
-        "(?m)^\\s*from\\s+micronaut\\.test\\.extensions\\.junit5\\.annotation\\s+import\\s+.*\\bMicronautTest\\b.*$"
-    );
     private static final List<String> BUNDLED_TEST_RESOURCES_JARS = List.of(
         "micronaut-test-resources-",
         "micronaut-pyronaut-test-resources-server-"
@@ -330,7 +328,7 @@ public final class PyronautDevMain implements Callable<Integer> {
             if ("--project-dir".equals(argument)) {
                 return false;
             }
-            if (argument.endsWith(".java") || argument.endsWith(".py")) {
+            if (argument.endsWith(JAVA_SOURCE_EXTENSION) || argument.endsWith(PYTHON_SOURCE_EXTENSION)) {
                 return true;
             }
         }
@@ -456,7 +454,7 @@ public final class PyronautDevMain implements Callable<Integer> {
 
     private static boolean isSourceSelector(String value) {
         String lowerCase = value.toLowerCase(Locale.ROOT);
-        return lowerCase.endsWith(".java") || lowerCase.endsWith(".py") || lowerCase.contains("*");
+        return lowerCase.endsWith(JAVA_SOURCE_EXTENSION) || lowerCase.endsWith(PYTHON_SOURCE_EXTENSION) || lowerCase.contains("*");
     }
 
     private static boolean isDirectTestCommand(String[] args) {
@@ -565,7 +563,7 @@ public final class PyronautDevMain implements Callable<Integer> {
         if ("conftest.py".equals(name)) {
             return false;
         }
-        return name.endsWith("Test.py") || name.startsWith("test_") && name.endsWith(".py");
+        return name.endsWith("Test.py") || name.startsWith("test_") && name.endsWith(PYTHON_SOURCE_EXTENSION);
     }
 
     private Integer runDirectSources(DirectSourceInvocation invocation) {
@@ -1088,44 +1086,27 @@ public final class PyronautDevMain implements Callable<Integer> {
     }
 
     private static List<String> testClassNames(List<Path> selectors) throws IOException {
-        List<String> classNames = new ArrayList<>();
+        Set<String> classNames = new LinkedHashSet<>();
         for (Path file : sourceFiles(selectors)) {
             String source = Files.readString(file);
-            if (file.getFileName().toString().endsWith(".java")) {
-                source = stripJavaComments(source);
-                Matcher packageMatcher = JAVA_PACKAGE_PATTERN.matcher(source);
-                String packageName = packageMatcher.find() ? packageMatcher.group(1) : "";
-                Matcher typeMatcher = JAVA_TYPE_PATTERN.matcher(source);
-                while (typeMatcher.find()) {
-                    String simpleName = typeMatcher.group(1);
-                    String className = packageName.isEmpty() ? simpleName : packageName + "." + simpleName;
-                    if (!classNames.contains(className)) {
-                        classNames.add(className);
-                    }
-                }
-            } else if (file.getFileName().toString().endsWith(".py")) {
-                String packageName = pythonPackageName(file, selectors);
-                Matcher junitModuleMatcher = PYTHON_JUNIT_MODULE_PATTERN.matcher(source);
-                if (junitModuleMatcher.find()) {
-                    Pattern callPattern = Pattern.compile("(?m)^\\s*(?:@?MicronautTest)\\s*(?:\\(|$)");
-                    if (callPattern.matcher(source).find()) {
-                        String moduleName = file.getFileName().toString().replaceFirst("\\.py$", "");
-                        String className = packageName + "." + ScriptDef.toJavaClassName(moduleName);
-                        if (!classNames.contains(className)) {
-                            classNames.add(className);
-                        }
-                    }
-                }
-                Matcher typeMatcher = PYTHON_TYPE_PATTERN.matcher(source);
-                while (typeMatcher.find()) {
-                    String className = packageName + "." + typeMatcher.group(1);
-                    if (!classNames.contains(className) && source.contains("@Test")) {
-                        classNames.add(className);
-                    }
-                }
+            String fileName = file.getFileName().toString();
+            if (fileName.endsWith(JAVA_SOURCE_EXTENSION)) {
+                addJavaTestClassNames(classNames, source);
+            } else if (fileName.endsWith(PYTHON_SOURCE_EXTENSION)) {
+                PythonTestModule.addClassNames(classNames, fileName, pythonPackageName(file, selectors), source);
             }
         }
-        return classNames;
+        return List.copyOf(classNames);
+    }
+
+    private static void addJavaTestClassNames(Set<String> classNames, String source) {
+        String code = stripJavaComments(source);
+        Matcher packageMatcher = JAVA_PACKAGE_PATTERN.matcher(code);
+        String packagePrefix = packageMatcher.find() ? packageMatcher.group(1) + "." : "";
+        Matcher typeMatcher = JAVA_TYPE_PATTERN.matcher(code);
+        while (typeMatcher.find()) {
+            classNames.add(packagePrefix + typeMatcher.group(1));
+        }
     }
 
     static String stripJavaComments(String source) {
@@ -1141,7 +1122,7 @@ public final class PyronautDevMain implements Callable<Integer> {
                 try (var paths = Files.walk(resolved)) {
                     files.addAll(paths.filter(Files::isRegularFile)
                         .filter(path -> !isManagedSourcePath(resolved, path))
-                        .filter(path -> path.toString().endsWith(".java") || path.toString().endsWith(".py"))
+                        .filter(path -> path.toString().endsWith(JAVA_SOURCE_EXTENSION) || path.toString().endsWith(PYTHON_SOURCE_EXTENSION))
                         .toList());
                 }
             } else if (Files.isRegularFile(resolved)) {
@@ -1208,8 +1189,8 @@ public final class PyronautDevMain implements Callable<Integer> {
                     .filter(candidate -> !isManagedSourcePath(resolved, candidate))
                     .toList()) {
                     String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
-                    java |= name.endsWith(".java");
-                    python |= name.endsWith(".py");
+                    java |= name.endsWith(JAVA_SOURCE_EXTENSION);
+                    python |= name.endsWith(PYTHON_SOURCE_EXTENSION);
                 }
             }
         }
