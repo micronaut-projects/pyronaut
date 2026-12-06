@@ -171,4 +171,40 @@ class CoverageTest {
         assertEquals("--coverage is an option of the test command",
             assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"build", "--coverage"})).getMessage());
     }
+
+    @Test
+    void handlesLcov2ChecksumsDuplicateNormalizedPathsAndAllTestExtensions() throws IOException {
+        Path sources = Files.createDirectories(project.resolve("src/shop"));
+        Files.writeString(sources.resolve("orders.ts"), "export class Orders {}\n");
+        Files.writeString(sources.resolve("orders.test.mts"), "test\n");
+        Files.writeString(sources.resolve("orders.spec.tsx"), "test\n");
+        Path reports = Files.createDirectories(project.resolve(".micronaut/coverage"));
+        Files.writeString(reports.resolve("coverage-1.info"), """
+            TN:
+            SF:shop/orders.ts
+            FN:1,5,place
+            FNDA:1,place
+            DA:1,1,abc123
+            end_of_record
+            TN:
+            SF:./shop/../shop/orders.ts
+            DA:1,2,def456
+            end_of_record
+            TN:
+            SF:shop/orders.test.mts
+            DA:1,1
+            end_of_record
+            TN:
+            SF:shop/orders.spec.tsx
+            DA:1,1
+            end_of_record
+            """);
+
+        Coverage coverage = Coverage.read(reports).of(project.resolve("src"), project);
+        String lcov = coverage.lcov();
+        assertTrue(lcov.contains("FN:1,place"), lcov);
+        assertTrue(lcov.contains("DA:1,3"), lcov);
+        assertFalse(lcov.contains("orders.test.mts"), lcov);
+        assertFalse(lcov.contains("orders.spec.tsx"), lcov);
+    }
 }
