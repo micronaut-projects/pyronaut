@@ -13,9 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import org.eclipse.aether.RepositorySystem;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -76,23 +77,28 @@ public final class ProjectDependencies {
         Path root = request.projectDirectory().toAbsolutePath().normalize();
         DependencyLock.Tool tool = new DependencyLock.Tool(request.tool(), request.updateCommand(), request.renewCommand());
         DependencyLock lock = DependencyLock.keep(root.resolve(request.lockFile()), tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
-        DependencyLock.activate(lock);
+        MavenRepositoryConfiguration sharedConfiguration = MavenRepositoryConfiguration.load();
+        RepositorySystem sharedSystem = AetherSessionFactory.newRepositorySystem();
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, Future<List<Path>>> elsewhere = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (InstallScope scope : request.scopes()) {
-                    // a resolver for each scope, as the installer has: none of its state is shared
-                    MavenClasspathResolver resolver = new MavenClasspathResolver().language(language).withoutEditorArtifacts();
+                    MavenClasspathResolver resolver = MavenClasspathResolver.sharing(sharedSystem)
+                        .language(language)
+                        .withoutEditorArtifacts()
+                        .withLock(lock)
+                        .withConfiguration(sharedConfiguration);
                     resolving.put(scope, executor.submit(() -> resolver.resolveScopeDetails(request.model(), scope, request.localRepository(),
                         request.offline(), false, null, root).classpath()));
-                    // The lock is one file for the machines of every platform. A scope that has more on another
-                    // platform is resolved as that platform has it as well, for the lock alone: a lock that lists
-                    // what this machine resolves would not have what the other needs, and each would write the
-                    // file anew after the other. A lock that is only read is checked for what this machine resolves.
                     if (request.lock() != Lock.LOCKED && !MavenClasspathResolver.samePlatforms(scope)) {
-                        MavenClasspathResolver every = new MavenClasspathResolver().language(language).withoutEditorArtifacts().everyPlatform();
+                        MavenClasspathResolver every = MavenClasspathResolver.sharing(sharedSystem)
+                            .language(language)
+                            .withoutEditorArtifacts()
+                            .everyPlatform()
+                            .withLock(lock)
+                            .withConfiguration(sharedConfiguration);
                         elsewhere.put(scope, executor.submit(() -> every.resolveScopeDetails(request.model(), scope, request.localRepository(),
                             request.offline(), false, null, root).classpath()));
                     }
@@ -113,7 +119,7 @@ public final class ProjectDependencies {
             lock.write();
             return new Resolved(resolved, change.added(), change.removed(), change.republished());
         } finally {
-            DependencyLock.activate(null);
+            sharedSystem.shutdown();
         }
     }
 

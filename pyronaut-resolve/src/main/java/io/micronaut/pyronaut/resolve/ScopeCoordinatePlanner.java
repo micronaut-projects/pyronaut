@@ -1,0 +1,283 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.resolve;
+
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import org.eclipse.aether.artifact.DefaultArtifact;
+import org.eclipse.aether.graph.Dependency;
+import org.eclipse.aether.graph.Exclusion;
+import org.eclipse.aether.util.artifact.JavaScopes;
+
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Plans root dependency coordinates, overrides, and exclusions for each {@link InstallScope}.
+ */
+final class ScopeCoordinatePlanner {
+    static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
+    static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
+    static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
+    static final String MICRONAUT_DEV_TEST_REPORT_MODULE = "io.micronaut:micronaut-dev-test-report";
+    static final String MICRONAUT_DEV_LIVERELOAD_MODULE = "io.micronaut:micronaut-dev-livereload";
+    static final String MICRONAUT_CACHE_CAFFEINE_MODULE = "io.micronaut.cache:micronaut-cache-caffeine";
+    static final String JUNIT_PLATFORM_LAUNCHER_MODULE = "org.junit.platform:junit-platform-launcher";
+    static final String JUNIT_JUPITER_ENGINE_MODULE = "org.junit.jupiter:junit-jupiter-engine";
+    private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
+    private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
+    private static final Set<String> MICRONAUT_CACHE_IMPLEMENTATION_MODULES = Set.of(
+        MICRONAUT_CACHE_CAFFEINE_MODULE,
+        "io.micronaut.cache:micronaut-cache-ehcache",
+        "io.micronaut.cache:micronaut-cache-hazelcast",
+        "io.micronaut.cache:micronaut-cache-infinispan",
+        "io.micronaut.cache:micronaut-cache-noop"
+    );
+
+    private ScopeCoordinatePlanner() {
+    }
+
+    static boolean samePlatforms(InstallScope scope) {
+        return scope != InstallScope.DEVELOPMENT_RUNTIME || isMacOs();
+    }
+
+    static List<String> coordinatesForScope(ProjectModel model,
+                                            InstallScope scope,
+                                            Map<String, String> managedVersions,
+                                            boolean includeDefaultDependencies,
+                                            GuestLanguage language,
+                                            boolean everyPlatform,
+                                            TestResourcesScopePlanner testResourcesPlanner) {
+        if (model.settings() == null) {
+            return List.of();
+        }
+        if (scope == InstallScope.TEST_RESOURCES_SERVER) {
+            return testResourcesPlanner.testResourcesServerCoordinates(model, managedVersions, includeDefaultDependencies);
+        }
+        if (model.settings().dependencies() == null) {
+            return List.of();
+        }
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
+        if (scope == InstallScope.BUILD) {
+            LinkedHashSet<String> build = new LinkedHashSet<>();
+            if (dependencies.build() != null) {
+                build.addAll(dependencies.build());
+            }
+            for (String module : language.buildModules()) {
+                addDefaultCoordinate(build, dependencies, module, managedVersions);
+            }
+            return List.copyOf(build);
+        }
+        if (scope == InstallScope.RUNTIME) {
+            LinkedHashSet<String> runtime = new LinkedHashSet<>();
+            if (dependencies.runtime() != null) {
+                runtime.addAll(dependencies.runtime());
+            }
+            for (String module : language.runtimeModules()) {
+                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+            }
+            String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
+            if (testResourcesClient != null) {
+                runtime.add(testResourcesClient);
+            }
+            if (ControlPanelFeatureResolver.controlPanelProductionEnabled(model)) {
+                addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+                addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+                runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
+                runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
+            }
+            return List.copyOf(runtime);
+        }
+        if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
+            LinkedHashSet<String> runtime = new LinkedHashSet<>(
+                coordinatesForScope(model, InstallScope.RUNTIME, managedVersions, true, language, everyPlatform, testResourcesPlanner));
+            if (dependencies.developmentRuntime() != null) {
+                runtime.addAll(dependencies.developmentRuntime());
+            }
+            for (String module : language.developmentModules()) {
+                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+            }
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+            if (everyPlatform || isMacOs()) {
+                addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
+            }
+            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
+            addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+            if (!model.settings().controlPanelConfigured() || ControlPanelFeatureResolver.controlPanelEnabled(model)) {
+                runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
+                runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
+            }
+            return List.copyOf(runtime);
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions, true, language, everyPlatform, testResourcesPlanner));
+        if (dependencies.test() != null) {
+            merged.addAll(dependencies.test());
+        }
+        for (String module : language.testModules()) {
+            addDefaultCoordinate(merged, dependencies, module, managedVersions);
+        }
+        addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
+        addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
+        return List.copyOf(merged);
+    }
+
+    static Dependency toDependency(ProjectModel model,
+                                   InstallScope scope,
+                                   String coordinate,
+                                   Map<String, String> managedVersions,
+                                   Map<String, String> versionOverrides) {
+        String effectiveCoordinate = overrideCoordinate(coordinate, versionOverrides);
+        String[] parts = effectiveCoordinate.split(":");
+        List<Exclusion> exclusions = exclusions(model, scope, coordinate);
+        if (parts.length == 4 || parts.length == 5) {
+            return new Dependency(new DefaultArtifact(effectiveCoordinate), JavaScopes.RUNTIME, false, exclusions);
+        }
+        if (parts.length == 3) {
+            return new Dependency(new DefaultArtifact(parts[0], parts[1], "jar", parts[2]), JavaScopes.RUNTIME, false, exclusions);
+        }
+        if (parts.length == 2) {
+            String managedVersion = managedVersions.get(parts[0] + ":" + parts[1]);
+            if (managedVersion == null || managedVersion.isBlank()) {
+                throw new ProjectModelException(
+                    "No managed version is available for dependency '" + coordinate
+                        + "'. Configure a Micronaut platform or BOM that manages it."
+                );
+            }
+            return new Dependency(new DefaultArtifact(parts[0], parts[1], "jar", managedVersion), JavaScopes.RUNTIME, false, exclusions);
+        }
+        throw new ProjectModelException("Invalid dependency coordinate: '" + coordinate
+            + "'. Expected group:artifact[:version], group:artifact:extension:version"
+            + " or group:artifact:extension:classifier:version");
+    }
+
+    static String normalizedVersion(String version) {
+        if (version == null) {
+            return null;
+        }
+        String trimmed = version.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    static String moduleKey(String coordinate) {
+        String[] parts = coordinate.split(":");
+        if (parts.length < 2) {
+            return coordinate;
+        }
+        return parts[0] + ":" + parts[1];
+    }
+
+    static String[] splitCoordinate(String value, int expected, String kind) {
+        if (value == null) {
+            throw new ProjectModelException("Invalid " + kind + " coordinate: 'null'");
+        }
+        String[] parts = value.trim().split(":");
+        if (parts.length != expected || Arrays.stream(parts).anyMatch(String::isBlank)) {
+            throw new ProjectModelException("Invalid " + kind + " coordinate: '" + value + "'. Expected group:artifact"
+                + (expected == 3 ? ":version" : ""));
+        }
+        return parts;
+    }
+
+    private static String overrideCoordinate(String coordinate, Map<String, String> versionOverrides) {
+        if (versionOverrides.isEmpty()) {
+            return coordinate;
+        }
+        String override = versionOverrides.get(moduleKey(coordinate));
+        if (override == null || override.isBlank()) {
+            return coordinate;
+        }
+        String[] parts = coordinate.split(":");
+        if (parts.length == 3 || parts.length == 4 || parts.length == 5) {
+            parts[parts.length - 1] = override;
+            return String.join(":", parts);
+        }
+        return coordinate;
+    }
+
+    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate) {
+        String module = moduleKey(coordinate);
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        if (scope == InstallScope.TEST_RESOURCES_SERVER && TEST_RESOURCES_CONTROL_PANEL_MODULE.equals(module)) {
+            values.add(NASHORN_MODULE);
+        }
+        if (model.settings() == null || model.settings().dependencies() == null) {
+            return values.stream().map(value -> {
+                String[] parts = splitCoordinate(value, 2, "exclusion");
+                return new Exclusion(parts[0], parts[1], "*", "*");
+            }).toList();
+        }
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
+        if (dependencies.exclusions() != null) {
+            values.addAll(dependencies.exclusions());
+        }
+        if (dependencies.artifactExclusions() != null) {
+            values.addAll(dependencies.artifactExclusions().getOrDefault(module, List.of()));
+        }
+        if (values.isEmpty()) {
+            return List.of();
+        }
+        return values.stream().map(value -> {
+            String[] parts = splitCoordinate(value, 2, "exclusion");
+            return new Exclusion(parts[0], parts[1], "*", "*");
+        }).toList();
+    }
+
+    private static boolean isMacOs() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+    }
+
+    private static void addDevelopmentRuntimeModule(ProjectModel model,
+                                                    Set<String> coordinates,
+                                                    ProjectModel.Dependencies dependencies,
+                                                    Map<String, String> managedVersions) {
+        if (model.project() != null) {
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_MODULE, managedVersions);
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_TEST_REPORT_MODULE, managedVersions);
+            addDefaultCoordinate(coordinates, dependencies, MICRONAUT_DEV_LIVERELOAD_MODULE, managedVersions);
+        }
+    }
+
+    private static void addDefaultCoordinate(Set<String> coordinates,
+                                             ProjectModel.Dependencies dependencies,
+                                             String module,
+                                             Map<String, String> managedVersions) {
+        if (dependencies.exclusions() != null && dependencies.exclusions().contains(module)) {
+            return;
+        }
+        addDefaultCoordinate(coordinates, module, managedVersions);
+    }
+
+    private static void addDefaultCoordinate(Set<String> coordinates, String module, Map<String, String> managedVersions) {
+        String version = normalizedVersion(managedVersions.get(module));
+        if (version != null) {
+            coordinates.add(module + ":" + version);
+        }
+    }
+
+    private static void addDefaultCacheImplementationIfMissing(Set<String> coordinates, Map<String, String> managedVersions) {
+        boolean hasCache = coordinates.stream()
+            .map(ScopeCoordinatePlanner::moduleKey)
+            .anyMatch(MICRONAUT_CACHE_IMPLEMENTATION_MODULES::contains);
+        if (!hasCache) {
+            addDefaultCoordinate(coordinates, MICRONAUT_CACHE_CAFFEINE_MODULE, managedVersions);
+        }
+    }
+}

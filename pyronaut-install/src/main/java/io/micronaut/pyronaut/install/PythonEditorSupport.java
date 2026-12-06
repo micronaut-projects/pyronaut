@@ -17,6 +17,8 @@ package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

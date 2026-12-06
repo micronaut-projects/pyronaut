@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
@@ -25,10 +25,11 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
-/** Credentials scoped to one effective HTTP repository URL, including its path. */
+/** Credentials scoped to one effective HTTP(S) repository URL, including its path. */
 final class MavenRepositoryCredentials {
     private static final String CONFIGURATION = "[maven].credentials";
 
@@ -53,9 +54,10 @@ final class MavenRepositoryCredentials {
         Set<URI> urls = new HashSet<>();
         for (JsonNode entry : configured.values()) {
             String value = stringValue(entry, "url");
-            URI url = value == null ? null : repositoryUrl(value.trim());
+            URI url = value == null ? null : repositoryUrl(value.trim(), true);
             if (url == null) {
-                throw new ProjectModelException(CONFIGURATION + " requires an HTTP(S) 'url' without user info, query, or fragment");
+                throw new ProjectModelException(
+                    CONFIGURATION + " requires an HTTPS (or loopback HTTP) 'url' without user info, query, or fragment");
             }
             if (!urls.add(url)) {
                 throw new ProjectModelException(CONFIGURATION + " contains duplicate repository URLs");
@@ -66,7 +68,7 @@ final class MavenRepositoryCredentials {
     }
 
     Authentication authentication(RemoteRepository repository, Function<String, String> environment) {
-        if (!url.equals(repositoryUrl(repository.getUrl()))) {
+        if (!url.equals(repositoryUrl(repository.getUrl(), true))) {
             return null;
         }
         return new AuthenticationBuilder()
@@ -75,14 +77,23 @@ final class MavenRepositoryCredentials {
             .build();
     }
 
-    private static URI repositoryUrl(String value) {
+    private static URI repositoryUrl(String value, boolean enforceTransportSecurity) {
         try {
             URI uri = URI.create(value).normalize();
-            if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-                || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                || host == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
                 return null;
             }
-            String normalized = uri.toString();
+            if (enforceTransportSecurity && "http".equalsIgnoreCase(scheme) && !AetherSessionFactory.isLoopbackHost(host)) {
+                return null;
+            }
+            String normalized = uri.getScheme().toLowerCase(Locale.ROOT)
+                + "://"
+                + host.toLowerCase(Locale.ROOT)
+                + (uri.getPort() >= 0 ? ":" + uri.getPort() : "")
+                + (uri.getRawPath() == null ? "" : uri.getRawPath());
             while (normalized.endsWith("/")) {
                 normalized = normalized.substring(0, normalized.length() - 1);
             }

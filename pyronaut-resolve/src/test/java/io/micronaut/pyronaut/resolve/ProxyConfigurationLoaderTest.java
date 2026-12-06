@@ -1,4 +1,4 @@
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.junit.jupiter.api.Test;

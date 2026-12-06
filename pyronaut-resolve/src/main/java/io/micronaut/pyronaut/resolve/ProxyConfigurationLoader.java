@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
@@ -37,16 +37,23 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
-final class ProxyConfigurationLoader {
+/**
+ * Loads proxy settings from environment variables, Pyronaut settings, or Maven settings.
+ */
+public final class ProxyConfigurationLoader {
     private static final String SOURCE_ENV = "environment";
     private static final String SOURCE_PYRONAUT = "~/.pyronaut/settings.toml";
     private static final String SOURCE_M2 = "~/.m2/settings.xml";
+    private static final int MAX_PORT = 65535;
 
     private final Map<String, String> environment;
     private final Path pyronautSettingsPath;
     private final Path m2SettingsPath;
 
-    ProxyConfigurationLoader() {
+    /**
+     * Creates a loader backed by the process environment and standard settings files.
+     */
+    public ProxyConfigurationLoader() {
         this(
             System.getenv(),
             PyronautHome.configHome().resolve("settings.toml"),
@@ -54,7 +61,14 @@ final class ProxyConfigurationLoader {
         );
     }
 
-    ProxyConfigurationLoader(Map<String, String> environment, Path pyronautSettingsPath, Path m2SettingsPath) {
+    /**
+     * Creates a loader with explicit environment and settings locations.
+     *
+     * @param environment          environment variables map
+     * @param pyronautSettingsPath path to {@code settings.toml}
+     * @param m2SettingsPath       path to {@code settings.xml}
+     */
+    public ProxyConfigurationLoader(Map<String, String> environment, Path pyronautSettingsPath, Path m2SettingsPath) {
         this.environment = environment;
         this.pyronautSettingsPath = pyronautSettingsPath;
         this.m2SettingsPath = m2SettingsPath;
@@ -72,6 +86,15 @@ final class ProxyConfigurationLoader {
         }
 
         return loadFromMavenSettings();
+    }
+
+    Optional<ProxyConfiguration> loadHttp() {
+        String httpProxy = firstNonBlank(environment.get("HTTP_PROXY"), environment.get("http_proxy"));
+        if (httpProxy != null) {
+            String nonProxyHosts = firstNonBlank(environment.get("NO_PROXY"), environment.get("no_proxy"));
+            return Optional.of(parseProxyUrl(httpProxy, nonProxyHosts, SOURCE_ENV));
+        }
+        return Optional.empty();
     }
 
     private Optional<ProxyConfiguration> loadFromEnvironment() {
@@ -142,7 +165,7 @@ final class ProxyConfigurationLoader {
             protocol = "http";
         }
 
-        Integer port = toInteger(longValue(table, "port"));
+        Integer port = toValidatedPort(longValue(table, "port"));
         if (port == null && parsed != null) {
             port = parsed.port();
         }
@@ -216,6 +239,8 @@ final class ProxyConfigurationLoader {
                 textValue(selected, "password"),
                 normalizeNonProxyHosts(textValue(selected, "nonProxyHosts"))
             ));
+        } catch (ProjectModelException e) {
+            throw e;
         } catch (Exception e) {
             throw new ProjectModelException("Failed reading proxy settings from ~/.m2/settings.xml", e);
         }
@@ -256,7 +281,7 @@ final class ProxyConfigurationLoader {
         try {
             uri = URI.create(value.contains("://") ? value : "http://" + value);
         } catch (IllegalArgumentException e) {
-            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + value + " (" + e.getMessage() + ")", e);
+            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + redactCredentials(value));
         }
         String protocol = normalizeProtocol(uri.getScheme());
         if (protocol == null) {
@@ -264,9 +289,9 @@ final class ProxyConfigurationLoader {
         }
         String host = uri.getHost();
         if (host == null || host.isBlank()) {
-            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + value);
+            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + redactCredentials(value));
         }
-        int port = uri.getPort() >= 0 ? uri.getPort() : defaultPort(protocol);
+        int port = uri.getPort() >= 0 ? validatePortRange(uri.getPort()) : defaultPort(protocol);
 
         String username = null;
         String password = null;
@@ -290,11 +315,35 @@ final class ProxyConfigurationLoader {
         );
     }
 
-    private static Integer toInteger(Long value) {
+    private static String redactCredentials(String value) {
+        int schemeEnd = value.indexOf("://");
+        int start = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        int at = value.indexOf('@', start);
+        if (at < 0) {
+            return value;
+        }
+        int slash = value.indexOf('/', start);
+        if (slash >= 0 && at > slash) {
+            return value;
+        }
+        return value.substring(0, start) + "***@" + value.substring(at + 1);
+    }
+
+    private static Integer toValidatedPort(Long value) {
         if (value == null) {
             return null;
         }
+        if (value < 1 || value > MAX_PORT) {
+            throw new ProjectModelException("Invalid proxy port value: " + value);
+        }
         return value.intValue();
+    }
+
+    private static int validatePortRange(int port) {
+        if (port < 1 || port > MAX_PORT) {
+            throw new ProjectModelException("Invalid proxy port value: " + port);
+        }
+        return port;
     }
 
     private static String stringValue(JsonNode table, String key) {
@@ -332,7 +381,7 @@ final class ProxyConfigurationLoader {
             return fallback;
         }
         try {
-            return Integer.parseInt(value);
+            return validatePortRange(Integer.parseInt(value));
         } catch (NumberFormatException e) {
             throw new ProjectModelException("Invalid proxy port value: " + value, e);
         }

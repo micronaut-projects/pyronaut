@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
@@ -43,28 +43,34 @@ import java.util.function.Function;
 /**
  * User Maven settings shared by every embedded resolver invocation.
  *
- * @param repositories defaults used when a project does not declare repositories
+ * @param repositories        defaults used when a project does not declare repositories
  * @param prependRepositories repositories searched before project repositories
- * @param mirrors Maven mirror selection rules
- * @param credentials credentials for effective repository URLs
- * @param versionOverrides forced versions by {@code group:artifact}
- * @param retryCount HTTP retry count, when explicitly configured
- * @param verification trusted artifact verification policy
- * @param fingerprint digest of the settings directory, settings and trusted lock contents, or empty when settings are absent
+ * @param mirrors             Maven mirror selection rules
+ * @param credentials         credentials for effective repository URLs
+ * @param versionOverrides    forced versions by {@code group:artifact}
+ * @param retryCount          HTTP retry count, when explicitly configured
+ * @param verification        trusted artifact verification policy
+ * @param fingerprint         digest of the settings directory, settings and trusted lock contents, or empty when absent
  */
-record MavenRepositoryConfiguration(List<String> repositories,
-                                    List<String> prependRepositories,
-                                    List<Mirror> mirrors,
-                                    List<MavenRepositoryCredentials> credentials,
-                                    Map<String, String> versionOverrides,
-                                    Integer retryCount,
-                                    MavenArtifactVerification verification,
-                                    String fingerprint) {
-    static MavenRepositoryConfiguration load() {
+public record MavenRepositoryConfiguration(List<String> repositories,
+                                           List<String> prependRepositories,
+                                           List<Mirror> mirrors,
+                                           List<MavenRepositoryCredentials> credentials,
+                                           Map<String, String> versionOverrides,
+                                           Integer retryCount,
+                                           MavenArtifactVerification verification,
+                                           String fingerprint) {
+
+    /**
+     * Loads the user Maven configuration from Pyronaut's config home.
+     *
+     * @return the loaded configuration
+     */
+    public static MavenRepositoryConfiguration load() {
         return load(PyronautHome.configHome().resolve("settings.toml"));
     }
 
-    static MavenRepositoryConfiguration load(Path settings) {
+    public static MavenRepositoryConfiguration load(Path settings) {
         if (!Files.exists(settings)) {
             return new MavenRepositoryConfiguration(List.of(), List.of(), List.of(), List.of(), Map.of(), null,
                 MavenArtifactVerification.off(), "");
@@ -219,6 +225,13 @@ record MavenRepositoryConfiguration(List<String> repositories,
         return value.getStringValue().trim();
     }
 
-    record Mirror(String id, String url, String mirrorOf) {
+    /**
+     * A configured Maven mirror rule.
+     *
+     * @param id       unique mirror identifier
+     * @param url      mirror repository URL
+     * @param mirrorOf repository selector expression
+     */
+    public record Mirror(String id, String url, String mirrorOf) {
     }
 }

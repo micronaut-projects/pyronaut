@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
@@ -34,9 +34,11 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ConcurrentSkipListSet;
 
-/** Verifies selected groups against a trusted bundle lock, independently of a project's lock. */
-final class MavenArtifactVerification {
-    static final String REPORT_FILE = "verified-maven-artifacts.json";
+/**
+ * Verifies selected groups against a trusted bundle lock, independently of a project's lock.
+ */
+public final class MavenArtifactVerification {
+    public static final String REPORT_FILE = "verified-maven-artifacts.json";
     private static final MavenArtifactVerification OFF = new MavenArtifactVerification(null, List.of(), Map.of(), new byte[0]);
     private final Path file;
     private final List<String> groups;
@@ -64,7 +66,10 @@ final class MavenArtifactVerification {
         return OFF;
     }
 
-    static boolean requiresResolution() {
+    /**
+     * @return whether user settings configure trusted bundle verification
+     */
+    public static boolean requiresResolution() {
         return MavenRepositoryConfiguration.load().verification().active();
     }
 
@@ -118,7 +123,7 @@ final class MavenArtifactVerification {
         return Map.copyOf(entries);
     }
 
-    boolean active() {
+    public boolean active() {
         return file != null;
     }
 
@@ -126,14 +131,19 @@ final class MavenArtifactVerification {
         return contents.clone();
     }
 
-    void verifyPom(Artifact artifact) {
+    public void verifyPom(Artifact artifact) {
         // POMs build the graph; binaries are verified after refresh has selected their final bytes.
         if (artifact != null && "pom".equals(artifact.getExtension())) {
             verifyArtifact(artifact);
         }
     }
 
-    void verifyArtifact(Artifact artifact) {
+    /**
+     * Verifies a resolved artifact against the configured trusted bundle.
+     *
+     * @param artifact the resolved Maven artifact
+     */
+    public void verifyArtifact(Artifact artifact) {
         if (!active() || artifact == null || artifact.getPath() == null) {
             return;
         }
@@ -171,7 +181,14 @@ final class MavenArtifactVerification {
         return verified.values().stream().toList();
     }
 
-    static void writeReport(Path cacheDir, List<VerifiedArtifact> artifacts) throws IOException {
+    /**
+     * Writes the verification report for verified artifacts into the cache directory.
+     *
+     * @param cacheDir  the project cache directory
+     * @param artifacts the verified artifacts to record
+     * @throws IOException if the report cannot be written
+     */
+    public static void writeReport(Path cacheDir, List<VerifiedArtifact> artifacts) throws IOException {
         Path report = cacheDir.resolve(REPORT_FILE);
         MavenRepositoryConfiguration configuration = MavenRepositoryConfiguration.load();
         if (!configuration.verification().active()) {
@@ -205,11 +222,19 @@ final class MavenArtifactVerification {
     }
 
     private boolean selected(String group) {
-        return groups.stream().anyMatch(pattern -> pattern.endsWith(".*")
-            ? group.startsWith(pattern.substring(0, pattern.length() - 1)) : group.equals(pattern));
+        return groups.stream().anyMatch(pattern -> {
+            if (pattern.endsWith(".*")) {
+                String base = pattern.substring(0, pattern.length() - 2);
+                return group.equals(base) || group.startsWith(base + ".");
+            }
+            return group.equals(pattern);
+        });
     }
 
-    void check() {
+    /**
+     * Throws {@link ProjectModelException} if any verification violation was recorded.
+     */
+    public void check() {
         if (!violations.isEmpty()) {
             throw new ProjectModelException("Maven bundle verification failed against " + file + ":\n  "
                 + String.join("\n  ", violations.stream().limit(20).toList())
@@ -217,6 +242,14 @@ final class MavenArtifactVerification {
         }
     }
 
-    record VerifiedArtifact(String coordinates, String groupId, String path, String file) {
+    /**
+     * Metadata recorded for an artifact verified against user settings.
+     *
+     * @param coordinates the Maven coordinates
+     * @param groupId     the Maven group ID
+     * @param path        the repository layout path
+     * @param file        the resolved local file path
+     */
+    public record VerifiedArtifact(String coordinates, String groupId, String path, String file) {
     }
 }

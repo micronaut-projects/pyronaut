@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import java.util.Arrays;
 import java.util.List;
@@ -55,10 +55,16 @@ public enum InstallScope {
         this.defaultDependencies = List.copyOf(defaultDependencies);
     }
 
+    /**
+     * @return the CLI flag value for this scope
+     */
     public String cliValue() {
         return cliValue;
     }
 
+    /**
+     * @return the resolved classpath manifest file name
+     */
     public String manifestFile() {
         return manifestFile;
     }
@@ -72,10 +78,18 @@ public enum InstallScope {
         return defaultDependencies;
     }
 
-    static InstallScope fromCliValue(String value) {
+    /**
+     * Resolves an {@link InstallScope} from its CLI value.
+     *
+     * @param value the CLI scope name
+     * @return the matching scope
+     */
+    public static InstallScope fromCliValue(String value) {
         return Arrays.stream(values())
             .filter(scope -> scope.cliValue.equals(value))
             .findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("Unsupported scope '" + value + "'. Expected one of: build,runtime,development-runtime,test,test-resources-server"));
+            .orElseThrow(() -> new IllegalArgumentException(
+                "Unsupported scope '" + value
+                    + "'. Expected one of: build,runtime,development-runtime,test,test-resources-server"));
     }
 }

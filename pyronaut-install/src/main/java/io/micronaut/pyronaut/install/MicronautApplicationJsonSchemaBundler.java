@@ -21,22 +21,26 @@ import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 
 /**
  * Bundles Micronaut configuration schemas discovered on the runtime classpath
@@ -74,7 +78,8 @@ final class MicronautApplicationJsonSchemaBundler {
 
     SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
         List<String> normalizedClasspath = runtimeClasspath.stream()
-            .filter(entry -> entry != null && !entry.isBlank() && entry.endsWith(".jar"))
+            .filter(entry -> entry != null && !entry.isBlank())
+            .filter(entry -> entry.endsWith(".jar") || Files.isDirectory(Path.of(entry)))
             .distinct()
             .sorted()
             .toList();
@@ -106,12 +111,16 @@ final class MicronautApplicationJsonSchemaBundler {
 
         int merged = 0;
         for (String entry : new TreeSet<>(normalizedClasspath)) {
-            Path jar = Path.of(entry);
-            if (!Files.isRegularFile(jar)) {
+            Path path = Path.of(entry);
+            if (Files.isDirectory(path)) {
+                merged += mergeDirectorySchemas(root, path);
+                continue;
+            }
+            if (!Files.isRegularFile(path)) {
                 continue;
             }
             try {
-                merged += mergeJarSchemas(root, jar);
+                merged += mergeJarSchemas(root, path);
             } catch (ZipException ignored) {
                 // Not every test fixture jar is a real zip; ignore classpath entries that
                 // do not expose Micronaut schema resources.
@@ -133,13 +142,11 @@ final class MicronautApplicationJsonSchemaBundler {
         }
         if (merged == 0 && (processorOptions == null || processorOptions.isEmpty())) {
             Files.deleteIfExists(schemaFile);
-            Files.createDirectories(stateFile.getParent());
-            Files.writeString(stateFile, emptyState, StandardCharsets.UTF_8);
+            writeAtomic(stateFile, emptyState);
             return SchemaWriteResult.none();
         }
-        Files.createDirectories(schemaFile.getParent());
-        Files.writeString(schemaFile, jsonMapper.writeValueAsString(root), StandardCharsets.UTF_8);
-        Files.writeString(stateFile, presentState, StandardCharsets.UTF_8);
+        writeAtomic(schemaFile, jsonMapper.writeValueAsString(root));
+        writeAtomic(stateFile, presentState);
         return SchemaWriteResult.generated(merged);
     }
 
@@ -178,15 +185,19 @@ final class MicronautApplicationJsonSchemaBundler {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             for (String entry : runtimeClasspath) {
-                digest.update(entry.getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) '\n');
-                Path path = Path.of(entry);
+                Path path = Path.of(entry).toAbsolutePath().normalize();
+                digest.update(path.toString().getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) '\0');
                 if (Files.isRegularFile(path)) {
-                    try (InputStream input = Files.newInputStream(path)) {
-                        byte[] buffer = new byte[8192];
-                        int read;
-                        while ((read = input.read(buffer)) != -1) {
-                            digest.update(buffer, 0, read);
+                    digest.update(("jar:" + Files.size(path) + ":" + Files.getLastModifiedTime(path).toInstant()).getBytes(StandardCharsets.UTF_8));
+                } else if (Files.isDirectory(path)) {
+                    Path schemaDir = path.resolve(SCHEMA_RESOURCE_PREFIX);
+                    if (Files.isDirectory(schemaDir)) {
+                        try (var files = Files.walk(schemaDir)) {
+                            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                                digest.update(("dir:" + schemaDir.relativize(file) + ":" + Files.size(file)
+                                    + ":" + Files.getLastModifiedTime(file).toInstant() + "\n").getBytes(StandardCharsets.UTF_8));
+                            }
                         }
                     }
                 }
@@ -196,6 +207,50 @@ final class MicronautApplicationJsonSchemaBundler {
         } catch (NoSuchAlgorithmException e) {
             throw new IOException("SHA-256 algorithm is unavailable", e);
         }
+    }
+
+    private static void writeAtomic(Path target, String content) throws IOException {
+        Path normalized = target.toAbsolutePath().normalize();
+        Files.createDirectories(normalized.getParent());
+        Path temporary = Files.createTempFile(normalized.getParent(), "." + normalized.getFileName() + ".", ".tmp");
+        try {
+            Files.writeString(temporary, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, normalized, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private int mergeDirectorySchemas(Map<String, Object> root, Path directory) throws IOException {
+        Path schemaRoot = directory.resolve(SCHEMA_RESOURCE_PREFIX);
+        if (!Files.isDirectory(schemaRoot)) {
+            return 0;
+        }
+        int merged = 0;
+        try (var files = Files.walk(schemaRoot)) {
+            List<Path> schemaFiles = files.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().endsWith(".json"))
+                .sorted()
+                .toList();
+            for (Path schemaFile : schemaFiles) {
+                try (InputStream inputStream = Files.newInputStream(schemaFile)) {
+                    Map<String, Object> schema = jsonMapper.readValue(inputStream, Map.class);
+                    String prefix = readPrefix(schema);
+                    if (prefix == null || prefix.isBlank()) {
+                        continue;
+                    }
+                    Map<String, Object> normalized = normalizeSchema(schema);
+                    mergeIntoPath((Map<String, Object>) root.get("properties"), prefix, normalized);
+                    merged++;
+                }
+            }
+        }
+        return merged;
     }
 
     private static List<String> mergeClasspath(List<String> runtimeClasspath, List<Path> nativeProvidedJars) {
@@ -252,36 +307,62 @@ final class MicronautApplicationJsonSchemaBundler {
         Map<String, Object> defs = defsObject instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
         copy.remove("$schema");
         copy.remove("$id");
-        return inlineLocalRefs(copy, defs);
+        return inlineLocalRefs(copy, defs, new HashSet<>());
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> inlineLocalRefs(Map<String, Object> node, Map<String, Object> defs) {
+    private static Map<String, Object> inlineLocalRefs(Map<String, Object> node,
+                                                       Map<String, Object> defs,
+                                                       Set<String> activeRefs) {
         Map<String, Object> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : node.entrySet()) {
-            resolved.put(entry.getKey(), inlineValue(entry.getValue(), defs));
+            resolved.put(entry.getKey(), inlineValue(entry.getValue(), defs, activeRefs));
         }
         return resolved;
     }
 
     @SuppressWarnings("unchecked")
-    private static Object inlineValue(Object value, Map<String, Object> defs) {
+    private static Object inlineValue(Object value, Map<String, Object> defs, Set<String> activeRefs) {
         if (value instanceof Map<?, ?> mapValue) {
             Object ref = mapValue.get("$ref");
             if (ref instanceof String refValue && refValue.startsWith("#/$defs/")) {
                 String name = refValue.substring("#/$defs/".length());
-                Object referenced = defs.get(name);
-                if (referenced instanceof Map<?, ?> referencedMap) {
-                    return inlineLocalRefs((Map<String, Object>) deepCopyMap((Map<String, Object>) referencedMap), defs);
+                if (!activeRefs.add(name)) {
+                    Map<String, Object> fallback = new LinkedHashMap<>();
+                    for (Map.Entry<?, ?> entry : mapValue.entrySet()) {
+                        if (!"$ref".equals(entry.getKey())) {
+                            fallback.put(String.valueOf(entry.getKey()),
+                                inlineValue(deepCopyValue(entry.getValue()), defs, activeRefs));
+                        }
+                    }
+                    return fallback;
                 }
-                return referenced;
+                try {
+                    Object referenced = defs.get(name);
+                    if (referenced instanceof Map<?, ?> referencedMap) {
+                        Map<String, Object> target = inlineLocalRefs(
+                            deepCopyMap((Map<String, Object>) referencedMap), defs, activeRefs);
+                        if (mapValue.size() > 1) {
+                            for (Map.Entry<?, ?> entry : mapValue.entrySet()) {
+                                String key = String.valueOf(entry.getKey());
+                                if (!"$ref".equals(key)) {
+                                    target.put(key, inlineValue(deepCopyValue(entry.getValue()), defs, activeRefs));
+                                }
+                            }
+                        }
+                        return target;
+                    }
+                    return referenced;
+                } finally {
+                    activeRefs.remove(name);
+                }
             }
-            return inlineLocalRefs((Map<String, Object>) deepCopyMap((Map<String, Object>) mapValue), defs);
+            return inlineLocalRefs(deepCopyMap((Map<String, Object>) mapValue), defs, activeRefs);
         }
         if (value instanceof List<?> list) {
             List<Object> resolved = new ArrayList<>(list.size());
             for (Object element : list) {
-                resolved.add(inlineValue(element, defs));
+                resolved.add(inlineValue(element, defs, activeRefs));
             }
             return resolved;
         }

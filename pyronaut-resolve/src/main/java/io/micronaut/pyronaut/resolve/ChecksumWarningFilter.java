@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,7 +25,7 @@ import java.util.Objects;
 /**
  * Filters noisy checksum warning stack traces from Maven Resolver while retaining the warning line itself.
  */
-final class ChecksumWarningFilter implements AutoCloseable {
+public final class ChecksumWarningFilter implements AutoCloseable {
     private static final String CHECKSUM_WARNING_TOKEN =
         "WARN org.eclipse.aether.internal.impl.WarnChecksumPolicy - Could not validate integrity of download";
     private static final String CHECKSUM_EXCEPTION_TOKEN =
@@ -39,7 +39,12 @@ final class ChecksumWarningFilter implements AutoCloseable {
         this.filteredErr = new PrintStream(new FilteringOutputStream(originalErr), true, StandardCharsets.UTF_8);
     }
 
-    static ChecksumWarningFilter install() {
+    /**
+     * Installs the warning filter onto {@link System#err}.
+     *
+     * @return an {@link AutoCloseable} handle that restores {@link System#err} on close
+     */
+    public static ChecksumWarningFilter install() {
         ChecksumWarningFilter filter = new ChecksumWarningFilter(System.err);
         System.setErr(filter.filteredErr);
         return filter;
@@ -51,7 +56,14 @@ final class ChecksumWarningFilter implements AutoCloseable {
         System.setErr(originalErr);
     }
 
-    static String filterLine(String line, boolean[] suppressChecksumTrace) {
+    /**
+     * Filters Maven Resolver checksum warning stack traces while retaining the summary warning line.
+     *
+     * @param line                  current log line
+     * @param suppressChecksumTrace single-element trace suppression state
+     * @return filtered line, or {@code null} when suppressed
+     */
+    public static String filterLine(String line, boolean[] suppressChecksumTrace) {
         if (suppressChecksumTrace[0]) {
             if (isChecksumTraceLine(line)) {
                 return null;
@@ -86,7 +98,7 @@ final class ChecksumWarningFilter implements AutoCloseable {
         }
 
         @Override
-        public void write(int b) throws IOException {
+        public synchronized void write(int b) throws IOException {
             lineBuffer.write(b);
             if (b == '\n') {
                 flushLine();
@@ -94,7 +106,7 @@ final class ChecksumWarningFilter implements AutoCloseable {
         }
 
         @Override
-        public void write(byte[] bytes, int offset, int length) throws IOException {
+        public synchronized void write(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
             int start = offset;
             int end = offset + length;
@@ -111,7 +123,7 @@ final class ChecksumWarningFilter implements AutoCloseable {
         }
 
         @Override
-        public void flush() throws IOException {
+        public synchronized void flush() throws IOException {
             if (lineBuffer.size() > 0) {
                 flushLine();
             }

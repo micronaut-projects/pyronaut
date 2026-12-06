@@ -1,4 +1,4 @@
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import org.junit.jupiter.api.Test;
 
