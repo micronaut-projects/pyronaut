@@ -1591,17 +1591,7 @@ val installApp by tasks.registering {
     inputs.file(providers.provider { pyronautInstallExecutableFile() })
     inputs.dir(fixtureStagedRepoDir)
     // Another test home (-Ppyronaut.test.home) resolves through another Maven repository and settings
-    val testHome = PyronautTestHome.directory(project)
-    inputs.property("pyronautTestHome", testHome.absolutePath)
-    // Which of these exist selects the settings layout Pyronaut reads
-    inputs.property("pyronautTestHomeLayout", providers.provider {
-        listOf(".pyronaut", ".config/pyronaut").filter { testHome.resolve(it).isDirectory }.joinToString(",")
-    })
-    inputs.files(
-        testHome.resolve(".pyronaut/settings.toml"),
-        testHome.resolve(".config/pyronaut/settings.toml"),
-        testHome.resolve(".m2/settings.xml"),
-    ).withPropertyName("pyronautTestHomeSettings").optional()
+    PyronautTestHome.trackAsInputs(this)
     outputs.file(installAppMarker)
     outputs.upToDateWhen {
         !collectPyronautDevPgoProfile.get() && installAppMarker.get().asFile.isFile && installAppOutputsPresent()
