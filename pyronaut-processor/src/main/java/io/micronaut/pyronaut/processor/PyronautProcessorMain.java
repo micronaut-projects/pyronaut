@@ -162,9 +162,6 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     @CommandLine.Option(names = "--daemon-server", hidden = true)
     Path daemonServerDirectory;
 
-    @CommandLine.Option(names = "--daemon-token", hidden = true)
-    String daemonToken;
-
     @CommandLine.Option(names = "--pass", defaultValue = "all", description = "Processing pass to run: all|main|test")
     String pass = "all";
 
@@ -259,7 +256,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     @Override
     public Integer call() {
         if (daemonServerDirectory != null) {
-            return CompilerDaemon.runServer(daemonServerDirectory, daemonToken);
+            return CompilerDaemon.runServer(daemonServerDirectory);
         }
         if (System.getProperty("java.home") == null) {
             String javaHome = System.getenv("JAVA_HOME");
@@ -273,6 +270,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         Path mergedTestRoot = null;
         Path mergedExternalMainRoot = null;
         Path mergedExternalTestRoot = null;
+        Path mergedExternalPythonRoot = null;
+        Path mergedExternalTestPythonRoot = null;
         ProcessedOutputLock.Hold outputHold = null;
         try {
             ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
@@ -280,7 +279,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PythonProject.FILE_NAME)) : readExternalConfiguration(root, modelReader);
             boolean daemonEnabled = daemon != null
                 ? daemon
-                : model != null && Boolean.TRUE.equals(PythonSettings.of(model).processor().daemon());
+                : model != null && PythonSettings.of(model).processor() != null
+                    && Boolean.TRUE.equals(PythonSettings.of(model).processor().daemon());
             CommandLine.ParseResult parseResult = commandSpec == null
                 ? null
                 : commandSpec.commandLine().getParseResult();
@@ -332,8 +332,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 ? resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, PythonSettings.of(model).sources(), "--python-src")
                 : ExternalProjectLayout.outputDirectory(root).resolve("external-python");
             if (externalLayout != null) {
-                prepareExternalMergedSourceRoot(root, "external-python");
-                mergePythonSourceTrees(List.of(root.resolve("src/main/python")), externalLayout.mainJavaSources(), resolvedMainPythonSrc);
+                mergedExternalPythonRoot = prepareExternalMergedSourceRoot(root, "external-python");
+                mergePythonSourceTrees(List.of(root.resolve("src/main/python")), externalLayout.mainJavaSources(), mergedExternalPythonRoot);
             }
             Path resolvedMainJavaSrc = externalLayout == null
                 ? resolveConfiguredPath(root, javaSrc, DEFAULT_JAVA_SRC, model.settings().sources().java(), "--java-src")
@@ -353,8 +353,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 ? resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, PythonSettings.of(model).testSources(), "--test-python-src")
                 : ExternalProjectLayout.outputDirectory(root).resolve("external-test-python");
             if (externalLayout != null) {
-                prepareExternalMergedSourceRoot(root, "external-test-python");
-                mergePythonSourceTrees(List.of(root.resolve("src/test/python")), externalLayout.testJavaSources(), resolvedTestPythonSrc);
+                mergedExternalTestPythonRoot = prepareExternalMergedSourceRoot(root, "external-test-python");
+                mergePythonSourceTrees(List.of(root.resolve("src/test/python")), externalLayout.testJavaSources(), mergedExternalTestPythonRoot);
             }
             Path resolvedTestJavaSrc = externalLayout == null
                 ? resolveConfiguredPath(root, testJavaSrc, DEFAULT_TEST_JAVA_SRC, model.settings().sources().javaTest(), "--test-java-src")
@@ -379,10 +379,14 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 && Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled());
             boolean incrementalCompilation = !noCache && (incremental != null
                 ? incremental
-                : model != null && Boolean.TRUE.equals(PythonSettings.of(model).processor().incremental()));
-            String configuredPythonIncrementalMode = model == null
-                ? "conservative"
+                : model != null && PythonSettings.of(model).processor() != null
+                    && Boolean.TRUE.equals(PythonSettings.of(model).processor().incremental()));
+            String rawPythonIncrementalMode = model == null || PythonSettings.of(model).processor() == null
+                ? null
                 : PythonSettings.of(model).processor().pythonIncrementalMode();
+            String configuredPythonIncrementalMode = rawPythonIncrementalMode == null || rawPythonIncrementalMode.isBlank()
+                ? "conservative"
+                : rawPythonIncrementalMode;
             PythonIncrementalMode pythonIncrementalMode = PythonIncrementalMode.valueOf(
                 configuredPythonIncrementalMode.toUpperCase(Locale.ROOT)
             );
@@ -642,6 +646,10 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             return PyronautProcessorExitCode.INTERNAL_ERROR.code();
         } finally {
             cleanupTemporaryDirectory(mergedTestRoot);
+            cleanupTemporaryDirectory(mergedExternalMainRoot);
+            cleanupTemporaryDirectory(mergedExternalTestRoot);
+            cleanupTemporaryDirectory(mergedExternalPythonRoot);
+            cleanupTemporaryDirectory(mergedExternalTestPythonRoot);
             if (outputHold != null) {
                 outputHold.close();
             }
@@ -687,7 +695,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             return false;
         }
         String name = fileName.toString();
-        return name.startsWith(artifactId + "-") && name.endsWith(".jar");
+        String prefix = artifactId + "-";
+        return name.startsWith(prefix)
+            && name.length() > prefix.length()
+            && Character.isDigit(name.charAt(prefix.length()))
+            && name.endsWith(".jar");
     }
 
     /**

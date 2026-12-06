@@ -18,8 +18,10 @@ package io.micronaut.pyronaut.dev.launch;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,6 +92,12 @@ public final class DevLaunchManifest {
      * @return what an entry names the file by
      */
     public String argumentFile(String fileName, List<String> lines) {
+        validateFileName(fileName);
+        for (String line : lines) {
+            if (line == null || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("Argument file line contains disallowed control characters");
+            }
+        }
         argumentFiles.put(fileName, List.copyOf(lines));
         return "@" + fileName;
     }
@@ -184,16 +192,55 @@ public final class DevLaunchManifest {
      * @throws IOException if a file cannot be written
      */
     public Path write(String fileName, String comment) throws IOException {
+        validateFileName(fileName);
         Files.createDirectories(directory);
         for (Map.Entry<String, List<String>> file : argumentFiles.entrySet()) {
-            Files.write(directory.resolve(file.getKey()), file.getValue(), StandardCharsets.UTF_8);
+            Path target = resolveSafe(file.getKey());
+            Path temp = Files.createTempFile(directory, "." + file.getKey() + ".", ".tmp");
+            try {
+                Files.write(temp, file.getValue(), StandardCharsets.UTF_8);
+                moveReplacing(temp, target);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
         }
         RelaunchMarker.clear(directory);
-        Path manifest = directory.resolve(fileName);
-        try (OutputStream out = Files.newOutputStream(manifest)) {
-            properties.store(out, comment);
+        Path manifest = resolveSafe(fileName);
+        Path tempManifest = Files.createTempFile(directory, "." + fileName + ".", ".tmp");
+        try {
+            try (OutputStream out = Files.newOutputStream(tempManifest)) {
+                properties.store(out, comment);
+            }
+            moveReplacing(tempManifest, manifest);
+        } finally {
+            Files.deleteIfExists(tempManifest);
         }
         return manifest;
+    }
+
+    private void validateFileName(String fileName) {
+        if (fileName == null || fileName.isBlank()
+            || fileName.contains("/") || fileName.contains("\\")
+            || fileName.contains("..") || fileName.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Invalid manifest file name: " + fileName);
+        }
+        resolveSafe(fileName);
+    }
+
+    private Path resolveSafe(String fileName) {
+        Path resolved = directory.resolve(fileName).normalize();
+        if (!directory.equals(resolved.getParent())) {
+            throw new IllegalArgumentException("File name escapes manifest directory: " + fileName);
+        }
+        return resolved;
+    }
+
+    private static void moveReplacing(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     /**

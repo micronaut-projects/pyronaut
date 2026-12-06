@@ -29,7 +29,6 @@ import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
-import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.runtime.Micronaut;
 import picocli.CommandLine;
 
@@ -43,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
@@ -198,7 +198,7 @@ public class PyronautRunMain implements Callable<Integer> {
             previousBeanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
             contextBootstrapper.bootstrap(applicationClassLoader);
             if (verboseLogger != null) {
-                PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
+                runConfigurer.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
                     model == null ? Boolean.TRUE : model.settings().run().bannerEnabled(), appArgs, verboseLogger != null
@@ -528,7 +528,7 @@ public class PyronautRunMain implements Callable<Integer> {
             if (trimmed.isEmpty()) {
                 continue;
             }
-            if (includeClasspathEntry(trimmed)) {
+            if (excludeClasspathEntry(trimmed)) {
                 continue;
             }
             Path entry = Path.of(trimmed);
@@ -539,7 +539,7 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    protected boolean includeClasspathEntry(String name) {
+    protected boolean excludeClasspathEntry(String name) {
         return false;
     }
 
@@ -559,10 +559,10 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    @FunctionalInterface
     /**
      * Runs the application in the reloading development runtime.
      */
+    @FunctionalInterface
     public interface DevelopmentRuntime {
         /**
          * Starts the application, returning once its first generation started.
@@ -603,23 +603,76 @@ public class PyronautRunMain implements Callable<Integer> {
 
     /**
      * Resolved classpath and temporary resources for an external project.
-     *
-     * @param processedClassesRoot processed application classes root
-     * @param classpathUrls ordered application classpath URLs
      */
-    public record ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) implements AutoCloseable {
-        public ResolvedProjectLayout {
-            classpathUrls = List.copyOf(classpathUrls);
+    public static final class ResolvedProjectLayout implements AutoCloseable {
+        private final Path processedClassesRoot;
+        private final List<URL> classpathUrls;
+        private final List<URLClassLoader> openedClassLoaders = new CopyOnWriteArrayList<>();
+
+        /**
+         * @param processedClassesRoot processed application classes root
+         * @param classpathUrls ordered application classpath URLs
+         */
+        public ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) {
+            this.processedClassesRoot = processedClassesRoot;
+            this.classpathUrls = List.copyOf(classpathUrls);
+        }
+
+        public Path processedClassesRoot() {
+            return processedClassesRoot;
+        }
+
+        public List<URL> classpathUrls() {
+            return classpathUrls;
         }
 
         ClassLoader applicationClassLoader() {
-            return new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
+            URLClassLoader loader = new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
+            openedClassLoaders.add(loader);
+            return loader;
         }
 
         @Override
         public void close() throws IOException {
+            IOException first = null;
+            for (URLClassLoader loader : openedClassLoaders) {
+                try {
+                    loader.close();
+                } catch (IOException e) {
+                    if (first == null) {
+                        first = e;
+                    } else {
+                        first.addSuppressed(e);
+                    }
+                }
+            }
+            openedClassLoaders.clear();
+            if (first != null) {
+                throw first;
+            }
         }
 
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof ResolvedProjectLayout that)) {
+                return false;
+            }
+            return Objects.equals(processedClassesRoot, that.processedClassesRoot)
+                && Objects.equals(classpathUrls, that.classpathUrls);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(processedClassesRoot, classpathUrls);
+        }
+
+        @Override
+        public String toString() {
+            return "ResolvedProjectLayout[processedClassesRoot=" + processedClassesRoot + ", classpathUrls=" + classpathUrls + "]";
+        }
     }
 
     private static void blockUntilInterrupted() {

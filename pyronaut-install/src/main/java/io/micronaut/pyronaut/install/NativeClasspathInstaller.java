@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 

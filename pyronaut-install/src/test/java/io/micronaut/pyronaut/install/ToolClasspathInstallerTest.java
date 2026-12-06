@@ -1,5 +1,9 @@
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.DependencyLock;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -65,17 +69,18 @@ final class ToolClasspathInstallerTest {
         Path localRepository = tempDir.resolve("repository");
         writeArtifact(localRepository, "com.example", "external", "1.0", new byte[]{1, 2, 3});
         writeTool(packagedTools, "pyronaut-run", List.of("maven\tcom.example\texternal\t1.0\tjar\t\texternal-1.0.jar"));
-        ToolClasspathInstaller installer = new ToolClasspathInstaller(new MavenClasspathResolver(), packagedTools, tempDir.resolve("cache"));
+        MavenClasspathResolver resolver = new MavenClasspathResolver();
+        ToolClasspathInstaller installer = new ToolClasspathInstaller(resolver, packagedTools, tempDir.resolve("cache"));
         installer.install(null, localRepository, true, false);
 
         Path lockFile = tempDir.resolve(DependencyLock.FILE_NAME);
         DependencyLock lock = DependencyLock.open(lockFile, true, false, null);
-        DependencyLock.activate(lock);
+        resolver.withLock(lock);
         try {
             installer.install(null, localRepository, true, false);
             lock.write();
         } finally {
-            DependencyLock.activate(null);
+            resolver.withLock(DependencyLock.off());
         }
 
         List<DependencyLock.Entry> entries = DependencyLock.read(lockFile);

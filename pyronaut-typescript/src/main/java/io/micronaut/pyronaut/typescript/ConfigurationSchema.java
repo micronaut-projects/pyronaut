@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.install.MicronautApplicationJsonSchemaBundler;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

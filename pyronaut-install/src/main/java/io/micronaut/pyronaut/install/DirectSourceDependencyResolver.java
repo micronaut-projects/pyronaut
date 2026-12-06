@@ -19,6 +19,11 @@ import io.micronaut.core.annotation.Internal;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import io.micronaut.pyronaut.directsource.DirectSourceDeclarations;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
 import io.micronaut.testresources.buildtools.VersionInfo;
 import io.micronaut.testresources.core.TestResourcesResolver;
 import java.io.IOException;
@@ -110,7 +115,7 @@ public final class DirectSourceDependencyResolver {
         String hash = fingerprint(build, runtime, repositories, localRepository, fingerprintInputs);
         Path buildManifest = cacheDirectory.resolve(InstallScope.BUILD.manifestFile());
         Path runtimeManifest = cacheDirectory.resolve(InstallScope.RUNTIME.manifestFile());
-        if (!bypassCache && !MavenArtifactVerification.requiresResolution()
+        if (!bypassCache && !requiresResolution()
             && Files.isRegularFile(cacheDirectory.resolve(HASH_FILE)) && hash.equals(Files.readString(cacheDirectory.resolve(HASH_FILE)).trim())
             && Files.isRegularFile(buildManifest) && Files.isRegularFile(runtimeManifest)) {
             List<String> cachedBuild = read(buildManifest);
@@ -188,7 +193,7 @@ public final class DirectSourceDependencyResolver {
         List<String> test = declarations.stream().filter(DirectSourceDeclarations.Dependency::test).map(DirectSourceDeclarations.Dependency::coordinate).toList();
         List<String> boms = declarations.stream().filter(DirectSourceDeclarations.Dependency::bom).map(DirectSourceDeclarations.Dependency::coordinate).toList();
         Map<String, List<String>> artifactExclusions = new LinkedHashMap<>();
-        declarations.forEach(d -> artifactExclusions.put(moduleKey(d.coordinate()), d.exclusions()));
+        declarations.forEach(d -> mergeExclusions(artifactExclusions, moduleKey(d.coordinate()), d.exclusions()));
         List<String> globalExclusions = pythonSources ? List.of() : JAVA_SOURCE_EXCLUSIONS;
         List<String> inputs = new ArrayList<>(fingerprintInputs);
         globalExclusions.forEach(exclusion -> inputs.add("exclude=" + exclusion));
@@ -196,7 +201,7 @@ public final class DirectSourceDependencyResolver {
         Path buildManifest = cacheDirectory.resolve(InstallScope.BUILD.manifestFile());
         Path runtimeManifest = cacheDirectory.resolve(InstallScope.RUNTIME.manifestFile());
         Path testManifest = cacheDirectory.resolve(InstallScope.TEST.manifestFile());
-        if (!bypassCache && !MavenArtifactVerification.requiresResolution()
+        if (!bypassCache && !requiresResolution()
             && Files.isRegularFile(cacheDirectory.resolve(HASH_FILE)) && hash.equals(Files.readString(cacheDirectory.resolve(HASH_FILE)).trim())
             && Files.isRegularFile(buildManifest) && Files.isRegularFile(runtimeManifest) && Files.isRegularFile(testManifest)) {
             return new DetailedResult(read(buildManifest), read(runtimeManifest), read(testManifest),
@@ -293,7 +298,7 @@ public final class DirectSourceDependencyResolver {
         Path testManifest = cacheDirectory.resolve(InstallScope.TEST.manifestFile());
         Path serverManifest = cacheDirectory.resolve(InstallScope.TEST_RESOURCES_SERVER.manifestFile());
         Path metadata = cacheDirectory.resolve(LAUNCH_METADATA_FILE);
-        LaunchResult cached = cachedLaunch(cacheDirectory, hash, !test.isEmpty());
+        LaunchResult cached = cachedLaunch(cacheDirectory, hash, !test.isEmpty(), requiresResolution());
         if (cached != null) {
             if (progress != null) {
                 progress.directSourceLaunchCacheHit(build.size() + runtime.size() + test.size());
@@ -353,14 +358,30 @@ public final class DirectSourceDependencyResolver {
         MavenArtifactVerification.writeReport(cacheDirectory, artifacts);
     }
 
-    private static LaunchResult cachedLaunch(Path cacheDirectory, String hash, boolean hasTests) throws IOException {
+    private boolean requiresResolution() {
+        return MavenArtifactVerification.requiresResolution() || resolver.lock().requiresResolution();
+    }
+
+    private static void mergeExclusions(Map<String, List<String>> target, String key, List<String> additions) {
+        if (additions == null || additions.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>(target.getOrDefault(key, List.of()));
+        merged.addAll(additions);
+        target.put(key, List.copyOf(merged));
+    }
+
+    private static LaunchResult cachedLaunch(Path cacheDirectory,
+                                             String hash,
+                                             boolean hasTests,
+                                             boolean requiresResolution) throws IOException {
         Path hashFile = cacheDirectory.resolve(HASH_FILE);
         Path buildManifest = cacheDirectory.resolve(InstallScope.BUILD.manifestFile());
         Path runtimeManifest = cacheDirectory.resolve(InstallScope.RUNTIME.manifestFile());
         Path testManifest = cacheDirectory.resolve(InstallScope.TEST.manifestFile());
         Path serverManifest = cacheDirectory.resolve(InstallScope.TEST_RESOURCES_SERVER.manifestFile());
         Path metadata = cacheDirectory.resolve(LAUNCH_METADATA_FILE);
-        if (MavenArtifactVerification.requiresResolution() || !Files.isRegularFile(hashFile)
+        if (requiresResolution || !Files.isRegularFile(hashFile)
             || !hash.equals(Files.readString(hashFile).trim()) || !Files.isRegularFile(buildManifest)
             || !Files.isRegularFile(runtimeManifest) || (hasTests && !Files.isRegularFile(testManifest))
             || !Files.isRegularFile(metadata)) {
