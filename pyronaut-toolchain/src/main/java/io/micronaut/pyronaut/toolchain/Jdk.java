@@ -56,12 +56,16 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
         } catch (IOException e) {
             return null;
         }
-        return java == null ? null : new Jdk(home.toAbsolutePath().normalize(), java, graalVm);
+        if (graalVm != null && graalVm.isBlank()) {
+            graalVm = null;
+        }
+        return java == null || java.isBlank() ? null : new Jdk(home.toAbsolutePath().normalize(), java, graalVm);
     }
 
     private static Path home(Path directory) {
+        String javaExecutable = javaExecutableName();
         for (Path candidate : List.of(directory, directory.resolve("Contents").resolve("Home"))) {
-            if (Files.isRegularFile(candidate.resolve("release")) && Files.isDirectory(candidate.resolve("bin"))) {
+            if (Files.isRegularFile(candidate.resolve("release")) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
                 return candidate;
             }
         }
@@ -71,7 +75,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
         try (Stream<Path> entries = Files.list(directory)) {
             for (Path entry : entries.filter(Files::isDirectory).sorted().toList()) {
                 for (Path candidate : List.of(entry, entry.resolve("Contents").resolve("Home"))) {
-                    if (Files.isRegularFile(candidate.resolve("release")) && Files.isDirectory(candidate.resolve("bin"))) {
+                    if (Files.isRegularFile(candidate.resolve("release")) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
                         return candidate;
                     }
                 }
@@ -80,6 +84,10 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
             return null;
         }
         return null;
+    }
+
+    private static String javaExecutableName() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "java.exe" : "java";
     }
 
     private static String unquoted(String line) {
@@ -104,14 +112,14 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
      * @return whether this is a GraalVM for that version or a later one
      */
     public boolean serves(int javaVersion) {
-        return graalVmVersion != null && major() >= javaVersion;
+        return graalVmVersion != null && !graalVmVersion.isBlank() && major() >= javaVersion;
     }
 
     /**
      * @return its {@code java} executable
      */
     public Path java() {
-        return home.resolve("bin").resolve(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "java.exe" : "java");
+        return home.resolve("bin").resolve(javaExecutableName());
     }
 
     /**

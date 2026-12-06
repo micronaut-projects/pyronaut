@@ -198,4 +198,17 @@ class GenerateCommandTest {
     private static List<String> concat(List<String> first, List<String> second) {
         return java.util.stream.Stream.concat(first.stream(), second.stream()).toList();
     }
+
+    @Test
+    void escapesReservedIdentifiersAndSupportsBigIntegerMigrations(@TempDir Path dir) throws IOException {
+        GenerateCommand.Generated generated = GenerateCommand.generate("resource", "defaults", PLAIN);
+        assertTrue(generated.sources().get("defaults/defaults.ts").contains("const defaultValue ="),
+            generated.sources().get("defaults/defaults.ts"));
+        assertEquals("Status", GenerateCommand.Names.singular("Statuses"));
+        assertEquals("Person", GenerateCommand.Names.singular("People"));
+
+        Path migrations = Files.createDirectories(dir.resolve("migrations"));
+        Files.writeString(migrations.resolve("V99999999999999999999__big.sql"), "");
+        assertEquals(new java.math.BigInteger("100000000000000000000"), FlywayMigrations.nextVersion(migrations));
+    }
 }

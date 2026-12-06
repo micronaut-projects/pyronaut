@@ -19,9 +19,9 @@ import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
-import io.micronaut.pyronaut.install.GuestLanguage;
-import io.micronaut.pyronaut.install.InstallScope;
-import io.micronaut.pyronaut.install.ProjectDependencies;
+import io.micronaut.pyronaut.resolve.GuestLanguage;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
 import io.micronaut.pyronaut.nativemetadata.NativeLogback;
@@ -722,7 +722,13 @@ public final class MicronautMain {
         if (named != null && !named.isBlank()) {
             more.addAll(List.of(named.strip().split("\\s+")));
         }
-        int status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more));
+        Path argsFile = project.state().resolve("native-image.args");
+        int status;
+        try {
+            status = execute(Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more, argsFile));
+        } finally {
+            Files.deleteIfExists(argsFile);
+        }
         if (status == 0) {
             timed("executable built", started);
             System.out.println(project.directory().relativize(executable));

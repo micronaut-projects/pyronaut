@@ -20,10 +20,14 @@ import io.micronaut.testresources.buildtools.ServerFactory;
 import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
 
-import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The server of Micronaut Test Resources for a session of development mode or a run of the tests. The application
@@ -47,15 +52,21 @@ final class TestResourcesSession {
     private static final String URI_PROPERTY = "micronaut.test.resources.server.uri";
     private static final String TOKEN_PROPERTY = "micronaut.test.resources.server.access.token";
     private static final String TIMEOUT_PROPERTY = "micronaut.test.resources.server.client.read.timeout";
+    private static final String START_LOCK_FILE = "start.lock";
+    private static final String ARGS_FILE = "server.args";
+    private static final String ENABLE_NATIVE_ACCESS = "--enable-native-access=ALL-UNNAMED";
+    private static final int STOP_WAIT_SECONDS = 2;
 
     private final Path directory;
     private final ServerSettings server;
     private final boolean started;
+    private final Process process;
 
-    private TestResourcesSession(Path directory, ServerSettings server, boolean started) {
+    private TestResourcesSession(Path directory, ServerSettings server, boolean started, Process process) {
         this.directory = directory;
         this.server = server;
         this.started = started;
+        this.process = process;
     }
 
     /**
@@ -73,28 +84,35 @@ final class TestResourcesSession {
             throw new IllegalStateException("The server of test resources has no class path: run `micronaut sync`");
         }
         Files.createDirectories(directory);
-        Optional<ServerSettings> before = running(directory);
-        Path log = directory.resolve("server.log");
-        Path port = directory.resolve("server.port");
-        Forked factory = new Forked(java, log, port, configured);
-        ServerSettings server;
-        try {
-            server = ServerUtils.startOrConnectToExistingServer(
-                configured.explicitPort(),
-                port,
-                directory,
-                UUID.randomUUID().toString(),
-                null,
-                classpath.stream().map(Path::toFile).toList(),
-                configured.clientTimeout(),
-                configured.serverIdleTimeoutMinutes(),
-                factory);
-        } catch (IOException | RuntimeException e) {
-            // a server that is still starting would otherwise be left behind, with nobody to stop it
-            factory.end();
-            throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
+        try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                FileLock ignored = channel.lock()) {
+            Optional<ServerSettings> before = running(directory);
+            Path log = directory.resolve("server.log");
+            Path port = directory.resolve("server.port");
+            Path argsFile = directory.resolve(ARGS_FILE);
+            Forked factory = new Forked(java, log, port, argsFile, configured);
+            ServerSettings server;
+            try {
+                server = ServerUtils.startOrConnectToExistingServer(
+                    configured.explicitPort(),
+                    port,
+                    directory,
+                    UUID.randomUUID().toString(),
+                    null,
+                    classpath.stream().map(Path::toFile).toList(),
+                    configured.clientTimeout(),
+                    configured.serverIdleTimeoutMinutes(),
+                    factory);
+            } catch (IOException | RuntimeException e) {
+                // a server that is still starting would otherwise be left behind, with nobody to stop it
+                factory.end();
+                deleteArtifacts(directory);
+                throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
+            }
+            boolean startedAnew = startedAnew(before, server);
+            return new TestResourcesSession(directory, server, startedAnew, startedAnew ? factory.process() : null);
         }
-        return new TestResourcesSession(directory, server, startedAnew(before, server));
     }
 
     /**
@@ -152,14 +170,132 @@ final class TestResourcesSession {
         if (!started) {
             return;
         }
-        try {
-            ServerUtils.stopServer(directory);
-        } catch (IOException | RuntimeException e) {
-            // a server that is gone already has stopped
+        try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                FileLock ignored = channel.lock()) {
+            try {
+                ServerUtils.stopServer(directory);
+            } catch (IOException | RuntimeException e) {
+                // a server that is gone already has stopped
+            }
+            terminateProcess(process);
+            deleteArtifacts(directory);
+        } catch (IOException e) {
+            // Best-effort lock fallback if the directory vanished
+            try {
+                ServerUtils.stopServer(directory);
+            } catch (IOException | RuntimeException ignored) {
+            }
+            terminateProcess(process);
+            deleteArtifacts(directory);
         }
+    }
+
+    static List<String> buildArgfileLines(ServerUtils.ProcessParameters parameters,
+                                        ProjectModel.TestResources configured) {
+        List<String> lines = new ArrayList<>();
+        boolean hasNativeAccess = false;
+        for (String jvmArgument : parameters.getJvmArguments()) {
+            if (jvmArgument != null && jvmArgument.startsWith("--enable-native-access")) {
+                hasNativeAccess = true;
+            }
+            lines.add(jvmArgument);
+        }
+        if (!hasNativeAccess) {
+            lines.add(ENABLE_NATIVE_ACCESS);
+        }
+        Map<String, String> properties = new LinkedHashMap<>(parameters.getSystemProperties());
+        if (configured.serverSystemProperties() != null) {
+            properties.putAll(configured.serverSystemProperties());
+        }
+        properties.forEach((name, value) -> lines.add(value == null ? "-D" + name : "-D" + name + "=" + value));
+        String joinedClasspath = String.join(
+            java.io.File.pathSeparator,
+            parameters.getClasspath().stream().map(file -> file.toPath().toAbsolutePath().normalize().toString()).toList()
+        );
+        lines.add("-cp");
+        lines.add(joinedClasspath);
+        return lines;
+    }
+
+    static void writeArgfile(Path argsFile, List<String> tokens) throws IOException {
+        StringBuilder content = new StringBuilder();
+        for (String token : tokens) {
+            content.append(quoteArgfileToken(token)).append(System.lineSeparator());
+        }
+        Files.writeString(argsFile, content.toString(), StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(argsFile, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {
+            // Non-POSIX filesystems (e.g. Windows) do not support POSIX file permissions.
+        }
+    }
+
+    static String redactSensitiveArgs(List<String> tokens) {
+        List<String> redacted = new ArrayList<>(tokens.size());
+        for (String token : tokens) {
+            if (token != null && token.startsWith("-D" + TOKEN_PROPERTY + "=")) {
+                redacted.add("-D" + TOKEN_PROPERTY + "=<redacted>");
+            } else {
+                redacted.add(token);
+            }
+        }
+        return String.join(" ", redacted);
+    }
+
+    private static String quoteArgfileToken(String token) {
+        if (token == null || token.isEmpty()) {
+            return "\"\"";
+        }
+        boolean needsQuotes = false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (Character.isWhitespace(c) || c == '"' || c == '\'' || c == '\\' || c == '#') {
+                needsQuotes = true;
+                break;
+            }
+        }
+        if (!needsQuotes) {
+            return token;
+        }
+        StringBuilder quoted = new StringBuilder(token.length() + 4);
+        quoted.append('"');
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c == '\\' || c == '"') {
+                quoted.append('\\');
+            }
+            quoted.append(c);
+        }
+        quoted.append('"');
+        return quoted.toString();
+    }
+
+    private static void terminateProcess(Process process) {
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        try {
+            if (process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                return;
+            }
+            process.destroy();
+            if (process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                return;
+            }
+            process.destroyForcibly();
+            process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
+    }
+
+    private static void deleteArtifacts(Path directory) {
         try {
             Files.deleteIfExists(directory.resolve("server.port"));
             Files.deleteIfExists(directory.resolve(ServerUtils.PROPERTIES_FILE_NAME));
+            Files.deleteIfExists(directory.resolve(ARGS_FILE));
         } catch (IOException e) {
             // what is left is found stale by the next session, which asks the port
         }
@@ -174,28 +310,28 @@ final class TestResourcesSession {
         private final Path java;
         private final Path log;
         private final Path port;
+        private final Path argsFile;
         private final ProjectModel.TestResources configured;
         private Process process;
 
-        Forked(Path java, Path log, Path port, ProjectModel.TestResources configured) {
+        Forked(Path java, Path log, Path port, Path argsFile, ProjectModel.TestResources configured) {
             this.java = java;
             this.log = log;
             this.port = port;
+            this.argsFile = argsFile;
             this.configured = configured;
+        }
+
+        Process process() {
+            return process;
         }
 
         @Override
         public void startServer(ServerUtils.ProcessParameters parameters) throws IOException {
+            writeArgfile(argsFile, buildArgfileLines(parameters, configured));
             List<String> command = new ArrayList<>();
             command.add(java.toString());
-            command.addAll(parameters.getJvmArguments());
-            Map<String, String> properties = new LinkedHashMap<>(parameters.getSystemProperties());
-            if (configured.serverSystemProperties() != null) {
-                properties.putAll(configured.serverSystemProperties());
-            }
-            properties.forEach((name, value) -> command.add(value == null ? "-D" + name : "-D" + name + "=" + value));
-            command.add("-cp");
-            command.add(String.join(File.pathSeparator, parameters.getClasspath().stream().map(File::getAbsolutePath).toList()));
+            command.add("@" + argsFile.toAbsolutePath().normalize());
             command.add(parameters.getMainClass());
             command.addAll(parameters.getArguments());
             ProcessBuilder builder = new ProcessBuilder(command);
@@ -210,6 +346,14 @@ final class TestResourcesSession {
         void end() {
             if (process != null && process.isAlive()) {
                 process.destroy();
+                try {
+                    if (!process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    process.destroyForcibly();
+                }
             }
         }
 
@@ -225,8 +369,9 @@ final class TestResourcesSession {
             // The library asks a few times, half a second apart, whether the server has written its port, and gives
             // up. A server that starts beside a build takes longer: each wait is for the port, as long as it takes
             // within reason, and for no longer than the server lives.
-            long until = System.nanoTime() + Math.max(duration.toNanos(), PATIENCE.toNanos());
-            while (!Files.exists(port) && process.isAlive() && System.nanoTime() < until) {
+            long startNanos = System.nanoTime();
+            long timeoutNanos = Math.max(duration.toNanos(), PATIENCE.toNanos());
+            while (!Files.exists(port) && process.isAlive() && System.nanoTime() - startNanos < timeoutNanos) {
                 Thread.sleep(50);
             }
         }

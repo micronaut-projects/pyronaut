@@ -277,7 +277,7 @@ public final class PythonProject {
             values.bool(PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED),
             new PythonSettings.IdeStubs(
                 values.bool(PYRONAUT_IDE_STUBS_ENABLED),
-                values.string(PYRONAUT_IDE_STUBS_IDE),
+                values.choice(PYRONAUT_IDE_STUBS_IDE),
                 values.strings(PYRONAUT_IDE_STUBS_PACKAGES),
                 values.strings(PYRONAUT_IDE_STUBS_EXCLUDE_PATTERNS),
                 values.string(PYRONAUT_IDE_STUBS_DESTINATION_DIR)
@@ -290,7 +290,7 @@ public final class PythonProject {
         if (mode == null || mode.isBlank()) {
             return (String) PYRONAUT_PROCESSOR_MODE.defaultValue();
         }
-        String normalized = mode.trim().toLowerCase();
+        String normalized = mode.trim().toLowerCase(Locale.ROOT);
         if (PYRONAUT_PROCESSOR_MODE.enumValues().contains(normalized)) {
             return normalized;
         }

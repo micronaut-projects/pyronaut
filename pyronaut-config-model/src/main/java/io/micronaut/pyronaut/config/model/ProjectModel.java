@@ -43,6 +43,9 @@ public record ProjectModel(Project project,
     public record Project(String name,
                           String version,
                           List<String> dynamic) {
+        public Project {
+            dynamic = dynamic == null ? List.of() : List.copyOf(dynamic);
+        }
     }
 
     /**
@@ -53,6 +56,9 @@ public record ProjectModel(Project project,
      */
     public record BuildSystem(List<String> requires,
                               String buildBackend) {
+        public BuildSystem {
+            requires = requires == null ? List.of() : List.copyOf(requires);
+        }
     }
 
     /**
@@ -91,6 +97,7 @@ public record ProjectModel(Project project,
                            boolean controlPanelConfigured,
                            Object language) {
         public Settings {
+            repositories = repositories == null ? List.of() : List.copyOf(repositories);
             packaging = packaging == null ? new Packaging(null) : packaging;
             if (build != null && !packaging.format().legacyMode().equals(build.mode())) {
                 build = new Build(
@@ -345,6 +352,9 @@ public record ProjectModel(Project project,
                            String version,
                            String repositoryUrl,
                            List<String> excludedModules) {
+        public Metadata {
+            excludedModules = excludedModules == null ? List.of() : List.copyOf(excludedModules);
+        }
     }
 
     /**
@@ -412,6 +422,11 @@ public record ProjectModel(Project project,
                              ValidationScenario run,
                              ValidationScenario test,
                              ValidationScenario production) {
+        public Validation {
+            suppressions = suppressions == null ? List.of() : List.copyOf(suppressions);
+            suppressInjectErrors = suppressInjectErrors == null ? List.of() : List.copyOf(suppressInjectErrors);
+            resourcesDirs = resourcesDirs == null ? List.of() : List.copyOf(resourcesDirs);
+        }
     }
 
     /**
@@ -434,6 +449,12 @@ public record ProjectModel(Project project,
                                      List<String> additionalClasspath,
                                      List<String> resourcesDirs,
                                      String outputDir) {
+        public ValidationScenario {
+            environments = environments == null ? List.of() : List.copyOf(environments);
+            classpath = classpath == null ? List.of() : List.copyOf(classpath);
+            additionalClasspath = additionalClasspath == null ? List.of() : List.copyOf(additionalClasspath);
+            resourcesDirs = resourcesDirs == null ? List.of() : List.copyOf(resourcesDirs);
+        }
     }
 
     /**
@@ -474,5 +495,11 @@ public record ProjectModel(Project project,
                                 String javaExecutable,
                                 String startupOptimization,
                                 List<String> leydenJvmArgs) {
+        public TestResources {
+            additionalModules = additionalModules == null ? List.of() : List.copyOf(additionalModules);
+            serverSystemProperties = serverSystemProperties == null ? Map.of() : Map.copyOf(serverSystemProperties);
+            serverEnvironment = serverEnvironment == null ? Map.of() : Map.copyOf(serverEnvironment);
+            leydenJvmArgs = leydenJvmArgs == null ? List.of() : List.copyOf(leydenJvmArgs);
+        }
     }
 }
