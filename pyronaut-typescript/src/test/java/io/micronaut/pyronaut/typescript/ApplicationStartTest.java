@@ -22,7 +22,10 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
@@ -78,6 +81,31 @@ class ApplicationStartTest {
                 ApplicationStart.await(application, port, directory.resolve("log"), Duration.ofSeconds(1)));
         } finally {
             application.destroy();
+        }
+    }
+
+    @Test
+    void handlesLoopbackIpv4AndLargeOrTruncatedUtf8Logs(@TempDir Path directory) throws Exception {
+        try (ServerSocket ipv4 = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            Process application = start(directory, "sleep 30");
+            try {
+                assertEquals(Optional.empty(), ApplicationStart.await(application, ipv4.getLocalPort(), directory.resolve("log-v4"), LONG));
+            } finally {
+                application.destroy();
+            }
+        }
+
+        // Write a >70 KB UTF-8 prefix so LogScan advances `read`, then truncate and emit split UTF-8 + MAIN_FAILED.
+        Path log = directory.resolve("log-utf8");
+        Files.writeString(log, "a".repeat(70_000) + "\u00e9", StandardCharsets.UTF_8);
+        Process truncating = new ProcessBuilder("sh", "-c",
+            "sleep 0.25; : > '" + log + "'; printf 'start \\303' >> '" + log
+                + "'; sleep 0.05; printf '\\251\\n" + ApplicationStart.MAIN_FAILED + "\\n' >> '" + log + "'; sleep 30")
+            .start();
+        try {
+            assertEquals(Optional.of("its main method failed"), ApplicationStart.await(truncating, freePort(), log, Duration.ofSeconds(5)));
+        } finally {
+            truncating.destroy();
         }
     }
 
