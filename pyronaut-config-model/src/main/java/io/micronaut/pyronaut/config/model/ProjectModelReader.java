@@ -15,10 +15,13 @@
  */
 package io.micronaut.pyronaut.config.model;
 
-import io.micronaut.json.JsonMapper;
+import io.micronaut.jackson.core.tree.JsonNodeTreeCodec;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -35,7 +38,7 @@ import java.util.Map;
  */
 public final class ProjectModelReader {
 
-    private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
+    private static final JsonFactory JSON_FACTORY = JsonFactory.builder().build();
 
     private final ProjectFile kind;
     private final ProjectTreeValidator validator;
@@ -98,8 +101,16 @@ public final class ProjectModelReader {
         }
         JsonNode parsed;
         if (kind.isJson()) {
-            try {
-                parsed = JSON_MAPPER.readValue(contents, JsonNode.class);
+            try (JsonParser parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), contents)) {
+                if (parser.nextToken() == null) {
+                    throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
+                }
+                parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
+                if (parser.nextToken() != null) {
+                    throw new ProjectModelException("Invalid JSON in " + file + ": unexpected trailing token");
+                }
+            } catch (ProjectModelException e) {
+                throw e;
             } catch (IOException | RuntimeException e) {
                 throw new ProjectModelException("Invalid JSON in " + file + ": " + e.getMessage(), e);
             }
