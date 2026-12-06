@@ -343,13 +343,26 @@ public final class JavaToolchain {
 
     static void unpack(Path archive, Path into) throws IOException {
         Path normalizedInto = into.toAbsolutePath().normalize();
-        String fileName = archive.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (fileName.endsWith(".zip")) {
+        // what the archive is, is told by its first bytes: the address it came from may name neither, or
+        // redirect to one that names the other, and only bsdtar would take a zip for a tar
+        if (isZip(archive)) {
             unzip(archive, normalizedInto);
         } else {
             untar(archive, normalizedInto);
         }
         verifyNoEscapingSymlinks(normalizedInto);
+    }
+
+    private static boolean isZip(Path archive) throws IOException {
+        byte[] signature = new byte[4];
+        try (InputStream in = Files.newInputStream(archive)) {
+            if (in.readNBytes(signature, 0, signature.length) < signature.length) {
+                return false;
+            }
+        }
+        // a local file header, or the end of the central directory of an empty zip
+        return signature[0] == 'P' && signature[1] == 'K'
+            && (signature[2] == 3 && signature[3] == 4 || signature[2] == 5 && signature[3] == 6);
     }
 
     private static void unzip(Path archive, Path into) throws IOException {
