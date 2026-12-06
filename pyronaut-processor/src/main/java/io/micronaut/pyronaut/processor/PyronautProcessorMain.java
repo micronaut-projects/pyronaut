@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
+import io.micronaut.pyronaut.processor.report.StaticCompilationDecisions;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import io.micronaut.python.compiler.PythonIncrementalMode;
 import picocli.CommandLine;
@@ -423,6 +424,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mainSourceCount = ProcessorSourceCache.countSources(resolvedMainPythonSrc, ".py")
                             + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
                     }
+                    if (mainSourceCount == 0L) {
+                        clearStaticCompilationReports(passReportDirectories(root, mainOptions, settings, false));
+                    }
                     if (!noCache
                         && ProcessorSourceCache.cacheHit(
                             resolvedCacheDir,
@@ -538,6 +542,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                         deleteTree(testIncrementalCache);
                         syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
+                        clearStaticCompilationReports(passReportDirectories(root, testOptions, settings, true));
                         progressReporter.noSources("test");
                         testStatus = "no sources";
                     } else {
@@ -712,6 +717,56 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         } catch (IOException e) {
             System.err.println("Unable to render the static compilation report in " + directory + ": " + e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * The directories the static compilation report of a pass is, or was, written to.
+     *
+     * @param root     The project root
+     * @param options  The options of the pass
+     * @param settings The settings of this run
+     * @param testPass Whether the test pass is meant
+     * @return The directory the options name; when they name none, as static compilation is off in this run but may
+     *     have been on in an earlier one, the pass's directories under the configured report and under the default
+     *     that the application configuration's setting writes to
+     */
+    static List<Path> passReportDirectories(Path root, List<String> options, ProcessorOptions.ProcessorSettings settings, boolean testPass) {
+        Path directory = ProcessorOptions.staticCompilationReport(options);
+        if (directory != null) {
+            return List.of(directory);
+        }
+        List<Path> directories = new ArrayList<>();
+        if (settings.staticCompilationReport() != null) {
+            directories.add(settings.staticCompilationReport().resolve(testPass ? "test" : "main"));
+        }
+        directories.add(ProcessorOptions.staticCompilationReportDirectory(root, testPass));
+        return directories;
+    }
+
+    /**
+     * Removes the static compilation report of a pass that has no sources, so that the report of an earlier
+     * compilation is not shown as the current one. A file that cannot be removed is reported.
+     *
+     * @param directories The report directories of the pass
+     */
+    static void clearStaticCompilationReports(List<Path> directories) {
+        for (Path directory : directories) {
+            clearStaticCompilationReport(directory);
+        }
+    }
+
+    private static void clearStaticCompilationReport(Path directory) {
+        for (String file : List.of(
+            StaticCompilationDecisions.DECISIONS_FILE,
+            StaticCompilationSummary.SUMMARY_FILE,
+            StaticCompilationReportPage.PAGE_FILE)) {
+            Path stale = directory.resolve(file);
+            try {
+                Files.deleteIfExists(stale);
+            } catch (IOException e) {
+                System.err.println("Unable to remove the static compilation report " + stale + " of an earlier compilation: " + e.getMessage());
+            }
         }
     }
 
