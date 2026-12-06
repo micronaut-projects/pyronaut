@@ -229,6 +229,28 @@ tasks.register("prepareSdkMavenLocalEnvironment") {
     }
 }
 
+// The tests resolve this build's snapshots from the test home's Maven repository, where only this build's modules
+// are published. Their POMs name the core snapshot built from source, which no remote repository has, so the core
+// projects published to Maven local are copied there too, as for the SDK, without the remote provenance markers.
+if (micronautCoreCheckout != null) {
+    def publishMicronautCoreToTestHomeRepository = tasks.register("publishMicronautCoreToTestHomeRepository", Copy) {
+        group = "build setup"
+        description = "Copies the Micronaut core build included from source to the test home's Maven repository."
+        dependsOn("publishMicronautCoreToMavenLocal")
+        from(effectiveMavenLocalRepositoryDir.map { new File(it, "io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
+        into(new File(PyronautTestHome.mavenRepository(rootProject), "io/micronaut"))
+    }
+    // the root project registers the task after it applies the plugins that configure this project
+    rootProject.tasks.configureEach { task ->
+        if (task.name == "publishToTestHomeRepository") {
+            task.dependsOn(publishMicronautCoreToTestHomeRepository)
+        }
+    }
+}
+
 tasks.register("prepareWheelSources", Sync) {
     inputs.property("wheelVersion", wheelVersion)
     inputs.property("graalPyVersion", graalPyVersion)
