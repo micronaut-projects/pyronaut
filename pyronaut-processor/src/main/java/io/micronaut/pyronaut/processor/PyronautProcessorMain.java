@@ -425,7 +425,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
                     }
                     if (mainSourceCount == 0L) {
-                        clearStaticCompilationReports(passReportDirectories(root, mainOptions, settings, false));
+                        clearStaticCompilationReports(passReportDirectories(root, model, mainOptions, settings, false));
                     }
                     if (!noCache
                         && ProcessorSourceCache.cacheHit(
@@ -542,7 +542,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                         deleteTree(testIncrementalCache);
                         syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                        clearStaticCompilationReports(passReportDirectories(root, testOptions, settings, true));
+                        clearStaticCompilationReports(passReportDirectories(root, model, testOptions, settings, true));
                         progressReporter.noSources("test");
                         testStatus = "no sources";
                     } else {
@@ -724,14 +724,19 @@ public final class PyronautProcessorMain implements Callable<Integer> {
      * The directories the static compilation report of a pass is, or was, written to.
      *
      * @param root     The project root
+     * @param model    The project model, or {@code null}
      * @param options  The options of the pass
      * @param settings The settings of this run
      * @param testPass Whether the test pass is meant
      * @return The directory the options name; when they name none, as static compilation is off in this run but may
-     *     have been on in an earlier one, the pass's directories under the configured report and under the default
-     *     that the application configuration's setting writes to
+     *     have been on in an earlier one, the pass's directory under the configured report, the directory the
+     *     application configuration names and the default its setting writes to otherwise
      */
-    static List<Path> passReportDirectories(Path root, List<String> options, ProcessorOptions.ProcessorSettings settings, boolean testPass) {
+    static List<Path> passReportDirectories(Path root,
+                                            PyprojectModel model,
+                                            List<String> options,
+                                            ProcessorOptions.ProcessorSettings settings,
+                                            boolean testPass) {
         Path directory = ProcessorOptions.staticCompilationReport(options);
         if (directory != null) {
             return List.of(directory);
@@ -739,6 +744,10 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         List<Path> directories = new ArrayList<>();
         if (settings.staticCompilationReport() != null) {
             directories.add(settings.staticCompilationReport().resolve(testPass ? "test" : "main"));
+        }
+        Path application = ProcessorOptions.applicationStaticCompilationReport(root, model);
+        if (application != null) {
+            directories.add(application);
         }
         directories.add(ProcessorOptions.staticCompilationReportDirectory(root, testPass));
         return directories;

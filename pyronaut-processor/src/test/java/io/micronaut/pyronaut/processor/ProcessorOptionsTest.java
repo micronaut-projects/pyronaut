@@ -112,6 +112,17 @@ class ProcessorOptionsTest {
     }
 
     @Test
+    void readsTheReportFolderOfTheApplicationConfigurationWhateverTheSettings() throws Exception {
+        Path root = Files.createTempDirectory("processor-application-report");
+        assertNull(ProcessorOptions.applicationStaticCompilationReport(root, null));
+        Path resources = Files.createDirectories(root.resolve("src/main/resources"));
+        Files.writeString(resources.resolve("application.toml"),
+            "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \"custom-report\"\n");
+
+        assertEquals(root.resolve("custom-report").normalize(), ProcessorOptions.applicationStaticCompilationReport(root, null));
+    }
+
+    @Test
     void aPassReportsTheSettingsOfItsFinalOptions() throws Exception {
         Path root = Files.createTempDirectory("processor-settings-pass");
         ProcessorOptions.ProcessorSettings settings = new ProcessorOptions.ProcessorSettings("warn", "annotated", root.resolve("reports"), false);

@@ -788,6 +788,41 @@ class PyronautProcessorMainTest {
         aPassWithoutSourcesClearsTheStaticCompilationReport("project-static-report-no-sources-off", true);
     }
 
+    @Test
+    void aPassWithoutSourcesClearsTheReportFolderOfTheApplicationConfigurationAfterStaticCompilationIsSwitchedOff() throws Exception {
+        Path project = tempDir.resolve("project-static-report-application-folder");
+        setupProjectWithSourcesAndCaches(project);
+        Files.delete(project.resolve("src/sample.py"));
+        Files.delete(project.resolve("tests/sample_test.py"));
+        // the resources directory of a Pyronaut project
+        Path resources = Files.createDirectories(project.resolve("config"));
+        Files.writeString(resources.resolve("application.toml"),
+            "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \"custom-report\"\n");
+        // what a run with static compilation switched on in the application configuration left there
+        Path report = Files.createDirectories(project.resolve("custom-report"));
+        Files.writeString(report.resolve("decisions.jsonl"), DECISIONS, StandardCharsets.UTF_8);
+        Files.writeString(report.resolve("summary.txt"), "1 compiled\n", StandardCharsets.UTF_8);
+        StaticCompilationReportPage.write(report);
+        Path unrelated = Files.writeString(report.resolve("notes.txt"), "kept\n", StandardCharsets.UTF_8);
+
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), request -> {
+            try {
+                Files.createDirectories(request.targetDir());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        command.projectDir = project;
+        command.progress = "off";
+        command.noCompileStatic = true;
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+
+        for (String file : List.of("decisions.jsonl", "summary.txt", "index.html")) {
+            assertFalse(Files.exists(report.resolve(file)), file);
+        }
+        assertTrue(Files.exists(unrelated), "only the report's own files are removed");
+    }
+
     private void aPassWithoutSourcesClearsTheStaticCompilationReport(String name, boolean switchOff) throws Exception {
         Path project = tempDir.resolve(name);
         setupProjectWithSourcesAndCaches(project);
