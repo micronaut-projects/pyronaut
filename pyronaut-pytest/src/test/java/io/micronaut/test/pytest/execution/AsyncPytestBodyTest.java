@@ -69,6 +69,8 @@ class AsyncPytestBodyTest {
         }
     }
 
+    // This test also starts GraalPy and imports pytest on a cold runner.
+    @Timeout(60)
     @ParameterizedTest
     @CsvSource({
         "normal, 0, SUCCESSFUL",
