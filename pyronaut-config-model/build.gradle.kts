@@ -5,7 +5,7 @@ plugins {
 dependencies {
     implementation(mn.micronaut.context)
     implementation(libs.micronaut.toml)
-    implementation(mnSerde.micronaut.serde.jackson)
+    implementation(mn.micronaut.jackson.core)
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)
