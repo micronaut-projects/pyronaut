@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.install;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.pyronaut.resolve.DependencyLock;
 import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

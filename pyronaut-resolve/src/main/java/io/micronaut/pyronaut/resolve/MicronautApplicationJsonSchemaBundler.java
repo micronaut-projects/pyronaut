@@ -78,7 +78,16 @@ public final class MicronautApplicationJsonSchemaBundler {
         return write(runtimeClasspath, schemaFile, List.of());
     }
 
-    SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
+    /**
+     * Bundles configuration schemas from the runtime classpath and processor options into {@code schemaFile}.
+     *
+     * @param runtimeClasspath the runtime classpath entries (JARs or class directories)
+     * @param schemaFile the target schema file path
+     * @param processorOptions annotation processor options filtering schema emission
+     * @return the schema write result
+     * @throws IOException if writing fails
+     */
+    public SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
         List<String> normalizedClasspath = runtimeClasspath.stream()
             .filter(entry -> entry != null && !entry.isBlank())
             .filter(entry -> entry.endsWith(".jar") || Files.isDirectory(Path.of(entry)))
@@ -517,7 +526,10 @@ public final class MicronautApplicationJsonSchemaBundler {
             return new SchemaWriteResult(Status.NONE, 0);
         }
 
-        boolean available() {
+        /**
+         * @return whether a schema is available after the write attempt
+         */
+        public boolean available() {
             return status != Status.NONE;
         }
     }
