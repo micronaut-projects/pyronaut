@@ -1,0 +1,390 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
+import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * Runs {@code micronaut dev} and {@code micronaut test} sessions via the development launcher, watching {@code package.json},
+ * {@code .env}, worked libraries, and front-end bundlers.
+ */
+final class DevAndTestRunner {
+
+    static final int RESTART = -2;
+    static final int RELAUNCH = -3;
+    private static final int TEST_LIVERELOAD_PORT = 35730;
+    private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
+    private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
+    private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
+    private static final Pattern TEST_EXTENSION = Pattern.compile(".*\\.(test|spec)\\.(ts|tsx|mts|cts)$");
+
+    private DevAndTestRunner() {
+    }
+
+    static int dev(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, TestResourcesManager testResources, boolean restarted)
+        throws IOException, InterruptedException {
+        int status = DependencySync.sync(project, libraries, options, jvm, restarted, false);
+        if (status == 0) {
+            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return status;
+        }
+        FrontEndRunner.prepare(project, libraries, jvm, false, true, true);
+        Path directory = project.state().resolve("dev");
+        Path manifest = manifest(project, libraries, directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        List<Path> classpath = new ArrayList<>();
+        if (Files.isDirectory(project.npmModules("main"))) {
+            classpath.add(project.npmModules("main"));
+        }
+        classpath.addAll(DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "development-runtime"),
+            DependencySync.classpath(project, libraries, "build")));
+        List<ManagedProcess> bundlers = FrontEndRunner.watchBundlers(project, jvm);
+        try {
+            return develop(project, libraries, options, jvm, directory,
+                launcher(project, options, jvm, classpath, testResources.properties(project, libraries, jvm), manifest), null);
+        } finally {
+            FrontEndRunner.stopBundlers(bundlers);
+        }
+    }
+
+    static int test(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, TestResourcesManager testResources, boolean restarted)
+        throws IOException, InterruptedException {
+        int status = DependencySync.sync(project, libraries, options, jvm, restarted, false);
+        if (status != 0) {
+            return status;
+        }
+        List<String> needed = project.testPackages();
+        Set<String> packages = new LinkedHashSet<>(needed);
+        if (NodeModules.resolvePackage(project.directory(), "vitest") != null) {
+            packages.add("vitest");
+        }
+        status = NpmModuleBuilder.build(project, libraries, jvm, "test", List.copyOf(packages),
+            needed.stream().filter(name -> !name.equals("vitest")).toList());
+        if (status != 0) {
+            return status;
+        }
+        FrontEndRunner.Result frontEndResult = FrontEndRunner.prepare(project, libraries, jvm, false, true, false);
+        if (frontEndResult.status() != 0) {
+            return frontEndResult.status();
+        }
+        List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = new ArrayList<>();
+        Path web = project.web();
+        if (web != null) {
+            Path normalizedWeb = web.toAbsolutePath().normalize();
+            selected.removeIf(asked -> {
+                try {
+                    Path path = project.directory().toAbsolutePath().normalize().resolve(asked).normalize();
+                    if (path.startsWith(normalizedWeb)) {
+                        pages.add(path.toString());
+                        return true;
+                    }
+                } catch (InvalidPathException ignored) {
+                    // Wildcard pattern (e.g. *foo* on Windows): leave for server test matcher.
+                }
+                return false;
+            });
+        }
+        int pageTests = options.selected().isEmpty() || !pages.isEmpty()
+            ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages)
+            : 0;
+        if (!pages.isEmpty() && selected.isEmpty()) {
+            return pageTests;
+        }
+        Path directory = project.state().resolve("test");
+        Path reports = project.state().resolve("reports").resolve("tests");
+        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, "runtime");
+        List<Path> testClasspath = DependencySync.classpath(project, libraries, "test");
+        List<Path> buildClasspath = DependencySync.classpath(project, libraries, "build");
+        DevLaunchManifest described = manifest(project, libraries, directory, "runtime");
+        described.testMode()
+            .classpath("test.compile-classpath", "test-compile.argfile", DependencySync.withBuildScope(testClasspath, buildClasspath))
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
+            .roots("test.resources.config", project.testResourceRoots())
+            .set("test.compile.typescript.at-start", "true")
+            .set("test.runner", "junit-platform")
+            .set("test.selection", options.watch() && !options.all() ? "affected" : "all")
+            .set("test.reports", reports.toString())
+            .set("test.html-report", project.state().resolve("reports").resolve("tests-html").toString())
+            .set("livereload.port", String.valueOf(TEST_LIVERELOAD_PORT));
+        if (!options.watch()) {
+            described.set("test.once", "true");
+        }
+        List<String> patterns = testPatterns(project, selected);
+        if (!patterns.isEmpty()) {
+            described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
+        }
+        Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
+        List<Path> classpath = new ArrayList<>();
+        if (Files.isDirectory(project.npmModules("test"))) {
+            classpath.add(project.npmModules("test"));
+        }
+        classpath.addAll(DependencySync.withBuildScope(testClasspath, buildClasspath));
+        Path counted = project.state().resolve("coverage");
+        if (options.coverage()) {
+            JvmCommand.deleteRecursively(counted);
+            classpath.addAll(DependencySync.graalTool(project, options, classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
+        }
+        Path sources = directory.resolve("test-sources.properties");
+        TestSources.write(sources, project);
+        List<String> properties = new ArrayList<>(List.of(
+            "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
+            "-Dpyronaut.dev.test.project-dir=" + project.directory(),
+            "-Dpyronaut.dev.test.sources=" + sources));
+        if (options.testName() != null) {
+            properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
+        }
+        if (options.coverage()) {
+            properties.add("-Dmicronaut.typescript.coverage=" + counted);
+        }
+        properties.addAll(testResources.properties(project, libraries, jvm));
+        List<String> command = launcher(project, options, jvm, classpath, properties, manifest);
+        if (frontEndResult.mainCompiled()) {
+            // Dev launcher compares timestamps; runtimeClasspath already primed compilation above.
+            command.add("-Dpyronaut.typescript.main-compiled=true");
+        }
+        int ended = develop(project, libraries, options, jvm, directory, command, options.watch() ? () -> TestSources.write(sources, project) : null);
+        if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
+            coverage(project, counted);
+        }
+        return ended == 0 ? pageTests : ended;
+    }
+
+    static List<String> testPatterns(Project project, List<String> selected) {
+        List<String> patterns = new ArrayList<>();
+        for (String named : selected) {
+            Path found = null;
+            try {
+                Path given = Path.of(named);
+                for (Path base : List.of(Path.of("").toAbsolutePath(), project.directory(), project.tests())) {
+                    Path candidate = base.resolve(given).normalize();
+                    if (found == null && candidate.startsWith(project.tests()) && Files.exists(candidate)) {
+                        found = candidate;
+                    }
+                }
+            } catch (InvalidPathException ignored) {
+                // Wildcards such as *foo* or a?b are invalid paths on Windows; treat as pattern below.
+            }
+            if (found != null && Files.isDirectory(found)) {
+                String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
+                patterns.add(directory.isEmpty() ? "*" : directory + ".*");
+            } else if (found != null && TEST_EXTENSION.matcher(named).matches()) {
+                patterns.add(TestSources.testClass(project.tests(), found));
+            } else {
+                patterns.add(named.contains("*") || named.contains(".") ? named : "*" + named + "*");
+            }
+        }
+        return patterns;
+    }
+
+    private static int develop(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path directory, List<String> command, Step whileRunning)
+        throws IOException, InterruptedException {
+        Path projectFile = project.directory().resolve(Project.FILE_NAME);
+        Path envFile = project.directory().resolve(".env");
+        while (true) {
+            long written = modifiedMillis(projectFile);
+            long envWritten = modifiedMillis(envFile);
+            String libraryFiles = libraries.written();
+            if (System.getenv("MICRONAUT_TRACE") != null) {
+                System.err.println("[micronaut] " + String.join(" ", command));
+            }
+            ProcessBuilder application = jvm.process(project, command);
+            JvmCommand.applyDotEnv(application.environment(), project.directory());
+            ManagedProcess managed = ManagedProcess.start(application.inheritIO(), "micronaut-child");
+            boolean changed = false;
+            boolean library = false;
+            try {
+                while (!managed.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    try {
+                        if (whileRunning != null) {
+                            whileRunning.run();
+                        }
+                        String libraryNow = libraries.written();
+                        if (!libraryNow.equals(libraryFiles)) {
+                            libraryFiles = libraryNow;
+                            System.err.println("[micronaut] A library of the project changed: compiling it");
+                            if (TypeScriptCompiler.compileLibraries(libraries, options, jvm) == 0) {
+                                library = true;
+                                System.err.println("[micronaut] Starting again with the library as it is now");
+                                managed.stop();
+                                break;
+                            }
+                        }
+                        long now = modifiedMillis(projectFile);
+                        if (now != written) {
+                            written = now;
+                            if (restartFor(project)) {
+                                changed = true;
+                                System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                                managed.stop();
+                                break;
+                            }
+                        }
+                        long envNow = modifiedMillis(envFile);
+                        if (envNow != envWritten) {
+                            envWritten = envNow;
+                            changed = true;
+                            System.err.println("[micronaut] .env changed: starting again with the updated environment");
+                            managed.stop();
+                            break;
+                        }
+                    } catch (IOException | RuntimeException transientFailure) {
+                        System.err.println("[micronaut] Watch iteration error (continuing): " + transientFailure.getMessage());
+                    }
+                }
+            } finally {
+                if (managed.process().isAlive()) {
+                    managed.stop();
+                }
+            }
+            if (changed) {
+                return RESTART;
+            }
+            if (library) {
+                return RELAUNCH;
+            }
+            if (!RelaunchMarker.taken(directory, managed.exitValue())) {
+                return managed.exitValue();
+            }
+        }
+    }
+
+    private static long modifiedMillis(Path file) {
+        try {
+            return Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1L;
+        } catch (IOException e) {
+            return -1L;
+        }
+    }
+
+    private static boolean restartFor(Project project) {
+        try {
+            return !Project.load(project.directory()).described().equals(project.described());
+        } catch (IOException | RuntimeException e) {
+            System.err.println("[micronaut] " + Project.FILE_NAME + " changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private static void coverage(Project project, Path counted) throws IOException {
+        Path sources = project.sources().toAbsolutePath().normalize();
+        Coverage coverage = Coverage.read(counted).of(sources, project.directory().toAbsolutePath().normalize());
+        Path report = project.directory().resolve("coverage").resolve("lcov.info");
+        if (coverage.isEmpty()) {
+            Files.deleteIfExists(report);
+            System.out.println("[micronaut] No line of a source of the application was run by a test: no coverage is written");
+            return;
+        }
+        String lcov = coverage.lcov();
+        JvmCommand.write(report, lcov);
+        List<String> unloaded = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(sources)) {
+            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                String path = project.directory().toAbsolutePath().normalize().relativize(file).toString().replace(File.separatorChar, '/');
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.endsWith(".test.ts") && !path.endsWith(".spec.ts") && !lcov.contains("SF:" + path + "\n")) {
+                    unloaded.add(path);
+                }
+            }
+        }
+        System.out.println();
+        System.out.println("Lines of the TypeScript sources that the tests ran");
+        System.out.print(coverage.table(unloaded));
+        System.out.println("Written to " + project.directory().relativize(report));
+    }
+
+    private static DevLaunchManifest manifest(Project project, Libraries libraries, Path directory, String scope) throws IOException {
+        DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        List<Path> reloadable = new ArrayList<>();
+        reloadable.add(project.classes("dev"));
+        List<Path> resources = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            resources.add(project.webOutput());
+        }
+        reloadable.addAll(resources);
+        return manifest.reloadable(reloadable)
+            .classpath("compile-classpath", "compile.argfile",
+                DependencySync.withBuildScope(DependencySync.classpath(project, libraries, scope), DependencySync.classpath(project, libraries, "build")))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
+            .set("compile.typescript.at-start", "true")
+            .roots("resources.config", List.of(project.resources()))
+            .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
+    }
+
+    private static List<String> launcher(Project project, CliOptions options, JvmCommand jvm, List<Path> classpath, List<String> properties, Path manifest)
+        throws IOException {
+        Path library = launchLibrary();
+        if (library == null) {
+            throw new IllegalStateException("The launcher of development mode is not installed with the command: no " + LAUNCH_JAR + " jar beside it");
+        }
+        List<Path> launched = new ArrayList<>();
+        launched.add(library);
+        launched.addAll(classpath);
+        launched.addAll(DependencySync.inspector(project, options, classpath));
+        List<String> command = jvm.java(project, launched);
+        command.addAll(JvmCommand.applicationOptions(project, options));
+        command.addAll(properties);
+        command.add(GUEST_LAUNCHER);
+        command.add("--manifest");
+        command.add(manifest.toString());
+        command.addAll(options.applicationArguments());
+        return command;
+    }
+
+    private static Path launchLibrary() throws IOException {
+        Path libraries = null;
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+            Path executable = ProcessHandle.current().info().command().map(Path::of).orElse(null);
+            Path home = executable == null || executable.getParent() == null ? null : executable.getParent().getParent();
+            libraries = home == null ? null : home.resolve("lib");
+            if (libraries == null || !Files.isDirectory(libraries)) {
+                throw new IllegalStateException("The jars that package an application are not installed beside the command: " + libraries);
+            }
+        } else {
+            for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
+                Path path = Path.of(entry);
+                if (path.getFileName() != null && path.getFileName().toString().startsWith(LAUNCH_JAR)) {
+                    return path.toAbsolutePath();
+                }
+            }
+        }
+        if (libraries == null) {
+            return null;
+        }
+        try (Stream<Path> files = Files.list(libraries)) {
+            return files.filter(file -> file.getFileName().toString().startsWith(LAUNCH_JAR)).findFirst().orElse(null);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Step {
+        void run() throws IOException;
+    }
+}

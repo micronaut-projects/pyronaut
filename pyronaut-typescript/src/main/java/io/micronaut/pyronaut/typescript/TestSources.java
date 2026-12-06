@@ -15,14 +15,18 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import javax.lang.model.SourceVersion;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -30,6 +34,9 @@ import java.util.stream.Stream;
  * a test is in: a test file is a class to JUnit, named after the file, in the package its directory is.
  */
 final class TestSources {
+
+    private static final Pattern TEST_SUFFIX = Pattern.compile("\\.(test|spec)\\.(ts|tsx|mts|cts)$");
+    private static final Set<String> RESTRICTED_IDENTIFIERS = Set.of("var", "yield", "record", "sealed", "permits");
 
     private TestSources() {
     }
@@ -43,7 +50,11 @@ final class TestSources {
             Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
             try {
                 Files.writeString(temporary, text, StandardCharsets.ISO_8859_1);
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+                }
             } finally {
                 Files.deleteIfExists(temporary);
             }
@@ -79,7 +90,7 @@ final class TestSources {
         try (Stream<Path> files = Files.walk(project.tests())) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                 String name = file.getFileName().toString();
-                if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
+                if (!TEST_SUFFIX.matcher(name).find()) {
                     continue;
                 }
                 lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
@@ -95,13 +106,43 @@ final class TestSources {
      */
     static String testClass(Path tests, Path file) {
         Path directory = tests.relativize(file).getParent();
-        StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
-        String name = file.getFileName().toString();
-        String base = name.substring(0, name.length() - ".ts".length());
-        for (int i = 0; i < base.length(); i++) {
-            char c = base.charAt(i);
-            type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
+        StringBuilder type = new StringBuilder();
+        if (directory != null) {
+            for (Path segment : directory) {
+                String name = segment.toString();
+                if (!name.isEmpty()) {
+                    type.append(sanitizeSegment(name)).append('.');
+                }
+            }
         }
+        String name = file.getFileName().toString();
+        int extension = name.lastIndexOf('.');
+        String base = extension > 0 ? name.substring(0, extension) : name;
+        type.append(sanitizeSegment(base));
         return type.toString();
+    }
+
+    private static String sanitizeSegment(String segment) {
+        StringBuilder sanitized = new StringBuilder(segment.length());
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (i == 0) {
+                if (Character.isJavaIdentifierStart(c)) {
+                    sanitized.append(c);
+                } else {
+                    sanitized.append('_');
+                    if (Character.isJavaIdentifierPart(c)) {
+                        sanitized.append(c);
+                    }
+                }
+            } else {
+                sanitized.append(Character.isJavaIdentifierPart(c) ? c : '_');
+            }
+        }
+        String result = sanitized.toString();
+        if (result.isEmpty() || SourceVersion.isKeyword(result) || RESTRICTED_IDENTIFIERS.contains(result)) {
+            return result + "_";
+        }
+        return result;
     }
 }

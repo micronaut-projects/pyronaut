@@ -23,6 +23,7 @@ dependencies {
     implementation(project(":micronaut-pyronaut-config-model"))
     implementation(project(":micronaut-pyronaut-config-python"))
     implementation(mnPicocli.picocli)
+    implementation(mnSerde.micronaut.serde.jackson)
 
     implementation(libs.tamboui)
     implementation(libs.tamboui.annotations)
@@ -41,10 +42,6 @@ dependencies {
 application {
     mainClass = "io.micronaut.pyronaut.tui.PyronautTuiMain"
     applicationDefaultJvmArgs = listOf("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
-}
-
-tasks.withType<org.gradle.api.plugins.quality.Checkstyle>().configureEach {
-    exclude("**/PyronautDelegatingTuiCommand.java")
 }
 
 tasks {

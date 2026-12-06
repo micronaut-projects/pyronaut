@@ -33,7 +33,12 @@ final class AgentsFile {
 
     static final String NAME = "AGENTS.md";
 
-    private static final String TEXT = """
+    private static final String FULL_TEST_COMMANDS = """
+        - `npm test` runs the test files under `test` and any front-end page tests (`vitest`). `npx micronaut test <file>`
+          runs a subset, `--name <pattern>` filters tests, `--watch` re-runs on edits, and `--coverage` writes LCOV.\
+        """;
+
+    private static final String TEXT_TEMPLATE = """
         # Working on this project
 
         A Micronaut application written in TypeScript. It runs on the JVM, in GraalJS, and not on Node.js: the
@@ -42,21 +47,19 @@ final class AgentsFile {
         ## Commands
 
         - `npm install` installs the packages and resolves the Java dependencies.
-        - `npm run dev` runs the application in development mode: an edit is compiled and served.
-        - `npm test` runs the test files under `test`. `npx micronaut test <file or directory>` runs some of them,
-          `--name <pattern>` the tests of that name, `--watch` after each edit.
-        - `npm run build` writes a jar to `dist`. `npx micronaut build --format native` builds an executable, and
-          `--format docker-jvm` a container image.
+        - `npm run dev` runs the application in development mode: edits and `.env` changes live-reload.
+        {{TESTS}}- `npm run build` writes a jar to `dist`. `npx micronaut build --format library` builds a library jar,
+          `--format native` builds a native executable, and `--format docker-jvm` builds a container image.
         - `npx micronaut generate controller|bean|client|test|resource <name>` writes a source and its test.
         - `npx micronaut add <feature>` adds a feature of Micronaut Launch.
-        - `npx micronaut info` says the versions of everything, for a report of a fault.
-        - `npx micronaut upgrade` names the Micronaut of a newer command in `package.json`.
+        - `npx micronaut info` prints environment, tool, and resolved dependency versions for bug reports.
+        - `npx micronaut upgrade` raises Micronaut Core and platform versions in `package.json` to match the CLI.
 
         ## Where things are
 
         - `src` has the sources of the application and `test` its tests. A test imports a source as if it were
           beside it: `import { Orders } from "./orders"`.
-        - `resources/application.json` is the configuration.
+        - `resources/application.json` is the configuration. Local development overrides can be placed in `.env`.
         - The `"micronaut"` field of `package.json` names the Java dependencies, as Maven coordinates, by scope.
           `micronaut.lock` lists what they resolved to.
         - `.micronaut` and `dist` are written by the command. Do not edit them.
@@ -72,8 +75,10 @@ final class AgentsFile {
           so a field that a method assigns, or a list it adds to, is not shared between requests. Mark the class
           `@OneObject` from `java:io.micronaut.context.typescript` where one object is meant, or the field
           `@LoopLocal` where a value for each loop is meant. The build warns of such a field: act on the warning.
-        - **A method the framework implements**, of a declarative HTTP client, a repository or an AI service, is
-          written in an abstract class with the body `return provided();`, from the `micronaut` module.
+        - **Framework-implemented declarations:** declarative HTTP clients (`@Client`) use a concrete `export class`,
+          while Micronaut Data repositories (`@Repository`, `@JdbcRepository`) and AI services use an
+          `export abstract class`; in all cases, framework-implemented methods have the body `return provided();`
+          from the `micronaut` module.
         - **What waits is awaited.** A method of a repository and a blocking method of a Java bean return a promise.
           A route that blocks in another way is marked `@ExecuteOn(TaskExecutors.BLOCKING)`.
         - **A `number` is a Java `double`.** For a whole number in data or in a parameter use `int` or `long`,
@@ -81,17 +86,21 @@ final class AgentsFile {
         - **JSON is written by Micronaut Serialization.** A property that is null or empty is left out unless the
           configuration says otherwise.
         - **npm packages** that are plain JavaScript work. One that needs a module of Node.js, as `fs`, `net` or
-          `http`, fails where it uses it, and the installation says which: prefer the Micronaut module for the job.
+          `http`, fails where it uses it, and the installation says which: prefer the Micronaut module for the job.{{TEST_SECTION}}
+        """;
+
+    private static final String TEST_SECTION = """
+
 
         ## Tests
 
-        Tests are written with the API of Vitest and run inside the application. `inject(Type)` from
-        `micronaut/test` gives a test a bean, and the application is called over HTTP with `fetch` at the address
-        of its `EmbeddedServer`.
+        Server tests use the Vitest API and run inside the application: `inject(Type)` from `micronaut/test`
+        resolves beans, and HTTP requests use `fetch` against `EmbeddedServer`. Front-end page tests
+        (`web/**/*.test.*`) run on Node.js with Vitest (`*.integration.test.*` receives `MICRONAUT_APPLICATION_URL`).
 
         ## Before finishing
 
-        Run `npm test`. A warning of the build is something to fix or to answer, not to silence.
+        Run `npm test` (or `npm run build` for minimal projects). Fix or answer build warnings instead of ignoring them.
         """;
 
     private AgentsFile() {
@@ -103,11 +112,24 @@ final class AgentsFile {
      * @throws IOException if the file cannot be written
      */
     static boolean write(Path directory) throws IOException {
+        return write(directory, false);
+    }
+
+    /**
+     * @param directory the directory of a project that was created
+     * @param minimal   whether the project was created with the {@code minimal} feature (no tests)
+     * @return whether the file was written: a project that has one keeps it
+     * @throws IOException if the file cannot be written
+     */
+    static boolean write(Path directory, boolean minimal) throws IOException {
         Path file = directory.resolve(NAME);
         if (Files.exists(file)) {
             return false;
         }
-        Files.writeString(file, TEXT, StandardCharsets.UTF_8);
+        String content = TEXT_TEMPLATE
+            .replace("{{TESTS}}", minimal ? "" : FULL_TEST_COMMANDS + "\n")
+            .replace("{{TEST_SECTION}}", minimal ? "\n\n## Before finishing\n\nRun `npm run build`. Fix or answer build warnings instead of ignoring them.\n" : TEST_SECTION);
+        Files.writeString(file, content, StandardCharsets.UTF_8);
         return true;
     }
 }

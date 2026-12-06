@@ -1,0 +1,369 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
+import io.micronaut.pyronaut.resolve.GuestLanguage;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Dependency resolution, lock status reporting, classpath assembly, GraalVM tool resolution, and reachability metadata
+ * selection.
+ */
+final class DependencySync {
+
+    static final String LOCK_FILE = "micronaut.lock";
+    private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
+    private static final Pattern SAFE_VERSION = Pattern.compile("[A-Za-z0-9._-]+");
+
+    private DependencySync() {
+    }
+
+    static int sync(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, boolean declarations, boolean forAnother)
+        throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        Path lock = project.directory().resolve(LOCK_FILE);
+        Path localRepository = localRepository(options);
+        validateRepositories(project, localRepository);
+
+        List<InstallScope> scopes = new ArrayList<>(List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST));
+        if (project.testResources()) {
+            scopes.add(InstallScope.TEST_RESOURCES_SERVER);
+        }
+        Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
+        List<Path> lists = new ArrayList<>(scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList());
+        Set<InstallScope> documented = Set.of(InstallScope.RUNTIME, InstallScope.TEST);
+        documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
+
+        String previousSnapshots = System.getProperty("pyronaut.sonatype.snapshots.enabled");
+        boolean setSnapshotsProperty = previousSnapshots == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null;
+        if (setSnapshotsProperty) {
+            System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
+        }
+        boolean resolved;
+        try {
+            resolved = !options.update() && !options.locked() && !ProjectDependencies.verifies()
+                && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
+                && Files.readString(stamp).equals(JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists)));
+            if (!resolved) {
+                ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
+                    : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+                boolean locked = Files.isRegularFile(lock);
+                ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
+                    new ProjectDependencies.Request(libraries.merged(project.model()), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
+                        "Micronaut", "micronaut sync", "micronaut sync --update"));
+                lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println("[micronaut] " + change));
+                Files.createDirectories(stamp.getParent());
+                for (var scope : dependencies.classpaths().entrySet()) {
+                    JvmCommand.write(project.classpathFile(scope.getKey().cliValue()), String.join("\n", scope.getValue().stream().map(Path::toString).toList()) + "\n");
+                }
+                for (InstallScope scope : documented) {
+                    List<Path> sources = dependencies.sources().getOrDefault(scope, List.of());
+                    JvmCommand.write(project.sourcesFile(scope.cliValue()), String.join("\n", sources.stream().map(Path::toString).toList()) + "\n");
+                }
+                JvmCommand.write(stamp, JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists)));
+            }
+        } finally {
+            if (setSnapshotsProperty) {
+                System.clearProperty("pyronaut.sonatype.snapshots.enabled");
+            }
+        }
+        jvm.timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
+        if (!forAnother) {
+            int libsStatus = TypeScriptCompiler.compileLibraries(libraries, options, jvm);
+            if (libsStatus != 0) {
+                return libsStatus;
+            }
+        }
+        if (declarations) {
+            List<Path> runtimeClasspath = classpath(project, libraries, "runtime");
+            int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true);
+            if (compiled == 0 && Files.isDirectory(project.tests()) && NodeModules.resolvePackage(project.directory(), "vitest") == null) {
+                System.err.println("[micronaut] The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of "
+                    + Project.FILE_NAME + ".");
+            } else if (compiled == 0 && Files.isDirectory(project.tests())) {
+                List<Path> against = new ArrayList<>();
+                against.add(project.classes("main"));
+                against.addAll(classpath(project, libraries, "test"));
+                if (TypeScriptCompiler.compile(project, libraries, jvm, "test", project.tests(), against, false) != 0) {
+                    EditorConfiguration.write(project, runtimeClasspath);
+                    System.err.println("[micronaut] The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
+                    return 0;
+                }
+            }
+            EditorConfiguration.write(project, runtimeClasspath);
+            if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
+                System.err.println("[micronaut] The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+                return 0;
+            }
+            return compiled;
+        }
+        return 0;
+    }
+
+    static void validateRepositories(Project project, Path localRepository) {
+        List<String> repositories = project.model().settings().repositories();
+        if (repositories == null) {
+            return;
+        }
+        Path normalizedLocal = realOrNormalized(localRepository);
+        for (String repository : repositories) {
+            Path directory = resolveRepositoryPath(project.directory(), repository);
+            if (directory != null && realOrNormalized(directory).equals(normalizedLocal)) {
+                throw new IllegalStateException("The repository " + repository
+                    + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
+            }
+        }
+    }
+
+    static Path resolveRepositoryPath(Path projectDirectory, String repository) {
+        if (repository == null || repository.isBlank()) {
+            return null;
+        }
+        if (repository.startsWith("file:")) {
+            URI uri = URI.create(repository);
+            if (uri.isOpaque()) {
+                return projectDirectory.resolve(uri.getSchemeSpecificPart()).normalize();
+            }
+            return Path.of(uri);
+        }
+        return repository.contains("://") ? null : projectDirectory.resolve(repository).normalize();
+    }
+
+    static Path localRepository(CliOptions options) {
+        if (options.localRepository() != null) {
+            return options.localRepository().toAbsolutePath().normalize();
+        }
+        String named = System.getenv("MICRONAUT_LOCAL_REPOSITORY");
+        if (named == null || named.isBlank()) {
+            named = System.getProperty("maven.repo.local");
+        }
+        return (named == null || named.isBlank() ? Path.of(System.getProperty("user.home"), ".m2", "repository") : Path.of(named))
+            .toAbsolutePath().normalize();
+    }
+
+    static Optional<String> lockChanged(ProjectDependencies.Resolved dependencies, boolean locked) {
+        if (dependencies.lockUnchanged()) {
+            return Optional.empty();
+        }
+        if (!locked) {
+            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), "artifact"));
+        }
+        List<String> changes = new ArrayList<>();
+        if (!dependencies.added().isEmpty()) {
+            changes.add(counted(dependencies.added().size(), "artifact") + " added");
+        }
+        if (!dependencies.removed().isEmpty()) {
+            changes.add(counted(dependencies.removed().size(), "artifact") + " removed");
+        }
+        if (!dependencies.republished().isEmpty()) {
+            changes.add(counted(dependencies.republished().size(), "snapshot") + " published again");
+        }
+        return Optional.of(LOCK_FILE + " updated: " + String.join(", ", changes));
+    }
+
+    static String artifacts(List<Path> lists) throws IOException {
+        StringBuilder artifacts = new StringBuilder();
+        Set<String> told = new LinkedHashSet<>();
+        for (Path list : lists) {
+            for (String line : Files.readAllLines(list)) {
+                if (line.isBlank() || !told.add(line)) {
+                    continue;
+                }
+                artifacts.append(line).append(' ');
+                try {
+                    Path artifact = Path.of(line);
+                    artifacts.append(Files.size(artifact)).append(' ').append(Files.getLastModifiedTime(artifact).toMillis());
+                } catch (IOException | RuntimeException e) {
+                    artifacts.append("missing");
+                }
+                artifacts.append('\n');
+            }
+        }
+        return artifacts.toString();
+    }
+
+    static List<Path> withBuildScope(List<Path> classpath, List<Path> build) {
+        List<Path> launched = new ArrayList<>(classpath);
+        Set<Path> artifacts = new LinkedHashSet<>();
+        classpath.forEach(entry -> artifacts.add(artifact(entry)));
+        for (Path entry : build) {
+            if (artifacts.add(artifact(entry))) {
+                launched.add(entry);
+            }
+        }
+        return launched;
+    }
+
+    static List<Path> classpath(Project project, Libraries libraries, String scope) throws IOException {
+        Path file = project.classpathFile(scope);
+        if (!Files.isRegularFile(file)) {
+            throw new IllegalStateException("The dependencies of the project are not resolved: run `micronaut sync`");
+        }
+        List<Path> resolved = Files.readAllLines(file).stream().filter(line -> !line.isBlank()).map(Path::of).toList();
+        if (libraries.isEmpty() || !Set.of("runtime", "development-runtime", "test").contains(scope)) {
+            return resolved;
+        }
+        List<Path> entries = new ArrayList<>(libraries.classpath());
+        entries.addAll(resolved);
+        return entries;
+    }
+
+    static List<Path> inspector(Project project, CliOptions options, List<Path> classpath) throws IOException {
+        if (options.inspect() == null) {
+            return List.of();
+        }
+        return graalTool(project, options, classpath, "inspect", INSPECTOR, "micronaut dev --inspect", "an inspector");
+    }
+
+    static List<Path> graalTool(Project project, CliOptions options, List<Path> classpath, String name, String module, String command, String described) throws IOException {
+        String version = null;
+        for (Path entry : classpath) {
+            Path directory = entry.getParent();
+            if (directory != null && directory.getParent() != null && directory.getParent().getFileName() != null
+                && directory.getParent().getFileName().toString().equals("polyglot")
+                && entry.getFileName() != null && entry.getFileName().toString().startsWith("polyglot-")) {
+                version = directory.getFileName().toString();
+            }
+        }
+        if (version == null) {
+            throw new IllegalStateException("The application has no GraalVM on its class path that " + described + " could be added for");
+        }
+        List<Path> entries = resolvedBeside(project, options, name + "-" + version, name, module + ":" + version, command);
+        Set<Path> has = new LinkedHashSet<>();
+        classpath.forEach(entry -> has.add(artifact(entry)));
+        return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
+    }
+
+    static ReachabilityMetadata.Selection reachabilityMetadata(Project project, CliOptions options, List<Path> runtime) throws IOException {
+        ProjectModel.Build build = project.model().settings().build();
+        ProjectModel.Metadata named = build == null ? null : build.metadata();
+        if (named != null && Boolean.FALSE.equals(named.enabled())) {
+            return ReachabilityMetadata.Selection.NONE;
+        }
+        String version = metadataVersion(named);
+        Path extracted = project.state().resolve("native").resolve("reachability-metadata-" + version);
+        if (!Files.isDirectory(extracted)) {
+            Path archive = resolvedBeside(project, options, "native-metadata-" + version, "native-metadata", ReachabilityMetadata.coordinates(version),
+                "micronaut build --format native").stream()
+                .filter(entry -> entry.getFileName() != null && entry.getFileName().toString().endsWith("-repository.zip")).findFirst()
+                .orElseThrow(() -> new IllegalStateException("The reachability metadata " + version + " was resolved without its archive"));
+            try (InputStream content = Files.newInputStream(archive)) {
+                ReachabilityMetadata.extract(content, extracted);
+            }
+        }
+        Set<String> without = named == null || named.excludedModules() == null ? Set.of() : Set.copyOf(named.excludedModules());
+        List<String> artifacts = new ArrayList<>();
+        for (Path entry : runtime) {
+            String coordinates = coordinates(options, entry);
+            if (coordinates != null && !without.contains(coordinates.substring(0, coordinates.lastIndexOf(':')))) {
+                artifacts.add(coordinates);
+            }
+        }
+        return ReachabilityMetadata.select(extracted, artifacts);
+    }
+
+    static String metadataVersion(ProjectModel.Metadata named) {
+        if (named == null || named.version() == null || named.version().isBlank()) {
+            return CommandVersions.REACHABILITY_METADATA;
+        }
+        String version = named.version().strip();
+        if (!SAFE_VERSION.matcher(version).matches() || version.contains("..")) {
+            throw new IllegalArgumentException("Invalid build.metadata.version: " + version);
+        }
+        return version;
+    }
+
+    static String coordinates(CliOptions options, Path entry) {
+        Path repository = realOrNormalized(localRepository(options));
+        Path file = realOrNormalized(entry);
+        if (!file.startsWith(repository) || !Files.isRegularFile(file)) {
+            return null;
+        }
+        Path relative = repository.relativize(file);
+        int names = relative.getNameCount();
+        if (names < 4) {
+            return null;
+        }
+        String version = relative.getName(names - 2).toString();
+        String artifact = relative.getName(names - 3).toString();
+        StringBuilder group = new StringBuilder();
+        for (int i = 0; i < names - 3; i++) {
+            if (i > 0) {
+                group.append('.');
+            }
+            group.append(relative.getName(i));
+        }
+        return group + ":" + artifact + ":" + version;
+    }
+
+    private static List<Path> resolvedBeside(Project project, CliOptions options, String name, String lockName, String coordinates, String command) throws IOException {
+        Path resolved = project.classpathFile(name);
+        List<Path> entries = Files.isRegularFile(resolved) ? Files.readAllLines(resolved).stream().filter(line -> !line.isBlank()).map(Path::of).toList() : List.of();
+        if (entries.isEmpty() || !entries.stream().allMatch(Files::isRegularFile)) {
+            ProjectModel.Settings settings = project.model().settings();
+            ProjectModel.Dependencies own = settings.dependencies();
+            ProjectModel.Dependencies tool = new ProjectModel.Dependencies(List.of(coordinates), List.of(), List.of(), List.of(), own.boms(), own.exclusions(),
+                own.artifactExclusions());
+            ProjectModel model = new ProjectModel(project.model().project(), project.model().buildSystem(), new ProjectModel.Settings(settings.coreVersion(), settings.platformVersion(),
+                settings.repositories(), settings.packaging(), tool, settings.run(), settings.controlPanel(), settings.build(), settings.test(), settings.sources(), settings.toolchain(),
+                settings.validation(), settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+            Path lock = project.state().resolve("resolved").resolve(lockName + ".lock");
+            entries = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(new ProjectDependencies.Request(model, project.directory(), localRepository(options), options.offline(),
+                List.of(InstallScope.RUNTIME), project.directory().relativize(lock).toString(), ProjectDependencies.Lock.RENEW, "Micronaut", command,
+                command)).classpaths().getOrDefault(InstallScope.RUNTIME, List.of());
+            JvmCommand.write(resolved, String.join("\n", entries.stream().map(Path::toString).toList()) + "\n");
+        }
+        return entries;
+    }
+
+    private static String inputs(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository) throws IOException {
+        return project.described() + "\n" + libraries.described() + "\n"
+            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
+            + "\n" + ProjectDependencies.environment() + "\n" + JvmCommand.installed();
+    }
+
+    private static Path artifact(Path entry) {
+        Path version = entry.getParent();
+        return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
+    }
+
+    private static Path realOrNormalized(Path path) {
+        try {
+            return Files.exists(path) ? path.toRealPath() : path.toAbsolutePath().normalize();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize();
+        }
+    }
+
+    private static String counted(int count, String what) {
+        return count + " " + what + (count == 1 ? "" : "s");
+    }
+}

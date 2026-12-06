@@ -191,7 +191,23 @@ class InfoCommandTest {
         assertEquals(0, MicronautMain.run(new String[] {"version"}));
         assertEquals(0, MicronautMain.run(new String[] {"info", "--help"}));
         assertEquals(2, MicronautMain.run(new String[] {"info", "--json"}));
+        assertEquals(2, MicronautMain.run(new String[] {"info", "--project-dir"}));
         assertEquals(0, MicronautMain.run(new String[] {"info", "--project-dir", directory.toString()}));
+    }
+
+    @Test
+    void doesNotMutateWorkspaceStateAndHandlesMissingFeaturesLine() throws IOException {
+        Path workspace = Files.createDirectories(directory.resolve("ws"));
+        Files.writeString(workspace.resolve("package.json"), "{ \"name\": \"ws\", \"workspaces\": [\"app\"] }");
+        Files.writeString(Files.createDirectories(workspace.resolve("node_modules/vitest")).resolve("package.json"), "{ \"version\": \"5.1.0\" }");
+        Path app = Files.createDirectories(workspace.resolve("app"));
+        Files.writeString(app.resolve("package.json"), "{ \"name\": \"app\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        Files.writeString(app.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\n");
+        Files.createDirectories(app.resolve("node_modules/other"));
+
+        List<String> lines = InfoCommand.project(app);
+        assertTrue(has(lines, "Vitest", "5.1.0"), lines.toString());
+        assertFalse(Files.exists(app.resolve(".micronaut")));
     }
 
     private static boolean has(List<String> lines, String label, String value) {

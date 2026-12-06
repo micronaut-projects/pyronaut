@@ -1,0 +1,44 @@
+{
+  "reflection": [
+    {
+      "type": "io.micronaut.pyronaut.install.PyronautInstallMain",
+      "fields": [
+        {
+          "name": "color"
+        },
+        {
+          "name": "dependencies"
+        },
+        {
+          "name": "offline"
+        },
+        {
+          "name": "progress"
+        },
+        {
+          "name": "projectDir"
+        },
+        {
+          "name": "localRepository"
+        },
+        {
+          "name": "refresh"
+        },
+        {
+          "name": "scope"
+        }
+      ]
+    },
+    {
+      "type": "picocli.CommandLine$AutoHelpMixin",
+      "fields": [
+        {
+          "name": "helpRequested"
+        },
+        {
+          "name": "versionRequested"
+        }
+      ]
+    }
+  ]
+}

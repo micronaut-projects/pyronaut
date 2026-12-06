@@ -99,5 +99,29 @@ class UpgradeCommandTest {
         assertEquals(2, MicronautMain.run(new String[] {"upgrade", "--project-dir", directory.resolve("none").toString()}));
         assertEquals(2, MicronautMain.run(new String[] {"upgrade", "--latest"}));
         assertEquals(0, MicronautMain.run(new String[] {"upgrade", "--help"}));
+        assertEquals(2, MicronautMain.run(new String[] {"upgrade", "--project-dir"}));
+    }
+
+    @Test
+    void avoidsNestedKeysHandlesMultiKeyObjectsAndRejectsMalformedJson() throws IOException {
+        String multiKey = """
+            {
+              "micronaut": {
+                "core": { "repositories": ["central"], "version": "5.2.0" },
+                "platform": "5.2.0",
+                "nested": { "core": "1.0.0", "platform": "1.0.0" }
+              }
+            }
+            """;
+        UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(multiKey, "5.4.0", "5.3.0");
+        assertTrue(upgrade.description().contains("\"version\": \"5.4.0\""), upgrade.description());
+        assertTrue(upgrade.description().contains("\"platform\": \"5.3.0\""), upgrade.description());
+        assertTrue(upgrade.description().contains("\"nested\": { \"core\": \"1.0.0\", \"platform\": \"1.0.0\" }"), upgrade.description());
+
+        // Unterminated trailing quote should return null instead of throwing StringIndexOutOfBoundsException
+        assertEquals(null, UpgradeCommand.micronautField("{ \"micronaut\": \""));
+
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"core\": ");
+        assertEquals(1, MicronautMain.run(new String[] {"upgrade", "--project-dir", directory.toString()}));
     }
 }

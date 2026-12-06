@@ -898,4 +898,67 @@ class PyronautNativeBuildMainTest {
             """.formatted(group, artifact, version));
         return jar;
     }
+
+    @Test
+    void preservesUserLogbackJarsAndRejectsUnsafeMetadataUrlsAndParentInheritedPom(@TempDir Path root) throws Exception {
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.build.metadata]
+            repository-url = "http://evil.example.com/repo.zip"
+            """);
+        overwriteRuntimeManifest(project, List.of());
+        PyronautNativeBuildMain failing = new PyronautNativeBuildMain(
+            PythonProject.reader(),
+            (cmd, dir) -> 0,
+            (uri, dir) -> {
+                throw new IOException("must not download");
+            }
+        );
+        assertEquals(8, new CommandLine(failing).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image"));
+
+        Path disabled = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.build.metadata]
+            enabled = false
+            """);
+        Path userLogback = createJarWithPomParent(
+            disabled.resolve(".m2/repository/net/logstash/logback/logstash-logback-encoder/8.0/logstash-logback-encoder-8.0.jar"),
+            "net.logstash.logback",
+            "logstash-logback-encoder",
+            "8.0"
+        );
+        overwriteRuntimeManifest(disabled, List.of(userLogback.toString()));
+        List<List<String>> executed = new ArrayList<>();
+        PyronautNativeBuildMain ok = new PyronautNativeBuildMain(
+            PythonProject.reader(),
+            (cmd, dir) -> {
+                executed.add(List.copyOf(cmd));
+                return 0;
+            },
+            (uri, dir) -> {
+            }
+        );
+        assertEquals(0, new CommandLine(ok).execute("--project-dir", disabled.toString(), "--native-image-executable", "/tmp/native-image"));
+        String cp = executed.getFirst().get(executed.getFirst().indexOf("-cp") + 1);
+        assertTrue(cp.contains("logstash-logback-encoder-8.0.jar"), cp);
+    }
+
+    private static Path createJarWithPomParent(Path jar, String group, String artifact, String version) throws IOException {
+        createJar(jar);
+        Files.writeString(jar.resolveSibling(artifact + "-" + version + ".pom"), """
+            <project>
+              <parent>
+                <groupId>%s</groupId>
+                <artifactId>parent-pom</artifactId>
+                <version>%s</version>
+              </parent>
+              <artifactId>%s</artifactId>
+            </project>
+            """.formatted(group, version, artifact));
+        return jar;
+    }
 }

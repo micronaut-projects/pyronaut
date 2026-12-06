@@ -26,11 +26,17 @@ import java.util.Map;
  * of.
  */
 final class Json {
+    private static final int MAX_DEPTH = 512;
+    private static final java.util.regex.Pattern RFC_NUMBER = java.util.regex.Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+
     private final String text;
     private int at;
 
     private Json(String text) {
         this.text = text;
+        if (text.startsWith("\uFEFF")) {
+            this.at = 1;
+        }
     }
 
     /**
@@ -40,7 +46,7 @@ final class Json {
      */
     static Object parse(String text) {
         Json json = new Json(text);
-        Object value = json.value();
+        Object value = json.value(0);
         json.space();
         if (json.at != text.length()) {
             throw json.unexpected();
@@ -92,6 +98,16 @@ final class Json {
             text.append('\n').append(indent).append(']');
         } else if (value instanceof String string) {
             quote(string, text);
+        } else if (value instanceof Double d) {
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("Non-finite JSON number: " + d);
+            }
+            text.append(d);
+        } else if (value instanceof Float f) {
+            if (!Float.isFinite(f)) {
+                throw new IllegalArgumentException("Non-finite JSON number: " + f);
+            }
+            text.append(f);
         } else {
             text.append(value);
         }
@@ -121,7 +137,10 @@ final class Json {
         text.append('"');
     }
 
-    private Object value() {
+    private Object value(int depth) {
+        if (depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("JSON nesting exceeds limit of " + MAX_DEPTH);
+        }
         space();
         if (at >= text.length()) {
             throw unexpected();
@@ -139,7 +158,7 @@ final class Json {
                 String key = string();
                 space();
                 expect(':');
-                object.put(key, value());
+                object.put(key, value(depth + 1));
                 space();
             } while (peek(','));
             expect('}');
@@ -153,7 +172,7 @@ final class Json {
                 return array;
             }
             do {
-                array.add(value());
+                array.add(value(depth + 1));
                 space();
             } while (peek(','));
             expect(']');
@@ -182,8 +201,22 @@ final class Json {
             throw unexpected();
         }
         String number = text.substring(start, at);
+        if (!RFC_NUMBER.matcher(number).matches()) {
+            throw unexpected();
+        }
         try {
-            return number.matches("-?\\d+") ? (Object) Long.valueOf(number) : (Object) Double.valueOf(number);
+            if (number.indexOf('.') < 0 && number.indexOf('e') < 0 && number.indexOf('E') < 0) {
+                try {
+                    return Long.valueOf(number);
+                } catch (NumberFormatException ignored) {
+                    // Fall through to finite double for integers outside long range.
+                }
+            }
+            double parsed = Double.parseDouble(number);
+            if (!Double.isFinite(parsed)) {
+                throw unexpected();
+            }
+            return parsed;
         } catch (NumberFormatException e) {
             throw unexpected();
         }
@@ -200,6 +233,9 @@ final class Json {
             if (c == '"') {
                 return value.toString();
             }
+            if (c < 0x20) {
+                throw unexpected();
+            }
             if (c != '\\') {
                 value.append(c);
                 continue;
@@ -209,6 +245,7 @@ final class Json {
             }
             char escaped = text.charAt(at++);
             switch (escaped) {
+                case '"', '\\', '/' -> value.append(escaped);
                 case 'n' -> value.append('\n');
                 case 't' -> value.append('\t');
                 case 'r' -> value.append('\r');
@@ -218,10 +255,18 @@ final class Json {
                     if (at + 4 > text.length()) {
                         throw unexpected();
                     }
-                    value.append((char) Integer.parseInt(text.substring(at, at + 4), 16));
+                    String hex = text.substring(at, at + 4);
+                    for (int i = 0; i < 4; i++) {
+                        char h = hex.charAt(i);
+                        boolean isHex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
+                        if (!isHex) {
+                            throw unexpected();
+                        }
+                    }
+                    value.append((char) Integer.parseInt(hex, 16));
                     at += 4;
                 }
-                default -> value.append(escaped);
+                default -> throw unexpected();
             }
         }
     }

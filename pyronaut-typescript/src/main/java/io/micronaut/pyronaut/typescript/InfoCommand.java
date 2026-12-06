@@ -35,6 +35,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
@@ -89,7 +92,12 @@ final class InfoCommand {
                 System.out.print(USAGE);
                 return 0;
             }
-            if (argument.equals("--project-dir") && i + 1 < arguments.size()) {
+            if (argument.equals("--project-dir")) {
+                if (i + 1 >= arguments.size()) {
+                    System.err.println("micronaut info: missing value for --project-dir");
+                    System.err.print(USAGE);
+                    return 2;
+                }
                 directory = Path.of(arguments.get(++i));
             } else {
                 System.err.println("micronaut info: unknown argument " + argument);
@@ -99,9 +107,33 @@ final class InfoCommand {
         }
         List<String> lines = new ArrayList<>(command(installed));
         lines.add("");
-        lines.addAll(machine(JavaToolchain.ofThisMachine(line -> { }).find(JavaToolchain.JAVA_VERSION), tool("node", "--version"), tool(npm(), "--version")));
+        Path targetDirectory = directory;
+        Optional<Jdk> jdk;
+        String node;
+        String npmVersion;
+        List<String> projectLines;
+        try (ExecutorService probes = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Optional<Jdk>> jdkFuture = probes.submit(() -> JavaToolchain.ofThisMachine(line -> { }).find(JavaToolchain.JAVA_VERSION));
+            Future<String> nodeFuture = probes.submit(() -> tool("node", "--version"));
+            Future<String> npmFuture = probes.submit(() -> tool(npm(), "--version"));
+            Future<List<String>> projectFuture = probes.submit(() -> project(targetDirectory));
+            jdk = jdkFuture.get();
+            node = nodeFuture.get();
+            npmVersion = npmFuture.get();
+            projectLines = projectFuture.get();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException ioe) {
+                throw ioe;
+            }
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IOException("Failed to collect environment info", cause);
+        }
+        lines.addAll(machine(jdk, node, npmVersion));
         lines.add("");
-        lines.addAll(project(directory));
+        lines.addAll(projectLines);
         lines.forEach(System.out::println);
         return 0;
     }
@@ -127,13 +159,18 @@ final class InfoCommand {
         } else {
             for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
                 Path jar = Path.of(entry).toAbsolutePath();
-                if (jar.getFileName() != null && jar.getFileName().toString().startsWith(COMMAND_JAR) && jar.getParent() != null) {
+                if (jar.getFileName() != null && matchesCommandJar(jar.getFileName().toString()) && jar.getParent() != null) {
                     // lib/<the jar> of the same package
                     home = jar.getParent().getParent();
+                    break;
                 }
             }
         }
         return installed(home, executable);
+    }
+
+    private static boolean matchesCommandJar(String fileName) {
+        return fileName.endsWith(".jar") && (fileName.equals(COMMAND_JAR + ".jar") || fileName.startsWith(COMMAND_JAR + "-"));
     }
 
     /**
@@ -203,11 +240,15 @@ final class InfoCommand {
         lines.add(line("packaged as", project.format()));
         lines.add(line("sources", project.directory().relativize(project.sources()) + ", tests in " + project.directory().relativize(project.tests())));
         lines.add(line("TypeScript compiler", compiler(project)));
-        String vitest = packageVersion(project.nodeModules().resolve("vitest"));
+        Path vitestDir = NodeModules.resolvePackage(project.directory(), "vitest");
+        String vitest = vitestDir == null ? null : packageVersion(vitestDir);
         lines.add(line("Vitest", vitest == null ? "not installed" : vitest));
         Path features = project.directory().resolve(AddCommand.FEATURES_FILE);
         if (Files.isRegularFile(features)) {
-            lines.add(line("features", String.join(", ", AddCommand.features(Files.readString(features)))));
+            List<String> featureList = AddCommand.features(Files.readString(features));
+            if (featureList != null && !featureList.isEmpty()) {
+                lines.add(line("features", String.join(", ", featureList)));
+            }
         }
         lines.add(line("test resources", project.testResources() ? "on" : "off"));
         if (project.web() != null) {
@@ -254,7 +295,7 @@ final class InfoCommand {
     private static String compiler(Project project) {
         Path tsc;
         try {
-            tsc = project.tsc();
+            tsc = project.tsc(true);
         } catch (IllegalStateException e) {
             return "not installed: run `npm install`";
         }
@@ -270,7 +311,18 @@ final class InfoCommand {
             return null;
         }
         try {
-            return Json.parse(Files.readString(file)) instanceof Map<?, ?> read && read.get("version") instanceof String version && !version.isBlank() ? version : null;
+            Path realDirectory = directory.toRealPath();
+            Path realFile = file.toRealPath();
+            if (!realFile.startsWith(realDirectory)) {
+                return null;
+            }
+            if (!(Json.parse(Files.readString(realFile)) instanceof Map<?, ?> read)) {
+                return null;
+            }
+            if (read.get("name") instanceof String packageName && (packageName.contains("..") || packageName.contains("\\"))) {
+                return null;
+            }
+            return read.get("version") instanceof String version && !version.isBlank() ? version : null;
         } catch (IOException | IllegalArgumentException e) {
             return null;
         }

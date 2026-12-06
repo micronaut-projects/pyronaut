@@ -20,9 +20,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
@@ -664,10 +668,14 @@ public final class PyronautNativeImageBuilder {
 
     private static List<String> effectiveCommonArguments(Collection<Path> classpath) {
         List<String> arguments = new ArrayList<>();
+        Set<String> indexedPackages = null;
         for (String argument : COMMON_ARGUMENTS) {
             if (!argument.startsWith("-H:Preserve=package=")) {
                 arguments.add(argument);
                 continue;
+            }
+            if (indexedPackages == null) {
+                indexedPackages = indexClasspathPackages(classpath);
             }
             String selectors = argument.substring("-H:Preserve=".length());
             for (String selector : selectors.split(",")) {
@@ -682,7 +690,7 @@ public final class PyronautNativeImageBuilder {
                 String packagePrefix = packageName.endsWith(".*")
                     ? packageName.substring(0, packageName.length() - 2)
                     : packageName;
-                if (containsPackage(classpath, packagePrefix)) {
+                if (hasIndexedPackage(indexedPackages, packagePrefix)) {
                     arguments.add("-H:Preserve=" + selector);
                 }
             }
@@ -700,34 +708,57 @@ public final class PyronautNativeImageBuilder {
             .anyMatch(candidate -> candidate.equals(packagePrefix) || candidate.startsWith(packagePrefix + "."));
     }
 
-    private static boolean containsPackage(Collection<Path> classpath, String packageName) {
-        String prefix = packageName.replace('.', '/') + "/";
+    private static boolean hasIndexedPackage(Set<String> indexedPackages, String packagePrefix) {
+        if (indexedPackages.contains(packagePrefix)) {
+            return true;
+        }
+        String childPrefix = packagePrefix + ".";
+        for (String candidate : indexedPackages) {
+            if (candidate.startsWith(childPrefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Set<String> indexClasspathPackages(Collection<Path> classpath) {
+        Set<String> packages = new HashSet<>();
         for (Path entry : classpath) {
             if (Files.isDirectory(entry)) {
-                Path packageDirectory = entry.resolve(prefix);
-                if (Files.isDirectory(packageDirectory)) {
-                    try (var files = Files.walk(packageDirectory)) {
-                        if (files.anyMatch(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".class"))) {
-                            return true;
-                        }
-                    } catch (IOException ignored) {
-                        // Native-image will report unreadable classpath entries itself.
-                    }
+                try (var files = Files.walk(entry)) {
+                    files.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".class"))
+                        .forEach(file -> {
+                            Path relative = entry.relativize(file).getParent();
+                            if (relative != null) {
+                                String pkg = relative.toString().replace('\\', '/').replace('/', '.');
+                                if (!pkg.isEmpty()) {
+                                    packages.add(pkg);
+                                }
+                            }
+                        });
+                } catch (IOException ignored) {
+                    // Native-image will report unreadable classpath entries itself.
                 }
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                // ZipFile reads only the central directory; streaming the jar would inflate every entry
+                // Single pass over the central directory per JAR instead of rescanning per preserved package.
                 try (ZipFile zip = new ZipFile(entry.toFile())) {
-                    if (zip.stream().anyMatch(zipEntry -> !zipEntry.isDirectory()
-                        && zipEntry.getName().startsWith(prefix)
-                        && zipEntry.getName().endsWith(".class"))) {
-                        return true;
+                    Enumeration<? extends ZipEntry> entries = zip.entries();
+                    while (entries.hasMoreElements()) {
+                        ZipEntry zipEntry = entries.nextElement();
+                        String name = zipEntry.getName();
+                        if (!zipEntry.isDirectory() && name.endsWith(".class")) {
+                            int slash = name.lastIndexOf('/');
+                            if (slash > 0) {
+                                packages.add(name.substring(0, slash).replace('/', '.'));
+                            }
+                        }
                     }
                 } catch (IOException ignored) {
                     // Native-image will report unreadable classpath entries itself.
                 }
             }
         }
-        return false;
+        return packages;
     }
 
     /**

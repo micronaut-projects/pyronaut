@@ -84,4 +84,20 @@ class NativeLogbackTest {
             ]
             """, NativeLogback.configuration(List.of("a.B", "c.D$E")));
     }
+
+    @Test
+    void extractsConverterClassPlaceholderDefaultRelativeIncludeFileAndReachabilityMetadata() {
+        String xml = """
+            <configuration>
+                <conversionRule conversionWord="custom" converterClass="com.example.CustomConverter"/>
+                <appender name="DEF" class="${APPENDER_CLASS:-com.example.DefaultAppender}"/>
+                <include file="logging/local.xml"/>
+                <include file="../escape.xml"/>
+            </configuration>
+            """;
+        assertEquals(Set.of("com.example.CustomConverter", "com.example.DefaultAppender"), NativeLogback.classes(xml));
+        assertEquals(Set.of("logging/local.xml"), NativeLogback.includes(xml));
+        String v1 = NativeLogback.reachabilityMetadataConfiguration(List.of("com.example.CustomConverter"));
+        assertTrue(v1.contains("\"reflection\"") && v1.contains("\"type\": \"com.example.CustomConverter\""), v1);
+    }
 }

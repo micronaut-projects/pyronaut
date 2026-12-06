@@ -63,11 +63,29 @@ final class Libraries {
     }
 
     private static void find(Project project, Map<Path, Library> found, Set<Path> within) throws IOException {
-        Path nodeModules = project.nodeModules();
         for (String name : project.npmDependencies()) {
-            Path installed = nodeModules.resolve(name);
+            if (!isSafePackageName(name)) {
+                continue;
+            }
+            Path installed = resolvePackage(project, name);
+            if (installed == null) {
+                continue;
+            }
             Path description = installed.resolve(Project.FILE_NAME);
-            if (!Files.isRegularFile(description) || !(Json.parse(Files.readString(description)) instanceof Map<?, ?> described) || !described.containsKey(Project.FIELD)) {
+            if (!Files.isRegularFile(description)) {
+                continue;
+            }
+            String content = Files.readString(description);
+            Object parsed;
+            try {
+                parsed = Json.parse(content);
+            } catch (IllegalArgumentException e) {
+                if (!content.contains("\"" + Project.FIELD + "\"")) {
+                    continue;
+                }
+                throw e;
+            }
+            if (!(parsed instanceof Map<?, ?> described) || !described.containsKey(Project.FIELD)) {
                 continue;
             }
             Path real = installed.toRealPath();
@@ -95,6 +113,30 @@ final class Libraries {
             find(library, found, inner);
             found.put(real, new Library(name, library, worked, worked ? null : jar));
         }
+    }
+
+    private static boolean isSafePackageName(String name) {
+        if (name == null || name.isBlank() || name.contains("\\") || name.contains("..")) {
+            return false;
+        }
+        return !Path.of(name).isAbsolute();
+    }
+
+    // Node-style upward node_modules resolution supporting hoisted transitive libraries without mutating .pnpm
+    private static Path resolvePackage(Project project, String name) {
+        Path directRoot = project.nodeModules().toAbsolutePath().normalize();
+        Path direct = directRoot.resolve(name).normalize();
+        if (direct.startsWith(directRoot) && Files.isRegularFile(direct.resolve(Project.FILE_NAME))) {
+            return direct;
+        }
+        for (Path dir = project.directory().toAbsolutePath().normalize(); dir != null; dir = dir.getParent()) {
+            Path modules = dir.resolve("node_modules");
+            Path candidate = modules.resolve(name).normalize();
+            if (candidate.startsWith(modules) && Files.isRegularFile(candidate.resolve(Project.FILE_NAME))) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     boolean isEmpty() {
@@ -160,21 +202,54 @@ final class Libraries {
         ProjectModel.Settings settings = model.settings();
         ProjectModel.Dependencies own = settings.dependencies();
         List<String> runtime = new ArrayList<>(own.runtime());
+        List<String> boms = new ArrayList<>(own.boms() == null ? List.of() : own.boms());
+        Set<String> exclusions = new LinkedHashSet<>(own.exclusions() == null ? List.of() : own.exclusions());
+        Map<String, Set<String>> artifactExclusions = new LinkedHashMap<>();
+        if (own.artifactExclusions() != null) {
+            own.artifactExclusions().forEach((k, v) -> artifactExclusions.put(k, new LinkedHashSet<>(v)));
+        }
+        Set<String> repositories = new LinkedHashSet<>(settings.repositories() == null ? List.of() : settings.repositories());
         for (Library library : libraries) {
-            for (String artifact : library.project().model().settings().dependencies().runtime()) {
-                // by its group and its name: the version the project names is the one that is resolved
-                String[] parts = artifact.split(":");
-                String named = parts.length > 1 ? parts[0] + ":" + parts[1] : artifact;
-                if (runtime.stream().noneMatch(has -> has.equals(named) || has.startsWith(named + ":"))) {
-                    runtime.add(artifact);
+            ProjectModel.Settings libSettings = library.project().model().settings();
+            if (libSettings.repositories() != null) {
+                repositories.addAll(libSettings.repositories());
+            }
+            ProjectModel.Dependencies libDeps = libSettings.dependencies();
+            for (String artifact : libDeps.runtime()) {
+                addIfModuleAbsent(runtime, artifact);
+            }
+            if (libDeps.boms() != null) {
+                for (String bom : libDeps.boms()) {
+                    addIfModuleAbsent(boms, bom);
                 }
             }
+            if (libDeps.exclusions() != null) {
+                exclusions.addAll(libDeps.exclusions());
+            }
+            if (libDeps.artifactExclusions() != null) {
+                libDeps.artifactExclusions().forEach((k, v) ->
+                    artifactExclusions.computeIfAbsent(k, ignored -> new LinkedHashSet<>()).addAll(v));
+            }
         }
-        ProjectModel.Dependencies dependencies = new ProjectModel.Dependencies(runtime, own.developmentRuntime(), own.build(), own.test(), own.boms(), own.exclusions(),
-            own.artifactExclusions());
-        return new ProjectModel(model.project(), model.buildSystem(), new ProjectModel.Settings(settings.coreVersion(), settings.platformVersion(), settings.repositories(),
-            settings.packaging(), dependencies, settings.run(), settings.controlPanel(), settings.build(), settings.test(), settings.sources(), settings.toolchain(),
-            settings.validation(), settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+        Map<String, List<String>> mergedArtifactExclusions = new LinkedHashMap<>();
+        artifactExclusions.forEach((k, v) -> mergedArtifactExclusions.put(k, List.copyOf(v)));
+        ProjectModel.Dependencies dependencies = new ProjectModel.Dependencies(
+            runtime, own.developmentRuntime(), own.build(), own.test(),
+            boms, List.copyOf(exclusions), mergedArtifactExclusions
+        );
+        return new ProjectModel(model.project(), model.buildSystem(), new ProjectModel.Settings(
+            settings.coreVersion(), settings.platformVersion(), List.copyOf(repositories),
+            settings.packaging(), dependencies, settings.run(), settings.controlPanel(), settings.build(),
+            settings.test(), settings.sources(), settings.toolchain(), settings.validation(),
+            settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+    }
+
+    private static void addIfModuleAbsent(List<String> target, String coordinate) {
+        String[] parts = coordinate.split(":");
+        String named = parts.length > 1 ? parts[0] + ":" + parts[1] : coordinate;
+        if (target.stream().noneMatch(has -> has.equals(named) || has.startsWith(named + ":"))) {
+            target.add(coordinate);
+        }
     }
 
     /**
@@ -207,7 +282,8 @@ final class Libraries {
                 }
                 try (Stream<Path> files = Files.walk(root)) {
                     for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                        text.append(file).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                        text.append(file).append(' ').append(Files.getLastModifiedTime(file).toMillis())
+                            .append(' ').append(Files.size(file)).append('\n');
                     }
                 }
             }

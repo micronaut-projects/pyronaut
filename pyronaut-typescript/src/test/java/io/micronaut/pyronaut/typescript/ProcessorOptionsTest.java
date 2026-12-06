@@ -59,4 +59,20 @@ class ProcessorOptionsTest {
         Files.writeString(directory.resolve("application.json"), "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
         assertEquals(List.of("-Amicronaut.security.enabled=true"), ProcessorOptions.of(List.of(directory.resolve("missing"), directory)));
     }
+
+    @Test
+    void supportsFlatDottedKeysMergesAcrossRootsAndRejectsControlChars(@TempDir Path directory) throws IOException {
+        assertEquals(List.of("-Amicronaut.security.enabled=true", "-Amicronaut.security.token.jwt.enabled=false"),
+            ProcessorOptions.of("{\"micronaut.security.enabled\": true, \"micronaut\": {\"security.token.jwt.enabled\": false}}"));
+
+        Path first = Files.createDirectories(directory.resolve("first"));
+        Path second = Files.createDirectories(directory.resolve("second"));
+        Files.writeString(first.resolve("application.json"), "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        Files.writeString(second.resolve("application.json"), "{\"micronaut\": {\"security\": {\"enabled\": false, \"token\": {\"jwt\": {\"enabled\": true}}}}}");
+        assertEquals(List.of("-Amicronaut.security.enabled=true", "-Amicronaut.security.token.jwt.enabled=true"),
+            ProcessorOptions.of(List.of(first, second)));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> ProcessorOptions.of("{\"micronaut\": {\"security\": {\"bad\\nkey\": true}}}"));
+    }
 }

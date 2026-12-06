@@ -2,6 +2,9 @@ package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.python.PythonProject;
+import io.micronaut.pyronaut.resolve.DependencyLock;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,7 +43,6 @@ final class DependencyLockTest {
     void restoreRepositories() {
         restore("maven.repo.local", previousMavenRepoLocal);
         restore("pyronaut.ide-stubs.cache-dir", previousIdeStubsCache);
-        DependencyLock.activate(null);
     }
 
     @Test

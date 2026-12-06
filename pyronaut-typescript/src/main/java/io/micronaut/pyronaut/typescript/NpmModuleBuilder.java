@@ -1,0 +1,207 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * Bundles runtime-loadable JavaScript modules from {@code node_modules} into {@code .micronaut/npm/<kind>}, with
+ * workspace/pnpm-aware caching and safe directory swapping.
+ */
+final class NpmModuleBuilder {
+
+    private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
+    private static final Set<String> IGNORED_DIRS = Set.of("node_modules", ".git", "dist");
+
+    private NpmModuleBuilder() {
+    }
+
+    static int build(Project project, Libraries libraries, JvmCommand jvm, String kind, List<String> named, List<String> told)
+        throws IOException, InterruptedException {
+        Set<String> libraryNames = libraries.names();
+        Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
+        Path nodeModules = project.nodeModules();
+        libraries.npmDependencies().stream().filter(name -> Files.isDirectory(nodeModules.resolve(name))).forEach(wanted::add);
+        List<String> packages = List.copyOf(wanted);
+        Path output = project.npmModules(kind);
+        if (packages.isEmpty() || !Files.isDirectory(nodeModules)) {
+            JvmCommand.deleteRecursively(output);
+            return 0;
+        }
+        long started = System.nanoTime();
+        Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
+        String inputs = JvmCommand.digest(installedPackages(project, libraries, packages));
+        if (Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
+            return 0;
+        }
+        String suffix = ".new." + Long.toHexString(System.nanoTime());
+        Path staged = output.resolveSibling(output.getFileName() + suffix);
+        Path replaced = output.resolveSibling(output.getFileName() + ".old." + Long.toHexString(System.nanoTime()));
+        JvmCommand.deleteRecursively(staged);
+        List<String> command = new ArrayList<>(jvm.java(project, DependencySync.classpath(project, libraries, "build")));
+        command.add("-Dslf4j.internal.verbosity=ERROR");
+        command.add(NPM_TOOL);
+        command.add(nodeModules.toString());
+        command.add(staged.toString());
+        command.addAll(packages);
+        Set<String> heard = project.installedFor(told);
+        Process process = jvm.process(project, command).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        Thread ending = new Thread(process::destroy, "micronaut-child");
+        Runtime.getRuntime().addShutdownHook(ending);
+        int status;
+        try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = said.readLine()) != null) {
+                if (!line.startsWith("warning: ") || heard.contains(warned(line))) {
+                    System.err.println(line);
+                }
+            }
+            status = process.waitFor();
+        } finally {
+            try {
+                Runtime.getRuntime().removeShutdownHook(ending);
+            } catch (IllegalStateException ignored) {
+                // Shutdown already in progress.
+            }
+        }
+        try {
+            if (status == 0) {
+                swapDirectories(output, staged, replaced);
+                JvmCommand.write(stamp, inputs);
+            }
+        } finally {
+            JvmCommand.deleteRecursively(staged);
+            JvmCommand.deleteRecursively(replaced);
+        }
+        jvm.timed("npm packages read", started);
+        return status;
+    }
+
+    static String said(String line, Set<String> heard, boolean traced) {
+        if (line.startsWith("needs: ")) {
+            String text = line.substring("needs: ".length());
+            int end = text.indexOf(": ");
+            if (end < 0 || !heard.contains(text.substring(0, end))) {
+                return null;
+            }
+            return "[micronaut] The npm package " + text.substring(0, end) + text.substring(end + 1);
+        }
+        if (!line.startsWith("warning: ")) {
+            return line;
+        }
+        if (!heard.contains(warned(line))) {
+            return null;
+        }
+        return traced || !line.contains(" modules of Node.js the run time does not have") ? line : null;
+    }
+
+    static String warned(String line) {
+        String text = line.substring("warning: ".length());
+        int end = text.indexOf(": ");
+        return end < 0 ? text : text.substring(0, end);
+    }
+
+    private static void swapDirectories(Path output, Path staged, Path replaced) throws IOException {
+        Files.createDirectories(output.getParent());
+        if (Files.exists(output)) {
+            try {
+                Files.move(output, replaced);
+            } catch (IOException locked) {
+                // Windows may hold a brief handle lock on the old output directory; delete staged cleanly and retry once.
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                JvmCommand.deleteRecursively(output);
+                if (Files.exists(output)) {
+                    throw locked;
+                }
+            }
+        }
+        Files.move(staged, output);
+    }
+
+    static String installedPackages(Project project, Libraries libraries, List<String> packages) throws IOException {
+        Path nodeModules = project.nodeModules();
+        StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
+        for (String name : packages) {
+            Path pkgDir = nodeModules.resolve(name);
+            Path description = pkgDir.resolve("package.json");
+            if (Files.isRegularFile(description)) {
+                installed.append(nodeModules.relativize(description)).append(' ')
+                    .append(Files.size(description)).append(' ')
+                    .append(Files.getLastModifiedTime(description).toMillis()).append('\n');
+            }
+            if (Files.isSymbolicLink(pkgDir)) {
+                // Distinguish pnpm/store symlinks (real path still inside node_modules) from locally worked packages.
+                Path real = pkgDir.toRealPath();
+                boolean storePackage = Stream.iterate(real, Objects::nonNull, Path::getParent)
+                    .anyMatch(dir -> dir.getFileName() != null && "node_modules".equals(dir.getFileName().toString()));
+                if (!storePackage && Files.isDirectory(real)) {
+                    appendWorkedPackageListing(installed, real);
+                }
+            }
+        }
+        for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
+            Path marker = nodeModules.resolve(written);
+            if (Files.isRegularFile(marker)) {
+                installed.append(written).append(' ')
+                    .append(Files.size(marker)).append(' ')
+                    .append(Files.getLastModifiedTime(marker).toMillis()).append('\n');
+            }
+        }
+        return installed.append(Files.readString(project.classpathFile("build"))).toString();
+    }
+
+    private static void appendWorkedPackageListing(StringBuilder builder, Path root) throws IOException {
+        List<String> lines = new ArrayList<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(root) && dir.getFileName() != null && IGNORED_DIRS.contains(dir.getFileName().toString())) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isRegularFile()) {
+                    lines.add(root.relativize(file) + " " + attrs.size() + " " + Files.getLastModifiedTime(file).toMillis());
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        Collections.sort(lines);
+        lines.forEach(line -> builder.append(line).append('\n'));
+    }
+}

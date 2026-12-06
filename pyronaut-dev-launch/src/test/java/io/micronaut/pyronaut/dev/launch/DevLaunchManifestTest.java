@@ -28,6 +28,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -112,5 +113,14 @@ class DevLaunchManifestTest {
         RelaunchMarker.mark(state, "left by a process that was stopped");
         DevLaunchManifest.in(state, project).write("dev.properties", "Written by a test");
         assertFalse(Files.exists(RelaunchMarker.in(state)));
+    }
+
+    @Test
+    void rejectsPathTraversalAndControlCharactersInManifestAndArgfiles() {
+        Path state = project.resolve(".state/dev");
+        DevLaunchManifest manifest = DevLaunchManifest.in(state, project);
+        assertThrows(IllegalArgumentException.class, () -> manifest.argumentFile("../escape.argfile", List.of("a")));
+        assertThrows(IllegalArgumentException.class, () -> manifest.argumentFile("bad.argfile", List.of("ok\n--evil")));
+        assertThrows(IllegalArgumentException.class, () -> manifest.write("../dev.properties", "bad"));
     }
 }

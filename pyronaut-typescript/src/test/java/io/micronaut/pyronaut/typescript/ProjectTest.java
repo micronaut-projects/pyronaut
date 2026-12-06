@@ -298,4 +298,38 @@ class ProjectTest {
         Files.writeString(directory.resolve("node_modules/@acme/deep/package.json"), "not JSON");
         assertEquals(Set.of("zod", "zod-core", "absent", "@acme/deep"), project.installedFor(List.of("zod")));
     }
+
+    @Test
+    void handlesInlineTypesNonImportStringsPnpmSiblingBinariesAndResourceContainment() throws IOException {
+        assertEquals(
+            Set.of("mixed", "real-req"),
+            Project.imports("""
+                import { type OnlyA, type OnlyB } from "ignored-types";
+                import { type OnlyC, valueD } from "mixed";
+                const msg = 'select * from "fake-sql"';
+                const txt = "import x from 'not-imported'";
+                const req = require("real-req");
+                """));
+
+        // Resource escape outside project directory is rejected
+        Files.writeString(directory.resolve("app/package.json").getParent() != null ? Files.createDirectories(directory.resolve("app")).resolve("package.json") : directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.6\", \"sources\": { \"additionalResources\": [\"../outside\"] } } }");
+        assertThrows(IllegalArgumentException.class, () -> Project.load(directory.resolve("app")).resourceRoots());
+
+        // Pnpm sibling optional dependency lookup for esbuild & tsc
+        Path pnpmApp = Files.createDirectories(directory.resolve("pnpm-app"));
+        Files.writeString(pnpmApp.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String arch = System.getProperty("os.arch", "");
+        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        Path pnpmStore = Files.createDirectories(pnpmApp.resolve("node_modules/.pnpm/esbuild@1.0/node_modules/esbuild"));
+        Path esbuildBin = Files.createDirectories(pnpmStore.getParent().resolve("@esbuild/" + platform + "-" + cpu + (platform.equals("win32") ? "" : "/bin")))
+            .resolve(platform.equals("win32") ? "esbuild.exe" : "esbuild");
+        Files.writeString(esbuildBin, "");
+        Files.createSymbolicLink(pnpmApp.resolve("node_modules/esbuild"), pnpmStore);
+
+        Project loadedPnpm = Project.load(pnpmApp);
+        assertEquals(esbuildBin.toRealPath(), loadedPnpm.esbuild().toRealPath());
+    }
 }
