@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.IncrementalMode;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.livereload.LiveReloadScript;
 import io.micronaut.dev.loader.DevClassLoader;
@@ -104,6 +105,27 @@ class PyronautTestReloadTest {
     }
 
     @Test
+    void theApplicationAndTheTestsAreCompiledWithThePythonIncrementalModeOfTheProject() throws Exception {
+        Path devDir = Files.createDirectories(project.resolve("__pyronaut__/micronaut-dev/test"));
+        // read as the runtime reads it, so that a key it ignores fails here rather than falling back to conservative
+        DevManifest conservative = manifest(layout(""), devDir);
+        assertEquals(IncrementalMode.CONSERVATIVE, conservative.incrementalMode(SourceKind.PYTHON));
+        assertEquals(IncrementalMode.CONSERVATIVE, conservative.testView().incrementalMode(SourceKind.PYTHON));
+
+        DevManifest optimistic = manifest(layout("""
+
+            [tool.pyronaut.processor]
+            python-incremental-mode = "optimistic"
+            """), devDir);
+        assertEquals(IncrementalMode.OPTIMISTIC, optimistic.incrementalMode(SourceKind.PYTHON));
+        assertEquals(IncrementalMode.OPTIMISTIC, optimistic.testView().incrementalMode(SourceKind.PYTHON));
+    }
+
+    private static DevManifest manifest(PyronautTestReload.Layout layout, Path devDir) throws Exception {
+        return DevManifest.load(PyronautTestReload.writeManifest(layout, devDir, List.of(), List.of(), List.of(), List.of(), List.of(), List.of()));
+    }
+
+    @Test
     void theLiveReportIsServedAtTheConfiguredPath() throws Exception {
         PyronautTestReload.Layout layout = layout("""
 
@@ -199,7 +221,7 @@ class PyronautTestReloadTest {
 
         DevManifest tests = DevManifest.load(PyronautTestReload.writeManifest(layout, testDir, List.of(), List.of(), List.of(), List.of(), List.of(), List.of()));
         DevManifest dev = DevManifest.load(PyronautDevReload.writeManifest(project, devDir, layout.classes(), layout.python(), layout.java(),
-            List.of(), List.of(), List.of(), List.of(), List.of()));
+            List.of(), List.of(), List.of(), List.of(), List.of(), "conservative"));
 
         // pyronaut dev keeps the default port; the report of pyronaut test -t is served beside it
         assertEquals(LiveReloadScript.DEFAULT_PORT, dev.liveReload().port());

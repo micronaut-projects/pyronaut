@@ -269,7 +269,15 @@ public final class PyronautTestReload extends MicronautDevMain {
             .sources("java", layout.java(), layout.classes(), optionsFile)
             // the tests compile into an output of their own, as the test pass does, against the processed classes
             .testSources("python", layout.pythonTests(), layout.testClasses(), testOptionsFile)
-            .testSources("java", layout.javaTests(), layout.testClasses(), testOptionsFile)
+            .testSources("java", layout.javaTests(), layout.testClasses(), testOptionsFile);
+        // what a reload recompiles, as pyronaut process decides it for the same setting
+        if (Files.isDirectory(layout.python())) {
+            manifest.set("compile.python.incremental-mode", layout.pythonIncrementalMode());
+        }
+        if (Files.isDirectory(layout.pythonTests())) {
+            manifest.set("test.compile.python.incremental-mode", layout.pythonIncrementalMode());
+        }
+        manifest
             .roots("resources.config", layout.config())
             .roots("resources.other", layout.additional())
             .roots("test.resources.config", layout.testResources())
@@ -370,6 +378,7 @@ public final class PyronautTestReload extends MicronautDevMain {
      * @param reports The test reports
      * @param reportPath The path the LiveReload server serves the live HTML report at
      * @param pythonBytecode Whether the build compiles Python modules to bytecode
+     * @param pythonIncrementalMode What a reload recompiles, the setting of the project
      */
     record Layout(Path root,
                   Path classes,
@@ -383,7 +392,8 @@ public final class PyronautTestReload extends MicronautDevMain {
                   List<Path> testResources,
                   Path reports,
                   String reportPath,
-                  boolean pythonBytecode) {
+                  boolean pythonBytecode,
+                  String pythonIncrementalMode) {
 
         static Layout of(Path root, PyprojectModel model) {
             PyprojectModel.Sources sources = model.pyronaut().sources();
@@ -410,7 +420,8 @@ public final class PyronautTestReload extends MicronautDevMain {
                 List.copyOf(testResources),
                 pyronautDir.resolve(REPORTS_DIR),
                 model.pyronaut().test().reportPathOrDefault(),
-                Boolean.TRUE.equals(model.pyronaut().build().pythonBytecodeEnabled()));
+                Boolean.TRUE.equals(model.pyronaut().build().pythonBytecodeEnabled()),
+                model.pyronaut().processor().pythonIncrementalMode());
         }
     }
 

@@ -1,5 +1,6 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
 import io.micronaut.pyronaut.gradle.PyronautGraalVmDevBuilds
+import io.micronaut.pyronaut.gradle.PyronautTestHome
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.nio.file.Files
@@ -61,7 +62,7 @@ def effectiveMavenLocalRepositoryDir = providers.provider {
 }
 def sdkMavenLocalRepositoryDir = providers.gradleProperty("pyronaut.sdk.mavenLocalRepository")
     .map { file(it) }
-    .orElse(providers.provider { new File(System.getProperty("user.home"), ".m2/repository") })
+    .orElse(effectiveMavenLocalRepositoryDir)
 
 def delegatedCliProjects = [
     [path: ":micronaut-pyronaut-install", command: "pyronaut-install"],
@@ -157,7 +158,7 @@ tasks.register("publishMicronautCoreToMavenLocal") {
 tasks.register("prepareSdkMavenLocalEnvironment") {
     dependsOn("publishMicronautCoreToMavenLocal")
     group = "build setup"
-    description = "Publishes local Pyronaut artifacts to the Maven local repository used by demo applications."
+    description = "Publishes local Pyronaut artifacts to Maven local for the installed SDK and demo applications: ~/.m2/repository, -Dmaven.repo.local when set, and a copy in -Ppyronaut.sdk.mavenLocalRepository when set."
     dependsOn({
         rootProject.subprojects
             .collect { it.tasks.findByName("publishToMavenLocal") }
@@ -741,24 +742,18 @@ tasks.register("testPythonOrchestrator", Exec) {
     }
 }
 
-// The e2e fixtures resolve through ~/.m2. Publishing into it while they resolve
-// leaves half-written SNAPSHOT entries (jar without pom) that Maven Resolver
-// rejects, so run the e2e tasks only after any publishToMavenLocal in the build,
-// and after prepareSdkMavenLocalEnvironment, which publishes a core snapshot built
-// from source and drops the download markers that would hide it.
-def mavenLocalPublishingTasks = {
-    rootProject.subprojects
-        .collect { it.tasks.findByName("publishToMavenLocal") }
-        .findAll { it != null } + [tasks.named("prepareSdkMavenLocalEnvironment").get()]
-}
+// The e2e fixtures resolve through the test home's Maven repository. Publishing into it
+// while they resolve leaves half-written SNAPSHOT entries (jar without pom) that Maven
+// Resolver rejects, so run the e2e tasks only after any publication to it in the build.
+def testHomePublicationTask = ":publishToTestHomeRepository"
 
 // The e2e fixture has its own local repository, and Central snapshots has newer metadata than the file repositories
-// holding a core built from source: seed it with what this build publishes, so that only those artifacts are resolved.
+// holding a core built from source: seed it from the staged fixture artifacts.
 tasks.register("seedE2eLocalRepository", Copy) {
     group = "build setup"
     description = "Seeds the e2e local repository with the Micronaut core and Pyronaut artifacts this build publishes."
-    dependsOn("prepareSdkMavenLocalEnvironment")
-    from(effectiveMavenLocalRepositoryDir.map { new File(it, "io/micronaut") }) {
+    dependsOn(project(":micronaut-functional-test").tasks.named("publishFixtureArtifactsToMavenLocal"))
+    from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
         include("micronaut-*/${micronautCoreVersion.get()}/**")
         include("pyronaut/*/${project.version}/**")
         exclude("**/_remote.repositories")
@@ -809,7 +804,7 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
         dependsOn(graalVmProvisionTask)
     }
     dependsOn(tasks.named("preparePythonOrchestratorE2EFixture"))
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
     if (micronautCoreCheckout != null) {
         // the applications resolve the core built from source, not the snapshot Central publishes
         dependsOn(tasks.named("seedE2eLocalRepository"))
@@ -869,7 +864,7 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
     doFirst {
         environment("PYRONAUT_E2E_FIXTURE_DIR", e2eFixtureDir.get().asFile.absolutePath)
         // Other fixture builds in the same Gradle run cache the same SNAPSHOTs in
-        // ~/.m2 under different repository ids, which Maven Resolver then refuses
+        // the test home's repository under different ids, which Maven Resolver then refuses
         // to serve ("present, but unavailable"). Give the e2e fixture its own.
         environment("PYRONAUT_LOCAL_REPOSITORY", e2eLocalRepositoryDir.get().asFile.absolutePath)
         if (graalVmHomeProvider.present) {
@@ -885,7 +880,7 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
 tasks.register("testPythonOrchestratorExternalE2E", Exec) {
     group = "verification"
     description = "Runs opt-in Maven and Gradle external-build orchestrator e2e checks"
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
 
     if (graalVmProvisionTask != null) {
         dependsOn(graalVmProvisionTask)
@@ -941,7 +936,7 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
         dependsOn(graalVmProvisionTask)
     }
     dependsOn(tasks.named("preparePythonOrchestratorE2EFixture"))
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
     if (micronautCoreCheckout != null) {
         // the applications resolve the core built from source, not the snapshot Central publishes
         dependsOn(tasks.named("seedE2eLocalRepository"))
@@ -1001,7 +996,7 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
     doFirst {
         environment("PYRONAUT_E2E_FIXTURE_DIR", e2eFixtureDir.get().asFile.absolutePath)
         // Other fixture builds in the same Gradle run cache the same SNAPSHOTs in
-        // ~/.m2 under different repository ids, which Maven Resolver then refuses
+        // the test home's repository under different ids, which Maven Resolver then refuses
         // to serve ("present, but unavailable"). Give the e2e fixture its own.
         environment("PYRONAUT_LOCAL_REPOSITORY", e2eLocalRepositoryDir.get().asFile.absolutePath)
         Process dockerProcess
@@ -1038,6 +1033,19 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
             PyronautGraalVmDevBuilds.ensureMacOsGatekeeperDoesNotBlock(file(graalVmHome))
             environment("JAVA_HOME", graalVmHome)
             environment("PATH", graalVmHome + "/bin" + File.pathSeparator + System.getenv("PATH"))
+        }
+    }
+}
+
+// These tests run the Pyronaut CLI and tools, which use the Maven repository and settings under HOME.
+["testPythonOrchestrator", "testPythonOrchestratorE2E", "testPythonOrchestratorExternalE2E", "testPythonOrchestratorE2EFull"].each { name ->
+    tasks.named(name) {
+        PyronautTestHome.unsetOverridesOfHome(environment)
+        environment(PyronautTestHome.environment(project))
+        finalizedBy(":checkMavenLocalUntouched")
+        doFirst { task ->
+            PyronautTestHome.warnIfUnsupportedPlatform(task.logger)
+            PyronautTestHome.directory(project).mkdirs()
         }
     }
 }

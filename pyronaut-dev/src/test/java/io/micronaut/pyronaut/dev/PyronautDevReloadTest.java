@@ -20,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 import java.io.File;
+import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -27,6 +28,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -120,7 +122,7 @@ class PyronautDevReloadTest {
         Path devDir = Files.createDirectories(root.resolve("__pyronaut__/micronaut-dev"));
 
         DevManifest manifest = DevManifest.load(PyronautDevReload.writeManifest(root, devDir, classes, python,
-            root.resolve("src-java"), List.of(config, testConfig), List.of(), List.of(), List.of(), List.of()));
+            root.resolve("src-java"), List.of(config, testConfig), List.of(), List.of(), List.of(), List.of(), "conservative"));
 
         assertEquals(List.of(classes), manifest.reloadableRoots());
         assertEquals(List.of(python), manifest.sourceRoots(SourceKind.PYTHON).stream().map(r -> r.path()).toList());
@@ -268,7 +270,7 @@ class PyronautDevReloadTest {
         Path processor = project.resolve("lib/micronaut-inject-python.jar");
 
         Path file = PyronautDevReload.writeManifest(project, devDir, classes, python, java, List.of(config), List.of(views),
-            List.of(jar), List.of(processor), List.of("-Amicronaut.openapi.enabled=true"));
+            List.of(jar), List.of(processor), List.of("-Amicronaut.openapi.enabled=true"), "optimistic");
         DevManifest manifest = DevManifest.load(file);
 
         assertEquals("pyronaut_application.PyronautMain", manifest.mainClass());
@@ -283,6 +285,8 @@ class PyronautDevReloadTest {
         // one output: the Python compiler compiles the Java sources with the module
         assertEquals(manifest.classOutput(SourceKind.PYTHON), manifest.classOutput(SourceKind.JAVA));
         assertEquals(List.of("-Amicronaut.openapi.enabled=true"), manifest.compileOptions(SourceKind.PYTHON));
+        // the setting of the project, which the runtime of the same version reads
+        assertEquals("optimistic", properties(file).getProperty("micronaut.dev.compile.python.incremental-mode"));
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(config)));
         assertTrue(manifest.resourceRoots().stream().anyMatch(root -> root.path().equals(views)));
     }
@@ -373,7 +377,7 @@ class PyronautDevReloadTest {
         Path java = Files.createDirectories(project.resolve("src-java"));
         Path devDir = Files.createDirectories(project.resolve("__pyronaut__/micronaut-dev"));
         DevManifest manifest = DevManifest.load(PyronautDevReload.writeManifest(project, devDir, classes, python, java,
-            List.of(), List.of(), List.of(), List.of(), List.of()));
+            List.of(), List.of(), List.of(), List.of(), List.of(), "conservative"));
 
         Path source = Files.createDirectories(java.resolve("demo")).resolve("Greeting.java");
         Files.writeString(source, greeting("hello"));
@@ -394,4 +398,11 @@ class PyronautDevReloadTest {
         }
     }
 
+    private static Properties properties(Path file) throws Exception {
+        Properties properties = new Properties();
+        try (InputStream in = Files.newInputStream(file)) {
+            properties.load(in);
+        }
+        return properties;
+    }
 }
