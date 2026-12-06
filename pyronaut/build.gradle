@@ -770,15 +770,29 @@ tasks.register("testPythonOrchestrator", Exec) {
 def testHomePublicationTask = ":publishToTestHomeRepository"
 
 // The e2e fixture has its own local repository, and Central snapshots has newer metadata than the file repositories
-// holding a core built from source: seed it from the staged fixture artifacts.
+// holding a core built from source: seed it with the Pyronaut artifacts of the staged fixture, and with the core as
+// it publishes itself. The fixture's copy of the core BOM leaves out the BOMs it imports, Netty's among them, so the
+// applications would take the Netty modules only that BOM manages, as netty-codec-base, from the platform, at another
+// version than the rest of Netty.
 tasks.register("seedE2eLocalRepository", Copy) {
     group = "build setup"
     description = "Seeds the e2e local repository with the Micronaut core and Pyronaut artifacts this build publishes."
     dependsOn(project(":micronaut-functional-test").tasks.named("publishFixtureArtifactsToMavenLocal"))
     from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
-        include("micronaut-*/${micronautCoreVersion.get()}/**")
         include("pyronaut/*/${project.version}/**")
         exclude("**/_remote.repositories")
+    }
+    if (micronautCoreCheckout != null) {
+        dependsOn("publishMicronautCoreToMavenLocal")
+        from(effectiveMavenLocalRepositoryDir.map { new File(it, "io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
+    } else {
+        from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
     }
     into(e2eLocalRepositoryDir.map { it.dir("io/micronaut") })
     outputs.upToDateWhen { false }
