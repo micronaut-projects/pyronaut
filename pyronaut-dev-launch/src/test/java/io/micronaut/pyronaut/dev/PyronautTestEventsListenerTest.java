@@ -114,6 +114,30 @@ class PyronautTestEventsListenerTest {
         assertEquals("com.example.AppTest::hello()", listener.testId(JUNIT));
     }
 
+    @Test
+    void nestedDynamicTestsWithSameDisplayNameAreDisambiguatedAndConsistent() {
+        PyronautTestEventsListener listener = new PyronautTestEventsListener(null, Path.of("/work/shop"), "test\\unit", () -> "run",
+            Map.of("shop.books_test", "test/shop/books.test.ts"));
+        listener.runStarted(new TestRunStarted("run", "pyronaut", TestSelection.all(), Instant.now()));
+        TestId first = new TestId("[engine:junit-jupiter]/[class:shop.books_test]/[test-factory:tests()]/[dynamic-container:#1]/[dynamic-test:#1]",
+            "shop.books_test", "tests()[1][1]", "works");
+        TestId second = new TestId("[engine:junit-jupiter]/[class:shop.books_test]/[test-factory:tests()]/[dynamic-container:#2]/[dynamic-test:#1]",
+            "shop.books_test", "tests()[2][1]", "works");
+
+        String id1Start = listener.testId(first);
+        String id2Start = listener.testId(second);
+        assertEquals("test/shop/books.test.ts::works", id1Start);
+        assertFalse(id1Start.equals(id2Start));
+        assertEquals(id2Start, listener.testId(second));
+
+        TestId emptyClass = new TestId("[engine:junit-jupiter]/[method:orphan()]", "", "orphan()", "orphan()");
+        assertEquals("::orphan()", listener.testId(emptyClass));
+
+        TestId windowsPytest = new TestId(UniqueId.forEngine("pyronaut-pytest").append("source", "api/test_app.py").append("test", "test_ok").toString(),
+            "api\\test_app.py", "test_ok", "test_ok");
+        assertEquals("test/unit/api/test_app.py::test_ok", listener.testId(windowsPytest));
+    }
+
     private static void run(PyronautTestEventsListener listener, String runId) {
         listener.runStarted(new TestRunStarted(runId, "pyronaut", TestSelection.all(), Instant.now()));
         listener.testStarted(PYTEST);

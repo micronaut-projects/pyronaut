@@ -134,7 +134,10 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
         String marker = System.getenv(RELAUNCH_MARKER_ENV);
-        this.relaunchMarker = marker == null ? null : Path.of(marker);
+        this.relaunchMarker = marker == null || marker.isBlank() ? null : Path.of(marker);
+        if (relaunchMarker != null) {
+            Files.deleteIfExists(relaunchMarker);
+        }
         List<Path> buildDependencies;
         List<String> options;
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
@@ -163,7 +166,24 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         launching.setContextClassLoader(parent);
         try {
             DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
-            Runtime.getRuntime().addShutdownHook(new Thread(devRuntime::close, "pyronaut-dev-shutdown"));
+            ClassLoader devParent = this.parent;
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try {
+                    devRuntime.close();
+                } finally {
+                    if (devParent instanceof URLClassLoader urlClassLoader) {
+                        try {
+                            urlClassLoader.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            }, "pyronaut-dev-shutdown"));
+        } catch (RuntimeException | Error e) {
+            if (parent instanceof URLClassLoader urlClassLoader) {
+                urlClassLoader.close();
+            }
+            throw e;
         } finally {
             launching.setContextClassLoader(previous);
         }
