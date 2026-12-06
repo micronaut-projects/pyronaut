@@ -17,12 +17,16 @@ package io.micronaut.pyronaut.toolchain;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -31,7 +35,14 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -107,8 +118,142 @@ class JavaToolchainTest {
     @Test
     void theDownloadOfThisPlatformIsOracleGraalVmForTheJavaVersion() {
         String url = JavaToolchain.defaultDownload();
-        assertTrue(url.startsWith("https://gds.oracle.com/download/graal/25i4/latest/graalvm-jdk-25i4-25_"), url);
+        assertTrue(url.startsWith("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_"), url);
         assertTrue(url.endsWith("_bin.tar.gz") || url.endsWith("_bin.zip"), url);
+        assertEquals("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_windows-x64_bin.zip",
+            JavaToolchain.defaultDownloadFor("Windows 11", "amd64"));
+        assertEquals("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_linux-aarch64_bin.tar.gz",
+            JavaToolchain.defaultDownloadFor("Linux", "aarch64"));
+        assertThrows(IllegalStateException.class, () -> JavaToolchain.defaultDownloadFor("Windows 11", "aarch64"));
+        assertThrows(IllegalStateException.class, () -> JavaToolchain.defaultDownloadFor("Mac OS X", "x86_64"));
+    }
+
+    @Test
+    void jdkReadRequiresJavaBinaryAndNonBlankGraalVersion() throws IOException {
+        Path noJavaBinary = Files.createDirectories(directory.resolve("no-bin"));
+        Files.createDirectories(noJavaBinary.resolve("bin"));
+        Files.writeString(noJavaBinary.resolve("release"), "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.4.4\"\n");
+        assertNull(Jdk.read(noJavaBinary));
+
+        Path blankGraal = jdk("blank-graal", "25.0.4", "");
+        Jdk read = Jdk.read(blankGraal);
+        assertFalse(read.serves(25));
+        assertNull(read.graalVmVersion());
+    }
+
+    @Test
+    void requestingFutureJavaVersionWithoutCustomUrlFailsClearly() {
+        JavaToolchain toolchain = toolchain(directory.resolve("sdks"), null, new ArrayList<>());
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> toolchain.require(26, null, false));
+        assertTrue(ex.getMessage().contains("up to Java 25"), ex.getMessage());
+    }
+
+    @Test
+    void zipUnpackSupportsValidZipAndRejectsZipSlip() throws IOException {
+        Path validZip = directory.resolve("jdk.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(validZip))) {
+            addZipEntry(zos, "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.6.5\"\n");
+            addZipEntry(zos, "graalvm-jdk-25/bin/java", "");
+            addZipEntry(zos, "graalvm-jdk-25/bin/java.exe", "");
+        }
+        Path into = Files.createDirectories(directory.resolve("unpacked"));
+        JavaToolchain.unpack(validZip, into);
+        Jdk unpackedJdk = Jdk.read(into.resolve("graalvm-jdk-25"));
+        assertTrue(unpackedJdk != null && unpackedJdk.serves(25));
+
+        Path slipZip = directory.resolve("slip.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(slipZip))) {
+            addZipEntry(zos, "../evil.txt", "pwned");
+        }
+        Path slipInto = Files.createDirectories(directory.resolve("slip-unpacked"));
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(slipZip, slipInto));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void untarRejectsEscapingSymlinks() throws IOException, InterruptedException {
+        Path staging = Files.createDirectories(directory.resolve("tar-src"));
+        Path top = Files.createDirectories(staging.resolve("graalvm-jdk-25"));
+        Files.createSymbolicLink(top.resolve("escape"), Path.of("../../outside"));
+        Path archive = directory.resolve("evil.tar.gz");
+        Process tar = new ProcessBuilder("tar", "-czf", archive.toString(), "-C", staging.toString(), "graalvm-jdk-25")
+            .redirectErrorStream(true)
+            .start();
+        assertEquals(0, tar.waitFor());
+
+        Path into = Files.createDirectories(directory.resolve("tar-unpacked"));
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(archive, into));
+    }
+
+    @Test
+    void downloadRejectsInsecureRedirectsReplacesStaleKeptAndSerializesInJvm() throws Exception {
+        byte[] zipBytes = createMockJdkZip("graalvm-jdk-25", "25.0.6", "25.6.5");
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(zipBytes));
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/redirect-evil", exchange -> {
+            exchange.getResponseHeaders().add("Location", "http://example.com/jdk.zip");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/redirect-ok", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/graalvm-25.zip");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/graalvm-25.zip.sha256", exchange -> {
+            byte[] digestBytes = (checksum + "  graalvm-25.zip\n").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, digestBytes.length);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(digestBytes);
+            }
+        });
+        server.createContext("/graalvm-25.zip", exchange -> {
+            hits.incrementAndGet();
+            exchange.getResponseHeaders().add("Content-Type", "application/zip");
+            exchange.sendResponseHeaders(200, zipBytes.length);
+            exchange.getResponseBody().write(zipBytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            Path sdks = directory.resolve("sdks");
+            Files.createDirectories(sdks.resolve("graalvm-jdk-25")); // stale/corrupt kept dir
+
+            assertThrows(IOException.class, () -> JavaToolchain.validateDownloadUri(URI.create("http://example.com/jdk.zip")));
+            assertThrows(IOException.class, () -> toolchain(sdks, null, new ArrayList<>())
+                .require(25, base + "/redirect-evil", false));
+
+            List<String> messages = new ArrayList<>();
+            JavaToolchain tc = toolchain(sdks, null, messages);
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                Callable<Jdk> task = () -> tc.require(25, base + "/redirect-ok", false);
+                Future<Jdk> first = pool.submit(task);
+                Future<Jdk> second = pool.submit(task);
+                assertTrue(first.get().serves(25));
+                assertTrue(second.get().serves(25));
+            }
+            assertEquals(1, hits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static byte[] createMockJdkZip(String dirName, String javaVersion, String graalVmVersion) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            addZipEntry(zos, dirName + "/release", "JAVA_VERSION=\"" + javaVersion + "\"\nGRAALVM_VERSION=\"" + graalVmVersion + "\"\n");
+            addZipEntry(zos, dirName + "/bin/java", "");
+            addZipEntry(zos, dirName + "/bin/java.exe", "");
+        }
+        return baos.toByteArray();
+    }
+
+    private static void addZipEntry(ZipOutputStream zos, String name, String content) throws IOException {
+        zos.putNextEntry(new ZipEntry(name));
+        zos.write(content.getBytes(StandardCharsets.UTF_8));
+        zos.closeEntry();
     }
 
     private JavaToolchain toolchain(Path sdks, Path javaHome, List<String> said) {
@@ -125,6 +270,11 @@ class JavaToolchainTest {
         String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/jdk/", exchange -> {
+            if (exchange.getRequestURI().getPath().endsWith(".sha256")) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, bytes.length);
             try (OutputStream body = exchange.getResponseBody()) {
                 body.write(bytes);
@@ -148,14 +298,19 @@ class JavaToolchainTest {
             Jdk jdk = toolchain.require(25, url, checksum.toUpperCase(Locale.ROOT), false);
             assertEquals("25.0.9", jdk.javaVersion());
             assertEquals(sdks.resolve("graalvm-jdk-25.0.9").toAbsolutePath().normalize(), jdk.home());
-            // and where no checksum is given, the one the archive has is said
+            // Without an explicit checksum or companion .sha256, download fails closed by default
             Path others = directory.resolve("others");
-            new JavaToolchain(name -> null, others, said::add).require(25, url, null, false);
-            assertTrue(said.stream().anyMatch(line -> line.contains(checksum) && line.contains("not checked")), said.toString());
+            IOException missingChecksum = assertThrows(IOException.class,
+                () -> new JavaToolchain(name -> null, others, said::add).require(25, url, null, false));
+            assertTrue(missingChecksum.getMessage().contains("MICRONAUT_JDK_SKIP_CHECKSUM"), missingChecksum.getMessage());
+            // When explicitly opted out, the computed checksum is logged and the JDK is unpacked
+            new JavaToolchain(Map.of("MICRONAUT_JDK_SKIP_CHECKSUM", "true")::get, others, said::add).require(25, url, null, false);
+            assertTrue(said.stream().anyMatch(line -> line.contains(checksum) && line.contains("MICRONAUT_JDK_SKIP_CHECKSUM")), said.toString());
             // a JDK older than the one asked for is not kept: kept, it would be found again, and no later download
             // could take its place
             Path older = directory.resolve("older");
-            String message = assertThrows(IllegalStateException.class, () -> new JavaToolchain(name -> null, older, said::add).require(26, url, null, false)).getMessage();
+            String message = assertThrows(IllegalStateException.class,
+                () -> new JavaToolchain(Map.of("MICRONAUT_JDK_SKIP_CHECKSUM", "true")::get, older, said::add).require(26, url, null, false)).getMessage();
             assertTrue(message.contains("needs a GraalVM for Java 26"), message);
             try (Stream<Path> kept = Files.list(older)) {
                 assertEquals(List.of(".lock"), kept.map(file -> file.getFileName().toString()).toList());
@@ -194,11 +349,21 @@ class JavaToolchainTest {
         assertTrue(ported.proxy(URI.create("https://downloads.example.com:8443/jdk.tar.gz")).isPresent());
         assertTrue(ported.proxy(URI.create("https://a.mirror.example:8443/jdk.tar.gz")).isEmpty());
         assertTrue(ported.proxy(URI.create("https://a.mirror.example/jdk.tar.gz")).isPresent());
+        // NO_PROXY=* disables proxies even with invalid port patterns nearby
+        JavaToolchain wildcard = new JavaToolchain(Map.of("HTTPS_PROXY", "http://proxy.example:3128", "NO_PROXY", "badhost:notaport,*")::get, sdks, line -> { });
+        assertTrue(wildcard.proxy(download).isEmpty());
+        // proxy errors redact credentials
+        List<String> warned = new ArrayList<>();
+        JavaToolchain badCreds = new JavaToolchain(Map.of("HTTPS_PROXY", "https://alice:s3cr3t@bad host:notaport")::get, sdks, warned::add);
+        assertTrue(badCreds.proxy(download).isEmpty());
+        assertTrue(warned.stream().anyMatch(line -> line.contains("***@") && !line.contains("s3cr3t")), warned.toString());
     }
 
     private Path jdk(String path, String javaVersion, String graalVmVersion) throws IOException {
         Path home = Files.createDirectories(directory.resolve(path));
-        Files.createDirectories(home.resolve("bin"));
+        Path bin = Files.createDirectories(home.resolve("bin"));
+        String exe = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "java.exe" : "java";
+        Files.writeString(bin.resolve(exe), "");
         Files.writeString(home.resolve("release"), "IMPLEMENTOR=\"Somebody\"\nJAVA_VERSION=\"" + javaVersion + "\"\n"
             + (graalVmVersion == null ? "" : "GRAALVM_VERSION=\"" + graalVmVersion + "\"\n"));
         return home;
