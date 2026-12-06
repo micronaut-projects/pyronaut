@@ -17,12 +17,13 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Map;
 
 /**
  * {@code micronaut upgrade}: brings the Micronaut Core and the platform a project names up to those of the command
@@ -46,9 +47,6 @@ final class UpgradeCommand {
 
           --dry-run   Says what would change, and writes nothing
         """;
-    // "core": "5.3.0", or "core": { "version": "5.3.0" }
-    private static final Pattern CORE = Pattern.compile("(\"core\"\\s*:\\s*(?:\\{\\s*\"version\"\\s*:\\s*)?\")([^\"]*)(\")");
-    private static final Pattern PLATFORM = Pattern.compile("(\"platform\"\\s*:\\s*(?:\\{\\s*\"version\"\\s*:\\s*)?\")([^\"]*)(\")");
 
     private UpgradeCommand() {
     }
@@ -68,7 +66,12 @@ final class UpgradeCommand {
                 return 0;
             } else if (argument.equals("--dry-run")) {
                 dryRun = true;
-            } else if (argument.equals("--project-dir") && i + 1 < args.size()) {
+            } else if (argument.equals("--project-dir")) {
+                if (i + 1 >= args.size()) {
+                    System.err.println("micronaut upgrade: missing value for --project-dir");
+                    System.err.print(USAGE);
+                    return 2;
+                }
                 directory = Path.of(args.get(++i));
             } else {
                 System.err.println("micronaut upgrade: unknown argument " + argument);
@@ -82,7 +85,13 @@ final class UpgradeCommand {
             return 2;
         }
         String written = Files.readString(file, StandardCharsets.UTF_8);
-        Upgrade upgrade = upgrade(written, CommandVersions.CORE, CommandVersions.PLATFORM);
+        Upgrade upgrade;
+        try {
+            upgrade = upgrade(written, CommandVersions.CORE, CommandVersions.PLATFORM);
+        } catch (IllegalArgumentException e) {
+            System.err.println("micronaut upgrade: " + file + ": " + e.getMessage());
+            return 1;
+        }
         if (upgrade.changes().isEmpty()) {
             System.out.println("[micronaut] Nothing to upgrade: the project names no older Micronaut than this command has, Core "
                 + CommandVersions.CORE + " and platform " + CommandVersions.PLATFORM);
@@ -93,7 +102,7 @@ final class UpgradeCommand {
             System.out.println("[micronaut] Nothing was written: --dry-run");
             return 0;
         }
-        Files.writeString(file, upgrade.description(), StandardCharsets.UTF_8);
+        writeAtomic(file, upgrade.description());
         System.out.println("[micronaut] " + Project.FILE_NAME + " written. Run `npm install` to resolve the Java dependencies again.");
         return 0;
     }
@@ -108,16 +117,13 @@ final class UpgradeCommand {
             char c = json.charAt(i);
             if (c == '"') {
                 int end = stringEnd(json, i);
+                if (end < 0) {
+                    return null;
+                }
                 if (depth == 1 && json.substring(i + 1, end).equals("micronaut")) {
-                    int at = end + 1;
-                    while (at < json.length() && Character.isWhitespace(json.charAt(at))) {
-                        at++;
-                    }
+                    int at = skipWhitespace(json, end + 1);
                     if (at < json.length() && json.charAt(at) == ':') {
-                        at++;
-                        while (at < json.length() && Character.isWhitespace(json.charAt(at))) {
-                            at++;
-                        }
+                        at = skipWhitespace(json, at + 1);
                         if (at < json.length() && json.charAt(at) == '{') {
                             int close = objectEnd(json, at);
                             return close < 0 ? null : new int[] {at, close + 1};
@@ -134,7 +140,7 @@ final class UpgradeCommand {
         return null;
     }
 
-    // the index of the quote that ends the string that starts at the quote at start
+    // the index of the quote that ends the string that starts at the quote at start, or -1 if unterminated
     private static int stringEnd(String json, int start) {
         for (int i = start + 1; i < json.length(); i++) {
             char c = json.charAt(i);
@@ -144,7 +150,7 @@ final class UpgradeCommand {
                 return i;
             }
         }
-        return json.length() - 1;
+        return -1;
     }
 
     // the index of the brace that closes the object that opens at the brace at open, or -1
@@ -153,7 +159,11 @@ final class UpgradeCommand {
         for (int i = open; i < json.length(); i++) {
             char c = json.charAt(i);
             if (c == '"') {
-                i = stringEnd(json, i);
+                int end = stringEnd(json, i);
+                if (end < 0) {
+                    return -1;
+                }
+                i = end;
             } else if (c == '{' || c == '[') {
                 depth++;
             } else if ((c == '}' || c == ']') && --depth == 0) {
@@ -163,6 +173,14 @@ final class UpgradeCommand {
         return -1;
     }
 
+    private static int skipWhitespace(String json, int index) {
+        int at = index;
+        while (at < json.length() && Character.isWhitespace(json.charAt(at))) {
+            at++;
+        }
+        return at;
+    }
+
     /**
      * @param description a {@code package.json}
      * @param core        the version of Micronaut Core of this command
@@ -170,24 +188,80 @@ final class UpgradeCommand {
      * @return the file with those versions where it named older ones, and what changed
      */
     static Upgrade upgrade(String description, String core, String platform) {
+        if (!(Json.parse(description) instanceof Map<?, ?>)) {
+            throw new IllegalArgumentException("package.json must be a JSON object");
+        }
         List<String> changes = new ArrayList<>();
-        String upgraded = raise(description, CORE, core, "Micronaut Core", changes);
-        upgraded = raise(upgraded, PLATFORM, platform, "The platform", changes);
+        String upgraded = raise(description, "core", core, "Micronaut Core", changes);
+        upgraded = raise(upgraded, "platform", platform, "The platform", changes);
         return new Upgrade(upgraded, changes);
     }
 
-    private static String raise(String description, Pattern named, String version, String what, List<String> changes) {
-        // within the "micronaut" field alone: another field of the file may have a "core" or a "platform"
+    private static String raise(String description, String keyName, String version, String what, List<String> changes) {
+        // Only direct children of the top-level "micronaut" object (never nested sub-objects with same key names).
         int[] field = micronautField(description);
         if (field == null) {
             return description;
         }
-        Matcher written = named.matcher(description).region(field[0], field[1]);
-        if (!written.find() || !CreateCommand.older(written.group(2), version)) {
+        int[] valueRange = directPropertyVersionStringRange(description, field[0], field[1], keyName);
+        if (valueRange == null) {
             return description;
         }
-        changes.add(what + ": " + written.group(2) + " to " + version);
-        return description.substring(0, written.start(2)) + version + description.substring(written.end(2));
+        String current = description.substring(valueRange[0], valueRange[1]);
+        if (!CreateCommand.older(current, version)) {
+            return description;
+        }
+        changes.add(what + ": " + current + " to " + version);
+        return description.substring(0, valueRange[0]) + version + description.substring(valueRange[1]);
+    }
+
+    private static int[] directPropertyVersionStringRange(String json, int objectStart, int objectEnd, String keyName) {
+        int depth = 0;
+        for (int i = objectStart; i < objectEnd; i++) {
+            char c = json.charAt(i);
+            if (c == '"') {
+                int end = stringEnd(json, i);
+                if (end < 0 || end >= objectEnd) {
+                    return null;
+                }
+                String key = json.substring(i + 1, end);
+                int at = skipWhitespace(json, end + 1);
+                if (depth == 1 && key.equals(keyName) && at < objectEnd && json.charAt(at) == ':') {
+                    int valueAt = skipWhitespace(json, at + 1);
+                    if (valueAt < objectEnd && json.charAt(valueAt) == '"') {
+                        int valEnd = stringEnd(json, valueAt);
+                        if (valEnd > valueAt && valEnd < objectEnd) {
+                            return new int[] {valueAt + 1, valEnd};
+                        }
+                    } else if (valueAt < objectEnd && json.charAt(valueAt) == '{') {
+                        int subEnd = objectEnd(json, valueAt);
+                        if (subEnd > valueAt && subEnd < objectEnd) {
+                            return directPropertyVersionStringRange(json, valueAt, subEnd + 1, "version");
+                        }
+                    }
+                }
+                i = end;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+        }
+        return null;
+    }
+
+    private static void writeAtomic(Path file, String content) throws IOException {
+        Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
+        try {
+            Files.writeString(temporary, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
 
     /**

@@ -169,5 +169,12 @@ class CreateCommandTest {
         java.nio.file.Files.writeString(directory.resolve("AGENTS.md"), "ours");
         assertFalse(AgentsFile.write(directory));
         assertEquals("ours", java.nio.file.Files.readString(directory.resolve("AGENTS.md")));
+
+        java.nio.file.Path minimalDir = java.nio.file.Files.createDirectories(directory.resolve("min"));
+        assertTrue(AgentsFile.write(minimalDir, true));
+        String minimalAgents = java.nio.file.Files.readString(minimalDir.resolve("AGENTS.md"));
+        assertFalse(minimalAgents.contains("`npm test`"));
+        assertTrue(minimalAgents.contains("npm run build"));
+        assertTrue(minimalAgents.lines().allMatch(line -> line.length() <= 120));
     }
 }

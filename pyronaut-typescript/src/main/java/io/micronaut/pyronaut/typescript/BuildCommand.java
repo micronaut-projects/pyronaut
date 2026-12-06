@@ -1,0 +1,352 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.jarbuild.FatJarPackager;
+import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.nativemetadata.NativeLogback;
+import io.micronaut.pyronaut.nativemetadata.NativeResources;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Stream;
+
+/**
+ * Handles {@code build} ({@code fat-jar}, {@code library}, {@code docker-jvm}, {@code native}) and {@code run}
+ * commands.
+ */
+final class BuildCommand {
+
+    private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
+
+    private BuildCommand() {
+    }
+
+    static int build(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
+        int status = DependencySync.sync(project, libraries, options, jvm, false, false);
+        List<Path> runtime = status == 0 ? DependencySync.classpath(project, libraries, "runtime") : List.of();
+        if (status == 0) {
+            status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtime, true);
+        }
+        if (status == 0) {
+            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return status;
+        }
+        status = FrontEndRunner.prepare(project, libraries, jvm, true, false, false).status();
+        if (status != 0) {
+            return status;
+        }
+        long started = System.nanoTime();
+        String format = options.format() == null ? project.format() : options.format();
+        if (format.equals("library") != project.library()) {
+            throw new IllegalArgumentException(project.library() ? "The project is a library, which is built as one: a jar of its own classes"
+                : "A library says so in its " + Project.FILE_NAME + ", for what depends on it: \"packaging\": { \"format\": \"library\" } in the \"" + Project.FIELD + "\" field");
+        }
+        if (format.equals("native")) {
+            return nativeExecutable(project, libraries, options, jvm);
+        }
+        Path jar = project.directory().resolve("dist").resolve(project.jarName());
+        List<Path> resources = new ArrayList<>();
+        if (Files.isDirectory(project.npmModules("main"))) {
+            resources.add(project.npmModules("main"));
+        }
+        resources.addAll(resourceRoots(project, runtime));
+        List<Path> packagedRoots = new ArrayList<>(resources);
+        packagedRoots.add(project.classes("main"));
+        Path packaged = project.classpathFile("runtime");
+        if (!libraries.isEmpty()) {
+            packaged = project.classpathFile("runtime-packaged");
+            JvmCommand.write(packaged, String.join("\n", runtime.stream().map(Path::toString).toList()) + "\n");
+        }
+        Path stamp = project.state().resolve("dist").resolve(project.jarName() + ".sha256");
+        String inputs = buildFingerprint(format, jar, project, libraries, packagedRoots, packaged);
+        if (Files.isRegularFile(jar) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
+            jvm.timed("jar (as written before)", started);
+            System.out.println(project.directory().relativize(jar));
+            return format.equals("docker-jvm") ? containerImage(project, jvm, jar) : 0;
+        }
+        if (project.library()) {
+            List<Path> roots = new ArrayList<>();
+            roots.add(project.classes("main"));
+            roots.addAll(resources);
+            LibraryJar.write(jar, roots, project.name(), project.version());
+            JvmCommand.write(stamp, inputs);
+            jvm.timed("jar written", started);
+            System.out.println(project.directory().relativize(jar));
+            return 0;
+        }
+        Path packager = packagerLibraries();
+        if (packager != null) {
+            List<Path> jars;
+            try (Stream<Path> files = Files.list(packager)) {
+                jars = files.filter(file -> file.toString().endsWith(".jar")).sorted().toList();
+            }
+            List<String> command = jvm.java(project, jars);
+            command.addAll(List.of(JAR_TOOL, "--output=" + jar, "--classes-dir=" + project.classes("main"),
+                "--classpath-file=" + packaged, "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
+            for (Path directory : resources) {
+                command.add("--resource-dir=" + directory);
+            }
+            int packagedStatus = jvm.execute(project, command);
+            if (packagedStatus != 0) {
+                return packagedStatus;
+            }
+        } else {
+            new FatJarPackager().packageApplication(FatJarRequest.builder(jar, project.classes("main"), Project.MAIN_CLASS)
+                .resourceDirectories(resources)
+                .classpath(runtime)
+                .applicationName(project.name())
+                .applicationVersion(project.version())
+                .build());
+        }
+        JvmCommand.write(stamp, inputs);
+        jvm.timed("jar written", started);
+        System.out.println(project.directory().relativize(jar));
+        return format.equals("docker-jvm") ? containerImage(project, jvm, jar) : 0;
+    }
+
+    static int runApplication(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
+        int status = DependencySync.sync(project, libraries, options, jvm, false, false);
+        List<Path> runtime = status == 0 ? DependencySync.classpath(project, libraries, "runtime") : List.of();
+        if (status == 0) {
+            status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtime, true);
+        }
+        if (status == 0) {
+            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return status;
+        }
+        status = FrontEndRunner.prepare(project, libraries, jvm, true, false, false).status();
+        if (status != 0) {
+            return status;
+        }
+        List<Path> classpath = new ArrayList<>(applicationRoots(project, runtime));
+        classpath.addAll(runtime);
+        classpath.addAll(DependencySync.inspector(project, options, classpath));
+        List<String> command = jvm.java(project, classpath);
+        command.addAll(JvmCommand.applicationOptions(project, options));
+        command.add(Project.MAIN_CLASS);
+        command.addAll(options.applicationArguments());
+        if (System.getenv("MICRONAUT_TRACE") != null) {
+            System.err.println("[micronaut] " + String.join(" ", command));
+        }
+        ProcessBuilder builder = jvm.process(project, command).inheritIO();
+        JvmCommand.applyDotEnv(builder.environment(), project.directory());
+        return ManagedProcess.start(builder, "micronaut-child").waitFor();
+    }
+
+    static List<Path> applicationRoots(Project project) throws IOException {
+        return applicationRoots(project, List.of());
+    }
+
+    static List<Path> applicationRoots(Project project, List<Path> runtimeClasspath) throws IOException {
+        List<Path> roots = new ArrayList<>();
+        roots.add(project.classes("main"));
+        if (Files.isDirectory(project.npmModules("main"))) {
+            roots.add(project.npmModules("main"));
+        }
+        roots.addAll(resourceRoots(project, runtimeClasspath));
+        return roots;
+    }
+
+    static List<Path> resourceRoots(Project project, List<Path> runtimeClasspath) throws IOException {
+        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        if (project.web() != null && Files.isDirectory(project.webOutput())) {
+            roots.add(project.webOutput());
+        }
+        boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
+        Path defaults = project.state().resolve("defaults");
+        boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile("runtime"));
+        if (hasLogback) {
+            List<Path> runtime = runtimeClasspath.isEmpty() ? DependencySync.classpath(project, Libraries.of(project), "runtime") : runtimeClasspath;
+            if (runtime.stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
+                JvmCommand.write(defaults.resolve("logback.xml"), Packaging.logback());
+                roots.add(defaults);
+            }
+        }
+        return roots;
+    }
+
+    static String buildFingerprint(String format, Path jar, Project project, Libraries libraries, List<Path> packagedRoots, Path classpathFile)
+        throws IOException {
+        String runtimeArtifacts = Files.isRegularFile(classpathFile) ? DependencySync.artifacts(List.of(classpathFile)) : "";
+        return JvmCommand.digest(format + "\n" + jar + "\n" + project.name() + "\n" + project.version() + "\n"
+            + listing(packagedRoots) + "\n" + libraries.written() + "\n"
+            + runtimeArtifacts + "\n" + JvmCommand.installed());
+    }
+
+    private static int containerImage(Project project, JvmCommand jvm, Path jar) throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        TypeScriptProject.Settings settings = project.typescript();
+        Path dockerfile = jar.resolveSibling("Dockerfile");
+        JvmCommand.write(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        System.out.println(project.directory().relativize(dockerfile));
+        String tool = Packaging.containerTool();
+        if (tool == null) {
+            throw new IllegalStateException("Neither docker nor podman is on the path, so no image was built. " + project.directory().relativize(dockerfile)
+                + " is written: build the image from it, or name the program that does with MICRONAUT_CONTAINER_TOOL");
+        }
+        String image = settings.image() == null || settings.image().isBlank() ? Packaging.imageName(project.name(), project.version()) : settings.image();
+        Path context = project.state().resolve("dist").resolve("image");
+        JvmCommand.deleteRecursively(context);
+        try {
+            Files.createDirectories(context);
+            Files.copy(jar, context.resolve(jar.getFileName()));
+            Files.copy(dockerfile, context.resolve("Dockerfile"));
+            int status = jvm.execute(project, List.of(tool, "build", "--tag", image, "--file", context.resolve("Dockerfile").toString(), context.toString()));
+            if (status == 0) {
+                jvm.timed("image built", started);
+                System.out.println(image);
+            }
+            return status;
+        } finally {
+            JvmCommand.deleteRecursively(context);
+        }
+    }
+
+    private static int nativeExecutable(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
+        long started = System.nanoTime();
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        Path bin = jvm.jdk().home().resolve("bin");
+        Path nativeImage = resolveNativeImage(bin, windows);
+        if (!Files.isRegularFile(nativeImage)) {
+            throw new IllegalStateException("The JDK the application is built with has no native-image: " + jvm.jdk().home()
+                + ". An executable is built with a GraalVM, which JAVA_HOME names");
+        }
+        String name = project.jarName();
+        Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
+        Files.createDirectories(executable.getParent());
+        List<Path> runtime = DependencySync.classpath(project, libraries, "runtime");
+        List<Path> classpath = new ArrayList<>(applicationRoots(project, runtime));
+        classpath.addAll(runtime);
+        ReachabilityMetadata.Selection metadata = DependencySync.reachabilityMetadata(project, options, runtime);
+        List<String> more = new ArrayList<>(metadata.exclusions(classpath, entry -> {
+            String coordinates = DependencySync.coordinates(options, entry);
+            return coordinates == null ? null : coordinates.substring(0, coordinates.lastIndexOf(':'));
+        }));
+        more.addAll(metadata.configuration(List.of(imageResources(project, classpath))));
+        jvm.timed("reachability metadata of " + metadata.modules().size() + " libraries selected", started);
+        more.addAll(CliOptions.splitShellArgs(System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS")));
+        Path argsFile = project.state().resolve("native-image.args");
+        int status;
+        try {
+            status = jvm.execute(project, Packaging.nativeImage(nativeImage, classpath, Project.MAIN_CLASS, executable, more, argsFile));
+        } finally {
+            Files.deleteIfExists(argsFile);
+        }
+        if (status == 0) {
+            jvm.timed("executable built", started);
+            System.out.println(project.directory().relativize(executable));
+        }
+        return status;
+    }
+
+    static Path resolveNativeImage(Path bin, boolean windows) {
+        if (windows) {
+            Path exe = bin.resolve("native-image.exe");
+            if (Files.isRegularFile(exe)) {
+                return exe;
+            }
+            return bin.resolve("native-image.cmd");
+        }
+        return bin.resolve("native-image");
+    }
+
+    private static Path imageResources(Project project, List<Path> classpath) throws IOException {
+        Set<String> resources = new TreeSet<>();
+        Map<String, Path> named = new LinkedHashMap<>();
+        Deque<String> configurations = new ArrayDeque<>();
+        Set<String> logged = new TreeSet<>();
+        for (Path entry : classpath) {
+            if (!Files.isDirectory(entry)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(entry)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
+                    if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
+                        resources.add(name);
+                        named.putIfAbsent(name, file);
+                        if (NativeLogback.isConfiguration(name)) {
+                            configurations.add(name);
+                        }
+                    }
+                }
+            }
+        }
+        Set<String> read = new HashSet<>();
+        while (!configurations.isEmpty()) {
+            Path file = named.get(configurations.poll());
+            if (file != null && read.add(file.toString())) {
+                String configuration = Files.readString(file);
+                logged.addAll(NativeLogback.classes(configuration));
+                configurations.addAll(NativeLogback.includes(configuration));
+            }
+        }
+        Path directory = project.state().resolve("native").resolve("resources");
+        JvmCommand.write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
+        if (logged.isEmpty()) {
+            Files.deleteIfExists(directory.resolve(NativeLogback.FILE_NAME));
+        } else {
+            JvmCommand.write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
+        }
+        return directory;
+    }
+
+    private static String listing(List<Path> roots) throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                    text.append(file).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                }
+            }
+        }
+        return text.toString();
+    }
+
+    private static Path packagerLibraries() {
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+            return null;
+        }
+        Path executable = ProcessHandle.current().info().command().map(Path::of).orElse(null);
+        Path home = executable == null || executable.getParent() == null ? null : executable.getParent().getParent();
+        Path libraries = home == null ? null : home.resolve("lib");
+        if (libraries == null || !Files.isDirectory(libraries)) {
+            throw new IllegalStateException("The jars that package an application are not installed beside the command: " + libraries);
+        }
+        return libraries;
+    }
+}

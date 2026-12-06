@@ -105,7 +105,7 @@ final class CreateCommand {
             return 8;
         }
         createOfflineStarter(directory, request);
-        AgentsFile.write(directory);
+        AgentsFile.write(directory, request.features().contains(MINIMAL));
         printNextSteps(directory, request.features().contains(MINIMAL));
         return 0;
     }
@@ -151,7 +151,7 @@ final class CreateCommand {
             Files.writeString(description, aligned, StandardCharsets.UTF_8);
         }
         // what a coding agent has to know of such a project, unless Launch wrote the file itself
-        AgentsFile.write(directory);
+        AgentsFile.write(directory, request.features().contains(MINIMAL));
         printNextSteps(directory, request.features().contains(MINIMAL));
         return 0;
     }

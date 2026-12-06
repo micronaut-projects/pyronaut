@@ -1,0 +1,80 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Generates {@code tsconfig.json} files and JSON schemas for editors and tests.
+ */
+final class EditorConfiguration {
+
+    private EditorConfiguration() {
+    }
+
+    static void write(Project project, List<Path> runtimeClasspath) throws IOException {
+        Path file = project.directory().resolve("tsconfig.json");
+        Path generated = project.work("main").resolve("tsconfig.editor.json");
+        String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
+        if (!Files.exists(file) && Files.isRegularFile(generated)) {
+            JvmCommand.write(file, "{\n  \"extends\": \"" + extended + "\"\n}\n");
+        } else if (Files.isRegularFile(file) && Files.isRegularFile(generated) && !Files.readString(file).contains(generated.getFileName().toString())) {
+            System.err.println("[micronaut] tsconfig.json does not extend " + extended
+                + ": an editor finds the declarations of the Java API once it has \"extends\": \"" + extended + "\"");
+        }
+        Path tests = project.tests().resolve("tsconfig.json");
+        Path testing = project.work("test").resolve("tsconfig.editor.json");
+        if (Files.isDirectory(project.tests()) && !Files.exists(tests) && Files.isRegularFile(testing)) {
+            JvmCommand.write(tests, testConfiguration(project.tests(), project.sources(), testing));
+        }
+        Path schema = project.state().resolve("schemas").resolve("package.schema.json");
+        String described = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
+        if (!Files.isRegularFile(schema) || !Files.readString(schema).equals(described)) {
+            JvmCommand.write(schema, described);
+        }
+        Path configuration = ConfigurationSchema.write(schema.getParent(), runtimeClasspath);
+        if (configuration != null) {
+            List<Path> roots = new ArrayList<>(project.resourceRoots());
+            roots.addAll(project.testResourceRoots());
+            for (Path root : roots) {
+                for (Path named : ConfigurationSchema.name(root, configuration)) {
+                    System.err.println("[micronaut] " + project.directory().relativize(named)
+                        + " names the schema of its configuration now, for an editor");
+                }
+            }
+        }
+    }
+
+    static String testConfiguration(Path tests, Path sources, Path generated) {
+        String extended = relative(tests, generated);
+        String application = relative(tests, sources);
+        String declarations = relative(tests, generated.resolveSibling(".micronaut").resolve("types"));
+        return "{\n  \"extends\": \"" + extended + "\",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", \"" + application + "\"]\n  },\n"
+            + "  \"include\": [\".\", \"" + application + "\", \"" + declarations + "\"]\n}\n";
+    }
+
+    private static String relative(Path from, Path to) {
+        String path = from.toAbsolutePath().normalize().relativize(to.toAbsolutePath().normalize()).toString().replace(File.separatorChar, '/');
+        return path.startsWith(".") ? path : "./" + path;
+    }
+}

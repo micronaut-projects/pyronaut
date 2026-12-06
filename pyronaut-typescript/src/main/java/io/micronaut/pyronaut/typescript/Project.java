@@ -31,6 +31,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,17 +44,8 @@ import java.util.stream.Stream;
  * project says in the {@code "micronaut"} field of its {@code package.json}: the settings every project has and those of
  * TypeScript, written as JSON is, in camel case, and none of those of Python. The reader of the project model reads the file as the kind it is, so everything that takes that
  * model serves both, and an error names a setting as the {@code package.json} has it.</p>
- *
- * @param directory       the directory of the project
- * @param name            the name of the package
- * @param version         the version of the package
- * @param npmDependencies the names of the npm packages the application needs when it runs
- * @param npmDevelopment  the names of the npm packages it needs to be built and tested
- * @param sources         the directory of the TypeScript sources of the application
- * @param tests           the directory of the test files
- * @param model           the settings of the project
  */
-record Project(Path directory, String name, String version, List<String> npmDependencies, List<String> npmDevelopment, Path sources, Path tests, ProjectModel model) {
+final class Project {
 
     static final String FILE_NAME = "package.json";
     static final String FIELD = "micronaut";
@@ -64,7 +56,89 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
     // an import or an export of types, which loads nothing when the application runs
     private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
+    private static final Pattern INLINE_TYPES = Pattern.compile("\\b(?:import|export)\\s*\\{([^}]*)\\}\\s*from\\s*([\"'])[^\"'\\n]+\\2");
     private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
+
+    private final Path directory;
+    private final String name;
+    private final String version;
+    private final List<String> npmDependencies;
+    private final List<String> npmDevelopment;
+    private final Path sources;
+    private final Path tests;
+    private final ProjectModel model;
+    private volatile Path cachedNodeModules;
+
+    Project(Path directory, String name, String version, List<String> npmDependencies, List<String> npmDevelopment, Path sources, Path tests, ProjectModel model) {
+        this.directory = directory;
+        this.name = name;
+        this.version = version;
+        this.npmDependencies = List.copyOf(npmDependencies);
+        this.npmDevelopment = List.copyOf(npmDevelopment);
+        this.sources = sources;
+        this.tests = tests;
+        this.model = model;
+    }
+
+    Path directory() {
+        return directory;
+    }
+
+    String name() {
+        return name;
+    }
+
+    String version() {
+        return version;
+    }
+
+    List<String> npmDependencies() {
+        return npmDependencies;
+    }
+
+    List<String> npmDevelopment() {
+        return npmDevelopment;
+    }
+
+    Path sources() {
+        return sources;
+    }
+
+    Path tests() {
+        return tests;
+    }
+
+    ProjectModel model() {
+        return model;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof Project that)) {
+            return false;
+        }
+        return Objects.equals(directory, that.directory)
+            && Objects.equals(name, that.name)
+            && Objects.equals(version, that.version)
+            && Objects.equals(npmDependencies, that.npmDependencies)
+            && Objects.equals(npmDevelopment, that.npmDevelopment)
+            && Objects.equals(sources, that.sources)
+            && Objects.equals(tests, that.tests)
+            && Objects.equals(model, that.model);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(directory, name, version, npmDependencies, npmDevelopment, sources, tests, model);
+    }
+
+    @Override
+    public String toString() {
+        return "Project[directory=" + directory + ", name=" + name + ", version=" + version + "]";
+    }
 
     /**
      * @param directory the directory of a project
@@ -156,7 +230,9 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      */
     static Set<String> imports(String source) {
         Set<String> imported = new LinkedHashSet<>();
-        Matcher matcher = IMPORTED.matcher(TYPES_ONLY.matcher(uncommented(source)).replaceAll(" "));
+        String stripped = TYPES_ONLY.matcher(uncommented(source)).replaceAll(" ");
+        stripped = stripInlineTypeOnlyClauses(stripped);
+        Matcher matcher = IMPORTED.matcher(stripped);
         while (matcher.find()) {
             String name = packageOf(matcher.group(2));
             if (name != null) {
@@ -166,8 +242,42 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return imported;
     }
 
-    // The text of a source without its comments. A string is kept whole, so that what looks like a comment in it
-    // ends nothing: a URL, for one.
+    private static String stripInlineTypeOnlyClauses(String source) {
+        Matcher matcher = INLINE_TYPES.matcher(source);
+        StringBuilder out = new StringBuilder(source.length());
+        int last = 0;
+        while (matcher.find()) {
+            String specifiers = matcher.group(1);
+            if (isAllInlineTypes(specifiers)) {
+                out.append(source, last, matcher.start()).append(' ');
+                last = matcher.end();
+            }
+        }
+        if (last == 0) {
+            return source;
+        }
+        out.append(source, last, source.length());
+        return out.toString();
+    }
+
+    private static boolean isAllInlineTypes(String specifiers) {
+        String[] parts = specifiers.split(",");
+        boolean sawAny = false;
+        for (String part : parts) {
+            String trimmed = part.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            sawAny = true;
+            if (!trimmed.startsWith("type ") && !trimmed.startsWith("type\t")) {
+                return false;
+            }
+        }
+        return sawAny;
+    }
+
+    // The text of a source without its comments or non-import string literal contents so keywords like `from "x"` inside
+    // ordinary strings never produce false-positive runtime imports.
     private static String uncommented(String source) {
         StringBuilder text = new StringBuilder(source.length());
         int length = source.length();
@@ -181,7 +291,11 @@ record Project(Path directory, String name, String version, List<String> npmDepe
                     end += source.charAt(end) == '\\' ? 2 : 1;
                 }
                 end = Math.min(end + 1, length);
-                text.append(source, at, end);
+                if (c != '`' && isImportSpecifierPosition(text)) {
+                    text.append(source, at, end);
+                } else {
+                    text.append("\"\"");
+                }
                 at = end;
             } else if (c == '/' && next == '/') {
                 while (at < length && source.charAt(at) != '\n') {
@@ -199,18 +313,57 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return text.toString();
     }
 
+    private static boolean isImportSpecifierPosition(CharSequence prefix) {
+        int end = prefix.length();
+        while (end > 0 && Character.isWhitespace(prefix.charAt(end - 1))) {
+            end--;
+        }
+        if (end == 0) {
+            return false;
+        }
+        if (prefix.charAt(end - 1) == '(') {
+            int parenBefore = end - 1;
+            while (parenBefore > 0 && Character.isWhitespace(prefix.charAt(parenBefore - 1))) {
+                parenBefore--;
+            }
+            return endsWithKeyword(prefix, parenBefore, "import") || endsWithKeyword(prefix, parenBefore, "require");
+        }
+        return endsWithKeyword(prefix, end, "from") || endsWithKeyword(prefix, end, "import");
+    }
+
+    private static boolean endsWithKeyword(CharSequence text, int end, String keyword) {
+        int start = end - keyword.length();
+        if (start < 0) {
+            return false;
+        }
+        for (int i = 0; i < keyword.length(); i++) {
+            if (text.charAt(start + i) != keyword.charAt(i)) {
+                return false;
+            }
+        }
+        return start == 0 || !Character.isJavaIdentifierPart(text.charAt(start - 1));
+    }
+
     /**
      * @param names the names of npm packages
      * @return those packages and what is installed for them: what each depends on, and so on
      * @throws IOException if the description of a package cannot be read
      */
     Set<String> installedFor(List<String> names) throws IOException {
+        Path modules = nodeModules().normalize();
         Set<String> reached = new LinkedHashSet<>();
         Deque<String> next = new ArrayDeque<>(names);
         while (!next.isEmpty()) {
             String name = next.poll();
-            Path description = nodeModules().resolve(name).resolve(FILE_NAME);
-            if (!reached.add(name) || !Files.isRegularFile(description)) {
+            if (!reached.add(name) || name == null || name.isBlank() || name.contains("\\") || name.contains("..")) {
+                continue;
+            }
+            Path packageDir = modules.resolve(name).normalize();
+            if (!packageDir.startsWith(modules)) {
+                continue;
+            }
+            Path description = packageDir.resolve(FILE_NAME);
+            if (!Files.isRegularFile(description)) {
                 continue;
             }
             try {
@@ -281,6 +434,9 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         }
         for (String name : named) {
             Path root = directory.resolve(name).normalize();
+            if (!root.startsWith(directory)) {
+                throw new IllegalArgumentException(directory.resolve(FILE_NAME) + ": resource directory escapes project root: " + name);
+            }
             if (Files.isDirectory(root) && !roots.contains(root)) {
                 roots.add(root);
             }
@@ -309,7 +465,12 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      *     workspace the project is a package of, or one the command keeps that joins the two
      */
     Path nodeModules() {
-        return NodeModules.of(directory, state());
+        Path modules = cachedNodeModules;
+        if (modules == null) {
+            modules = NodeModules.of(directory, state());
+            cachedNodeModules = modules;
+        }
+        return modules;
     }
 
     /**
@@ -393,7 +554,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directory of the configuration and other resources of the application, where the project has one
      */
     Path resources() {
-        return directory.resolve(model.settings().sources().resources());
+        String configured = model.settings().sources().resources();
+        return directory.resolve(configured == null || configured.isBlank() ? "resources" : configured).normalize();
     }
 
     /**
@@ -469,19 +631,31 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
         String arch = System.getProperty("os.arch", "");
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
-        Path installed = nodeModules().resolve("@esbuild").resolve(platform + "-" + cpu);
-        Path executable = platform.equals("win32") ? installed.resolve("esbuild.exe") : installed.resolve("bin").resolve("esbuild");
-        if (!Files.isRegularFile(executable)) {
-            throw new IllegalStateException("The front end is bundled with esbuild, which is not installed: " + executable
-                + " is missing. Run `npm install --save-dev esbuild`");
+        String binary = platform.equals("win32") ? "esbuild.exe" : "bin/esbuild";
+        Path direct = nodeModules().resolve("@esbuild").resolve(platform + "-" + cpu).resolve(binary);
+        if (Files.isRegularFile(direct)) {
+            return direct;
         }
-        return executable;
+        Path sibling = findSiblingOptionalBinary("esbuild", "@esbuild/" + platform + "-" + cpu, binary);
+        if (sibling != null) {
+            return sibling;
+        }
+        throw new IllegalStateException("The front end is bundled with esbuild, which is not installed: " + direct
+            + " is missing. Run `npm install --save-dev esbuild`");
     }
 
     /**
      * @return the tsc executable of the typescript package the project has installed
      */
     Path tsc() {
+        return tsc(false);
+    }
+
+    /**
+     * @param readOnly when {@code true}, avoids mutating {@code .micronaut/node_modules} when probing workspace installs
+     * @return the tsc executable of the typescript package the project has installed
+     */
+    Path tsc(boolean readOnly) {
         String configured = System.getenv("MICRONAUT_TYPESCRIPT_TSC");
         if (configured != null && !configured.isBlank()) {
             return Path.of(configured);
@@ -490,10 +664,50 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
         String arch = System.getProperty("os.arch", "");
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
-        Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpu).resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
-        if (!Files.isRegularFile(executable)) {
-            throw new IllegalStateException("The TypeScript compiler is not installed: " + executable + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
+        String binary = "lib/" + (platform.equals("win32") ? "tsc.exe" : "tsc");
+        String relativePackage = "@typescript/typescript-" + platform + "-" + cpu;
+        if (readOnly) {
+            Path installed = NodeModules.resolvePackage(directory, relativePackage);
+            Path candidate = installed == null ? null : installed.resolve(binary);
+            if (candidate != null && Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        } else {
+            Path direct = nodeModules().resolve(relativePackage).resolve(binary);
+            if (Files.isRegularFile(direct)) {
+                return direct;
+            }
         }
-        return executable;
+        Path sibling = findSiblingOptionalBinary("typescript", relativePackage, binary);
+        if (sibling != null) {
+            return sibling;
+        }
+        Path expected = (readOnly ? directory.resolve("node_modules") : nodeModules()).resolve(relativePackage).resolve(binary);
+        throw new IllegalStateException("The TypeScript compiler is not installed: " + expected
+            + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
+    }
+
+    // Resolves platform-specific optional dependencies nested inside a pnpm virtual store node_modules directory
+    // alongside the resolved parent package (e.g. .pnpm/esbuild@x/node_modules/@esbuild/darwin-arm64/...).
+    private Path findSiblingOptionalBinary(String parentPackage, String optionalPackage, String binaryRelativePath) {
+        Path parentDir = NodeModules.resolvePackage(directory, parentPackage);
+        if (parentDir == null) {
+            return null;
+        }
+        try {
+            Path realParent = parentDir.toRealPath();
+            for (Path dir = realParent.getParent(); dir != null; dir = dir.getParent()) {
+                Path candidate = dir.resolve(optionalPackage).resolve(binaryRelativePath);
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
+                if (dir.getFileName() != null && dir.getFileName().toString().equals("node_modules")) {
+                    break;
+                }
+            }
+        } catch (IOException ignored) {
+            // Best-effort pnpm sibling fallback.
+        }
+        return null;
     }
 }

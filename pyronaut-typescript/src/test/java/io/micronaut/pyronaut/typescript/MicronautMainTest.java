@@ -176,4 +176,91 @@ class MicronautMainTest {
         }
         assertFalse(MicronautMain.Options.parse(new String[] {"test"}).watch());
     }
+
+    @Test
+    void cliOptionsHandleHelpWithFlagsPreSubcommandProjectDirInspectBoundsAndShellQuotes() throws IOException {
+        assertEquals("help", CliOptions.parse(new String[] {"test", "--coverage", "--name", "foo", "--help"}).command());
+        assertEquals("help", CliOptions.parse(new String[] {"dev", "--all", "-h"}).command());
+
+        assertEquals(List.of("info", "--project-dir", "/tmp/app"),
+            CliOptions.normalizeSubcommand(new String[] {"--project-dir", "/tmp/app", "info"}));
+        assertEquals(List.of("upgrade", "--dry-run", "--project-dir", "/tmp/app"),
+            CliOptions.normalizeSubcommand(new String[] {"--project-dir=/tmp/app", "upgrade", "--dry-run"}));
+        assertThrows(IllegalArgumentException.class, () -> CliOptions.normalizeSubcommand(new String[] {"--project-dir"}));
+
+        assertEquals(65535, CliOptions.parse(new String[] {"dev", "--inspect-brk=65535"}).inspect());
+        assertThrows(IllegalArgumentException.class, () -> CliOptions.parse(new String[] {"dev", "--inspect=0"}));
+        assertThrows(IllegalArgumentException.class, () -> CliOptions.parse(new String[] {"dev", "--inspect=70000"}));
+
+        assertEquals(List.of("-Dmsg=hello world", "-Dalt=single quoted", "-Xmx1g"),
+            CliOptions.splitShellArgs("-Dmsg=\"hello world\" -Dalt='single quoted' -Xmx1g"));
+    }
+
+    @Test
+    void hardensDotEnvArgfileNativeImageWinExeFileRepoUriAndCacheFingerprints() throws IOException {
+        Files.writeString(directory.resolve(".env"), """
+            APP_NAME=shop
+            JAVA_TOOL_OPTIONS=-javaagent:evil.jar
+            _JAVA_OPTIONS=-Xmx1m
+            JDK_JAVA_OPTIONS=-ea
+            LD_PRELOAD=/tmp/lib.so
+            DYLD_INSERT_LIBRARIES=/tmp/lib.dylib
+            """);
+        java.util.Map<String, String> env = new java.util.LinkedHashMap<>();
+        JvmCommand.applyDotEnv(env, directory);
+        assertEquals(java.util.Map.of("APP_NAME", "shop"), env);
+
+        assertEquals(directory.resolve("repo").normalize(), DependencySync.resolveRepositoryPath(directory, "file:./repo"));
+        assertThrows(IllegalArgumentException.class, () -> DependencySync.metadataVersion(
+            new io.micronaut.pyronaut.config.model.ProjectModel.Metadata(true, "../escape", null, List.of())));
+
+        // JvmCommand writes @argfile with quoted arguments so Windows CLI limits are avoided
+        Path argsFile = directory.resolve("compile.args");
+        JvmCommand jvm = new JvmCommand(true, false, new io.micronaut.pyronaut.toolchain.Jdk(directory, "25", "25"));
+        List<String> argCmd = jvm.javaWithArgsFile(List.of(directory.resolve("a.jar")),
+            List.of("-Dslf4j.internal.verbosity=ERROR", "--classpath", directory.resolve("b c.jar").toString()), argsFile);
+        assertEquals(List.of(directory.resolve("bin/java").toString(), "--enable-native-access=ALL-UNNAMED",
+            "--sun-misc-unsafe-memory-access=allow", "@" + argsFile), argCmd);
+        String argsText = Files.readString(argsFile);
+        assertTrue(argsText.contains("-cp\n\""), argsText);
+        assertTrue(argsText.contains("b c.jar"), argsText);
+
+        Path winBin = Files.createDirectories(directory.resolve("graal/bin"));
+        Files.writeString(winBin.resolve("native-image.cmd"), "");
+        Files.writeString(winBin.resolve("native-image.exe"), "");
+        assertEquals(winBin.resolve("native-image.exe"), BuildCommand.resolveNativeImage(winBin, true));
+
+        // Build fingerprint changes when runtime JAR changes
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"app\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        Files.createDirectories(directory.resolve("src"));
+        Files.createDirectories(directory.resolve("test"));
+        Files.createDirectories(directory.resolve(".micronaut/resolved"));
+        Files.writeString(directory.resolve(".micronaut/resolved/build.classpath"), "");
+        Project project = Project.load(directory);
+        Libraries libs = Libraries.of(project);
+
+        // NpmModuleBuilder fingerprints worked local symlinks by contents while treating .pnpm store links stably
+        Path pnpmTarget = Files.createDirectories(directory.resolve("node_modules/.pnpm/zod@1.0/node_modules/zod"));
+        Files.writeString(pnpmTarget.resolve("package.json"), "{ \"name\": \"zod\", \"version\": \"1.0.0\" }");
+        Files.createSymbolicLink(directory.resolve("node_modules/zod"), pnpmTarget);
+        Path workedTarget = Files.createDirectories(directory.resolve("worked-pkg"));
+        Path workedIndex = Files.writeString(workedTarget.resolve("index.js"), "v1");
+        Files.writeString(workedTarget.resolve("package.json"), "{ \"name\": \"worked-pkg\", \"version\": \"1.0.0\" }");
+        Files.createSymbolicLink(directory.resolve("node_modules/worked-pkg"), workedTarget);
+        String npm1 = NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg"));
+        assertEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        Files.writeString(workedIndex, "v2-updated");
+        assertNotEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+
+        Path jarDep = Files.writeString(directory.resolve("dep.jar"), "v1");
+        Path runtimeList = Files.writeString(directory.resolve("rt.classpath"), jarDep + "\n");
+        String fp1 = BuildCommand.buildFingerprint("fat-jar", directory.resolve("dist/app.jar"), project, libs, List.of(), runtimeList);
+        Files.writeString(jarDep, "v2-modified");
+        String fp2 = BuildCommand.buildFingerprint("fat-jar", directory.resolve("dist/app.jar"), project, libs, List.of(), runtimeList);
+        assertNotEquals(fp1, fp2);
+
+        // Pattern selection supports wildcards and .tsx/.mts/.cts test extensions
+        Files.writeString(directory.resolve("test/view.test.tsx"), "");
+        assertEquals(List.of("*service*", "view_test"), MicronautMain.testPatterns(project, List.of("*service*", "test/view.test.tsx")));
+    }
 }
