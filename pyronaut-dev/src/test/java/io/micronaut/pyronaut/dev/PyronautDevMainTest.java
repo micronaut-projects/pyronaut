@@ -896,7 +896,7 @@ final class PyronautDevMainTest {
     }
 
     @Test
-    void directPythonTestsConvertPythonObjectsToTheirGeneratedTypes(@TempDir Path tempDir) throws IOException {
+    void directPythonTestsSelectTheGeneratedModuleWhenItsNameMatchesAClass(@TempDir Path tempDir) throws IOException {
         Path source = tempDir.resolve("app.py");
         Path test = tempDir.resolve("test_app.py");
         Files.writeString(source, """
@@ -915,10 +915,15 @@ final class PyronautDevMainTest {
             from jakarta.inject import Inject
             from micronaut.context import ApplicationContext
             from micronaut.core.reflect import ClassUtils
-            from micronaut.test.extensions.junit5.annotation import MicronautTest
+            from micronaut.test.extensions.junit5.annotation import (
+                MicronautTest,
+            )
             from app import Item
 
             MicronautTest()
+
+            class TestApp:
+                pass
 
             context: Annotated[ApplicationContext, Inject]
 
@@ -937,6 +942,7 @@ final class PyronautDevMainTest {
             );
             String testOutput = output.toString(StandardCharsets.UTF_8);
             assertEquals(0, exit, testOutput);
+            assertTrue(testOutput.contains("TestAppModule."), testOutput);
             assertTrue(testOutput.contains("1 test passed in"), testOutput);
         } finally {
             System.setOut(previousOut);
