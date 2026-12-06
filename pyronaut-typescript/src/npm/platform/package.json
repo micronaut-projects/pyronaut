@@ -4,12 +4,16 @@
   "description": "The micronaut command for @DESCRIPTION@, which @micronaut-projects/cli installs on such a machine",
   "license": "Apache-2.0",
   "homepage": "https://micronaut.io",
+  "bugs": {
+    "url": "https://github.com/micronaut-projects/pyronaut/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/micronaut-projects/pyronaut.git",
     "directory": "pyronaut-typescript/src/npm/platform"
   },
-  "os": ["@OS@"],
+  "os": ["@OS@"],@LIBC@
   "cpu": ["@CPU@"],
-  "files": ["bin", "lib"]
+  "preferUnplugged": true,
+  "files": ["bin", "lib", "README.md", "LICENSE"]
 }

@@ -35,7 +35,7 @@ jobs:
           python-version: '3.13'
           architecture: x64
       - name: Set up GraalVM
-        uses: graalvm/setup-graalvm@v1.6.7
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
         with:
           distribution: graalvm
           java-version: '25'
@@ -43,7 +43,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Set up GraalPy
         uses: ./.github/actions/setup-graalpy-pyenv
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder

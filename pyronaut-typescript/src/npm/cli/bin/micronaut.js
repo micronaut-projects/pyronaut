@@ -1,41 +1,83 @@
 #!/usr/bin/env node
-// Starts the command of the platform this is installed on. npm runs no install script of a dependency, so the
-// executable arrives as a package of its own for each platform, of which npm installs the one that fits.
+// Starts the native command of the platform this is installed on, with transparent win32-arm64 -> win32-x64 emulation fallback.
 "use strict";
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const platform = `${process.platform}-${process.arch}`;
-let executable;
-try {
-    const description = require.resolve(`@micronaut-projects/cli-${platform}/package.json`);
-    executable = path.join(path.dirname(description), "bin", process.platform === "win32" ? "micronaut.exe" : "micronaut");
-} catch (e) {
-    console.error(`micronaut: no command is packaged for ${platform}. It is installed as the optional dependency @micronaut-projects/cli-${platform}.`);
+const candidates = process.platform === "win32" && process.arch === "arm64"
+    ? ["@micronaut-projects/cli-win32-arm64", "@micronaut-projects/cli-win32-x64"]
+    : [`@micronaut-projects/cli-${platform}`];
+const binaryName = process.platform === "win32" ? "micronaut.exe" : "micronaut";
+
+let executable = null;
+for (const pkg of candidates) {
+    try {
+        const description = require.resolve(`${pkg}/package.json`);
+        const candidate = path.join(path.dirname(description), "bin", binaryName);
+        if (fs.existsSync(candidate)) {
+            executable = candidate;
+            break;
+        }
+    } catch (ignored) {
+        // Try remaining fallback candidate packages if available.
+    }
+}
+
+if (!executable) {
+    console.error(`micronaut: no command is packaged for ${platform}. Checked optional dependencies: ${candidates.join(", ")}.`);
     process.exit(9);
 }
+
 const command = spawn(executable, process.argv.slice(2), { stdio: "inherit" });
-// what stops this process stops the command: npm, an editor and a process manager signal the script they started
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.on(signal, () => command.kill(signal));
-}
-// And where nothing is signalled: npm that is stopped takes the shell of its script with it and leaves this
-// process, which then has another parent. The command is ended with the one that started it.
-const startedBy = process.ppid;
-const orphaned = setInterval(() => {
-    if (process.ppid !== startedBy) {
-        clearInterval(orphaned);
-        command.kill("SIGTERM");
+const signals = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+const forward = (signal) => {
+    try {
+        command.kill(signal);
+    } catch (ignored) {
+        // Child may already be exiting.
     }
-}, 500);
-orphaned.unref();
+};
+for (const signal of signals) {
+    process.on(signal, forward);
+}
+
+let orphaned = null;
+if (process.platform !== "win32") {
+    const startedBy = process.ppid;
+    orphaned = setInterval(() => {
+        if (process.ppid !== startedBy) {
+            clearInterval(orphaned);
+            orphaned = null;
+            forward("SIGTERM");
+        }
+    }, 500);
+    orphaned.unref();
+}
+
+const cleanup = () => {
+    if (orphaned) {
+        clearInterval(orphaned);
+        orphaned = null;
+    }
+    for (const signal of signals) {
+        process.off(signal, forward);
+    }
+};
+
 command.on("error", (error) => {
+    cleanup();
     console.error(`micronaut: ${error.message}`);
     process.exit(10);
 });
+
 command.on("exit", (status, signal) => {
+    cleanup();
     if (signal) {
-        process.removeAllListeners(signal);
+        if (process.platform === "win32") {
+            process.exit(1);
+        }
         process.kill(process.pid, signal);
     } else {
         process.exit(status === null ? 1 : status);

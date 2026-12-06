@@ -15,8 +15,8 @@
     "vitest": "5.1.0"
   },
   "micronaut": {
-    "core": "5.3.0-SNAPSHOT",
-    "platform": "5.2.4",
+    "core": "5.4.0-SNAPSHOT",
+    "platform": "5.2.6",
     "dependencies": {
       "runtime": [
         "ch.qos.logback:logback-classic",

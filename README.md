@@ -518,10 +518,26 @@ Build the guide and API docs:
 
 Open `build/docs/index.html` after the guide build completes.
 
+## TypeScript applications (`@micronaut-projects/cli`)
+
+Pyronaut also includes `pyronaut-typescript` and the `@micronaut-projects/cli` / `create-micronaut` npm packages for building, testing, and running Micronaut applications written in TypeScript:
+
+```bash
+npm create micronaut my-app
+cd my-app
+npm install
+npm run dev
+npm test
+npm run build
+```
+
+Supported CLI subcommands include `create`, `generate`, `add`, `sync`, `dev`, `test` (`--watch`, `--coverage`), `build` (`--format fat-jar|library|docker-jvm|native`), `run`, `info`, and `upgrade`. Requires Node.js 20+ (packages ship for `linux-x64`, `linux-arm64`, `darwin-arm64`, and `win32-x64` with `win32-arm64` emulation fallback).
+
 ## More information
 
 - `src/main/docs/guide/gettingStarted.adoc`: guided first application.
 - `src/main/docs/guide/pyronautCliV2.adoc`: full CLI reference.
 - `pyronaut/README.md`: SDK wheel and orchestrator development notes.
+- `pyronaut-typescript/src/npm/cli/README.md`: TypeScript CLI npm package overview.
 - `functional-test/README.md`: fixture application test workflow.
 - `CONTRIBUTING.md`: maintainer setup, build, and contribution notes.

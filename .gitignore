@@ -27,6 +27,7 @@ out/
 bin/
 # the launcher of the npm package of the TypeScript command is a source
 !pyronaut-typescript/src/npm/cli/bin/
+!pyronaut-typescript/src/npm/create/bin/
 .settings/
 .project
 */test/

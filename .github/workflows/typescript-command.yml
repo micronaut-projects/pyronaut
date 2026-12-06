@@ -1,6 +1,5 @@
-# The micronaut command of TypeScript projects, through npm as a developer gets it: its packages are built and
-# served by a registry of their own, the command is installed from it, and a sample project is installed, tested,
-# built and run with it. Linux on x64 only for now; publish-npm-release.yml builds every platform.
+# The micronaut command of TypeScript projects, through npm as a developer gets it: packages are built and
+# served by a local npm registry, installed, and verified with create-micronaut and the hello sample project.
 name: TypeScript command
 on:
   push:
@@ -17,12 +16,18 @@ on:
       - 'pyronaut-toolchain/**'
       - 'micronaut-core'
       - 'gradle/**'
+      - 'gradle.properties'
+      - 'settings.gradle.kts'
+      - 'build.gradle'
+      - 'buildSrc/**'
       - '.github/workflows/typescript-command*.yml'
   pull_request:
     branches:
       - master
       - '[0-9]+.[0-9]+.x'
     paths: *paths
+  schedule:
+    - cron: '17 3 * * 1'
 permissions:
   contents: read
 concurrency:
@@ -31,19 +36,22 @@ concurrency:
 jobs:
   packages:
     uses: ./.github/workflows/typescript-command-packages.yml
-    secrets: inherit
+    secrets:
+      GRADLE_ENTERPRISE_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
+      GRADLE_ENTERPRISE_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
+      GRADLE_ENTERPRISE_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
     with:
-      platforms: '["linux-x64"]'
+      platforms: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'cross-platform')) && '["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]' || '["linux-x64"]' }}
 
   through-npm:
     needs: packages
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
       DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
       DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
-      REGISTRY: http://localhost:4873
+      REGISTRY: http://127.0.0.1:4873
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -56,31 +64,45 @@ jobs:
       - name: Download the archives
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
-          name: npm-linux-x64
+          pattern: npm-*
+          merge-multiple: true
           path: ${{ runner.temp }}/npm-dist
-      - name: Serve the packages
-        id: registry
+      - name: Serve the packages and verify CLI & create-micronaut
+        env:
+          npm_config_registry: ${{ env.REGISTRY }}
         run: |
           set -euo pipefail
-          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 127.0.0.1 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          REG_PID=$!
+          trap 'kill "${REG_PID}" 2>/dev/null || true' EXIT
+          ready=false
           for _ in $(seq 1 30); do
-            curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null && break
+            if curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null; then
+              ready=true
+              break
+            fi
             sleep 1
           done
+          if [[ "${ready}" != "true" ]]; then
+            echo "::error::Local npm registry did not become ready"
+            cat "${RUNNER_TEMP}/registry.log" || true
+            exit 1
+          fi
           archive="$(basename "$(ls "${RUNNER_TEMP}"/npm-dist/micronaut-projects-cli-[0-9]*.tgz)")"
           version="${archive#micronaut-projects-cli-}"
-          echo "version=${version%.tgz}" >> "${GITHUB_OUTPUT}"
-      - name: Install the command from the registry
-        env:
-          VERSION: ${{ steps.registry.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/command" && cd "${RUNNER_TEMP}/command"
-          npm init -y > /dev/null
-          npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" "@micronaut-projects/cli@${VERSION}"
-          npx micronaut --version
-      # The sample needs the TypeScript modules of Micronaut Core, which the core of the submodule has once
-      # micronaut-core#14637 is merged
+          version="${version%.tgz}"
+          mkdir -p "${RUNNER_TEMP}/command"
+          (
+            cd "${RUNNER_TEMP}/command"
+            npm init -y > /dev/null
+            npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" "@micronaut-projects/cli@${version}" "create-micronaut@${version}"
+            npx micronaut --version
+            npx create-micronaut --help
+            npx create-micronaut smoke-app --minimal
+            test -f smoke-app/package.json
+            test -f smoke-app/src/main.ts
+            test -f smoke-app/AGENTS.md
+          )
       - name: Check that the core has the TypeScript modules
         id: core
         run: |
@@ -95,37 +117,68 @@ jobs:
         with:
           distribution: 'graalvm'
           java-version: '25'
-          version: '25.4'
+          version: '25.6'
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Gradle
         if: steps.core.outputs.typescript == 'true'
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
+          gradle-home-cache-includes: |
+            caches/modules-2
+            caches/jars-9
       - name: Publish the core of the submodule to a local repository
         if: steps.core.outputs.typescript == 'true'
         run: ./gradlew -p micronaut-core publishToMavenLocal "-Dmaven.repo.local=${RUNNER_TEMP}/m2" -x javadoc -x test --no-daemon
       - name: Install, test, build and run the sample project
         if: steps.core.outputs.typescript == 'true'
         env:
-          VERSION: ${{ steps.registry.outputs.version }}
           MICRONAUT_LOCAL_REPOSITORY: ${{ runner.temp }}/m2
         run: |
           set -euo pipefail
+          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 127.0.0.1 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          REG_PID=$!
+          APP_PID=""
+          trap 'kill "${APP_PID}" "${REG_PID}" 2>/dev/null || true' EXIT
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${ready}" != "true" ]]; then
+            echo "::error::Local npm registry did not become ready"
+            cat "${RUNNER_TEMP}/registry.log" || true
+            exit 1
+          fi
+          archive="$(basename "$(ls "${RUNNER_TEMP}"/npm-dist/micronaut-projects-cli-[0-9]*.tgz)")"
+          version="${archive#micronaut-projects-cli-}"
+          version="${version%.tgz}"
           cp -R pyronaut-typescript/src/e2e/hello "${RUNNER_TEMP}/hello" && cd "${RUNNER_TEMP}/hello"
           echo "@micronaut-projects:registry=${REGISTRY}" > .npmrc
-          npm pkg set "devDependencies.@micronaut-projects/cli=${VERSION}"
-          # prepare runs micronaut sync
+          npm pkg set "devDependencies.@micronaut-projects/cli=${version}"
           npm install --no-audit --no-fund
           npm test
           npm run build
           java -jar dist/hello-0.1.0.jar > "${RUNNER_TEMP}/hello.log" 2>&1 &
+          APP_PID=$!
+          responded=false
           for _ in $(seq 1 60); do
-            curl -sf http://localhost:8080/hello/CI > "${RUNNER_TEMP}/response.txt" && break
+            if curl -sf http://127.0.0.1:8080/hello/CI > "${RUNNER_TEMP}/response.txt"; then
+              responded=true
+              break
+            fi
             sleep 1
           done
-          kill %1 || true
-          grep -q 'Hello, CI' "${RUNNER_TEMP}/response.txt" || { cat "${RUNNER_TEMP}/hello.log"; exit 1; }
+          kill "${APP_PID}" 2>/dev/null || true
+          wait "${APP_PID}" 2>/dev/null || true
+          APP_PID=""
+          if [[ "${responded}" != "true" ]] || ! grep -q 'Hello, CI' "${RUNNER_TEMP}/response.txt"; then
+            cat "${RUNNER_TEMP}/hello.log" || true
+            exit 1
+          fi
       - name: Show the registry's log
         if: failure()
         run: cat "${RUNNER_TEMP}/registry.log" || true

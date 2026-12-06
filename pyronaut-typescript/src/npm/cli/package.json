@@ -4,13 +4,17 @@
   "description": "The micronaut command: builds, runs, develops and tests a Micronaut application written in TypeScript",
   "license": "Apache-2.0",
   "homepage": "https://micronaut.io",
+  "bugs": {
+    "url": "https://github.com/micronaut-projects/pyronaut/issues"
+  },
+  "keywords": ["micronaut", "typescript", "cli", "graalvm", "jvm"],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/micronaut-projects/pyronaut.git",
     "directory": "pyronaut-typescript/src/npm/cli"
   },
   "bin": { "micronaut": "bin/micronaut.js" },
-  "files": ["bin"],
+  "files": ["bin", "README.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "optionalDependencies": {
     "@micronaut-projects/cli-darwin-arm64": "@VERSION@",

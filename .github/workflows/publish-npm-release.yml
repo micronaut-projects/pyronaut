@@ -1,13 +1,5 @@
-# Publishes the npm packages of the micronaut command of TypeScript projects for a release: the package of each
-# platform, then @micronaut-projects/cli, which names them, then create-micronaut, which depends on it. The archives are also
-# attached to the release.
-#
-# npm trusted publishing: the job's OIDC token is the credential, and npm records the provenance of each version.
-# Each package needs this workflow and the environment npm named as its trusted publisher on npmjs.com, which npm
-# offers only for a package that exists. So the first release publishes with an access token instead: the secret
-# NPM_TOKEN of the environment npm, a granular token that may write the scope and create-micronaut. Once each
-# package has its trusted publisher, delete the secret: every release after is published by OIDC alone. Nothing is
-# published until the repository variable NPM_PUBLISH is 'true'.
+# Publishes the npm packages of the micronaut command of TypeScript projects for a release: first each platform
+# package, then @micronaut-projects/cli, then create-micronaut, and finally attaches the archives to the release.
 name: Publish npm release
 on:
   release:
@@ -22,11 +14,10 @@ permissions:
   contents: read
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      dist-tag: ${{ steps.version.outputs.dist-tag }}
     steps:
       - name: Read the version of the release
         id: version
@@ -35,23 +26,20 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          if [[ ! "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::Release tag ${RELEASE_TAG} is no npm version"
+          if [[ "${version}" == *-SNAPSHOT* ]] || [[ ! "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag ${RELEASE_TAG} is not a publishable release npm version"
             exit 1
           fi
           echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          # a milestone or a release candidate is installed only when asked for
-          if [[ "${version}" == *-* ]]; then
-            echo "dist-tag=next" >> "${GITHUB_OUTPUT}"
-          else
-            echo "dist-tag=latest" >> "${GITHUB_OUTPUT}"
-          fi
 
   packages:
     needs: version
     uses: ./.github/workflows/typescript-command-packages.yml
-    secrets: inherit
+    secrets:
+      GRADLE_ENTERPRISE_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
+      GRADLE_ENTERPRISE_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
+      GRADLE_ENTERPRISE_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
     with:
       platforms: '["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]'
       version: ${{ needs.version.outputs.version }}
@@ -60,11 +48,11 @@ jobs:
   publish:
     needs: [version, packages]
     if: vars.NPM_PUBLISH == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: npm
     permissions:
       actions: read
-      contents: write
+      contents: read
       id-token: write
     steps:
       - name: Download the archives
@@ -73,16 +61,57 @@ jobs:
           pattern: npm-*
           merge-multiple: true
           path: dist
+      - name: Verify all 6 expected tarballs are present
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for expected in \
+            "dist/micronaut-projects-cli-darwin-arm64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-linux-arm64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-linux-x64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-win32-x64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-${VERSION}.tgz" \
+            "dist/create-micronaut-${VERSION}.tgz"; do
+            if [[ ! -f "${expected}" ]]; then
+              echo "::error::Missing expected tarball ${expected}"
+              exit 1
+            fi
+          done
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Determine safe npm dist-tag
+        id: tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${VERSION}" == *-* ]]; then
+            echo "dist-tag=next" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          current_latest="$(npm view "@micronaut-projects/cli" dist-tags.latest 2>/dev/null || true)"
+          if [[ -z "${current_latest}" ]] || node -e '
+            const [ver, cur] = process.argv.slice(1);
+            const parts = (v) => v.split("-")[0].split(".").map((n) => Number(n) || 0);
+            const a = parts(ver), b = parts(cur);
+            for (let i = 0; i < 3; i++) {
+              if (a[i] !== b[i]) process.exit(a[i] > b[i] ? 0 : 1);
+            }
+            process.exit(0);
+          ' "${VERSION}" "${current_latest}"; then
+            echo "dist-tag=latest" >> "${GITHUB_OUTPUT}"
+          else
+            echo "dist-tag=maintenance" >> "${GITHUB_OUTPUT}"
+          fi
       - name: Publish to npm
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          DIST_TAG: ${{ needs.version.outputs.dist-tag }}
-          # for the first release only: see the top of this file
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ steps.tag.outputs.dist-tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           # trusted publishing needs npm 11.5.1 or later
@@ -90,10 +119,6 @@ jobs:
             npm install --global npm@11
           fi
           npm --version
-          if [[ -n "${NPM_TOKEN}" ]]; then
-            echo "::notice::Publishing with the access token NPM_TOKEN: delete it once each package has its trusted publisher"
-            npm config set "//registry.npmjs.org/:_authToken" "${NPM_TOKEN}"
-          fi
           cd dist
           publish() {
             local name="$1" archive="$2"
@@ -108,6 +133,21 @@ jobs:
           done
           publish "@micronaut-projects/cli" "micronaut-projects-cli-${VERSION}.tgz"
           publish "create-micronaut" "create-micronaut-${VERSION}.tgz"
+
+  attach-release:
+    needs: [version, packages, publish]
+    if: always() && needs.version.result == 'success' && needs.packages.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: dist
       - name: Attach the archives to the release
         env:
           GH_TOKEN: ${{ github.token }}
