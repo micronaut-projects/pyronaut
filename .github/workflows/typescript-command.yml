@@ -179,6 +179,24 @@ jobs:
             cat "${RUNNER_TEMP}/hello.log" || true
             exit 1
           fi
+      - name: Show what the tests of the sample project were run with
+        if: failure() && steps.core.outputs.typescript == 'true'
+        working-directory: ${{ runner.temp }}/hello
+        run: |
+          echo "::group::npm packages of the tests"
+          ls -la .micronaut/npm/test || true
+          grep -E '^(vitest|@vitest/)' .micronaut/npm/test/META-INF/micronaut/typescript/package.imports || true
+          ls .micronaut/npm/test/META-INF/micronaut/typescript/modules/node_modules/@vitest || true
+          echo "::endgroup::"
+          echo "::group::node_modules"
+          ls node_modules node_modules/@vitest || true
+          echo "::endgroup::"
+          echo "::group::test mode"
+          cat .micronaut/test/test.properties || true
+          echo "::endgroup::"
+          echo "::group::the Vitest module of the core"
+          find "${RUNNER_TEMP}/m2" -name 'micronaut-context-typescript-vitest-*.jar' -exec unzip -l {} \; | grep -E 'micronaut-vitest|package.imports' || true
+          echo "::endgroup::"
       - name: Show the registry's log
         if: failure()
         run: cat "${RUNNER_TEMP}/registry.log" || true
