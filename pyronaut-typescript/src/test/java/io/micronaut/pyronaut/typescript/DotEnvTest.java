@@ -69,7 +69,21 @@ class DotEnvTest {
     @Test
     void aProjectWithoutTheFileHasNoVariables(@TempDir Path directory) throws IOException {
         assertTrue(DotEnv.read(directory).isEmpty());
-        Files.writeString(directory.resolve(".env"), "﻿MICRONAUT_SERVER_PORT=8090\r\nNAME=value\r\n");
+        Files.writeString(directory.resolve(".env"), "\uFEFFMICRONAUT_SERVER_PORT=8090\r\nNAME=value\r\n");
         assertEquals(Map.of("MICRONAUT_SERVER_PORT", "8090", "NAME", "value"), DotEnv.read(directory));
+    }
+
+    @Test
+    void handlesTabsExportInlineCommentsOnEmptyValuesBackticksAndCrlfMultiline() {
+        Map<String, String> variables = DotEnv.parse(
+            "EMPTY_WITH_COMMENT=\t# nothing here\r\n"
+                + "export\tTABBED=val\t# tab comment\r\n"
+                + "BACKTICK=`line1\\n# kept\r\nline2`\r\n"
+                + "MULTILINE=\"first\r\nsecond\"\r\n"
+        );
+        assertEquals("", variables.get("EMPTY_WITH_COMMENT"));
+        assertEquals("val", variables.get("TABBED"));
+        assertEquals("line1\\n# kept\nline2", variables.get("BACKTICK"));
+        assertEquals("first\nsecond", variables.get("MULTILINE"));
     }
 }

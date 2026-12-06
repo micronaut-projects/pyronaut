@@ -92,7 +92,7 @@ public class PyronautDevRun extends PyronautRunMain {
     }
 
     @Override
-    protected boolean includeClasspathEntry(String name) {
+    protected boolean excludeClasspathEntry(String name) {
         String fileName = Path.of(name).getFileName().toString();
         if (!Boolean.getBoolean("micronaut.control-panel.enabled") && fileName.startsWith("micronaut-control-panel-")) {
             return true;
