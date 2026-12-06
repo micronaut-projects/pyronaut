@@ -156,7 +156,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> processorPath = DevReloadFiles.withoutNativeProvidedArtifacts(buildDependencies);
         // and javac compiles what they generate against the compiler jars the image was built with, as pyronaut process
         List<Path> compileClasspath = DevReloadFiles.withNativeCompilerClasspath(runtime);
-        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options);
+        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options, PythonSettings.of(model).processor().pythonIncrementalMode());
 
         // the context class loader of the runtime's threads, and of those they start in turn, such as the event loop
         // threads a stopping server starts as it closes its connections: the run command's own loader also holds the
@@ -203,7 +203,8 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<Path> additional,
                               List<Path> compileClasspath,
                               List<Path> processorPath,
-                              List<String> options) throws IOException {
+                              List<String> options,
+                              String pythonIncrementalMode) throws IOException {
         // the shape of the manifest is the one every guest language writes: what is Python's is the names
         DevLaunchManifest manifest = DevLaunchManifest.in(devDir, root)
             .set("main-class", MAIN_CLASS)
@@ -212,7 +213,12 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             .classpath("compile-classpath", "compile.argfile", compileClasspath)
             .classpath("processor-path", "processor.argfile", processorPath);
         String optionsFile = manifest.argumentFile("options.argfile", options);
-        return manifest.sources("python", python, classes, optionsFile)
+        manifest.sources("python", python, classes, optionsFile);
+        if (Files.isDirectory(python)) {
+            // what a reload recompiles, as pyronaut process decides it for the same setting
+            manifest.set("compile.python.incremental-mode", pythonIncrementalMode);
+        }
+        return manifest
             // compiled with the Python sources, into the same output
             .sources("java", java, classes, optionsFile)
             .roots("resources.config", config)
