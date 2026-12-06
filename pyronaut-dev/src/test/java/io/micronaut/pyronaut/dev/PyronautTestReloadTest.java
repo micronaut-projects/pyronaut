@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.IncrementalMode;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.livereload.LiveReloadScript;
 import io.micronaut.dev.loader.DevClassLoader;
@@ -12,12 +13,10 @@ import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -108,24 +107,22 @@ class PyronautTestReloadTest {
     @Test
     void theApplicationAndTheTestsAreCompiledWithThePythonIncrementalModeOfTheProject() throws Exception {
         Path devDir = Files.createDirectories(project.resolve("__pyronaut__/micronaut-dev/test"));
-        assertEquals("conservative", incrementalModes(layout(""), devDir).getProperty("micronaut.dev.compile.python.incremental-mode"));
+        // read as the runtime reads it, so that a key it ignores fails here rather than falling back to conservative
+        DevManifest conservative = manifest(layout(""), devDir);
+        assertEquals(IncrementalMode.CONSERVATIVE, conservative.incrementalMode(SourceKind.PYTHON));
+        assertEquals(IncrementalMode.CONSERVATIVE, conservative.testView().incrementalMode(SourceKind.PYTHON));
 
-        Properties optimistic = incrementalModes(layout("""
+        DevManifest optimistic = manifest(layout("""
 
             [tool.pyronaut.processor]
             python-incremental-mode = "optimistic"
             """), devDir);
-        assertEquals("optimistic", optimistic.getProperty("micronaut.dev.compile.python.incremental-mode"));
-        assertEquals("optimistic", optimistic.getProperty("micronaut.dev.test.compile.python.incremental-mode"));
+        assertEquals(IncrementalMode.OPTIMISTIC, optimistic.incrementalMode(SourceKind.PYTHON));
+        assertEquals(IncrementalMode.OPTIMISTIC, optimistic.testView().incrementalMode(SourceKind.PYTHON));
     }
 
-    private static Properties incrementalModes(PyronautTestReload.Layout layout, Path devDir) throws Exception {
-        Path file = PyronautTestReload.writeManifest(layout, devDir, List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
-        Properties properties = new Properties();
-        try (InputStream in = Files.newInputStream(file)) {
-            properties.load(in);
-        }
-        return properties;
+    private static DevManifest manifest(PyronautTestReload.Layout layout, Path devDir) throws Exception {
+        return DevManifest.load(PyronautTestReload.writeManifest(layout, devDir, List.of(), List.of(), List.of(), List.of(), List.of(), List.of()));
     }
 
     @Test
