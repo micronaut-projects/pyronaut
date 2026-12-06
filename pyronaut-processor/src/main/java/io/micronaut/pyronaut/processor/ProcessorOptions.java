@@ -191,6 +191,26 @@ final class ProcessorOptions {
         return (path.isAbsolute() ? path : root.resolve(path)).normalize().resolve("application.toml");
     }
 
+    /**
+     * The static compilation report directory the application configuration names, read whatever this run's
+     * settings are: a run that switches static compilation off drops it from its options, but an earlier run may have
+     * written a report there.
+     *
+     * @param root  The project root
+     * @param model The project model, or {@code null}
+     * @return The directory as the compiler receives it, so a relative one is relative to the working directory, or
+     *     {@code null} when the configuration names none
+     */
+    static Path applicationStaticCompilationReport(Path root, PyprojectModel model) {
+        Map<String, String> values = new TreeMap<>();
+        loadApplicationOptions(root, model, Set.of(STATIC_COMPILATION_REPORT), values);
+        String report = values.get(STATIC_COMPILATION_REPORT);
+        if (report == null || report.isBlank()) {
+            return null;
+        }
+        return Path.of(report);
+    }
+
     private static void loadApplicationOptions(Path root,
                                                 PyprojectModel model,
                                                 Set<String> supported,
