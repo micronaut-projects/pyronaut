@@ -166,6 +166,20 @@ class JavaToolchainTest {
     }
 
     @Test
+    void aZipIsUnpackedAsAZipWhateverItsFileIsNamed() throws IOException {
+        // a download is named after the address asked for, which may redirect to a zip; GNU tar refuses a zip
+        Path zip = directory.resolve("archive.tar.gz");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            addZipEntry(zos, "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.6.5\"\n");
+            addZipEntry(zos, "graalvm-jdk-25/bin/java", "");
+        }
+        Path into = Files.createDirectories(directory.resolve("unpacked-zip"));
+        JavaToolchain.unpack(zip, into);
+        Jdk unpackedJdk = Jdk.read(into.resolve("graalvm-jdk-25"));
+        assertTrue(unpackedJdk != null && unpackedJdk.serves(25));
+    }
+
+    @Test
     @DisabledOnOs(OS.WINDOWS)
     void untarRejectsEscapingSymlinks() throws IOException, InterruptedException {
         Path staging = Files.createDirectories(directory.resolve("tar-src"));
