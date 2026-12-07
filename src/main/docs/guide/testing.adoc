@@ -270,3 +270,42 @@ source or test directory created after the start, needs a new
 
 Use `MicronautTest` with the pytest fixture integration when a pytest needs a Micronaut `ApplicationContext`, injected beans, an `EmbeddedServer`, or configuration properties.
 Use `pyronaut.requests` or the `requests` shim for HTTP tests against the embedded server.
+
+== TypeScript projects
+
+`micronaut test` runs the test files of a TypeScript project once, each `*.test.ts` and `*.spec.ts` of its test
+directory, and exits with their status. Name a test file, a directory of them, or a pattern of their names after the
+command to run those files alone, and add `--name <pattern>` to run the tests whose name matches, as `vitest -t` does:
+
+[source,bash]
+----
+micronaut test src/orders.test.ts
+micronaut test --name "creates an order"
+----
+
+=== Watching
+
+`micronaut test --watch`, or `-t`, keeps running and serves a page of the results. After each edit it runs the tests
+whose sources reach what changed: a test file that imports the edited source, directly or through other sources. Add `--all` to run every test after each edit instead:
+
+[source,bash]
+----
+micronaut test --watch --all
+----
+
+=== Coverage
+
+`micronaut test --coverage` reports which lines of the application's TypeScript sources the tests ran. It prints a
+table of the lines of each source, lists the sources no test loaded, and writes the report in LCOV format to
+`coverage/lcov.info`, which editors and services such as Codecov read. A run in which no test ran a line of the
+application writes no report and removes the report of an earlier run.
+
+[source,bash]
+----
+micronaut test --coverage
+----
+
+`--coverage` is for one run of the tests and cannot be combined with `--watch`. The first run resolves the GraalVM
+coverage tool that matches the application's GraalVM, as the command resolves other tools beside the project. Each run
+counts lines in a directory of its own under `.micronaut/coverage` and removes it once the report is written, so two
+runs at the same time do not mix their counts.

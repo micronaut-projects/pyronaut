@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,6 +39,9 @@ final class TypeScriptCompiler {
         long started = System.nanoTime();
         if (!Files.isDirectory(sources)) {
             throw new IllegalStateException("The project has no sources: " + sources + " is no directory");
+        }
+        if (application) {
+            forgetOutputOfOtherOptions(project, kind, List.of(project.classes(kind), project.work(kind)));
         }
         List<Path> buildClasspath = DependencySync.classpath(project, libraries, "build");
         List<Path> effectiveClasspath = DependencySync.withBuildScope(against, buildClasspath);
@@ -66,6 +70,28 @@ final class TypeScriptCompiler {
         }
         jvm.timed("sources compiled", started);
         return status;
+    }
+
+    /**
+     * Output that was compiled with other options of the processors than the configuration gives now is compiled
+     * anew: an incremental compile keeps what Micronaut OpenAPI wrote of the security of an operation unchanged where
+     * the source of the operation is.
+     *
+     * @param project the project
+     * @param kind    the kind of the output
+     * @param outputs the directories of the output and of the state the compiler keeps of it
+     * @throws IOException if the output cannot be removed
+     */
+    static void forgetOutputOfOtherOptions(Project project, String kind, List<Path> outputs) throws IOException {
+        String options = String.join("\n", ProcessorOptions.of(project.resourceRoots())) + "\n";
+        Path stamp = project.state().resolve("classes").resolve(kind + ".processor-options");
+        if (Files.isRegularFile(stamp) && Files.readString(stamp, StandardCharsets.UTF_8).equals(options)) {
+            return;
+        }
+        for (Path output : outputs) {
+            JvmCommand.deleteRecursively(output);
+        }
+        JvmCommand.write(stamp, options);
     }
 
     static int compileLibraries(Libraries libraries, CliOptions options, JvmCommand sharedJvm) throws IOException, InterruptedException {

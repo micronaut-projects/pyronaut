@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -148,9 +149,11 @@ final class DevAndTestRunner {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(DependencySync.withBuildScope(testClasspath, buildClasspath));
-        Path counted = project.state().resolve("coverage");
+        Path counted = null;
         if (options.coverage()) {
-            JvmCommand.deleteRecursively(counted);
+            // each application of the run, one for each test file, writes the lines it ran into this directory: one
+            // of this run's own, which another run of the tests at the same time neither removes nor adds to
+            counted = Files.createTempDirectory(Files.createDirectories(project.state().resolve("coverage")), "run-");
             classpath.addAll(DependencySync.graalTool(project, options, classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
         }
         Path sources = directory.resolve("test-sources.properties");
@@ -162,7 +165,7 @@ final class DevAndTestRunner {
         if (options.testName() != null) {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
-        if (options.coverage()) {
+        if (counted != null) {
             properties.add("-Dmicronaut.typescript.coverage=" + counted);
         }
         properties.addAll(testResources.properties(project, libraries, jvm));
@@ -185,11 +188,17 @@ final class DevAndTestRunner {
                 return !Set.copyOf(project.testPackages()).equals(started);
             };
         }
-        int ended = develop(project, libraries, options, jvm, directory, command, watching);
-        if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
-            coverage(project, counted);
+        try {
+            int ended = develop(project, libraries, options, jvm, directory, command, watching);
+            if (counted != null && ended != RESTART && ended != RELAUNCH) {
+                coverage(project, counted);
+            }
+            return ended == 0 ? pageTests : ended;
+        } finally {
+            if (counted != null) {
+                JvmCommand.deleteRecursively(counted);
+            }
         }
-        return ended == 0 ? pageTests : ended;
     }
 
     static List<String> testPatterns(Project project, List<String> selected) {
@@ -233,6 +242,9 @@ final class DevAndTestRunner {
             long written = modifiedMillis(projectFile);
             long envWritten = modifiedMillis(envFile);
             String libraryFiles = libraries.written();
+            // what the sources were compiled with of the configuration: options of the processors, in no reload
+            String configured = configurationWritten(project);
+            List<String> processorOptions = ProcessorOptions.of(project.resourceRoots());
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
@@ -241,6 +253,7 @@ final class DevAndTestRunner {
             ManagedProcess managed = ManagedProcess.start(application.inheritIO(), "micronaut-child");
             boolean changed = false;
             boolean library = false;
+            boolean recompiled = false;
             try {
                 while (!managed.waitFor(500, TimeUnit.MILLISECONDS)) {
                     try {
@@ -257,6 +270,18 @@ final class DevAndTestRunner {
                             if (TypeScriptCompiler.compileLibraries(libraries, options, jvm) == 0) {
                                 library = true;
                                 System.err.println("[micronaut] Starting again with the library as it is now");
+                                managed.stop();
+                                break;
+                            }
+                        }
+                        String configuredNow = configurationWritten(project);
+                        if (!configuredNow.equals(configured)) {
+                            configured = configuredNow;
+                            // a file that is no JSON yet is one somebody is in the middle of editing
+                            Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
+                            if (optionsNow.isPresent() && !optionsNow.get().equals(processorOptions)) {
+                                recompiled = true;
+                                System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again and starting again");
                                 managed.stop();
                                 break;
                             }
@@ -291,13 +316,23 @@ final class DevAndTestRunner {
             if (changed) {
                 return RESTART;
             }
-            if (library) {
+            if (library || recompiled) {
+                // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
             }
             if (!RelaunchMarker.taken(directory, managed.exitValue())) {
                 return managed.exitValue();
             }
         }
+    }
+
+    // When the configuration files of the project were last written, to tell when to read them again
+    private static String configurationWritten(Project project) {
+        StringBuilder written = new StringBuilder();
+        for (Path root : project.resourceRoots()) {
+            written.append(modifiedMillis(root.resolve("application.json"))).append(' ');
+        }
+        return written.toString();
     }
 
     private static long modifiedMillis(Path file) {
@@ -345,6 +380,10 @@ final class DevAndTestRunner {
 
     private static DevLaunchManifest manifest(Project project, Libraries libraries, Path directory, String scope) throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        // the compiler of the launcher keeps its state beside the output, and tells by it what changed of the sources
+        Path classes = project.classes("dev");
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev",
+            List.of(classes, classes.resolveSibling("dev-typescript"), classes.resolveSibling("dev-typescript-work")));
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
         List<Path> resources = new ArrayList<>(project.resourceRoots());

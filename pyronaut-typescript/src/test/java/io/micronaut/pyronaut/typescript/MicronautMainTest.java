@@ -21,11 +21,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -364,5 +368,63 @@ class MicronautMainTest {
 
         assertEquals("my_feature.orders_test", TestSources.testClass(project.tests(), feature.resolve("orders.test.ts")));
         assertEquals(List.of("my_feature.*"), MicronautMain.testPatterns(project, List.of("test/my-feature")));
+    }
+    @Test
+    void outputCompiledWithOtherSecurityOptionsIsCompiledAnew(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"notes\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false}}}");
+        Project project = Project.load(directory);
+        Path classes = project.classes("dev");
+        Path state = classes.resolveSibling("dev-typescript-work");
+        List<Path> outputs = List.of(classes, state);
+
+        Files.createDirectories(classes);
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+        // the first time there is no saying what the output was compiled with
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertFalse(Files.exists(classes));
+        assertFalse(Files.exists(state));
+
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertTrue(Files.isRegularFile(state.resolve("state")), "the same options keep what was compiled");
+        // a setting that javac takes as no option, and that no processor is told of, changes nothing
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false, \"basic-auth\": {\"enabled\": true}}}}");
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertTrue(Files.isRegularFile(state.resolve("state")));
+
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertFalse(Files.exists(state), "security switched on is compiled anew");
+    }
+    @Test
+    void theClassesOfLogbackAreThoseOfWhatItsConfigurationIncludesFromAJarAndFromTheProject(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <include resource="logging/appenders.xml"/>
+                <include file="logging/local.xml"/>
+                <include file="../outside.xml"/>
+            </configuration>
+            """);
+        // a file the project has outside the class path, in UTF-16
+        Files.write(Files.createDirectories(project.resolve("logging")).resolve("local.xml"), """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <included><appender name="LOCAL" class="com.example.LocalAppender"/></included>
+            """.getBytes(StandardCharsets.UTF_16));
+        Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        // a resource of a jar, which includes another of its own
+        Path jar = directory.resolve("logging.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logging/appenders.xml"));
+            zip.write("<included><include resource=\"logging/encoders.xml\"/><appender name=\"A\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
+            zip.putNextEntry(new ZipEntry("logging/encoders.xml"));
+            zip.write("<included><encoder class=\"ch.qos.logback.classic.encoder.JsonEncoder\"/></included>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        assertEquals(Set.of("com.example.LocalAppender", "com.example.JarAppender", "ch.qos.logback.classic.encoder.JsonEncoder"),
+            BuildCommand.loggedClasses(List.of(resources, jar), project));
     }
 }
