@@ -50,6 +50,7 @@ import org.eclipse.aether.util.repository.DefaultProxySelector;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -151,8 +152,10 @@ final class AetherSessionFactory {
         return sessionBuilder.build();
     }
 
-    private static ProxySelector buildProxySelector(ProxyConfigurationLoader.ProxyConfiguration primaryProxy,
-                                                      ProxyConfigurationLoader.ProxyConfiguration httpProxy) {
+    // The proxy of an http:// repository is HTTP_PROXY where it is set; every other repository uses the primary one.
+    // What decides is the scheme of the repository, not that of the proxy, which is http:// for most proxies.
+    static ProxySelector buildProxySelector(ProxyConfigurationLoader.ProxyConfiguration primaryProxy,
+                                            ProxyConfigurationLoader.ProxyConfiguration httpProxy) {
         DefaultProxySelector fallbackSelector = new DefaultProxySelector();
         if (primaryProxy != null) {
             fallbackSelector.add(toAetherProxy(primaryProxy), primaryProxy.nonProxyHosts());
@@ -161,7 +164,7 @@ final class AetherSessionFactory {
         if (httpProxy != null) {
             httpSelector.add(toAetherProxy(httpProxy), httpProxy.nonProxyHosts());
         }
-        if (httpProxy == null || primaryProxy == null || "http".equals(primaryProxy.protocol())) {
+        if (httpProxy == null || primaryProxy == null || httpProxy.equals(primaryProxy)) {
             return primaryProxy != null ? fallbackSelector : httpSelector;
         }
         return repository -> {
@@ -312,17 +315,35 @@ final class AetherSessionFactory {
             || normalized.equals("[::1]");
     }
 
-    private static Path repositoryPath(String value, Path projectDirectory, boolean validateProjectTrust) {
-        Path path = Path.of(value);
+    static Path repositoryPath(String value, Path projectDirectory, boolean validateProjectTrust) {
+        Path declared = Path.of(value);
         Path normalizedProject = projectDirectory == null ? null : projectDirectory.toAbsolutePath().normalize();
-        if (!path.isAbsolute() && normalizedProject != null) {
-            path = normalizedProject.resolve(path);
-        }
+        boolean relative = !declared.isAbsolute();
+        Path path = relative && normalizedProject != null ? normalizedProject.resolve(declared) : declared;
         Path resolved = path.toAbsolutePath().normalize();
-        if (validateProjectTrust && normalizedProject != null && !path.isAbsolute() && !resolved.startsWith(normalizedProject)) {
+        if (validateProjectTrust && normalizedProject != null && relative && !isWithin(resolved, normalizedProject)) {
             throw new ProjectModelException("Project repository path escapes project directory: " + value);
         }
         return resolved;
+    }
+
+    // Within the project as written, and where the path exists, also once its links are followed.
+    private static boolean isWithin(Path path, Path project) {
+        if (!path.startsWith(project)) {
+            return false;
+        }
+        Path existing = path;
+        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = existing.getParent();
+        }
+        if (existing == null) {
+            return true;
+        }
+        try {
+            return existing.toRealPath().startsWith(project.toRealPath());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     static boolean evictResolvedArtifacts(Path localRepositoryPath, DependencyResult result) {

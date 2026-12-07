@@ -33,6 +33,24 @@ final class DirectSourceDependencyResolverTest {
     }
 
     @Test
+    void manifestsResolvedWithoutTheLockOfTheInvocationAreNotReused(@TempDir Path cacheDirectory) throws Exception {
+        Path localRepository = cacheDirectory.resolve("repository");
+        writeEmptyPlatformBom(localRepository);
+        MavenClasspathResolver maven = new MavenClasspathResolver();
+        DirectSourceDependencyResolver resolver = new DirectSourceDependencyResolver(maven);
+
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+        assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+
+        Path lockFile = cacheDirectory.resolve(io.micronaut.pyronaut.resolve.DependencyLock.FILE_NAME);
+        Files.writeString(lockFile, io.micronaut.pyronaut.resolve.DependencyLock.render(List.of()));
+        maven.withLock(io.micronaut.pyronaut.resolve.DependencyLock.open(lockFile, false, false, null));
+
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+        assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+    }
+
+    @Test
     void reportsLaunchResolutionScopesAndCacheHits(@TempDir Path cacheDirectory) throws Exception {
         DirectSourceDependencyResolver resolver = new DirectSourceDependencyResolver();
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
