@@ -110,6 +110,8 @@ public final class MicronautMain {
     private static final String CHILD_THREAD = "micronaut-child";
     private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
     private static final String VITEST = "vitest";
+    // the configuration the compile tool writes for an editor beside the declarations of a compilation
+    private static final String EDITOR_CONFIGURATION = "tsconfig.editor.json";
     private static final String ARTIFACT = "artifact";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
@@ -371,24 +373,25 @@ public final class MicronautMain {
                 return libraries;
             }
         }
-        if (declarations) {
-            // The declarations of the Java API are written by a compilation, which also says what does not compile.
-            // That the sources do not compile is said and does not fail this step: it is the one npm runs when a
-            // project is installed, and a project is installed to be worked on, with the errors it has.
-            int compiled = compile("main", project.sources(), classpath(RUNTIME), true);
-            if (compiled == 0 && !testsCompileForEditor()) {
-                writeEditorConfiguration();
-                System.err.println(LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
-                return 0;
-            }
+        return declarations ? writeDeclarations() : 0;
+    }
+
+    // The declarations of the Java API are written by a compilation, which also says what does not compile. That the
+    // sources do not compile is said and does not fail this step: it is the one npm runs when a project is installed,
+    // and a project is installed to be worked on, with the errors it has.
+    private int writeDeclarations() throws IOException, InterruptedException {
+        int compiled = compile("main", project.sources(), classpath(RUNTIME), true);
+        if (compiled == 0 && !testsCompileForEditor()) {
             writeEditorConfiguration();
-            if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
-                System.err.println(LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
-                return 0;
-            }
-            return compiled;
+            System.err.println(LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
+            return 0;
         }
-        return 0;
+        writeEditorConfiguration();
+        if (compiled != 0 && Files.isRegularFile(project.work("main").resolve(EDITOR_CONFIGURATION))) {
+            System.err.println(LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+            return 0;
+        }
+        return compiled;
     }
 
     // The tests are compiled as well, for what an editor reads of them: the declarations of what the tests have
@@ -596,7 +599,7 @@ public final class MicronautMain {
     // A project that has its own is left alone.
     private void writeEditorConfiguration() throws IOException {
         Path file = project.directory().resolve("tsconfig.json");
-        Path generated = project.work("main").resolve("tsconfig.editor.json");
+        Path generated = project.work("main").resolve(EDITOR_CONFIGURATION);
         String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
             Files.writeString(file, "{\n  \"extends\": \"" + extended + "\"\n}\n");
@@ -608,7 +611,7 @@ public final class MicronautMain {
         // tsconfig.json nearest to a file, so their directory has one. It names the sources of the application
         // themselves, where the compilation of the tests has their declarations as they were when it ran.
         Path tests = project.tests().resolve("tsconfig.json");
-        Path testing = project.work("test").resolve("tsconfig.editor.json");
+        Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
         if (Files.isDirectory(project.tests()) && !Files.exists(tests) && Files.isRegularFile(testing)) {
             Files.writeString(tests, testConfiguration(project.tests(), project.sources(), testing));
         }
@@ -2056,7 +2059,10 @@ public final class MicronautMain {
         return value != null && List.of("1", "true", "yes", "on").contains(value.strip().toLowerCase(Locale.ROOT));
     }
 
-    private static synchronized void stopTestResources() {
+    /**
+     * Stops the server of test resources this command started, as the command ends.
+     */
+    static synchronized void stopTestResources() {
         if (testResources != null) {
             testResources.stop();
             testResources = null;
