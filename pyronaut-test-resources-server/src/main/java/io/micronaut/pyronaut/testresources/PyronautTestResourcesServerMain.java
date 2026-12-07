@@ -49,6 +49,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private static final int INTERNAL_ERROR = 10;
     private static final String SERVER_CLASSPATH_MANIFEST = "__pyronaut__/resolved-test-resources-server-dependencies";
     private static final String OWNED_SESSION_FILE = "__pyronaut__/test-resources-session.json";
+    // where a server of test resources listens, on this machine
+    private static final String LOCALHOST = "http://localhost:";
     private static final String LOGS_DIRECTORY = "logs";
     private static final String SERVER_LOG_FILE = "test-resources.log";
     private static final String LOGS_DIR_SYSTEM_PROPERTY = "pyronaut.test-resources.logs-dir";
@@ -160,7 +162,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             portFile,
             outputDirectory(root).resolve("resolved-test-resources-server-dependencies").toAbsolutePath().normalize(),
             config.explicitPort(),
-            accessToken(config),
+            // a server has a token of its own, a shared one too: what answers its port is then known to be it
+            UUID.randomUUID().toString(),
             optimization.cdsDirectory().orElse(null),
             config.clientTimeout(),
             config.serverIdleTimeoutMinutes(),
@@ -392,10 +395,6 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return config != null && Boolean.TRUE.equals(config.sharedServer());
     }
 
-    private static String accessToken(ProjectModel.TestResources config) {
-        return UUID.randomUUID().toString();
-    }
-
     private boolean isTestResourcesDisabledViaEnvironment() {
         String value = envReader.apply("PYRONAUT_TEST_RESOURCES_DISABLED");
         if (value == null) {
@@ -509,7 +508,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 request.idleTimeoutMinutes(),
                 serverFactory
             );
-            return new ServerStatus(true, settings.getPort(), "http://localhost:" + settings.getPort());
+            return new ServerStatus(true, settings.getPort(), LOCALHOST + settings.getPort());
         }
 
         @Override
@@ -521,7 +520,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             int port = settings.get().getPort();
             boolean running = ServerUtils.isServerStarted(port)
                 && matchesServerIdentity(port, settings.get().getAccessToken().orElse(null));
-            return new ServerStatus(running, port, running ? "http://localhost:" + port : "");
+            return new ServerStatus(running, port, running ? LOCALHOST + port : "");
         }
 
         static boolean matchesServerIdentity(int port, String accessToken) {
@@ -533,7 +532,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     .connectTimeout(java.time.Duration.ofSeconds(1))
                     .build();
                 java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder()
-                    .uri(java.net.URI.create("http://localhost:" + port + "/requirements/entries"))
+                    .uri(java.net.URI.create(LOCALHOST + port + "/requirements/entries"))
                     .timeout(java.time.Duration.ofSeconds(1))
                     // the only type the controller of test resources produces: it refuses any other a request accepts
                     .header("Accept", "application/x-test-resources+binary")
