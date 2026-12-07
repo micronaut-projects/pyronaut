@@ -222,28 +222,8 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             if (nativeBase || defaultNativeBase) {
                 return buildNativeBase(root, runtimeClasspath, defaultNativeBase);
             }
-            List<Path> runnerClasspath = pyronautRunClasspathEntries(includePython);
-            List<Path> runnerFilteredRuntimeClasspath = excludeRunnerProvidedModules(runtimeClasspath, runnerClasspath);
-            List<Path> applicationRuntimeClasspath = runnerFilteredRuntimeClasspath.stream()
-                .filter(path -> isProductionRunnerClasspathEntry(path, includePython))
-                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-            // Keep the Java launcher free of Python/Truffle and logback
-            // artifacts. The Python launcher opts in through --include-python.
-            List<Path> nativeRunnerClasspath = new ArrayList<>(runnerClasspath);
-            if (!includePython) {
-                nativeRunnerClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
-                applicationRuntimeClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
-            }
-            List<Path> nativeClasspath = new ArrayList<>(nativeRunnerClasspath);
-            nativeClasspath.addAll(applicationRuntimeClasspath);
-            // The runner prefix must be measured after filtering; the unfiltered
-            // size can exceed the classpath and overrun the duplicate scan.
-            removeDuplicateVirtualFileSystemEntries(nativeClasspath, nativeRunnerClasspath.size());
-            nativeClasspath.add(classesDir);
             Path configDir = root.resolve(DEFAULT_CONFIG_DIR).normalize();
-            if (Files.isDirectory(configDir)) {
-                nativeClasspath.add(configDir);
-            }
+            List<Path> nativeClasspath = nativeClasspath(runtimeClasspath, classesDir, configDir);
 
             Path outputPath = root.resolve(output).normalize();
             Path outputParent = outputPath.getParent();
@@ -301,6 +281,33 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             progress.error("Native build failed: " + e.getMessage());
             return INTERNAL_ERROR;
         }
+    }
+
+    // The classpath of the native image: the runner's, the application's runtime dependencies it does not provide,
+    // the processed classes and the configuration directory where there is one
+    private List<Path> nativeClasspath(List<Path> runtimeClasspath, Path classesDir, Path configDir) {
+        List<Path> runnerClasspath = pyronautRunClasspathEntries(includePython);
+        List<Path> runnerFilteredRuntimeClasspath = excludeRunnerProvidedModules(runtimeClasspath, runnerClasspath);
+        List<Path> applicationRuntimeClasspath = runnerFilteredRuntimeClasspath.stream()
+            .filter(path -> isProductionRunnerClasspathEntry(path, includePython))
+            .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        // Keep the Java launcher free of Python/Truffle and logback
+        // artifacts. The Python launcher opts in through --include-python.
+        List<Path> nativeRunnerClasspath = new ArrayList<>(runnerClasspath);
+        if (!includePython) {
+            nativeRunnerClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
+            applicationRuntimeClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
+        }
+        List<Path> nativeClasspath = new ArrayList<>(nativeRunnerClasspath);
+        nativeClasspath.addAll(applicationRuntimeClasspath);
+        // The runner prefix must be measured after filtering; the unfiltered
+        // size can exceed the classpath and overrun the duplicate scan.
+        removeDuplicateVirtualFileSystemEntries(nativeClasspath, nativeRunnerClasspath.size());
+        nativeClasspath.add(classesDir);
+        if (Files.isDirectory(configDir)) {
+            nativeClasspath.add(configDir);
+        }
+        return nativeClasspath;
     }
 
     /**
