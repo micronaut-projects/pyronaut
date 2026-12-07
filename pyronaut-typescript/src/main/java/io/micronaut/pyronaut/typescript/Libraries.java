@@ -244,12 +244,29 @@ final class Libraries {
             settings.testResources(), settings.controlPanelConfigured(), settings.language()));
     }
 
-    private static void addIfModuleAbsent(List<String> target, String coordinate) {
-        String[] parts = coordinate.split(":");
-        String named = parts.length > 1 ? parts[0] + ":" + parts[1] : coordinate;
-        if (target.stream().noneMatch(has -> has.equals(named) || has.startsWith(named + ":"))) {
+    // An artifact the target has not got already, whatever its version: the project's own version comes first, and a
+    // library's after it
+    static void addIfModuleAbsent(List<String> target, String coordinate) {
+        String identity = identity(coordinate);
+        if (target.stream().noneMatch(has -> identity(has).equals(identity))) {
             target.add(coordinate);
         }
+    }
+
+    /**
+     * @param coordinate group:artifact[:version], group:artifact:extension:version or
+     *                   group:artifact:extension:classifier:version
+     * @return what tells one artifact from another apart from its version: the group, the artifact, the extension
+     *     and the classifier, so that a classified jar is another artifact than the jar of the same module
+     */
+    static String identity(String coordinate) {
+        String[] parts = coordinate.split(":", -1);
+        return switch (parts.length) {
+            case 2, 3 -> parts[0] + ":" + parts[1] + ":jar:";
+            case 4 -> parts[0] + ":" + parts[1] + ":" + parts[2] + ":";
+            case 5 -> parts[0] + ":" + parts[1] + ":" + parts[2] + ":" + parts[3];
+            default -> coordinate;
+        };
     }
 
     /**

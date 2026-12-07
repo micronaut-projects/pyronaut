@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
@@ -260,20 +261,24 @@ final class AddCommand {
         List<String> done = new ArrayList<>();
         List<String> left = new ArrayList<>();
         Map<Path, byte[]> stagedWrites = new LinkedHashMap<>();
-        Path cliTarget = null;
-        byte[] cliBytes = null;
         List<Path> files;
         try (Stream<Path> walked = Files.walk(after)) {
-            files = walked.filter(Files::isRegularFile).map(after::relativize).sorted(Comparator.comparing(Path::toString)).toList();
+            // a link is not followed: what is written is what Launch wrote, in the project
+            files = walked.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)).map(after::relativize)
+                .sorted(Comparator.comparing(Path::toString)).toList();
         }
         for (Path file : files) {
             String name = file.toString().replace('\\', '/');
             if (name.equals("launch.log") || !taken.test(name)) {
                 continue;
             }
-            byte[] wantedBytes = Files.readAllBytes(after.resolve(file));
-            byte[] wasBytes = Files.isRegularFile(before.resolve(file)) ? Files.readAllBytes(before.resolve(file)) : null;
             Path target = project.resolve(file);
+            if (!writableInProject(project, target)) {
+                left.add(name + " is not a file of the project that can be written: a link is on its path");
+                continue;
+            }
+            byte[] wantedBytes = Files.readAllBytes(after.resolve(file));
+            byte[] wasBytes = Files.isRegularFile(before.resolve(file), LinkOption.NOFOLLOW_LINKS) ? Files.readAllBytes(before.resolve(file)) : null;
             byte[] hasBytes = Files.isRegularFile(target) ? Files.readAllBytes(target) : null;
 
             if (Arrays.equals(wantedBytes, wasBytes) || Arrays.equals(wantedBytes, hasBytes)) {
@@ -331,14 +336,15 @@ final class AddCommand {
                 left.add(name + " differs from what Launch wrote, and what Launch writes for it changed");
             }
             if (written != null && !written.equals(has)) {
-                byte[] out = written.getBytes(StandardCharsets.UTF_8);
-                if (name.equals(FEATURES_FILE)) {
-                    cliTarget = target;
-                    cliBytes = out;
-                } else {
-                    stagedWrites.put(target, out);
-                }
+                stagedWrites.put(target, written.getBytes(StandardCharsets.UTF_8));
             }
+        }
+        // The list of features is written last, and only once every other file is: a project the features are not
+        // all added to does not list them, and adding them again does what was left
+        Path cliTarget = project.resolve(FEATURES_FILE);
+        byte[] cliBytes = stagedWrites.remove(cliTarget);
+        if (cliBytes != null && !left.isEmpty()) {
+            done.removeIf(line -> line.startsWith(FEATURES_FILE + ":"));
         }
         if (!dryRun) {
             for (Map.Entry<Path, byte[]> entry : stagedWrites.entrySet()) {
@@ -348,8 +354,7 @@ final class AddCommand {
                 }
                 Files.write(target, entry.getValue());
             }
-            // Write micronaut-cli.yml last so a failed write does not mark unmerged features as installed
-            if (cliTarget != null && cliBytes != null) {
+            if (cliBytes != null && left.isEmpty()) {
                 if (cliTarget.getParent() != null) {
                     Files.createDirectories(cliTarget.getParent());
                 }
@@ -357,6 +362,26 @@ final class AddCommand {
             }
         }
         return new Result(List.copyOf(done), List.copyOf(left));
+    }
+
+    /**
+     * @param project the project
+     * @param target  a file of it that is to be written
+     * @return whether the file and every directory on its way are in the project and none is a link, so that what is
+     *     written stays in the project
+     */
+    static boolean writableInProject(Path project, Path target) throws IOException {
+        Path root = project.toAbsolutePath().normalize();
+        Path file = target.toAbsolutePath().normalize();
+        if (!file.startsWith(root) || file.equals(root)) {
+            return false;
+        }
+        for (Path path = file; !path.equals(root); path = path.getParent()) {
+            if (Files.isSymbolicLink(path)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String normalizeLineEndings(String text) {
