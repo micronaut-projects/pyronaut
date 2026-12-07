@@ -25,11 +25,15 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What the command says of itself, of the machine and of a project, without resolving anything.
@@ -208,6 +212,39 @@ class InfoCommandTest {
         List<String> lines = InfoCommand.project(app);
         assertTrue(has(lines, "Vitest", "5.1.0"), lines.toString());
         assertFalse(Files.exists(app.resolve(".micronaut")));
+    }
+
+    @Test
+    void theCompilerIsTheVersionOfItsPackageOrTheFileWhereThePackageSaysNone() throws IOException {
+        assumeTrue(System.getenv("MICRONAUT_TYPESCRIPT_TSC") == null, "the environment names the compiler");
+        Path app = Files.createDirectories(directory.resolve("app"));
+        Files.writeString(app.resolve("package.json"), "{ \"name\": \"app\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        assertTrue(has(InfoCommand.project(app), "TypeScript compiler", "not installed: run `npm install`"), InfoCommand.project(app).toString());
+
+        String platform = Project.platformOf(System.getProperty("os.name", ""));
+        Path installed = app.resolve("node_modules/@typescript/typescript-" + platform + "-" + Project.cpuOf(System.getProperty("os.arch", "")));
+        Path tsc = installed.resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
+        Files.createDirectories(tsc.getParent());
+        Files.writeString(tsc, "");
+        // a package that says no version of itself, or that names a path rather than a package, is the file
+        for (String description : List.of("[]", "{ \"name\": \"../evil\", \"version\": \"7.1.0\" }", "{ \"version\": \" \" }", "{ \"version\": ")) {
+            Files.writeString(installed.resolve("package.json"), description);
+            assertTrue(has(InfoCommand.project(app), "TypeScript compiler", tsc.toString()), description);
+        }
+        Files.writeString(installed.resolve("package.json"), "{ \"name\": \"@typescript/typescript\", \"version\": \"7.1.0\" }");
+        assertTrue(has(InfoCommand.project(app), "TypeScript compiler", "7.1.0"), InfoCommand.project(app).toString());
+    }
+
+    @Test
+    void aProbeThatFailsIsSaidAsItFailed() {
+        IOException io = new IOException("unreadable");
+        assertSame(io, InfoCommand.unwrapped(new ExecutionException(io)));
+        IllegalStateException state = new IllegalStateException("broken");
+        assertSame(state, assertThrows(IllegalStateException.class, () -> InfoCommand.unwrapped(new ExecutionException(state))));
+        Error error = new AssertionError("other");
+        IOException wrapped = InfoCommand.unwrapped(new ExecutionException(error));
+        assertEquals("Failed to collect environment info", wrapped.getMessage());
+        assertSame(error, wrapped.getCause());
     }
 
     private static boolean has(List<String> lines, String label, String value) {

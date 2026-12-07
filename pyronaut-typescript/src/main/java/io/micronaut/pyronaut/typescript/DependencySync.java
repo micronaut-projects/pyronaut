@@ -42,6 +42,8 @@ final class DependencySync {
 
     static final String LOCK_FILE = "micronaut.lock";
     private static final String ARTIFACT = "artifact";
+    private static final String RUNTIME = "runtime";
+    private static final String SNAPSHOTS_PROPERTY = "pyronaut.sonatype.snapshots.enabled";
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
     private static final Pattern SAFE_VERSION = Pattern.compile("[A-Za-z0-9._-]+");
 
@@ -51,53 +53,7 @@ final class DependencySync {
     static int sync(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, boolean declarations, boolean forAnother)
         throws IOException, InterruptedException {
         long started = System.nanoTime();
-        Path lock = project.directory().resolve(LOCK_FILE);
-        Path localRepository = localRepository(options);
-        validateRepositories(project, localRepository);
-
-        List<InstallScope> scopes = new ArrayList<>(List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST));
-        if (project.testResources()) {
-            scopes.add(InstallScope.TEST_RESOURCES_SERVER);
-        }
-        Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        List<Path> lists = new ArrayList<>(scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList());
-        // in the order of the scopes, which the stamp is written in: an unchanged project keeps its stamp from run to run
-        Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
-        documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
-
-        String previousSnapshots = System.getProperty("pyronaut.sonatype.snapshots.enabled");
-        boolean setSnapshotsProperty = previousSnapshots == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null;
-        if (setSnapshotsProperty) {
-            System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
-        }
-        boolean resolved;
-        try {
-            resolved = !options.update() && !options.locked() && !ProjectDependencies.verifies()
-                && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
-                && Files.readString(stamp).equals(resolutionStamp(project, libraries, options, lock, localRepository, lists));
-            if (!resolved) {
-                ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                    : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
-                boolean locked = Files.isRegularFile(lock);
-                ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
-                    new ProjectDependencies.Request(libraries.merged(project.model()), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
-                        "Micronaut", "micronaut sync", "micronaut sync --update"));
-                lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println("[micronaut] " + change));
-                Files.createDirectories(stamp.getParent());
-                for (var scope : dependencies.classpaths().entrySet()) {
-                    JvmCommand.write(project.classpathFile(scope.getKey().cliValue()), String.join("\n", scope.getValue().stream().map(Path::toString).toList()) + "\n");
-                }
-                for (InstallScope scope : documented) {
-                    List<Path> sources = dependencies.sources().getOrDefault(scope, List.of());
-                    JvmCommand.write(project.sourcesFile(scope.cliValue()), String.join("\n", sources.stream().map(Path::toString).toList()) + "\n");
-                }
-                JvmCommand.write(stamp, resolutionStamp(project, libraries, options, lock, localRepository, lists));
-            }
-        } finally {
-            if (setSnapshotsProperty) {
-                System.clearProperty("pyronaut.sonatype.snapshots.enabled");
-            }
-        }
+        boolean resolved = new Resolution(project, libraries, options).resolve();
         jvm.timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (!forAnother) {
             int libsStatus = TypeScriptCompiler.compileLibraries(libraries, options, jvm);
@@ -105,30 +61,37 @@ final class DependencySync {
                 return libsStatus;
             }
         }
-        if (declarations) {
-            List<Path> runtimeClasspath = classpath(project, libraries, "runtime");
-            int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true);
-            if (compiled == 0 && Files.isDirectory(project.tests()) && NodeModules.resolvePackage(project.directory(), "vitest") == null) {
-                System.err.println("[micronaut] The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of "
+        return declarations ? compileDeclarations(project, libraries, jvm) : 0;
+    }
+
+    // Compiles the sources and the tests for the declarations an editor reads: sources or tests that do not compile
+    // are said, and leave what the editor reads written
+    private static int compileDeclarations(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
+        List<Path> runtimeClasspath = classpath(project, libraries, RUNTIME);
+        int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true);
+        if (compiled == 0 && Files.isDirectory(project.tests())) {
+            if (NodeModules.resolvePackage(project.directory(), "vitest") == null) {
+                System.err.println(JvmCommand.LOG_PREFIX + "The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of "
                     + Project.FILE_NAME + ".");
-            } else if (compiled == 0 && Files.isDirectory(project.tests())) {
-                List<Path> against = new ArrayList<>();
-                against.add(project.classes("main"));
-                against.addAll(classpath(project, libraries, "test"));
-                if (TypeScriptCompiler.compile(project, libraries, jvm, "test", project.tests(), against, false) != 0) {
-                    EditorConfiguration.write(project, runtimeClasspath);
-                    System.err.println("[micronaut] The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
-                    return 0;
-                }
-            }
-            EditorConfiguration.write(project, runtimeClasspath);
-            if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
-                System.err.println("[micronaut] The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+            } else if (!testsCompiled(project, libraries, jvm)) {
+                EditorConfiguration.write(project, runtimeClasspath);
+                System.err.println(JvmCommand.LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
                 return 0;
             }
-            return compiled;
         }
-        return 0;
+        EditorConfiguration.write(project, runtimeClasspath);
+        if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
+            System.err.println(JvmCommand.LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+            return 0;
+        }
+        return compiled;
+    }
+
+    private static boolean testsCompiled(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
+        List<Path> against = new ArrayList<>();
+        against.add(project.classes("main"));
+        against.addAll(classpath(project, libraries, "test"));
+        return TypeScriptCompiler.compile(project, libraries, jvm, "test", project.tests(), against, false) == 0;
     }
 
     static void validateRepositories(Project project, Path localRepository) {
@@ -231,7 +194,7 @@ final class DependencySync {
             throw new IllegalStateException("The dependencies of the project are not resolved: run `micronaut sync`");
         }
         List<Path> resolved = Files.readAllLines(file).stream().filter(line -> !line.isBlank()).map(Path::of).toList();
-        if (libraries.isEmpty() || !Set.of("runtime", "development-runtime", "test").contains(scope)) {
+        if (libraries.isEmpty() || !Set.of(RUNTIME, "development-runtime", "test").contains(scope)) {
             return resolved;
         }
         List<Path> entries = new ArrayList<>(libraries.classpath());
@@ -342,7 +305,7 @@ final class DependencySync {
             entries = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(new ProjectDependencies.Request(model, project.directory(), localRepository(options), options.offline(),
                 List.of(InstallScope.RUNTIME), project.directory().relativize(lock).toString(), ProjectDependencies.Lock.RENEW, "Micronaut", command,
                 command)).classpaths().getOrDefault(InstallScope.RUNTIME, List.of());
-            JvmCommand.write(resolved, String.join("\n", entries.stream().map(Path::toString).toList()) + "\n");
+            JvmCommand.write(resolved, lines(entries));
         }
         return entries;
     }
@@ -368,6 +331,11 @@ final class DependencySync {
             + "\n" + ProjectDependencies.environment() + "\n" + JvmCommand.installed();
     }
 
+    // A list of paths, a line each
+    private static String lines(List<Path> paths) {
+        return String.join("\n", paths.stream().map(Path::toString).toList()) + "\n";
+    }
+
     private static Path artifact(Path entry) {
         Path version = entry.getParent();
         return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
@@ -383,5 +351,93 @@ final class DependencySync {
 
     private static String counted(int count, String what) {
         return count + " " + what + (count == 1 ? "" : "s");
+    }
+
+    /**
+     * What a sync resolves the dependencies of the project for, and the files it writes what they resolved to in:
+     * a class path for each scope, and the sources of those an editor shows the documentation of.
+     */
+    private static final class Resolution {
+        private final Project project;
+        private final Libraries libraries;
+        private final CliOptions options;
+        private final Path lock;
+        private final Path localRepository;
+        private final List<InstallScope> scopes = new ArrayList<>(List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME,
+            InstallScope.TEST));
+        private final Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
+        private final Path stamp;
+        private final List<Path> lists;
+
+        private Resolution(Project project, Libraries libraries, CliOptions options) {
+            this.project = project;
+            this.libraries = libraries;
+            this.options = options;
+            this.lock = project.directory().resolve(LOCK_FILE);
+            this.localRepository = localRepository(options);
+            if (project.testResources()) {
+                scopes.add(InstallScope.TEST_RESOURCES_SERVER);
+            }
+            this.stamp = project.state().resolve("resolved").resolve("sync.sha256");
+            // in the order of the scopes, which the stamp is written in: an unchanged project keeps its stamp from
+            // run to run
+            this.lists = new ArrayList<>(scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList());
+            documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
+        }
+
+        /**
+         * Resolves the dependencies where what they are resolved from changed since they were. The snapshot
+         * repository is searched only where the environment asks for it.
+         *
+         * @return whether they were resolved before
+         */
+        private boolean resolve() throws IOException {
+            validateRepositories(project, localRepository);
+            boolean setSnapshotsProperty = System.getProperty(SNAPSHOTS_PROPERTY) == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null;
+            if (setSnapshotsProperty) {
+                System.setProperty(SNAPSHOTS_PROPERTY, "false");
+            }
+            try {
+                if (resolvedBefore()) {
+                    return true;
+                }
+                resolveAndWrite();
+                return false;
+            } finally {
+                if (setSnapshotsProperty) {
+                    System.clearProperty(SNAPSHOTS_PROPERTY);
+                }
+            }
+        }
+
+        // Whether the lists are those of what the project resolves from now: a run that asks to resolve again,
+        // or to verify, resolves
+        private boolean resolvedBefore() throws IOException {
+            return !options.update() && !options.locked() && !ProjectDependencies.verifies()
+                && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
+                && Files.readString(stamp).equals(stamp());
+        }
+
+        private void resolveAndWrite() throws IOException {
+            ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
+                : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+            boolean locked = Files.isRegularFile(lock);
+            ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
+                new ProjectDependencies.Request(libraries.merged(project.model()), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,
+                    "Micronaut", "micronaut sync", "micronaut sync --update"));
+            lockChanged(dependencies, locked && !options.update()).ifPresent(change -> System.err.println(JvmCommand.LOG_PREFIX + change));
+            Files.createDirectories(stamp.getParent());
+            for (var scope : dependencies.classpaths().entrySet()) {
+                JvmCommand.write(project.classpathFile(scope.getKey().cliValue()), lines(scope.getValue()));
+            }
+            for (InstallScope scope : documented) {
+                JvmCommand.write(project.sourcesFile(scope.cliValue()), lines(dependencies.sources().getOrDefault(scope, List.of())));
+            }
+            JvmCommand.write(stamp, stamp());
+        }
+
+        private String stamp() throws IOException {
+            return resolutionStamp(project, libraries, options, lock, localRepository, lists);
+        }
     }
 }

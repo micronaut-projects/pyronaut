@@ -1,0 +1,171 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.typescript.DevAndTestRunner.Ended;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * What development mode and the tests watch while the launcher runs, and what they start it again for.
+ */
+class DevAndTestRunnerTest {
+
+    private static final String DESCRIPTION = """
+        { "name": "shop", "version": "1.0.0", "dependencies": { "zod": "^4.1.0" }, "micronaut": {} }
+        """;
+
+    @TempDir
+    Path directory;
+
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    private PrintStream originalErr;
+    private Project project;
+    private DevAndTestRunner.Watching watching;
+    private DevAndTestRunner.Watched watched;
+
+    @BeforeEach
+    void startedLauncher() throws IOException {
+        originalErr = System.err;
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+        Files.writeString(directory.resolve(Project.FILE_NAME), DESCRIPTION);
+        Files.createDirectories(directory.resolve("resources"));
+        Files.writeString(directory.resolve("resources/application.json"), "{}\n");
+        project = Project.load(directory);
+        Libraries libraries = Libraries.of(project);
+        watching = new DevAndTestRunner.Watching(project, libraries, CliOptions.parse(new String[]{"dev"}), new JvmCommand(true, false));
+        DevAndTestRunner.Configured configured = DevAndTestRunner.configured(project);
+        watched = new DevAndTestRunner.Watched(directory.resolve(Project.FILE_NAME), directory.resolve(".env"), configured.written(), configured.processorOptions());
+        watched.started(libraries);
+    }
+
+    @AfterEach
+    void restoreErr() {
+        System.setErr(originalErr);
+    }
+
+    @Test
+    void theLauncherRunsOnWhereNothingItIsWatchedForChanged() throws IOException, InterruptedException {
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, () -> false));
+
+        // the tests import other npm packages
+        assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, () -> true));
+        assertTrue(err().contains("[micronaut] the tests import other npm packages: reading them and starting again"), this::err);
+    }
+
+    @Test
+    void anEditOfTheEnvFileStartsTheLauncherAgainOnce() throws IOException, InterruptedException {
+        Files.writeString(directory.resolve(".env"), "GREETING=hello\n");
+
+        assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertTrue(err().contains("[micronaut] .env changed: starting again with the updated environment"), this::err);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+    }
+
+    @Test
+    void anEditOfTheProjectFileStartsTheLauncherAgainWhereItSaysSomethingElse() throws IOException, InterruptedException {
+        Path description = directory.resolve(Project.FILE_NAME);
+        // written again as it was
+        touch(description, DESCRIPTION, 10);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+
+        // in the middle of an edit: the application runs on as it was
+        touch(description, "{ \"name\": ", 20);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertTrue(err().contains("[micronaut] package.json changed and cannot be read, so the application runs on as it was"), this::err);
+
+        touch(description, DESCRIPTION.replace("\"zod\"", "\"valibot\""), 30);
+        assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertTrue(err().contains("[micronaut] package.json changed: resolving the dependencies and starting again"), this::err);
+    }
+
+    @Test
+    void aConfigurationThatSwitchesOtherOptionsOfTheProcessorsHasTheSourcesCompiledAgain() throws IOException, InterruptedException {
+        Path configuration = directory.resolve("resources/application.json");
+        // a file that is no JSON yet, and one that switches nothing the processors read
+        touch(configuration, "{ \"micronaut\": ", 10);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        touch(configuration, "{ \"greeting\": \"hello\" }", 20);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+
+        touch(configuration, "{ \"micronaut\": { \"security\": { \"enabled\": true } } }", 30);
+        assertEquals(Ended.RECOMPILE, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertTrue(err().contains("compiling them again and starting again"), this::err);
+    }
+
+    @Test
+    void theLauncherIsTheJarOfItsNameOnTheClassPathOfTheCommand() {
+        Path launcher = directory.resolve("lib").resolve("micronaut-pyronaut-dev-launch-1.0.0.jar");
+        String classpath = String.join(File.pathSeparator, directory.resolve("lib/other.jar").toString(), launcher.toString());
+        assertEquals(launcher.toAbsolutePath(), DevAndTestRunner.launchLibrary(classpath));
+        assertNull(DevAndTestRunner.launchLibrary(directory.resolve("lib/other.jar").toString()));
+    }
+
+    @Test
+    void aTestThatImportsAPackageNoTestImportedBeforeStartsTheLauncherAgain() throws IOException {
+        Path app = Files.createDirectories(directory.resolve("app"));
+        Files.writeString(app.resolve(Project.FILE_NAME), """
+            { "name": "app", "version": "1.0.0", "devDependencies": { "msw": "^2.0.0" },
+              "micronaut": { "sources": { "typescript": "src", "typescriptTest": "test" } } }
+            """);
+        Files.createDirectories(app.resolve("src"));
+        Path tests = Files.createDirectories(app.resolve("test"));
+        Files.writeString(tests.resolve("books.test.ts"), "import { describe } from \"vitest\";\n");
+        Project watchedProject = Project.load(app);
+        Path sources = watchedProject.state().resolve("test").resolve("test-sources.properties");
+        DevAndTestRunner.Step step = DevAndTestRunner.testsWatcher(watchedProject, sources, watchedProject.testPackages());
+
+        // the first look reads the tests, and nothing they import is new; a look at tests that are as they were
+        // reads nothing
+        assertFalse(step.run());
+        assertEquals(List.of("books_test=test/books.test.ts"), Files.readAllLines(sources));
+        assertFalse(step.run());
+
+        // a test that is added is one the listener is told of, and the package it imports is read
+        Files.writeString(tests.resolve("orders.test.ts"), "import { http } from \"msw\";\n");
+        assertTrue(step.run());
+        assertEquals(List.of("books_test=test/books.test.ts", "orders_test=test/orders.test.ts"), Files.readAllLines(sources));
+    }
+
+    // Writes a file as an edit does, some seconds after the launcher started
+    private static void touch(Path file, String text, int seconds) throws IOException {
+        FileTime started = Files.getLastModifiedTime(file);
+        Files.writeString(file, text);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(started.toMillis() + seconds * 1000L));
+    }
+
+    private String err() {
+        return err.toString(StandardCharsets.UTF_8);
+    }
+}

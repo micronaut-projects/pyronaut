@@ -43,6 +43,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -292,6 +293,17 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void theTestsAreToldTheNameTheyAreSelectedByAndCoverageNeedsTheGraalVmOfTheApplication() throws IOException {
+        // the launcher cannot start without the development runtime, and the command ends with it
+        assertNotEquals(0, command("test", "--name", "lists books"));
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/test/test.properties")));
+
+        // the application of these tests runs on classes that stand in for it, without the polyglot API
+        assertEquals(8, command("test", "--coverage"));
+        assertTrue(err().contains("micronaut: The application has no GraalVM on its class path that the coverage tool could be added for"), this::err);
+    }
+
+    @Test
     void syncCompilesTheTestsForAnEditorAndSaysWhereTheyDoNotCompile() throws IOException {
         assertEquals(0, command("sync"), this::err);
 
@@ -535,6 +547,75 @@ class MicronautMainBuildTest {
         stamp(testResources.contains("true")
             ? List.of("build", "runtime", "development-runtime", "test", "test-resources-server")
             : List.of("build", "runtime", "development-runtime", "test"));
+    }
+
+    @Test
+    void aNativeExecutableIsBuiltByTheNativeImageOfTheJdkWithWhatTheApplicationHas() throws IOException, InterruptedException {
+        assumeFalse(platform().equals("win32"), "native-image stands in as a shell script");
+        // no reachability metadata: none is resolved
+        Path description = project.resolve(Project.FILE_NAME);
+        Files.writeString(description, Files.readString(description).replace("\"repositories\": [\"mavenCentral\"],",
+            "\"repositories\": [\"mavenCentral\"],\n    \"build\": { \"metadata\": { \"enabled\": false } },"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        assertEquals(0, command("sync"), this::err);
+        Path given = directory.resolve("native-image-arguments.txt");
+        Path nativeImage = script(directory.resolve("graalvm/bin/native-image"), "cat \"${1#@}\" > '" + given + "'\n");
+        Project loaded = Project.load(project);
+        Libraries libraries = Libraries.of(loaded);
+        JvmCommand jvm = new JvmCommand(true, false);
+        CliOptions options = CliOptions.parse(new String[] {"build", "--offline", "--local-repository", localRepository.toString(), "--format", "native"});
+        out.reset();
+
+        assertEquals(0, BuildCommand.nativeExecutable(loaded, libraries, options, jvm, nativeImage, false), this::err);
+        assertEquals("dist" + File.separator + "shop-1.0.0", out().trim());
+        List<String> arguments = Files.readAllLines(given);
+        assertEquals(project.resolve("dist/shop-1.0.0").toString(), arguments.get(arguments.indexOf("-o") + 1));
+        assertEquals(Project.MAIN_CLASS, arguments.getLast());
+        // the resources of the application are the image's, and the file of the arguments is removed
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/native/resources/resource-config.json")));
+        assertFalse(Files.exists(project.resolve(".micronaut/native-image.args")));
+
+        // a native-image that fails ends the build with its status
+        Path failing = script(directory.resolve("failing/bin/native-image"), "exit 4\n");
+        out.reset();
+        assertEquals(4, BuildCommand.nativeExecutable(loaded, libraries, options, jvm, failing, false));
+        assertEquals("", out());
+
+        Path missing = directory.resolve("jdk/bin/native-image");
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> BuildCommand.nativeExecutable(loaded, libraries, options, jvm, missing, false));
+        assertTrue(none.getMessage().startsWith("The JDK the application is built with has no native-image: "), none.getMessage());
+    }
+
+    @Test
+    void anImageIsBuiltByTheContainerToolFromTheJarAndTheDockerfileBesideIt() throws IOException, InterruptedException {
+        assumeFalse(platform().equals("win32"), "the container tool stands in as a shell script");
+        assertEquals(0, command("build"), this::err);
+        Path jar = project.resolve("dist/shop-1.0.0.jar");
+        Path given = directory.resolve("container-tool-arguments.txt");
+        Path listed = directory.resolve("container-tool-context.txt");
+        Path tool = script(directory.resolve("bin/docker"), "printf '%s\\n' \"$@\" > '" + given + "'\nls \"$6\" > '" + listed + "'\n");
+        Project loaded = Project.load(project);
+        JvmCommand jvm = new JvmCommand(true, false);
+        out.reset();
+
+        assertEquals(0, BuildCommand.containerImage(loaded, jvm, jar, tool.toString()), this::err);
+        String image = Packaging.imageName("shop", "1.0.0");
+        assertEquals(List.of("build", "--tag", image, "--file"), Files.readAllLines(given).subList(0, 4));
+        // the image is built from a directory of the jar and the Dockerfile alone, which is removed after
+        assertEquals(List.of("Dockerfile", "shop-1.0.0.jar"), Files.readAllLines(listed));
+        assertFalse(Files.exists(project.resolve(".micronaut/dist/image")));
+        assertEquals(List.of("dist" + File.separator + "Dockerfile", image), out().lines().toList());
+
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> BuildCommand.containerImage(loaded, jvm, jar, null));
+        assertTrue(none.getMessage().startsWith("Neither docker nor podman is on the path, so no image was built."), none.getMessage());
+    }
+
+    // A program of the machine, as a shell script
+    private static Path script(Path file, String body) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "#!/bin/sh\n" + body);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+        return file;
     }
 
     private static void deleteTree(Path root) throws IOException {

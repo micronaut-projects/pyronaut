@@ -159,7 +159,7 @@ final class BuildCommand {
         if (Files.isRegularFile(jar) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             jvm.timed("jar (as written before)", started);
             System.out.println(project.directory().relativize(jar));
-            return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar) : 0;
+            return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar, Packaging.containerTool()) : 0;
         }
         if (project.library()) {
             List<Path> roots = new ArrayList<>();
@@ -177,7 +177,7 @@ final class BuildCommand {
         recordOutput(project, jar);
         jvm.timed("jar written", started);
         System.out.println(project.directory().relativize(jar));
-        return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar) : 0;
+        return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar, Packaging.containerTool()) : 0;
     }
 
     // A library is built as one, and only a library
@@ -319,12 +319,20 @@ final class BuildCommand {
             + runtimeArtifacts + "\n" + JvmCommand.installed());
     }
 
-    private static int containerImage(Project project, JvmCommand jvm, Path jar) throws IOException, InterruptedException {
+    /**
+     * @param project the project
+     * @param jvm     what runs the tool
+     * @param jar     the jar of the application
+     * @param tool    the program that builds the image, docker or podman, or null where there is none
+     * @return the status of the tool
+     * @throws IOException          if the image cannot be prepared
+     * @throws InterruptedException if the build is stopped
+     */
+    static int containerImage(Project project, JvmCommand jvm, Path jar, String tool) throws IOException, InterruptedException {
         long started = System.nanoTime();
         TypeScriptProject.Settings settings = project.typescript();
         Path dockerfile = dockerfile(project, jar);
         System.out.println(project.directory().relativize(dockerfile));
-        String tool = Packaging.containerTool();
         if (tool == null) {
             throw new IllegalStateException("Neither docker nor podman is on the path, so no image was built. " + project.directory().relativize(dockerfile)
                 + " is written: build the image from it, or name the program that does with MICRONAUT_CONTAINER_TOOL");
@@ -348,10 +356,24 @@ final class BuildCommand {
     }
 
     private static int nativeExecutable(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
-        long started = System.nanoTime();
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-        Path bin = jvm.jdk().home().resolve("bin");
-        Path nativeImage = resolveNativeImage(bin, windows);
+        return nativeExecutable(project, libraries, options, jvm, resolveNativeImage(jvm.jdk().home().resolve("bin"), windows), windows);
+    }
+
+    /**
+     * @param project     the project, compiled
+     * @param libraries   the libraries of the project
+     * @param options     what the command was asked
+     * @param jvm         what runs native-image
+     * @param nativeImage the native-image of the JDK
+     * @param windows     whether the executable is one of Windows
+     * @return the status of native-image
+     * @throws IOException          if what native-image is given cannot be written
+     * @throws InterruptedException if the build is stopped
+     */
+    static int nativeExecutable(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path nativeImage, boolean windows)
+        throws IOException, InterruptedException {
+        long started = System.nanoTime();
         if (!Files.isRegularFile(nativeImage)) {
             throw new IllegalStateException("The JDK the application is built with has no native-image: " + jvm.jdk().home()
                 + ". An executable is built with a GraalVM, which JAVA_HOME names");

@@ -44,8 +44,11 @@ import java.util.stream.Stream;
 final class NpmModuleBuilder {
 
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
+    private static final String NODE_MODULES = "node_modules";
     // what a package worked on beside the project has that is not its JavaScript; its dist is what it exports
-    private static final Set<String> IGNORED_DIRS = Set.of("node_modules", ".git");
+    private static final Set<String> IGNORED_DIRS = Set.of(NODE_MODULES, ".git");
+    // what a package manager writes in each node_modules it installs in
+    private static final List<String> INSTALL_MARKERS = List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml");
 
     private NpmModuleBuilder() {
     }
@@ -154,7 +157,7 @@ final class NpmModuleBuilder {
     static List<Path> npmRoots(Path own, Map<Path, List<String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         libraries.forEach((directory, packages) -> {
-            Path installed = directory.resolve("node_modules");
+            Path installed = directory.resolve(NODE_MODULES);
             for (String name : packages) {
                 checkCompatible(name, own.resolve(name), installed.resolve(name));
             }
@@ -343,31 +346,39 @@ final class NpmModuleBuilder {
             Path pkgDir = nodeModules.resolve(name);
             Path description = pkgDir.resolve("package.json");
             if (Files.isRegularFile(description)) {
-                installed.append(nodeModules.relativize(description)).append(' ')
-                    .append(Files.size(description)).append(' ')
-                    .append(Files.getLastModifiedTime(description).toMillis()).append('\n');
+                appendFileState(installed, nodeModules.relativize(description), description);
             }
             if (Files.isSymbolicLink(pkgDir)) {
-                // Distinguish pnpm/store symlinks (real path still inside node_modules) from locally worked packages.
-                Path real = pkgDir.toRealPath();
-                boolean storePackage = Stream.iterate(real, Objects::nonNull, Path::getParent)
-                    .anyMatch(dir -> dir.getFileName() != null && "node_modules".equals(dir.getFileName().toString()));
-                if (!storePackage && Files.isDirectory(real)) {
-                    appendWorkedPackageListing(installed, real);
-                }
+                appendLinkedPackage(installed, pkgDir);
             }
         }
         for (Path root : installations) {
-            for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
+            for (String written : INSTALL_MARKERS) {
                 Path marker = root.resolve(written);
                 if (Files.isRegularFile(marker)) {
-                    installed.append(marker).append(' ')
-                        .append(Files.size(marker)).append(' ')
-                        .append(Files.getLastModifiedTime(marker).toMillis()).append('\n');
+                    appendFileState(installed, marker, marker);
                 }
             }
         }
         return installed.toString();
+    }
+
+    // A file by its name, its size and when it was written, a line
+    private static void appendFileState(StringBuilder builder, Path named, Path file) throws IOException {
+        builder.append(named).append(' ')
+            .append(Files.size(file)).append(' ')
+            .append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+    }
+
+    // A package that is a link: one worked on beside the project is listed file by file, and one a package manager
+    // linked from its store, whose real path is still inside a node_modules, is not
+    private static void appendLinkedPackage(StringBuilder builder, Path pkgDir) throws IOException {
+        Path real = pkgDir.toRealPath();
+        boolean storePackage = Stream.iterate(real, Objects::nonNull, Path::getParent)
+            .anyMatch(dir -> dir.getFileName() != null && NODE_MODULES.equals(dir.getFileName().toString()));
+        if (!storePackage && Files.isDirectory(real)) {
+            appendWorkedPackageListing(builder, real);
+        }
     }
 
     /**

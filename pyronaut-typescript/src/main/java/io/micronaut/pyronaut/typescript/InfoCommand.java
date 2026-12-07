@@ -65,6 +65,7 @@ final class InfoCommand {
           --version  Says the version of the command, on one line. Also -V and version.
         """;
     private static final String LOCK_FILE = "micronaut.lock";
+    private static final String PROJECT_DIR = "--project-dir";
     private static final String COMMAND_JAR = "micronaut-pyronaut-typescript";
     // an artifact of the lock file: group:artifact:type:version, or with a classifier before the version
     private static final Pattern LOCKED = Pattern.compile("(?m)^coordinates = \"([^:\"]+:[^:\"]+):jar:(?:[^:\"]+:)?([^:\"]+)\"$");
@@ -92,50 +93,53 @@ final class InfoCommand {
                 System.out.print(USAGE);
                 return 0;
             }
-            if (argument.equals("--project-dir")) {
-                if (i + 1 >= arguments.size()) {
-                    System.err.println("micronaut info: missing value for --project-dir");
-                    System.err.print(USAGE);
-                    return 2;
-                }
-                directory = Path.of(arguments.get(++i));
-            } else {
-                System.err.println("micronaut info: unknown argument " + argument);
-                System.err.print(USAGE);
-                return 2;
+            if (!argument.equals(PROJECT_DIR)) {
+                return usageError("unknown argument " + argument);
             }
+            if (i + 1 >= arguments.size()) {
+                return usageError("missing value for " + PROJECT_DIR);
+            }
+            directory = Path.of(arguments.get(++i));
         }
+        described(installed, directory).forEach(System.out::println);
+        return 0;
+    }
+
+    private static int usageError(String message) {
+        System.err.println("micronaut info: " + message);
+        System.err.print(USAGE);
+        return 2;
+    }
+
+    // What info says: the command, the machine and the project, the tools and the project asked at the same time
+    private static List<String> described(Installed installed, Path directory) throws IOException, InterruptedException {
         List<String> lines = new ArrayList<>(command(installed));
         lines.add("");
-        Path targetDirectory = directory;
-        Optional<Jdk> jdk;
-        String node;
-        String npmVersion;
-        List<String> projectLines;
         try (ExecutorService probes = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<Optional<Jdk>> jdkFuture = probes.submit(() -> JavaToolchain.ofThisMachine(line -> { }).find(JavaToolchain.JAVA_VERSION));
-            Future<String> nodeFuture = probes.submit(() -> tool("node", "--version"));
-            Future<String> npmFuture = probes.submit(() -> tool(npm(), "--version"));
-            Future<List<String>> projectFuture = probes.submit(() -> project(targetDirectory));
-            jdk = jdkFuture.get();
-            node = nodeFuture.get();
-            npmVersion = npmFuture.get();
-            projectLines = projectFuture.get();
+            Future<Optional<Jdk>> jdk = probes.submit(() -> JavaToolchain.ofThisMachine(line -> { }).find(JavaToolchain.JAVA_VERSION));
+            Future<String> node = probes.submit(() -> tool("node", "--version"));
+            Future<String> npmVersion = probes.submit(() -> tool(npm(), "--version"));
+            Future<List<String>> project = probes.submit(() -> project(directory));
+            lines.addAll(machine(jdk.get(), node.get(), npmVersion.get()));
+            lines.add("");
+            lines.addAll(project.get());
         } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof IOException ioe) {
-                throw ioe;
-            }
-            if (cause instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new IOException("Failed to collect environment info", cause);
+            throw unwrapped(e);
         }
-        lines.addAll(machine(jdk, node, npmVersion));
-        lines.add("");
-        lines.addAll(projectLines);
-        lines.forEach(System.out::println);
-        return 0;
+        return lines;
+    }
+
+    // What a probe failed with: an IOException or a RuntimeException as it was thrown, and anything else as an
+    // IOException
+    static IOException unwrapped(ExecutionException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof IOException ioe) {
+            return ioe;
+        }
+        if (cause instanceof RuntimeException re) {
+            throw re;
+        }
+        return new IOException("Failed to collect environment info", cause);
     }
 
     /**

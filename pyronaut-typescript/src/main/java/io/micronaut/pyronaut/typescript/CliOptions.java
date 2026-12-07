@@ -64,6 +64,10 @@ record CliOptions(
 
     static final List<String> FORMATS = List.of(ProjectModel.PackagingFormat.FAT_JAR.value(), BuildCommand.LIBRARY_FORMAT, BuildCommand.DOCKER_JVM_FORMAT,
         BuildCommand.NATIVE_FORMAT);
+    private static final String PROJECT_DIR = "--project-dir";
+    private static final String PROJECT_DIR_EQUALS = PROJECT_DIR + "=";
+    // the commands that say the version, and take no project
+    private static final Set<String> VERSION_COMMANDS = Set.of("version", "--version", "-V");
     private static final Set<String> SUBCOMMANDS = Set.of("create", "generate", "g", "add", "info", "version", "--version", "-V", "upgrade");
     private static final int MAX_PORT = 65_535;
 
@@ -92,7 +96,7 @@ record CliOptions(
                     applicationArguments.addAll(List.of(args).subList(i + 1, args.length));
                     i = args.length;
                 }
-                case "--project-dir" -> projectDirectory = Path.of(value(args, ++i, argument));
+                case PROJECT_DIR -> projectDirectory = Path.of(value(args, ++i, argument));
                 case "--local-repository" -> localRepository = Path.of(value(args, ++i, argument));
                 case "--offline" -> offline = true;
                 case "--update" -> update = true;
@@ -170,48 +174,30 @@ record CliOptions(
      * @return normalized subcommand arguments starting with the subcommand name, or {@code null}
      */
     static List<String> normalizeSubcommand(String[] args) {
-        if (args.length == 0) {
-            return null;
-        }
         String projectDir = null;
-        int cmdIndex = -1;
-        List<String> prefixExtras = new ArrayList<>();
-        for (int i = 0; i < args.length; i++) {
+        int i = 0;
+        while (i < args.length && !SUBCOMMANDS.contains(args[i])) {
             String arg = args[i];
-            if (arg.equals("--project-dir")) {
-                if (i + 1 >= args.length) {
-                    throw new IllegalArgumentException("--project-dir needs a value");
-                }
-                projectDir = args[++i];
-            } else if (arg.startsWith("--project-dir=")) {
-                projectDir = arg.substring("--project-dir=".length());
-            } else if (SUBCOMMANDS.contains(arg)) {
-                cmdIndex = i;
-                break;
-            } else if (arg.startsWith("-")) {
-                prefixExtras.add(arg);
+            if (arg.equals(PROJECT_DIR)) {
+                projectDir = value(args, i + 1, PROJECT_DIR);
+                i += 2;
+            } else if (arg.startsWith(PROJECT_DIR_EQUALS)) {
+                projectDir = arg.substring(PROJECT_DIR_EQUALS.length());
+                i++;
             } else {
+                // another option, or a main lifecycle command
                 return null;
             }
         }
-        if (cmdIndex < 0) {
+        if (i == args.length) {
             return null;
         }
-        if (!prefixExtras.isEmpty()) {
-            return null;
-        }
-        String subcommand = args[cmdIndex];
-        List<String> normalized = new ArrayList<>();
-        normalized.add(subcommand);
-        for (int i = cmdIndex + 1; i < args.length; i++) {
-            normalized.add(args[i]);
-        }
-        if (projectDir != null) {
-            // create takes it as the directory the project is created in, apart from the name of the project
-            if (!subcommand.equals("version") && !subcommand.equals("--version") && !subcommand.equals("-V")) {
-                normalized.add("--project-dir");
-                normalized.add(projectDir);
-            }
+        String subcommand = args[i];
+        List<String> normalized = new ArrayList<>(List.of(args).subList(i, args.length));
+        // create takes it as the directory the project is created in, apart from the name of the project
+        if (projectDir != null && !VERSION_COMMANDS.contains(subcommand)) {
+            normalized.add(PROJECT_DIR);
+            normalized.add(projectDir);
         }
         return normalized;
     }
@@ -228,56 +214,10 @@ record CliOptions(
      * @return parsed option tokens
      */
     static List<String> splitShellArgs(String text) {
-        List<String> args = new ArrayList<>();
         if (text == null || text.isBlank()) {
-            return args;
+            return new ArrayList<>();
         }
-        StringBuilder current = new StringBuilder();
-        boolean inToken = false;
-        char quote = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (quote != 0) {
-                if (c == quote) {
-                    quote = 0;
-                } else if (quote == '"' && c == '\\' && i + 1 < text.length()) {
-                    char next = text.charAt(i + 1);
-                    if (next == '"' || next == '\\') {
-                        current.append(next);
-                        i++;
-                    } else {
-                        current.append(c);
-                    }
-                } else {
-                    current.append(c);
-                }
-                inToken = true;
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-                inToken = true;
-            } else if (c == '\\' && i + 1 < text.length() && isEscaped(text.charAt(i + 1))) {
-                // a backslash escapes a space, a quote or itself; before anything else it is a backslash, as in
-                // C:\work\app on Windows
-                current.append(text.charAt(++i));
-                inToken = true;
-            } else if (Character.isWhitespace(c)) {
-                if (inToken) {
-                    args.add(current.toString());
-                    current.setLength(0);
-                    inToken = false;
-                }
-            } else {
-                current.append(c);
-                inToken = true;
-            }
-        }
-        if (quote != 0) {
-            throw new IllegalArgumentException("Unterminated quote in JVM options: " + text);
-        }
-        if (inToken) {
-            args.add(current.toString());
-        }
-        return args;
+        return new ShellWords(text).split();
     }
 
     private static int parseInspectPort(String argument) {
@@ -302,5 +242,81 @@ record CliOptions(
             throw new IllegalArgumentException(option + " needs a value");
         }
         return args[index];
+    }
+
+    /**
+     * The words of an environment variable of options, as a shell splits them: quotes keep spaces in a word, and a
+     * backslash escapes a space, a quote or itself.
+     */
+    private static final class ShellWords {
+        private final String text;
+        private final List<String> words = new ArrayList<>();
+        private final StringBuilder current = new StringBuilder();
+        private boolean inWord;
+        private char quote;
+        private int index;
+
+        private ShellWords(String text) {
+            this.text = text;
+        }
+
+        private List<String> split() {
+            for (index = 0; index < text.length(); index++) {
+                char c = text.charAt(index);
+                if (quote != 0) {
+                    quoted(c);
+                } else {
+                    unquoted(c);
+                }
+            }
+            if (quote != 0) {
+                throw new IllegalArgumentException("Unterminated quote in JVM options: " + text);
+            }
+            endWord();
+            return words;
+        }
+
+        // Within quotes: between double quotes a backslash escapes a double quote or a backslash, and is a backslash
+        // before anything else
+        private void quoted(char c) {
+            inWord = true;
+            if (c == quote) {
+                quote = 0;
+            } else if (quote == '"' && c == '\\' && (next() == '"' || next() == '\\')) {
+                current.append(text.charAt(++index));
+            } else {
+                current.append(c);
+            }
+        }
+
+        private void unquoted(char c) {
+            if (c == '"' || c == '\'') {
+                quote = c;
+                inWord = true;
+            } else if (c == '\\' && isEscaped(next())) {
+                // a backslash escapes a space, a quote or itself; before anything else it is a backslash, as in
+                // C:\work\app on Windows
+                current.append(text.charAt(++index));
+                inWord = true;
+            } else if (Character.isWhitespace(c)) {
+                endWord();
+            } else {
+                current.append(c);
+                inWord = true;
+            }
+        }
+
+        // The character after the one read, or 0 at the end
+        private char next() {
+            return index + 1 < text.length() ? text.charAt(index + 1) : 0;
+        }
+
+        private void endWord() {
+            if (inWord) {
+                words.add(current.toString());
+                current.setLength(0);
+                inWord = false;
+            }
+        }
     }
 }
