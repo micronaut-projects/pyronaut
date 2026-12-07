@@ -134,11 +134,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             return showBasicSnapshot(session, null, controller);
         }
         if (health.statusCode() != 200) {
-            if (refreshControlPanelSnapshot(serverUri, token,
-                "health endpoint failed with status " + health.statusCode(), controller)) {
-                return true;
-            }
-            return showBasicSnapshot(session, "health endpoint failed with status " + health.statusCode(), controller);
+            return showFallback(session, "health endpoint failed with status " + health.statusCode(), controller);
         }
 
         HttpResponse<String> containers = fetchInsights(serverUri, "/api/test-resources/containers", token);
@@ -148,10 +144,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             String reason = "insights endpoints failed (containers=" + containers.statusCode()
                 + ", properties=" + propertiesResponse.statusCode()
                 + ", errors=" + errors.statusCode() + ")";
-            if (refreshControlPanelSnapshot(serverUri, token, reason, controller)) {
-                return true;
-            }
-            return showBasicSnapshot(session, reason, controller);
+            return showFallback(session, reason, controller);
         }
 
         String healthMessage = healthMessage(health.body());
@@ -169,6 +162,12 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
 
         controller.setTestResourcesRunning(healthMessage, containerRows, propertyRows, errorRows);
         return true;
+    }
+
+    // What the control panel says where the insights endpoints fail, or what is known of the connection
+    private boolean showFallback(Connection session, String reason, UiController controller) throws IOException, InterruptedException {
+        return refreshControlPanelSnapshot(session.serverUri(), session.token(), reason, controller)
+            || showBasicSnapshot(session, reason, controller);
     }
 
     private static String healthMessage(String healthBody) {
