@@ -28,6 +28,7 @@ import org.eclipse.aether.resolution.ArtifactDescriptorRequest;
 import org.eclipse.aether.resolution.ArtifactDescriptorResult;
 import org.eclipse.aether.util.artifact.JavaScopes;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,6 +41,7 @@ import java.util.function.Supplier;
 final class BomResolver {
     static final String PYRONAUT_GROUP = "io.micronaut.pyronaut";
     static final String PYRONAUT_BOM_ARTIFACT = "micronaut-pyronaut-bom";
+    private static final String POM = "pom";
 
     private final RepositorySystem repositorySystem;
     private final Supplier<String> pyronautVersionProvider;
@@ -58,73 +60,84 @@ final class BomResolver {
         }
         String coreVersion = ScopeCoordinatePlanner.normalizedVersion(model.settings().coreVersion());
         String platformVersion = ScopeCoordinatePlanner.normalizedVersion(model.settings().platformVersion());
-        ProjectModel.TestResources testResources = model.settings().testResources();
-        String testResourcesVersion = !testResourcesDisabled
-            && testResources != null && Boolean.TRUE.equals(testResources.enabled())
-            ? ScopeCoordinatePlanner.normalizedVersion(testResources.version())
-            : null;
-        ProjectModel.Dependencies configured = model.settings().dependencies();
-        if (coreVersion == null && platformVersion == null && testResourcesVersion == null
-            && (configured == null || configured.boms() == null || configured.boms().isEmpty())) {
+        String testResourcesVersion = testResourcesVersion(model.settings().testResources(), testResourcesDisabled);
+        List<String> configuredBoms = configuredBoms(model.settings().dependencies());
+        if (coreVersion == null && platformVersion == null && testResourcesVersion == null && configuredBoms.isEmpty()) {
             return List.of();
-        }
-        if (platformVersion == null) {
-            // a model that names only the core version takes the platform of the same version
-            platformVersion = coreVersion;
         }
         Map<String, Dependency> managed = new LinkedHashMap<>();
         LinkedHashSet<String> visitedBoms = new LinkedHashSet<>();
-        if (configured != null && configured.boms() != null) {
-            for (String bom : configured.boms()) {
-                String[] parts = ScopeCoordinatePlanner.splitCoordinate(bom, 3, "BOM");
-                addManagedDependenciesFromBom(
-                    new DefaultArtifact(parts[0], parts[1], "", "pom", parts[2]),
-                    repositories, session, visitedBoms, managed
-                );
-            }
-        }
-        if (testResourcesVersion != null) {
+        for (String bom : configuredBoms) {
+            String[] parts = ScopeCoordinatePlanner.splitCoordinate(bom, 3, "BOM");
             addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut.testresources", "micronaut-test-resources-bom", "", "pom", testResourcesVersion),
+                new DefaultArtifact(parts[0], parts[1], "", POM, parts[2]),
                 repositories, session, visitedBoms, managed
             );
         }
+        // a model that names only the core version takes the platform of the same version
+        String platform = platformVersion == null ? coreVersion : platformVersion;
+        for (Artifact bom : micronautBoms(testResourcesVersion, coreVersion, platform)) {
+            addManagedDependenciesFromBom(bom, repositories, session, visitedBoms, managed);
+        }
+        if (requiresPyronautManagedDependencies(model)) {
+            addPyronautManagedDependencies(model, repositories, session, visitedBoms, managed);
+        }
+        return List.copyOf(managed.values());
+    }
+
+    // The version of Micronaut Test Resources whose BOM is imported, or null where test resources are off
+    private static String testResourcesVersion(ProjectModel.TestResources testResources, boolean testResourcesDisabled) {
+        if (testResourcesDisabled || testResources == null || !Boolean.TRUE.equals(testResources.enabled())) {
+            return null;
+        }
+        return ScopeCoordinatePlanner.normalizedVersion(testResources.version());
+    }
+
+    private static List<String> configuredBoms(ProjectModel.Dependencies configured) {
+        return configured == null || configured.boms() == null ? List.of() : configured.boms();
+    }
+
+    // The BOMs of Micronaut that a model with these versions imports, after the BOMs it names: those of Test
+    // Resources, Core and the platform, in that order
+    private static List<Artifact> micronautBoms(String testResourcesVersion, String coreVersion, String platformVersion) {
+        List<Artifact> boms = new ArrayList<>(3);
+        if (testResourcesVersion != null) {
+            boms.add(new DefaultArtifact("io.micronaut.testresources", "micronaut-test-resources-bom", "", POM, testResourcesVersion));
+        }
         if (coreVersion != null) {
+            boms.add(new DefaultArtifact("io.micronaut", "micronaut-core-bom", "", POM, coreVersion));
+        }
+        if (platformVersion != null) {
+            boms.add(new DefaultArtifact("io.micronaut.platform", "micronaut-platform", "", POM, platformVersion));
+        }
+        return boms;
+    }
+
+    // The versions of the Pyronaut modules a model names without one: the BOM of the running tool where it is
+    // published, and the version of the tool for each module named
+    private void addPyronautManagedDependencies(ProjectModel model,
+                                                List<RemoteRepository> repositories,
+                                                CloseableSession session,
+                                                LinkedHashSet<String> visitedBoms,
+                                                Map<String, Dependency> managed) {
+        String toolVersion = ScopeCoordinatePlanner.normalizedVersion(pyronautVersionProvider.get());
+        if (toolVersion == null) {
+            throw new ProjectModelException(
+                "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
+            );
+        }
+        try {
             addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut", "micronaut-core-bom", "", "pom", coreVersion),
+                new DefaultArtifact(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, "", POM, toolVersion),
                 repositories,
                 session,
                 visitedBoms,
                 managed
             );
+        } catch (ProjectModelException ignored) {
+            // Every Pyronaut module is published with the tool version.
         }
-        if (platformVersion != null) {
-            addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut.platform", "micronaut-platform", "", "pom", platformVersion),
-                repositories, session, visitedBoms, managed
-            );
-        }
-        if (requiresPyronautManagedDependencies(model)) {
-            String toolVersion = ScopeCoordinatePlanner.normalizedVersion(pyronautVersionProvider.get());
-            if (toolVersion == null) {
-                throw new ProjectModelException(
-                    "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
-                );
-            }
-            try {
-                addManagedDependenciesFromBom(
-                    new DefaultArtifact(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, "", "pom", toolVersion),
-                    repositories,
-                    session,
-                    visitedBoms,
-                    managed
-                );
-            } catch (ProjectModelException ignored) {
-                // Every Pyronaut module is published with the tool version.
-            }
-            addFallbackPyronautManagedDependencies(model, toolVersion, managed);
-        }
-        return List.copyOf(managed.values());
+        addFallbackPyronautManagedDependencies(model, toolVersion, managed);
     }
 
     static boolean requiresPyronautManagedDependencies(ProjectModel model) {
@@ -199,42 +212,55 @@ final class BomResolver {
         if (!visitedBoms.add(bomKey)) {
             return;
         }
+        for (Dependency dependency : readDescriptor(bomArtifact, repositories, session).getManagedDependencies()) {
+            Artifact artifact = dependency.getArtifact();
+            if (artifact != null) {
+                addManagedDependency(dependency, artifact, repositories, session, visitedBoms, managedDependencies);
+            }
+        }
+    }
 
+    private ArtifactDescriptorResult readDescriptor(Artifact bomArtifact,
+                                                    List<RemoteRepository> repositories,
+                                                    CloseableSession session) {
         ArtifactDescriptorRequest request = new ArtifactDescriptorRequest();
         request.setArtifact(bomArtifact);
         request.setRepositories(repositories);
-        ArtifactDescriptorResult result;
         try {
-            result = repositorySystem.readArtifactDescriptor(session, request);
+            return repositorySystem.readArtifactDescriptor(session, request);
         } catch (ArtifactDescriptorException | RuntimeException e) {
             Throwable reason = e.getCause() == null ? e : e.getCause();
             throw new ProjectModelException("Failed to read managed dependency BOM: " + bomArtifact
                 + ": " + reason.getMessage(), e);
         }
-        for (Dependency dependency : result.getManagedDependencies()) {
-            Artifact artifact = dependency.getArtifact();
-            if (artifact == null) {
-                continue;
-            }
-            if ("pom".equals(artifact.getExtension()) && "import".equals(dependency.getScope())) {
-                addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
-                continue;
-            }
-            managedDependencies.putIfAbsent(managedDependencyKey(artifact), dependency);
-            if (ScopeCoordinatePlanner.normalizedVersion(artifact.getVersion()) == null) {
-                continue;
-            }
-            if ("pom".equals(artifact.getExtension())) {
-                addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
-            } else if (artifact.getArtifactId().endsWith("-bom")) {
-                addManagedDependenciesFromOptionalBom(
-                    new DefaultArtifact(artifact.getGroupId(), artifact.getArtifactId(), "", "pom", artifact.getVersion()),
-                    repositories,
-                    session,
-                    visitedBoms,
-                    managedDependencies
-                );
-            }
+    }
+
+    // One dependency a BOM manages: a BOM it imports is read in its place, and a managed BOM is read beside it
+    private void addManagedDependency(Dependency dependency,
+                                      Artifact artifact,
+                                      List<RemoteRepository> repositories,
+                                      CloseableSession session,
+                                      LinkedHashSet<String> visitedBoms,
+                                      Map<String, Dependency> managedDependencies) {
+        boolean pom = POM.equals(artifact.getExtension());
+        if (pom && "import".equals(dependency.getScope())) {
+            addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
+            return;
+        }
+        managedDependencies.putIfAbsent(managedDependencyKey(artifact), dependency);
+        if (ScopeCoordinatePlanner.normalizedVersion(artifact.getVersion()) == null) {
+            return;
+        }
+        if (pom) {
+            addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
+        } else if (artifact.getArtifactId().endsWith("-bom")) {
+            addManagedDependenciesFromOptionalBom(
+                new DefaultArtifact(artifact.getGroupId(), artifact.getArtifactId(), "", POM, artifact.getVersion()),
+                repositories,
+                session,
+                visitedBoms,
+                managedDependencies
+            );
         }
     }
 
