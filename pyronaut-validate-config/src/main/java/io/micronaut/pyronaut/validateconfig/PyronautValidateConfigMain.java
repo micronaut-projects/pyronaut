@@ -157,10 +157,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         Path root = projectDir.toAbsolutePath().normalize();
         try {
             String normalizedScenario = normalizeScenario(scenario);
-            ProjectModel model = ExternalProjectLayout.isExternal(root)
-                ? (Files.isRegularFile(root.resolve("project.toml"))
-                    ? PythonProject.readProjectToml(root.resolve("project.toml")) : null)
-                : modelReader.readProjectDirectory(root);
+            ProjectModel model = readModel(root);
             ValidationSettings settings = ExternalProjectLayout.isExternal(root)
                 ? resolveExternalSettings(root, normalizedScenario, model) : resolveSettings(root, model, normalizedScenario);
             if (model != null) {
@@ -178,17 +175,9 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             String resourcesFingerprint = ConfigurationValidationCache.fingerprintResources(settings.resourcesDirs(), DEFAULT_CACHE_IGNORE);
             String inputsFingerprint = settings.inputsFingerprint(classpathFingerprint);
 
-            if (!noCache) {
-                ConfigurationValidationCache.CacheEntry cache = ConfigurationValidationCache.readIfUpToDate(cacheFile, inputsFingerprint, resourcesFingerprint);
-                if (cache != null) {
-                    if (cache.lastResult() == ConfigurationValidationCache.LastResult.FAILURE) {
-                        System.err.println("Configuration validation failed (cached). Report directory: " + settings.outputDir());
-                        printCachedErrors(System.err, settings.outputDir());
-                        return VALIDATION_ERROR;
-                    }
-                    passed(null, "(cached)");
-                    return SUCCESS;
-                }
+            Integer cachedResult = noCache ? null : cachedResult(cacheFile, inputsFingerprint, resourcesFingerprint, settings.outputDir());
+            if (cachedResult != null) {
+                return cachedResult;
             }
 
             cleanupStaleReports(settings.outputDir(), settings.format());
@@ -198,12 +187,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
                 result = validatorExecutor.validate(settings);
             }
             if (!noCache) {
-                ConfigurationValidationCache.write(
-                    cacheFile,
-                    inputsFingerprint,
-                    resourcesFingerprint,
-                    result.hasErrors() ? ConfigurationValidationCache.LastResult.FAILURE : ConfigurationValidationCache.LastResult.SUCCESS
-                );
+                ConfigurationValidationCache.write(cacheFile, inputsFingerprint, resourcesFingerprint, lastResult(result));
             }
 
             if (result.hasErrors()) {
@@ -225,6 +209,34 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             System.err.println("validate-config failed: " + e.getMessage());
             return INTERNAL_ERROR;
         }
+    }
+
+    // The project model: an external Maven or Gradle project may have a project.toml, a standalone one has its project file
+    private ProjectModel readModel(Path root) {
+        if (!ExternalProjectLayout.isExternal(root)) {
+            return modelReader.readProjectDirectory(root);
+        }
+        Path projectToml = root.resolve("project.toml");
+        return Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
+    }
+
+    private static ConfigurationValidationCache.LastResult lastResult(ValidationExecutionResult result) {
+        return result.hasErrors() ? ConfigurationValidationCache.LastResult.FAILURE : ConfigurationValidationCache.LastResult.SUCCESS;
+    }
+
+    // The exit code of the last validation of the same inputs, or null where they changed since
+    private static Integer cachedResult(Path cacheFile, String inputsFingerprint, String resourcesFingerprint, Path outputDir) {
+        ConfigurationValidationCache.CacheEntry cache = ConfigurationValidationCache.readIfUpToDate(cacheFile, inputsFingerprint, resourcesFingerprint);
+        if (cache == null) {
+            return null;
+        }
+        if (cache.lastResult() == ConfigurationValidationCache.LastResult.FAILURE) {
+            System.err.println("Configuration validation failed (cached). Report directory: " + outputDir);
+            printCachedErrors(System.err, outputDir);
+            return VALIDATION_ERROR;
+        }
+        passed(null, "(cached)");
+        return SUCCESS;
     }
 
     /**
@@ -305,25 +317,8 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     private ValidationSettings resolveExternalSettings(Path root, String normalizedScenario, ProjectModel model) throws IOException {
         ExternalProjectLayout layout = ExternalProjectLayout.read(root);
         Path output = ExternalProjectLayout.outputDirectory(root);
-        LinkedHashSet<String> classpath = new LinkedHashSet<>();
-        if ("test".equals(normalizedScenario)) {
-            layout.testClasspath().forEach(path -> classpath.add(path.toString()));
-            classpath.add(output.resolve("test-classes").toString());
-        } else {
-            ("dev".equals(normalizedScenario) ? layout.developmentRuntimeClasspath() : layout.runtimeClasspath())
-                .forEach(path -> classpath.add(path.toString()));
-        }
-        classpath.add(output.resolve("classes").toString());
-        List<Path> resources = new ArrayList<>(layout.mainResources());
-        if ("dev".equals(normalizedScenario) || "test".equals(normalizedScenario)) {
-            resources.addAll(layout.testResources());
-        }
-        if (!resourcesDirs.isEmpty()) {
-            resources = new ArrayList<>();
-            for (String entry : resourcesDirs) {
-                resources.add(root.resolve(entry).normalize());
-            }
-        }
+        LinkedHashSet<String> classpath = externalClasspath(layout, output, normalizedScenario);
+        List<Path> resources = externalResources(root, layout, normalizedScenario);
         // External build layouts keep resources separate from compiled classes. Include
         // them on the validator classpath so application.properties/yaml are actually
         // loaded during configuration validation.
@@ -335,7 +330,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
         ProjectModel.ValidationScenario scenarioConfig = scenarioConfig(validation, normalizedScenario);
         EffectiveOptions options = resolveEffectiveOptions(validation, scenarioConfig, model == null);
         List<String> effectiveEnvironments = model == null
-            ? mergeEnvironments("dev".equals(normalizedScenario) ? List.of("dev") : "test".equals(normalizedScenario) ? List.of("test") : List.of())
+            ? mergeEnvironments(externalEnvironments(normalizedScenario))
             : resolveEnvironments(scenarioConfig, normalizedScenario);
         LinkedHashSet<String> effectiveSuppressions = new LinkedHashSet<>(
             model == null ? EXTERNAL_DEFAULT_SUPPRESSIONS : mergeSuppressions(validation)
@@ -354,6 +349,45 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             List.copyOf(classpath), List.copyOf(resources),
             List.copyOf(effectiveSuppressions),
             mergeSuppressInjectErrors(validation), normalizedScenario);
+    }
+
+    // The validator's classpath of an external project: the scenario's dependencies and the compiled classes
+    private static LinkedHashSet<String> externalClasspath(ExternalProjectLayout layout, Path output, String normalizedScenario) {
+        LinkedHashSet<String> classpath = new LinkedHashSet<>();
+        if ("test".equals(normalizedScenario)) {
+            layout.testClasspath().forEach(path -> classpath.add(path.toString()));
+            classpath.add(output.resolve("test-classes").toString());
+        } else {
+            List<Path> dependencies = "dev".equals(normalizedScenario) ? layout.developmentRuntimeClasspath() : layout.runtimeClasspath();
+            dependencies.forEach(path -> classpath.add(path.toString()));
+        }
+        classpath.add(output.resolve("classes").toString());
+        return classpath;
+    }
+
+    // The resource directories of an external project, unless --resources-dir names others
+    private List<Path> externalResources(Path root, ExternalProjectLayout layout, String normalizedScenario) {
+        List<Path> resources = new ArrayList<>();
+        if (!resourcesDirs.isEmpty()) {
+            for (String entry : resourcesDirs) {
+                resources.add(root.resolve(entry).normalize());
+            }
+            return resources;
+        }
+        resources.addAll(layout.mainResources());
+        if ("dev".equals(normalizedScenario) || "test".equals(normalizedScenario)) {
+            resources.addAll(layout.testResources());
+        }
+        return resources;
+    }
+
+    // The environment of a scenario of an external project that has no project.toml
+    private static List<String> externalEnvironments(String normalizedScenario) {
+        return switch (normalizedScenario) {
+            case "dev" -> List.of("dev");
+            case "test" -> List.of("test");
+            default -> List.of();
+        };
     }
 
     private static ProjectModel.ValidationScenario scenarioConfig(ProjectModel.Validation validation, String normalizedScenario) {
@@ -578,7 +612,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
     private static String normalizeScenario(String raw) {
         String normalized = raw == null ? DEFAULT_SCENARIO : raw.trim().toLowerCase(Locale.ROOT);
-        if (normalized.equals("dev") || normalized.equals("run") || normalized.equals("test") || normalized.equals("production")) {
+        if (normalized.equals("dev") || normalized.equals("run") || normalized.equals("test") || normalized.equals(DEFAULT_SCENARIO)) {
             return normalized;
         }
         throw new IllegalArgumentException("Invalid value for --scenario. Use dev|run|test|production");
@@ -608,7 +642,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
 
     private static void validateProductionControlPanelSecurity(ProjectModel model,
                                                                ValidationSettings settings) {
-        if (!"production".equals(settings.scenario()) || model.settings() == null || model.settings().controlPanel() == null) {
+        if (!DEFAULT_SCENARIO.equals(settings.scenario()) || model.settings() == null || model.settings().controlPanel() == null) {
             return;
         }
         if (!Boolean.TRUE.equals(model.settings().controlPanel().productionEnabled())) {
