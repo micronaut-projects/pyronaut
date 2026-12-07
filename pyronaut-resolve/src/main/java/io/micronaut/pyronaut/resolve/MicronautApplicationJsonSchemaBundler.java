@@ -61,6 +61,7 @@ public final class MicronautApplicationJsonSchemaBundler {
     private static final String DEFS = "$defs";
     private static final String TYPE = "type";
     private static final String OBJECT = "object";
+    private static final String REF = "$ref";
     private static final String LOCAL_REF_PREFIX = "#/$defs/";
     // what only describes a value: what a reference says of these is said of the value where it is referred to
     private static final Set<String> ANNOTATIONS = Set.of(
@@ -382,14 +383,14 @@ public final class MicronautApplicationJsonSchemaBundler {
     @SuppressWarnings("unchecked")
     private static Object inlineValue(Object value, Definitions definitions, Set<String> activeRefs) {
         if (value instanceof Map<?, ?> mapValue) {
-            Object ref = mapValue.get("$ref");
+            Object ref = mapValue.get(REF);
             if (ref instanceof String refValue && refValue.startsWith(LOCAL_REF_PREFIX)) {
                 String name = refValue.substring(LOCAL_REF_PREFIX.length());
                 if (!activeRefs.add(name)) {
                     // A definition that refers to itself cannot be inlined: it is kept once in the
                     // bundled schema, under a name of its own, and referred to there
                     Map<String, Object> reference = new LinkedHashMap<>();
-                    reference.put("$ref", LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
+                    reference.put(REF, LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
                     putSiblings(reference, mapValue, definitions, activeRefs);
                     return reference;
                 }
@@ -451,7 +452,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                                     Set<String> activeRefs) {
         for (Map.Entry<?, ?> entry : reference.entrySet()) {
             String key = String.valueOf(entry.getKey());
-            if (!"$ref".equals(key)) {
+            if (!REF.equals(key)) {
                 target.put(key, inlineValue(deepCopyValue(entry.getValue()), definitions, activeRefs));
             }
         }
