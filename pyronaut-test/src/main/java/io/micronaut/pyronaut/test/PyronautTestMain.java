@@ -93,6 +93,9 @@ public final class PyronautTestMain implements Callable<Integer> {
     private static final String MICRONAUT_SERVER_PORT = "micronaut.server.port";
     private static final String CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT = "micronaut.jsonschema.configuration.validator.fail-on-not-present";
     private static final String CONFIGURATION_VALIDATOR_SUPPRESSIONS = "micronaut.jsonschema.configuration.validator.suppressions";
+    private static final String TEST_EXECUTION_FAILED = "Test execution failed: ";
+    private static final String STDOUT = "stdout";
+    private static final String STDERR = "stderr";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
     private static final String PYRONAUT_USE_SYSTEM_APPLICATION_CLASSLOADER = "pyronaut.use.system.application.classloader";
     private static final String DEFAULT_TEST_SERVER_PORT = "0";
@@ -198,7 +201,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             System.err.println(e.getMessage());
             return 8;
         } catch (Exception e) {
-            System.err.println("Test execution failed: " + e.getMessage());
+            System.err.println(TEST_EXECUTION_FAILED + e.getMessage());
             return 7;
         }
         ProjectModel model = project.model();
@@ -241,7 +244,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             }
         } catch (IOException e) {
             releaseConsole(capture, null);
-            console.println("Test execution failed: " + e.getMessage());
+            console.println(TEST_EXECUTION_FAILED + e.getMessage());
             return 7;
         } finally {
             releaseConsole(capture, null);
@@ -451,7 +454,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             console.println(failure.getMessage());
             return 8;
         }
-        console.println("Test execution failed: " + failure.getMessage());
+        console.println(TEST_EXECUTION_FAILED + failure.getMessage());
         return 7;
     }
 
@@ -986,8 +989,8 @@ public final class PyronautTestMain implements Callable<Integer> {
         if (capture == null || ConsoleCapture.active() != capture) {
             return;
         }
-        String stdout = capture.drainSession("stdout");
-        String stderr = capture.drainSession("stderr");
+        String stdout = capture.drainSession(STDOUT);
+        String stderr = capture.drainSession(STDERR);
         capture.close();
         if (reportsDir == null) {
             if (!stdout.isBlank()) {
@@ -1215,13 +1218,13 @@ public final class PyronautTestMain implements Callable<Integer> {
             };
             Map<String, StringBuilder> streams = published.getOrDefault(identifier, Map.of());
             StringBuilder stdout = new StringBuilder(streams.getOrDefault("log", new StringBuilder()));
-            stdout.append(streams.getOrDefault("stdout", new StringBuilder()));
-            StringBuilder stderr = new StringBuilder(streams.getOrDefault("stderr", new StringBuilder()));
+            stdout.append(streams.getOrDefault(STDOUT, new StringBuilder()));
+            StringBuilder stderr = new StringBuilder(streams.getOrDefault(STDERR, new StringBuilder()));
             // Java tests take whatever reached the console meanwhile;
             // pytest tests already attached theirs through the plugin.
             if (capture != null && TestProgressReporter.isJavaTest(identifier)) {
-                stdout.append(capture.drain("stdout"));
-                stderr.append(capture.drain("stderr"));
+                stdout.append(capture.drain(STDOUT));
+                stderr.append(capture.drain(STDERR));
             }
             Long startNanos = started.remove(identifier);
             testResults.add(new JUnitReportWriter.TestResult(
