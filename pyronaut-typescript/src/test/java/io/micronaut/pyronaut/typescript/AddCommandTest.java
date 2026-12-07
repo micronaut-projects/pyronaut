@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -328,5 +329,27 @@ class AddCommandTest {
 
         assertFalse(result.left().isEmpty());
         assertFalse(Files.exists(outside.resolve("added.ts")));
+    }
+    @Test
+    void aProjectCreatedMinimalWithoutLaunchIsGivenItsTestsAndARetryFinishesWhatAConflictLeft(@TempDir Path dir) throws Exception {
+        Assumptions.assumeTrue(System.getenv(CreateCommand.LAUNCH) == null, "Launch is named: the offline starter is not what is added from");
+        Path project = dir.resolve("try-min");
+        CreateCommand.createOfflineStarter(project, CreateCommand.Request.parse(List.of("try-min", "--minimal")));
+        assertEquals("sourceLanguage: typescript\nfeatures: [typescript-minimal]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
+        // a test script of the developer's own, which the one of the command does not replace
+        Path manifest = project.resolve(Project.FILE_NAME);
+        String created = Files.readString(manifest);
+        Files.writeString(manifest, created.replace("\"start\": \"micronaut run\",", "\"start\": \"micronaut run\",\n    \"test\": \"echo mine\","));
+
+        assertEquals(1, AddCommand.run(List.of("tests", "--project-dir", project.toString())));
+        // the project is still minimal: what was left is to be done
+        assertTrue(Files.readString(project.resolve(AddCommand.FEATURES_FILE)).contains("typescript-minimal"));
+
+        Files.writeString(manifest, Files.readString(manifest).replace("\n    \"test\": \"echo mine\",", ""));
+        assertEquals(0, AddCommand.run(List.of("tests", "--project-dir", project.toString())));
+        String upgraded = Files.readString(manifest);
+        assertTrue(upgraded.contains("\"test\": \"micronaut test\""), upgraded);
+        assertTrue(upgraded.contains("\"vitest\""), upgraded);
+        assertEquals("sourceLanguage: typescript\nfeatures: []\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
     }
 }

@@ -18,12 +18,19 @@ package io.micronaut.pyronaut.typescript;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.tools.ToolProvider;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProcessorOptionsTest {
 
@@ -72,7 +79,36 @@ class ProcessorOptionsTest {
         assertEquals(List.of("-Amicronaut.security.enabled=true", "-Amicronaut.security.token.jwt.enabled=true"),
             ProcessorOptions.of(List.of(first, second)));
 
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
-            () -> ProcessorOptions.of("{\"micronaut\": {\"security\": {\"bad\\nkey\": true}}}"));
+        assertEquals(List.of(), ProcessorOptions.of("{\"micronaut\": {\"security\": {\"bad\\nkey\": true, \"a=b\": true}}}"));
+    }
+
+    @Test
+    void aKeyThatJavacTakesAsNoOptionIsLeftOutAndTheRestCompile(@TempDir Path directory) throws IOException {
+        List<String> options = ProcessorOptions.of("""
+            {"micronaut": {"security": {"enabled": true, "basic-auth": {"enabled": true}, "token": {"jwt": {"enabled": true}}, "2fa": {"enabled": false}}}}
+            """);
+        assertEquals(List.of("-Amicronaut.security.enabled=true", "-Amicronaut.security.token.jwt.enabled=true"), options);
+        assertFalse(ProcessorOptions.isOptionKey("micronaut.security.basic-auth.enabled"));
+        assertFalse(ProcessorOptions.isOptionKey("micronaut..security"));
+        assertTrue(ProcessorOptions.isOptionKey("micronaut.security.token.jwt.enabled"));
+
+        // what javac is given with the options: it rejects a key that is no option before it compiles anything
+        Path source = Files.writeString(directory.resolve("Example.java"), "class Example {}");
+        List<String> arguments = new ArrayList<>(options);
+        arguments.addAll(List.of("-Amicronaut.security.basic.enabled=true", "-proc:none", "-d", directory.resolve("classes").toString(), source.toString()));
+        ByteArrayOutputStream said = new ByteArrayOutputStream();
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, said, said, arguments.toArray(String[]::new)), said.toString(StandardCharsets.UTF_8));
+        // and one that is no option is what javac rejects
+        assertTrue(ToolProvider.getSystemJavaCompiler().run(null, said, said,
+            "-Amicronaut.security.basic-auth.enabled=true", "-proc:none", "-d", directory.resolve("classes").toString(), source.toString()) != 0);
+    }
+
+    @Test
+    void aConfigurationThatIsNoJsonYetIsNotReadAsOneWithoutOptions(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("application.json"), "{\"micronaut\": {\"security\": {\"enabled\": tr");
+        assertEquals(Optional.empty(), ProcessorOptions.whereReadable(List.of(directory)));
+        assertEquals(List.of(), ProcessorOptions.of(List.of(directory)));
+        Files.writeString(directory.resolve("application.json"), "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        assertEquals(Optional.of(List.of("-Amicronaut.security.enabled=true")), ProcessorOptions.whereReadable(List.of(directory)));
     }
 }

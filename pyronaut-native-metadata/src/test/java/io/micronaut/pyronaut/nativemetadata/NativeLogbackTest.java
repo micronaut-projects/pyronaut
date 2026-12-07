@@ -100,4 +100,23 @@ class NativeLogbackTest {
         String v1 = NativeLogback.reachabilityMetadataConfiguration(List.of("com.example.CustomConverter"));
         assertTrue(v1.contains("\"reflection\"") && v1.contains("\"type\": \"com.example.CustomConverter\""), v1);
     }
+    @Test
+    void aConfigurationInUtf16IsReadByTheEncodingItsBytesSayAndEachIncludeKeepsItsKind() {
+        String xml = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <configuration>
+                <appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
+                    <encoder class="ch.qos.logback.classic.encoder.JsonEncoder"/>
+                </appender>
+                <include resource="logging/appenders.xml"/>
+                <include file="logging/appenders.xml"/>
+            </configuration>
+            """;
+        // UTF-16 with its byte-order mark, which no reader of UTF-8 takes for XML
+        byte[] utf16 = xml.getBytes(java.nio.charset.StandardCharsets.UTF_16);
+        NativeLogback.Configuration read = NativeLogback.read(utf16);
+        assertEquals(Set.of("ch.qos.logback.core.ConsoleAppender", "ch.qos.logback.classic.encoder.JsonEncoder"), read.classes());
+        assertEquals(List.of(new NativeLogback.Include(false, "logging/appenders.xml"), new NativeLogback.Include(true, "logging/appenders.xml")),
+            List.copyOf(read.includes()));
+    }
 }

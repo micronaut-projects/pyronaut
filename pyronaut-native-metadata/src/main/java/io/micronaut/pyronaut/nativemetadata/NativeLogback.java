@@ -15,7 +15,8 @@
  */
 package io.micronaut.pyronaut.nativemetadata;
 
-import java.io.StringReader;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Iterator;
@@ -48,7 +49,7 @@ public final class NativeLogback {
     private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
     private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
-    private static final Pattern INCLUDE_RESOURCE = Pattern.compile("<include\\b[^>]*?\\bresource\\s*=\\s*([\"'])([^\"']+)\\1");
+    private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\b(resource|file)\\s*=\\s*([\"'])([^\"']+)\\2");
 
     private NativeLogback() {
     }
@@ -64,44 +65,51 @@ public final class NativeLogback {
     }
 
     /**
+     * @param configuration a configuration of Logback, as the bytes of its file: the XML reader tells its encoding
+     *                      by them, as Logback's does
+     * @return what it names
+     */
+    public static Configuration read(byte[] configuration) {
+        Set<String> classes = new TreeSet<>();
+        Set<Include> included = new LinkedHashSet<>();
+        try {
+            XMLStreamReader reader = secureXmlFactory().createXMLStreamReader(new ByteArrayInputStream(configuration));
+            while (reader.hasNext()) {
+                if (reader.next() != XMLStreamConstants.START_ELEMENT) {
+                    continue;
+                }
+                collectClassAttribute(reader.getAttributeValue(null, "class"), classes);
+                collectClassAttribute(reader.getAttributeValue(null, "converterClass"), classes);
+                if ("include".equals(reader.getLocalName())) {
+                    addInclude(false, reader.getAttributeValue(null, "resource"), included);
+                    addInclude(true, reader.getAttributeValue(null, "file"), included);
+                }
+            }
+        } catch (XMLStreamException e) {
+            // what is no XML is read as Logback's own text, as far as it goes
+            classes.clear();
+            included.clear();
+            String text = COMMENT.matcher(new String(configuration, StandardCharsets.UTF_8)).replaceAll("");
+            Matcher named = CLASS_ATTR.matcher(text);
+            while (named.find()) {
+                collectClassAttribute(named.group(2), classes);
+            }
+            Matcher includes = INCLUDE.matcher(text);
+            while (includes.find()) {
+                addInclude(includes.group(1).equals("file"), includes.group(3), included);
+            }
+        }
+        return new Configuration(classes, included);
+    }
+
+    /**
      * @param configuration a configuration of Logback, as XML
-     * @return the resources it includes with {@code <include resource="..."/>} or project-relative {@code file="..."}
+     * @return the paths of the resources and files it includes
      */
     public static Set<String> includes(String configuration) {
-        Set<String> included = new LinkedHashSet<>();
-        XMLInputFactory factory = secureXmlFactory();
-        try {
-            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(configuration));
-            while (reader.hasNext()) {
-                int event = reader.next();
-                if (event == XMLStreamConstants.START_ELEMENT && "include".equals(reader.getLocalName())) {
-                    String resource = reader.getAttributeValue(null, "resource");
-                    if (resource != null && !resource.isBlank()) {
-                        String normalized = normalizeRelativeResource(resource);
-                        if (normalized != null) {
-                            included.add(normalized);
-                        }
-                    }
-                    String file = reader.getAttributeValue(null, "file");
-                    if (file != null && !file.isBlank()) {
-                        String safeFile = normalizeProjectRelativeIncludeFile(file);
-                        if (safeFile != null) {
-                            included.add(safeFile);
-                        }
-                    }
-                }
-            }
-            return included;
-        } catch (XMLStreamException ignored) {
-            Matcher matcher = INCLUDE_RESOURCE.matcher(COMMENT.matcher(configuration).replaceAll(""));
-            while (matcher.find()) {
-                String normalized = normalizeRelativeResource(matcher.group(2));
-                if (normalized != null) {
-                    included.add(normalized);
-                }
-            }
-            return included;
-        }
+        Set<String> paths = new LinkedHashSet<>();
+        read(configuration.getBytes(StandardCharsets.UTF_8)).includes().forEach(include -> paths.add(include.path()));
+        return paths;
     }
 
     /**
@@ -110,24 +118,15 @@ public final class NativeLogback {
      *     {@code ${VAR:-defaultClass}} fallbacks
      */
     public static Set<String> classes(String configuration) {
-        Set<String> classes = new TreeSet<>();
-        XMLInputFactory factory = secureXmlFactory();
-        try {
-            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(configuration));
-            while (reader.hasNext()) {
-                int event = reader.next();
-                if (event == XMLStreamConstants.START_ELEMENT) {
-                    collectClassAttribute(reader.getAttributeValue(null, "class"), classes);
-                    collectClassAttribute(reader.getAttributeValue(null, "converterClass"), classes);
-                }
+        return read(configuration.getBytes(StandardCharsets.UTF_8)).classes();
+    }
+
+    private static void addInclude(boolean file, String path, Set<Include> included) {
+        if (path != null && !path.isBlank()) {
+            String normalized = file ? normalizeProjectRelativeIncludeFile(path) : normalizeRelativeResource(path);
+            if (normalized != null) {
+                included.add(new Include(file, normalized));
             }
-            return classes;
-        } catch (XMLStreamException ignored) {
-            Matcher named = CLASS_ATTR.matcher(COMMENT.matcher(configuration).replaceAll(""));
-            while (named.find()) {
-                collectClassAttribute(named.group(2), classes);
-            }
-            return classes;
         }
     }
 
@@ -240,5 +239,26 @@ public final class NativeLogback {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * What a configuration includes.
+     *
+     * @param file whether it is a file, which {@code <include file="..."/>} names relative to the directory the
+     *             application runs in, or else a resource of the class path, which {@code <include resource="..."/>}
+     *             names
+     * @param path the path of the file or the name of the resource
+     */
+    public record Include(boolean file, String path) {
+    }
+
+    /**
+     * What a configuration names.
+     *
+     * @param classes  the classes it names in a {@code class} or {@code converterClass} attribute, including
+     *                 {@code ${VAR:-defaultClass}} fallbacks
+     * @param includes what it includes
+     */
+    public record Configuration(Set<String> classes, Set<Include> includes) {
     }
 }
