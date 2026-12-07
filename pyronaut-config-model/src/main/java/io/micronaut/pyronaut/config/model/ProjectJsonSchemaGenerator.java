@@ -24,6 +24,12 @@ import java.util.Map;
  * Generates the JSON schema of a kind of project file, with a strict subtree for the settings of the tool.
  */
 public final class ProjectJsonSchemaGenerator {
+    private static final String TYPE = "type";
+    private static final String JSON_OBJECT = "object";
+    private static final String JSON_STRING = "string";
+    private static final String PROPERTIES = "properties";
+    private static final String ADDITIONAL_PROPERTIES = "additionalProperties";
+
     /**
      * The schema of a kind of project file.
      *
@@ -64,7 +70,7 @@ public final class ProjectJsonSchemaGenerator {
             if (file.shorthand(field)) {
                 // "platform": "5.2.4" for a section that has a version alone
                 String path = file.path(field.canonicalPath());
-                ensureObject(root, path.substring(0, path.lastIndexOf('.'))).put("type", List.of("object", "string"));
+                ensureObject(root, path.substring(0, path.lastIndexOf('.'))).put(TYPE, List.of(JSON_OBJECT, JSON_STRING));
             }
         }
         if (!file.path("project").isEmpty()) {
@@ -85,20 +91,20 @@ public final class ProjectJsonSchemaGenerator {
     private static Object fieldSchema(ProjectFile file, ProjectConfigSpec.FieldSpec field, boolean alias) {
         LinkedHashMap<String, Object> schema = new LinkedHashMap<>();
         switch (field.type()) {
-            case STRING -> schema.put("type", "string");
-            case BOOLEAN -> schema.put("type", "boolean");
-            case INTEGER -> schema.put("type", "integer");
+            case STRING -> schema.put(TYPE, JSON_STRING);
+            case BOOLEAN -> schema.put(TYPE, "boolean");
+            case INTEGER -> schema.put(TYPE, "integer");
             case STRING_ARRAY -> {
-                schema.put("type", "array");
-                schema.put("items", Map.of("type", "string"));
+                schema.put(TYPE, "array");
+                schema.put("items", Map.of(TYPE, JSON_STRING));
             }
             case STRING_MAP -> {
-                schema.put("type", "object");
-                schema.put("additionalProperties", Map.of("type", "string"));
+                schema.put(TYPE, JSON_OBJECT);
+                schema.put(ADDITIONAL_PROPERTIES, Map.of(TYPE, JSON_STRING));
             }
             case STRING_ARRAY_MAP -> {
-                schema.put("type", "object");
-                schema.put("additionalProperties", Map.of("type", "array", "items", Map.of("type", "string")));
+                schema.put(TYPE, JSON_OBJECT);
+                schema.put(ADDITIONAL_PROPERTIES, Map.of(TYPE, "array", "items", Map.of(TYPE, JSON_STRING)));
             }
             default -> throw new IllegalArgumentException("Unsupported field type: " + field.type());
         }
@@ -114,7 +120,7 @@ public final class ProjectJsonSchemaGenerator {
         }
         if (file.isJson()) {
             // a JSON file may give a setting as null, which is read as though it were left out: its default
-            schema.put("type", List.of(schema.get("type"), "null"));
+            schema.put(TYPE, List.of(schema.get(TYPE), "null"));
             if (schema.get("enum") instanceof List<?> values) {
                 List<Object> nullable = new ArrayList<>(values);
                 nullable.add(null);
@@ -157,8 +163,8 @@ public final class ProjectJsonSchemaGenerator {
             Object existing = current.properties().get(segments[i]);
             if (i == segments.length - 1
                 && existing instanceof Map<?, ?> map
-                && !(map.get("additionalProperties") instanceof Boolean)
-                && !map.containsKey("properties")) {
+                && !(map.get(ADDITIONAL_PROPERTIES) instanceof Boolean)
+                && !map.containsKey(PROPERTIES)) {
                 return null;
             }
             current = current.child(segments[i]);
@@ -170,7 +176,7 @@ public final class ProjectJsonSchemaGenerator {
     private static void closeStrictContainers(ObjectSchema schema) {
         schema.setAdditionalProperties(Boolean.FALSE);
         for (Object childValue : schema.properties().values()) {
-            if (childValue instanceof LinkedHashMap<?, ?> childMap && childMap.containsKey("properties")) {
+            if (childValue instanceof LinkedHashMap<?, ?> childMap && childMap.containsKey(PROPERTIES)) {
                 closeStrictContainers(new ObjectSchema((LinkedHashMap<String, Object>) childMap));
             }
         }
@@ -201,19 +207,19 @@ public final class ProjectJsonSchemaGenerator {
 
         private ObjectSchema() {
             this.values = new LinkedHashMap<>();
-            values.put("type", "object");
-            values.put("properties", new LinkedHashMap<String, Object>());
+            values.put(TYPE, JSON_OBJECT);
+            values.put(PROPERTIES, new LinkedHashMap<String, Object>());
         }
 
         private ObjectSchema(LinkedHashMap<String, Object> values) {
             this.values = values;
-            this.values.putIfAbsent("type", "object");
-            this.values.putIfAbsent("properties", new LinkedHashMap<String, Object>());
+            this.values.putIfAbsent(TYPE, JSON_OBJECT);
+            this.values.putIfAbsent(PROPERTIES, new LinkedHashMap<String, Object>());
         }
 
         @SuppressWarnings("unchecked")
         private LinkedHashMap<String, Object> properties() {
-            return (LinkedHashMap<String, Object>) values.get("properties");
+            return (LinkedHashMap<String, Object>) values.get(PROPERTIES);
         }
 
         private ObjectSchema child(String name) {
@@ -227,7 +233,7 @@ public final class ProjectJsonSchemaGenerator {
         }
 
         private void setAdditionalProperties(Object value) {
-            values.put("additionalProperties", value);
+            values.put(ADDITIONAL_PROPERTIES, value);
         }
 
         private void put(String key, Object value) {
@@ -261,34 +267,42 @@ public final class ProjectJsonSchemaGenerator {
                 return;
             }
             if (value instanceof Map<?, ?> map) {
-                builder.append("{\n");
-                List<Map.Entry<String, Object>> entries = new ArrayList<>(((Map<String, Object>) map).entrySet());
-                for (int i = 0; i < entries.size(); i++) {
-                    Map.Entry<String, Object> entry = entries.get(i);
-                    indent(builder, indent + 2);
-                    builder.append('"').append(escape(entry.getKey())).append("\": ");
-                    append(builder, entry.getValue(), indent + 2);
-                    if (i + 1 < entries.size()) {
-                        builder.append(',');
-                    }
-                    builder.append('\n');
-                }
-                indent(builder, indent);
-                builder.append('}');
+                appendObject(builder, (Map<String, Object>) map, indent);
                 return;
             }
             if (value instanceof List<?> list) {
-                builder.append("[");
-                for (int i = 0; i < list.size(); i++) {
-                    if (i > 0) {
-                        builder.append(", ");
-                    }
-                    append(builder, list.get(i), indent);
-                }
-                builder.append("]");
+                appendArray(builder, list, indent);
                 return;
             }
             throw new IllegalArgumentException("Unsupported JSON value: " + value.getClass());
+        }
+
+        private static void appendObject(StringBuilder builder, Map<String, Object> map, int indent) {
+            builder.append("{\n");
+            List<Map.Entry<String, Object>> entries = new ArrayList<>(map.entrySet());
+            for (int i = 0; i < entries.size(); i++) {
+                Map.Entry<String, Object> entry = entries.get(i);
+                indent(builder, indent + 2);
+                builder.append('"').append(escape(entry.getKey())).append("\": ");
+                append(builder, entry.getValue(), indent + 2);
+                if (i + 1 < entries.size()) {
+                    builder.append(',');
+                }
+                builder.append('\n');
+            }
+            indent(builder, indent);
+            builder.append('}');
+        }
+
+        private static void appendArray(StringBuilder builder, List<?> list, int indent) {
+            builder.append("[");
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    builder.append(", ");
+                }
+                append(builder, list.get(i), indent);
+            }
+            builder.append("]");
         }
 
         private static void indent(StringBuilder builder, int indent) {
