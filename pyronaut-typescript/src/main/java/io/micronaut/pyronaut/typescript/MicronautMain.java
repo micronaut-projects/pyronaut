@@ -1133,7 +1133,10 @@ public final class MicronautMain {
         return value != null && List.of("1", "true", "yes", "on").contains(value.strip().toLowerCase(Locale.ROOT));
     }
 
-    private static synchronized void stopTestResources() {
+    /**
+     * Stops the server of test resources this command started, as the command ends.
+     */
+    static synchronized void stopTestResources() {
         if (testResources != null) {
             testResources.stop();
             testResources = null;
