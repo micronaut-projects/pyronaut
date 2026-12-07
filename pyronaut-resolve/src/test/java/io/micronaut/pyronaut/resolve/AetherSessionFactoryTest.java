@@ -15,7 +15,6 @@
  */
 package io.micronaut.pyronaut.resolve;
 
-import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.repository.ProxySelector;
 import org.eclipse.aether.repository.RemoteRepository;
 import org.junit.jupiter.api.Test;
@@ -26,7 +25,6 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class AetherSessionFactoryTest {
 
@@ -47,21 +45,16 @@ class AetherSessionFactoryTest {
     }
 
     @Test
-    void aRelativeRepositoryPathOfAnUntrustedProjectStaysInTheProject() throws Exception {
+    void aRelativeRepositoryPathIsReadFromTheProjectAndMayNameADirectoryBesideIt() throws Exception {
         Path project = Files.createDirectories(tempDir.resolve("project"));
         Path outside = Files.createDirectories(tempDir.resolve("outside"));
 
         assertEquals(project.resolve("repo").toAbsolutePath().normalize(),
-            AetherSessionFactory.repositoryPath("repo", project, true));
-        assertThrows(ProjectModelException.class, () -> AetherSessionFactory.repositoryPath("../outside", project, true));
-        assertThrows(ProjectModelException.class, () -> AetherSessionFactory.repositoryPath("repo/../../outside", project, true));
-
-        Files.createSymbolicLink(project.resolve("link"), outside);
-        assertThrows(ProjectModelException.class, () -> AetherSessionFactory.repositoryPath("link", project, true));
-        assertThrows(ProjectModelException.class, () -> AetherSessionFactory.repositoryPath("link/missing", project, true));
-
-        // repositories of the user's own settings are not checked
-        assertEquals(outside.toAbsolutePath().normalize(), AetherSessionFactory.repositoryPath("../outside", project, false));
+            AetherSessionFactory.repositoryPath("repo", project));
+        assertEquals(outside.toAbsolutePath().normalize(), AetherSessionFactory.repositoryPath("../outside", project));
+        assertEquals(outside.toAbsolutePath().normalize(), AetherSessionFactory.repositoryPath("repo/../../outside", project));
+        assertEquals(outside.toAbsolutePath().normalize(),
+            AetherSessionFactory.repositoryPath(outside.toAbsolutePath().toString(), project));
     }
 
     private static RemoteRepository repository(String url) {
