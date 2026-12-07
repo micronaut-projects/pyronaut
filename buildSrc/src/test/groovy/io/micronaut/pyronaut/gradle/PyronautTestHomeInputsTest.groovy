@@ -28,12 +28,12 @@ class PyronautTestHomeInputsTest {
 
     @BeforeEach
     void writeBuild() {
-        String classes = new File(PyronautTestHome.protectionDomain.codeSource.location.toURI()).absolutePath.replace('\\', '/')
         Files.writeString(directory.resolve("settings.gradle"), "rootProject.name = 'probe'\n")
         Files.writeString(directory.resolve("build.gradle"), """
             buildscript {
                 dependencies {
-                    classpath files('${classes}')
+                    // the path comes as a property, so no character in it can break this script
+                    classpath files(property('probeClasses'))
                 }
             }
             tasks.register('probe') {
@@ -79,11 +79,13 @@ class PyronautTestHomeInputsTest {
     }
 
     private TaskOutcome probe(String home) {
+        String classes = new File(PyronautTestHome.protectionDomain.codeSource.location.toURI()).absolutePath
         // Without file system watching every build reads the settings files again: a watch event for an edit made
         // just before a build can reach the daemon after that build has checked its inputs.
         BuildResult result = GradleRunner.create()
             .withProjectDir(directory.toFile())
-            .withArguments("probe", "-P${PyronautTestHome.PROPERTY}=${home}".toString(), "--no-watch-fs", "--stacktrace")
+            .withArguments("probe", "-P${PyronautTestHome.PROPERTY}=${home}".toString(), "-PprobeClasses=${classes}".toString(),
+                "--no-watch-fs", "--stacktrace")
             .build()
         result.task(":probe").outcome
     }
