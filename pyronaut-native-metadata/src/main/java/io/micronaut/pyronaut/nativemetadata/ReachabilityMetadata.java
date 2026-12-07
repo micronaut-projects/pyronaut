@@ -60,6 +60,7 @@ public final class ReachabilityMetadata {
     private static final long MAX_EXTRACTED_BYTES = 256L * 1024 * 1024;
     private static final int MAX_EXTRACTED_ENTRIES = 50_000;
     private static final int COPY_BUFFER_SIZE = 8192;
+    private static final String SCHEMAS = "schemas";
 
     // Metadata the repository tested against Netty 4.2.x, keyed by module. See pinnedVersion.
     private static final Map<String, String> NETTY_4_2_METADATA_VERSIONS = Map.of(
@@ -100,38 +101,53 @@ public final class ReachabilityMetadata {
         );
         Path normalizedTemp = temporary.toAbsolutePath().normalize();
         try {
-            long totalBytes = 0;
-            int totalEntries = 0;
-            byte[] buffer = new byte[COPY_BUFFER_SIZE];
-            try (ZipInputStream zip = new ZipInputStream(archive)) {
-                ZipEntry entry;
-                while ((entry = zip.getNextEntry()) != null) {
-                    if (++totalEntries > MAX_EXTRACTED_ENTRIES) {
-                        throw new IOException("Reachability metadata archive exceeds maximum entry count of " + MAX_EXTRACTED_ENTRIES);
-                    }
-                    String normalized = entry.getName().replace('\\', '/');
-                    if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains("../") || normalized.equals("..")) {
-                        continue;
-                    }
-                    Path target = normalizedTemp.resolve(normalized).normalize();
-                    if (!target.startsWith(normalizedTemp)) {
-                        continue;
-                    }
-                    if (entry.isDirectory()) {
-                        Files.createDirectories(target);
-                    } else {
-                        Path targetParent = target.getParent();
-                        if (targetParent != null) {
-                            Files.createDirectories(targetParent);
-                        }
-                        totalBytes = copyBoundedEntry(zip, target, buffer, totalBytes);
-                    }
-                }
-            }
+            extractEntries(archive, normalizedTemp);
             moveReplacing(normalizedTemp, normalizedExtracted);
         } finally {
             deleteRecursively(normalizedTemp);
         }
+    }
+
+    // Writes the entries of an archive into a directory, but for those whose path leads out of it
+    private static void extractEntries(InputStream archive, Path directory) throws IOException {
+        long totalBytes = 0;
+        int totalEntries = 0;
+        byte[] buffer = new byte[COPY_BUFFER_SIZE];
+        try (ZipInputStream zip = new ZipInputStream(archive)) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++totalEntries > MAX_EXTRACTED_ENTRIES) {
+                    throw new IOException("Reachability metadata archive exceeds maximum entry count of " + MAX_EXTRACTED_ENTRIES);
+                }
+                Path target = target(directory, entry.getName());
+                if (target == null) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(target);
+                } else {
+                    Path targetParent = target.getParent();
+                    if (targetParent != null) {
+                        Files.createDirectories(targetParent);
+                    }
+                    totalBytes = copyBoundedEntry(zip, target, buffer, totalBytes);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param directory the directory an archive is extracted into
+     * @param name      the name of an entry of the archive
+     * @return where the entry is extracted to, or null for an entry whose path is empty or leads out of the directory
+     */
+    static Path target(Path directory, String name) {
+        String normalized = name.replace('\\', '/');
+        if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains("../") || normalized.equals("..")) {
+            return null;
+        }
+        Path target = directory.resolve(normalized).normalize();
+        return target.startsWith(directory) ? target : null;
     }
 
     private static long copyBoundedEntry(ZipInputStream zip, Path target, byte[] buffer, long totalSoFar) throws IOException {
@@ -184,13 +200,13 @@ public final class ReachabilityMetadata {
      * @throws IOException if the directory cannot be read
      */
     public static Path repositoryRoot(Path extracted) throws IOException {
-        if (Files.isDirectory(extracted.resolve("schemas"))) {
+        if (Files.isDirectory(extracted.resolve(SCHEMAS))) {
             return extracted;
         }
         try (var children = Files.list(extracted)) {
             Path topLevel = children
                 .filter(Files::isDirectory)
-                .filter(path -> Files.isDirectory(path.resolve("schemas")))
+                .filter(path -> Files.isDirectory(path.resolve(SCHEMAS)))
                 .findFirst()
                 .orElse(null);
             if (topLevel != null) {
@@ -200,7 +216,7 @@ public final class ReachabilityMetadata {
         try (var stream = Files.walk(extracted, 6)) {
             List<Path> candidates = stream
                 .filter(Files::isDirectory)
-                .filter(path -> Files.isDirectory(path.resolve("schemas")))
+                .filter(path -> Files.isDirectory(path.resolve(SCHEMAS)))
                 .sorted(Comparator.comparingInt(Path::getNameCount))
                 .toList();
             if (!candidates.isEmpty()) {
@@ -223,9 +239,8 @@ public final class ReachabilityMetadata {
         Path repositoryRoot = repositoryRoot(extracted);
         GraalVMReachabilityMetadataRepository repository = new FileSystemRepository(repositoryRoot);
         Set<DirectoryConfiguration> found = repository.findConfigurationsFor(query -> {
-            for (String gav : artifacts) {
-                boolean hasTestedMatch = !repository.findConfigurationsFor(testedQuery -> testedQuery.forArtifacts(gav)).isEmpty();
-                String configVersion = hasTestedMatch ? null : pinnedVersion(repositoryRoot, gav);
+            artifacts.forEach(gav -> {
+                String configVersion = configVersion(repository, repositoryRoot, gav);
                 if (configVersion == null) {
                     query.forArtifacts(gav);
                 } else {
@@ -234,7 +249,7 @@ public final class ReachabilityMetadata {
                         artifact.forceConfigVersion(configVersion);
                     });
                 }
-            }
+            });
             query.useLatestConfigWhenVersionIsUntested();
         });
         Set<Path> selected = new LinkedHashSet<>();
@@ -252,6 +267,12 @@ public final class ReachabilityMetadata {
             }
         }
         return new Selection(List.copyOf(selected), Set.copyOf(modules), Set.copyOf(replaced));
+    }
+
+    // The version of the metadata of a library the repository has tested no version of it with, or null
+    private static String configVersion(GraalVMReachabilityMetadataRepository repository, Path repositoryRoot, String gav) {
+        boolean hasTestedMatch = !repository.findConfigurationsFor(testedQuery -> testedQuery.forArtifacts(gav)).isEmpty();
+        return hasTestedMatch ? null : pinnedVersion(repositoryRoot, gav);
     }
 
     /**
@@ -293,7 +314,7 @@ public final class ReachabilityMetadata {
         int versionSeparator = gav.lastIndexOf(':');
         String module = gav.substring(0, versionSeparator);
         String configVersion = NETTY_4_2_METADATA_VERSIONS.get(module);
-        if (configVersion == null || !gav.substring(versionSeparator + 1).startsWith("4.2.")) {
+        if (configVersion == null || !gav.startsWith("4.2.", versionSeparator + 1)) {
             return null;
         }
         Path moduleDirectory = Path.of(module.replace(':', '/'));

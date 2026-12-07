@@ -91,25 +91,44 @@ final class Packaging {
      *     or podman, whichever the path has first; null if it has neither
      */
     static String containerTool() {
-        String named = System.getenv("MICRONAUT_CONTAINER_TOOL");
+        return containerTool(System.getenv("MICRONAUT_CONTAINER_TOOL"), System.getenv("PATH"),
+            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
+    }
+
+    /**
+     * @param named   the program the environment names, or null
+     * @param path    the directories programs are looked for in, or null
+     * @param windows whether a program is found by its extension rather than by whether it can be executed
+     * @return the program that builds a container image, or null if there is none
+     */
+    static String containerTool(String named, String path, boolean windows) {
         if (named != null && !named.isBlank()) {
             return named.strip();
         }
-        String path = System.getenv("PATH");
-        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        if (path == null) {
+            return null;
+        }
         List<String> suffixes = windows ? List.of(".exe", ".cmd", ".bat") : List.of("");
         for (String tool : List.of("docker", "podman")) {
-            for (String rawDirectory : path == null ? new String[0] : path.split(File.pathSeparator)) {
-                String directory = stripQuotes(rawDirectory.trim());
-                if (directory.isBlank()) {
-                    continue;
+            for (String rawDirectory : path.split(File.pathSeparator)) {
+                String found = program(stripQuotes(rawDirectory.trim()), tool, suffixes, windows);
+                if (found != null) {
+                    return found;
                 }
-                for (String suffix : suffixes) {
-                    Path candidate = Path.of(directory, tool + suffix);
-                    if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) {
-                        return candidate.toString();
-                    }
-                }
+            }
+        }
+        return null;
+    }
+
+    // The program of a name in a directory, with the first of the suffixes it has, or null
+    private static String program(String directory, String tool, List<String> suffixes, boolean windows) {
+        if (directory.isBlank()) {
+            return null;
+        }
+        for (String suffix : suffixes) {
+            Path candidate = Path.of(directory, tool + suffix);
+            if (Files.isRegularFile(candidate) && (windows || Files.isExecutable(candidate))) {
+                return candidate.toString();
             }
         }
         return null;

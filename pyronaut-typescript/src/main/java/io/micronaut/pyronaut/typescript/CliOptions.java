@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.ProjectModel;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,7 +62,8 @@ record CliOptions(
     List<String> applicationArguments
 ) {
 
-    static final List<String> FORMATS = List.of("fat-jar", "library", "docker-jvm", "native");
+    static final List<String> FORMATS = List.of(ProjectModel.PackagingFormat.FAT_JAR.value(), BuildCommand.LIBRARY_FORMAT, BuildCommand.DOCKER_JVM_FORMAT,
+        BuildCommand.NATIVE_FORMAT);
     private static final Set<String> SUBCOMMANDS = Set.of("create", "generate", "g", "add", "info", "version", "--version", "-V", "upgrade");
     private static final int MAX_PORT = 65_535;
 
@@ -102,8 +105,7 @@ record CliOptions(
                 case "--all" -> all = true;
                 case "-h", "--help" -> help = true;
                 default -> {
-                    if (argument.equals("--inspect") || argument.equals("--inspect-brk")
-                        || argument.startsWith("--inspect=") || argument.startsWith("--inspect-brk=")) {
+                    if (isInspect(argument)) {
                         inspect = parseInspectPort(argument);
                         inspectSuspend = argument.startsWith("--inspect-brk");
                     } else if (!argument.startsWith("-") && "test".equals(command)) {
@@ -120,10 +122,22 @@ record CliOptions(
             return new CliOptions("help", projectDirectory, localRepository, offline, update, locked, watch, timings, format,
                 inspect, inspectSuspend, List.copyOf(selected), testName, coverage, all, List.copyOf(applicationArguments));
         }
+        check(command, update && locked, format, testName);
+        checkTests(command, coverage, all, watch);
+        return new CliOptions(command, projectDirectory, localRepository, offline, update, locked, watch, timings, format,
+            inspect, inspectSuspend, List.copyOf(selected), testName, coverage, all, List.copyOf(applicationArguments));
+    }
+
+    private static boolean isInspect(String argument) {
+        return argument.equals("--inspect") || argument.equals("--inspect-brk") || argument.startsWith("--inspect=") || argument.startsWith("--inspect-brk=");
+    }
+
+    // Throws IllegalArgumentException where the options do not go together
+    private static void check(String command, boolean updateAndLocked, String format, String testName) {
         if (command == null) {
             throw new IllegalArgumentException("No command");
         }
-        if (update && locked) {
+        if (updateAndLocked) {
             throw new IllegalArgumentException("--update writes micronaut.lock anew and --locked leaves it as it is: name one of them");
         }
         if (format != null && !FORMATS.contains(format)) {
@@ -132,6 +146,10 @@ record CliOptions(
         if (testName != null && !"test".equals(command)) {
             throw new IllegalArgumentException("--name selects tests, for the test command");
         }
+    }
+
+    // Throws IllegalArgumentException where the options of the tests are given to another command, or do not go together
+    private static void checkTests(String command, boolean coverage, boolean all, boolean watch) {
         if ((coverage || all) && !"test".equals(command)) {
             throw new IllegalArgumentException((coverage ? "--coverage" : "--all") + " is an option of the test command");
         }
@@ -141,8 +159,6 @@ record CliOptions(
         if (all && !watch) {
             throw new IllegalArgumentException("--all says what --watch runs after an edit: without --watch every test runs");
         }
-        return new CliOptions(command, projectDirectory, localRepository, offline, update, locked, watch, timings, format,
-            inspect, inspectSuspend, List.copyOf(selected), testName, coverage, all, List.copyOf(applicationArguments));
     }
 
     /**

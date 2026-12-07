@@ -46,6 +46,7 @@ final class LibraryJar {
 
     private static final FileTime WRITTEN = FileTime.fromMillis(315_532_800_000L);
     private static final String SERVICES_PREFIX = "META-INF/services/";
+    private static final String MANIFEST = "META-INF/MANIFEST.MF";
 
     private LibraryJar() {
     }
@@ -66,46 +67,13 @@ final class LibraryJar {
         manifest.getMainAttributes().put(Attributes.Name.IMPLEMENTATION_TITLE, safeName);
         manifest.getMainAttributes().put(Attributes.Name.IMPLEMENTATION_VERSION, safeVersion);
 
-        Map<String, byte[]> entries = new TreeMap<>();
-        Map<String, Set<String>> services = new TreeMap<>();
-        for (Path rawRoot : roots) {
-            Path root = rawRoot.toAbsolutePath().normalize();
-            if (!Files.isDirectory(root)) {
-                continue;
-            }
-            List<Path> files;
-            try (Stream<Path> walked = Files.walk(root)) {
-                files = walked.filter(Files::isRegularFile).sorted().toList();
-            }
-            for (Path file : files) {
-                String entry = normalizeEntryPath(root.relativize(file).toString());
-                if (entry.isEmpty() || "META-INF/MANIFEST.MF".equals(entry)) {
-                    continue;
-                }
-                if (entry.startsWith(SERVICES_PREFIX) && entry.length() > SERVICES_PREFIX.length()) {
-                    Set<String> providers = services.computeIfAbsent(entry, ignored -> new LinkedHashSet<>());
-                    for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                        String trimmed = line.strip();
-                        if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
-                            providers.add(trimmed);
-                        }
-                    }
-                } else {
-                    entries.putIfAbsent(entry, Files.readAllBytes(file));
-                }
-            }
-        }
-        services.forEach((servicePath, providers) -> {
-            String joined = String.join("\n", providers) + (providers.isEmpty() ? "" : "\n");
-            entries.put(servicePath, joined.getBytes(StandardCharsets.UTF_8));
-        });
-
+        Map<String, byte[]> entries = entries(roots);
         Path staged = Files.createTempFile(jar.getParent(), jar.getFileName().toString(), ".tmp");
         try {
             try (OutputStream out = Files.newOutputStream(staged); JarOutputStream written = new JarOutputStream(out)) {
                 Set<String> directories = new LinkedHashSet<>();
-                ensureParentDirectories("META-INF/MANIFEST.MF", directories, written);
-                JarEntry described = new JarEntry("META-INF/MANIFEST.MF");
+                ensureParentDirectories(MANIFEST, directories, written);
+                JarEntry described = new JarEntry(MANIFEST);
                 described.setLastModifiedTime(WRITTEN);
                 written.putNextEntry(described);
                 manifest.write(written);
@@ -123,6 +91,49 @@ final class LibraryJar {
             Files.move(staged, jar, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(staged);
+        }
+    }
+
+    // The entries of the jar by their path, in order: a file of an earlier root before the same of a later one, and
+    // the providers of a service of every root in one file
+    private static Map<String, byte[]> entries(List<Path> roots) throws IOException {
+        Map<String, byte[]> entries = new TreeMap<>();
+        Map<String, Set<String>> services = new TreeMap<>();
+        for (Path rawRoot : roots) {
+            Path root = rawRoot.toAbsolutePath().normalize();
+            if (Files.isDirectory(root)) {
+                addRoot(root, entries, services);
+            }
+        }
+        services.forEach((servicePath, providers) -> {
+            String joined = String.join("\n", providers) + (providers.isEmpty() ? "" : "\n");
+            entries.put(servicePath, joined.getBytes(StandardCharsets.UTF_8));
+        });
+        return entries;
+    }
+
+    private static void addRoot(Path root, Map<String, byte[]> entries, Map<String, Set<String>> services) throws IOException {
+        List<Path> files;
+        try (Stream<Path> walked = Files.walk(root)) {
+            files = walked.filter(Files::isRegularFile).sorted().toList();
+        }
+        for (Path file : files) {
+            String entry = normalizeEntryPath(root.relativize(file).toString());
+            if (entry.startsWith(SERVICES_PREFIX) && entry.length() > SERVICES_PREFIX.length()) {
+                addProviders(file, services.computeIfAbsent(entry, ignored -> new LinkedHashSet<>()));
+            } else if (!entry.isEmpty() && !MANIFEST.equals(entry)) {
+                entries.putIfAbsent(entry, Files.readAllBytes(file));
+            }
+        }
+    }
+
+    // The providers a file of META-INF/services names: a line each, but for empty lines and comments
+    private static void addProviders(Path file, Set<String> providers) throws IOException {
+        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                providers.add(trimmed);
+            }
         }
     }
 

@@ -210,34 +210,44 @@ final class DevAndTestRunner {
     static List<String> testPatterns(Project project, List<String> selected) {
         List<String> patterns = new ArrayList<>();
         for (String named : selected) {
-            // a pattern is no file: on Windows, a name with a star or a question mark is no path at all
-            if (named.contains("*") || named.contains("?")) {
-                patterns.add(named);
-                continue;
-            }
-            Path found = null;
-            try {
-                Path given = Path.of(named);
-                for (Path base : List.of(Path.of("").toAbsolutePath(), project.directory(), project.tests())) {
-                    Path candidate = base.resolve(given).normalize();
-                    if (found == null && candidate.startsWith(project.tests()) && Files.exists(candidate)) {
-                        found = candidate;
-                    }
-                }
-            } catch (InvalidPathException ignored) {
-                // Wildcards such as *foo* or a?b are invalid paths on Windows; treat as pattern below.
-            }
-            if (found != null && Files.isDirectory(found)) {
-                // named as the tests in it are: test/my-feature holds my_feature.*
-                String directory = TestSources.testPackage(project.tests(), found);
-                patterns.add(directory.isEmpty() ? "*" : directory + ".*");
-            } else if (found != null && TEST_EXTENSION.matcher(named).matches()) {
-                patterns.add(TestSources.testClass(project.tests(), found));
-            } else {
-                patterns.add(named.contains("*") || named.contains(".") ? named : "*" + named + "*");
-            }
+            patterns.add(testPattern(project, named));
         }
         return patterns;
+    }
+
+    private static String testPattern(Project project, String named) {
+        // a pattern is no file: on Windows, a name with a star or a question mark is no path at all
+        if (named.contains("*") || named.contains("?")) {
+            return named;
+        }
+        Path found = testFile(project, named);
+        if (found != null && Files.isDirectory(found)) {
+            // named as the tests in it are: test/my-feature holds my_feature.*
+            String directory = TestSources.testPackage(project.tests(), found);
+            return directory.isEmpty() ? "*" : directory + ".*";
+        }
+        if (found != null && TEST_EXTENSION.matcher(named).matches()) {
+            return TestSources.testClass(project.tests(), found);
+        }
+        return named.contains(".") ? named : "*" + named + "*";
+    }
+
+    // The file or the directory among the tests a name names, from the working directory, the project or the tests
+    private static Path testFile(Project project, String named) {
+        Path given;
+        try {
+            given = Path.of(named);
+        } catch (InvalidPathException e) {
+            // Wildcards such as *foo* or a?b are invalid paths on Windows; such a name is a pattern
+            return null;
+        }
+        for (Path base : List.of(Path.of("").toAbsolutePath(), project.directory(), project.tests())) {
+            Path candidate = base.resolve(given).normalize();
+            if (candidate.startsWith(project.tests()) && Files.exists(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private static int develop(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path directory, List<String> command, Step whileRunning,

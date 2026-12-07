@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
 import io.micronaut.pyronaut.nativemetadata.NativeLogback;
@@ -50,12 +51,18 @@ import java.util.zip.ZipFile;
  */
 final class BuildCommand {
 
+    static final String LIBRARY_FORMAT = TypeScriptProject.LIBRARY.value();
+    static final String DOCKER_JVM_FORMAT = ProjectModel.PackagingFormat.DOCKER_JVM.value();
+    static final String NATIVE_FORMAT = TypeScriptProject.NATIVE.value();
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     // how large a configuration of Logback that is read for a native executable can be, and how many it includes
     private static final int MAX_LOGBACK_CONFIGURATION_BYTES = 1024 * 1024;
     private static final int MAX_LOGBACK_CONFIGURATIONS = 1024;
+    private static final String DOCKERFILE = "Dockerfile";
+    private static final String BUILD = "build";
+    private static final String RUNTIME = "runtime";
 
     private BuildCommand() {
     }
@@ -119,27 +126,18 @@ final class BuildCommand {
 
     static int build(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
         int status = DependencySync.sync(project, libraries, options, jvm, false, false);
-        List<Path> runtime = status == 0 ? DependencySync.classpath(project, libraries, "runtime") : List.of();
-        if (status == 0) {
-            status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtime, true);
-        }
-        if (status == 0) {
-            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
-        }
         if (status != 0) {
             return status;
         }
-        status = FrontEndRunner.prepare(project, libraries, jvm, true, false, false).status();
+        List<Path> runtime = DependencySync.classpath(project, libraries, RUNTIME);
+        status = compileAll(project, libraries, jvm, runtime);
         if (status != 0) {
             return status;
         }
         long started = System.nanoTime();
         String format = options.format() == null ? project.format() : options.format();
-        if (format.equals("library") != project.library()) {
-            throw new IllegalArgumentException(project.library() ? "The project is a library, which is built as one: a jar of its own classes"
-                : "A library says so in its " + Project.FILE_NAME + ", for what depends on it: \"packaging\": { \"format\": \"library\" } in the \"" + Project.FIELD + "\" field");
-        }
-        if (format.equals("native")) {
+        checkFormat(project, format);
+        if (format.equals(NATIVE_FORMAT)) {
             return nativeExecutable(project, libraries, options, jvm);
         }
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
@@ -150,7 +148,7 @@ final class BuildCommand {
         resources.addAll(resourceRoots(project, runtime));
         List<Path> packagedRoots = new ArrayList<>(resources);
         packagedRoots.add(project.classes("main"));
-        Path packaged = project.classpathFile("runtime");
+        Path packaged = project.classpathFile(RUNTIME);
         if (!libraries.isEmpty()) {
             packaged = project.classpathFile("runtime-packaged");
             JvmCommand.write(packaged, String.join("\n", runtime.stream().map(Path::toString).toList()) + "\n");
@@ -160,64 +158,72 @@ final class BuildCommand {
         if (Files.isRegularFile(jar) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             jvm.timed("jar (as written before)", started);
             System.out.println(project.directory().relativize(jar));
-            return format.equals("docker-jvm") ? containerImage(project, jvm, jar) : 0;
+            return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar) : 0;
         }
         if (project.library()) {
             List<Path> roots = new ArrayList<>();
             roots.add(project.classes("main"));
             roots.addAll(resources);
             LibraryJar.write(jar, roots, project.name(), project.version());
-            JvmCommand.write(stamp, inputs);
-            recordOutput(project, jar);
-            jvm.timed("jar written", started);
-            System.out.println(project.directory().relativize(jar));
-            return 0;
-        }
-        Path packager = packagerLibraries();
-        if (packager != null) {
-            List<Path> jars;
-            try (Stream<Path> files = Files.list(packager)) {
-                jars = files.filter(file -> file.toString().endsWith(".jar")).sorted().toList();
-            }
-            List<String> command = jvm.java(project, jars);
-            command.addAll(List.of(JAR_TOOL, "--output=" + jar, "--classes-dir=" + project.classes("main"),
-                "--classpath-file=" + packaged, "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
-            for (Path directory : resources) {
-                command.add("--resource-dir=" + directory);
-            }
-            int packagedStatus = jvm.execute(project, command);
-            if (packagedStatus != 0) {
-                return packagedStatus;
-            }
         } else {
-            new FatJarPackager().packageApplication(FatJarRequest.builder(jar, project.classes("main"), Project.MAIN_CLASS)
-                .resourceDirectories(resources)
-                .classpath(runtime)
-                .applicationName(project.name())
-                .applicationVersion(project.version())
-                .build());
+            status = packageApplication(project, jvm, jar, resources, runtime, packaged);
+            if (status != 0) {
+                return status;
+            }
         }
         JvmCommand.write(stamp, inputs);
         // noted once the jar is written: a build that failed before leaves a file of that name alone at clean
         recordOutput(project, jar);
         jvm.timed("jar written", started);
         System.out.println(project.directory().relativize(jar));
-        return format.equals("docker-jvm") ? containerImage(project, jvm, jar) : 0;
+        return format.equals(DOCKER_JVM_FORMAT) ? containerImage(project, jvm, jar) : 0;
+    }
+
+    // A library is built as one, and only a library
+    private static void checkFormat(Project project, String format) {
+        if (format.equals(LIBRARY_FORMAT) != project.library()) {
+            throw new IllegalArgumentException(project.library() ? "The project is a library, which is built as one: a jar of its own classes"
+                : "A library says so in its " + Project.FILE_NAME + ", for what depends on it: \"packaging\": { \"format\": \"library\" } in the \"" + Project.FIELD + "\" field");
+        }
+    }
+
+    // The jar of an application: its classes, its resources and what it runs with, the class path written to packaged
+    private static int packageApplication(Project project, JvmCommand jvm, Path jar, List<Path> resources, List<Path> runtime, Path packaged)
+        throws IOException, InterruptedException {
+        Path packager = packagerLibraries();
+        if (packager == null) {
+            new FatJarPackager().packageApplication(FatJarRequest.builder(jar, project.classes("main"), Project.MAIN_CLASS)
+                .resourceDirectories(resources)
+                .classpath(runtime)
+                .applicationName(project.name())
+                .applicationVersion(project.version())
+                .build());
+            return 0;
+        }
+        // The packager copies its launcher from the jar it is loaded from, which a native executable is not: it
+        // runs in a JVM, from the jars beside the executable. A build needs the JDK in any case.
+        List<Path> jars;
+        try (Stream<Path> files = Files.list(packager)) {
+            jars = files.filter(file -> file.toString().endsWith(".jar")).sorted().toList();
+        }
+        List<String> command = jvm.java(project, jars);
+        // Each value with its option, as one argument: the packager reads an argument that starts with @ as
+        // the name of a file of arguments, and the name of an npm package may start so.
+        command.addAll(List.of(JAR_TOOL, "--output=" + jar, "--classes-dir=" + project.classes("main"),
+            "--classpath-file=" + packaged, "--name=" + project.name(), "--version=" + project.version(), "--main-class=" + Project.MAIN_CLASS));
+        for (Path directory : resources) {
+            command.add("--resource-dir=" + directory);
+        }
+        return jvm.execute(project, command);
     }
 
     static int runApplication(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
         int status = DependencySync.sync(project, libraries, options, jvm, false, false);
-        List<Path> runtime = status == 0 ? DependencySync.classpath(project, libraries, "runtime") : List.of();
-        if (status == 0) {
-            status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtime, true);
-        }
-        if (status == 0) {
-            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
-        }
         if (status != 0) {
             return status;
         }
-        status = FrontEndRunner.prepare(project, libraries, jvm, true, false, false).status();
+        List<Path> runtime = DependencySync.classpath(project, libraries, RUNTIME);
+        status = compileAll(project, libraries, jvm, runtime);
         if (status != 0) {
             return status;
         }
@@ -234,6 +240,18 @@ final class BuildCommand {
         ProcessBuilder builder = jvm.process(project, command).inheritIO();
         JvmCommand.applyDotEnv(builder.environment(), project.directory());
         return ManagedProcess.start(builder, "micronaut-child").waitFor();
+    }
+
+    // What build and run do once the project is resolved: its sources compiled, its npm packages and its front end built
+    private static int compileAll(Project project, Libraries libraries, JvmCommand jvm, List<Path> runtime) throws IOException, InterruptedException {
+        int status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtime, true);
+        if (status == 0) {
+            status = NpmModuleBuilder.build(project, libraries, jvm, "main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status == 0) {
+            status = FrontEndRunner.prepare(project, libraries, jvm, true, false, false).status();
+        }
+        return status;
     }
 
     static List<Path> applicationRoots(Project project) throws IOException {
@@ -256,9 +274,9 @@ final class BuildCommand {
             roots.add(project.webOutput());
         }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
-        boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile("runtime"));
+        boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile(RUNTIME));
         if (hasLogback) {
-            List<Path> runtime = runtimeClasspath.isEmpty() ? DependencySync.classpath(project, Libraries.of(project), "runtime") : runtimeClasspath;
+            List<Path> runtime = runtimeClasspath.isEmpty() ? DependencySync.classpath(project, Libraries.of(project), RUNTIME) : runtimeClasspath;
             if (runtime.stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
                 roots.add(defaultLogging(project));
             }
@@ -286,7 +304,7 @@ final class BuildCommand {
      */
     static Path dockerfile(Project project, Path jar) throws IOException {
         TypeScriptProject.Settings settings = project.typescript();
-        Path dockerfile = jar.resolveSibling("Dockerfile");
+        Path dockerfile = jar.resolveSibling(DOCKERFILE);
         JvmCommand.writeIfChanged(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
         recordOutput(project, dockerfile);
         return dockerfile;
@@ -316,8 +334,8 @@ final class BuildCommand {
         try {
             Files.createDirectories(context);
             Files.copy(jar, context.resolve(jar.getFileName()));
-            Files.copy(dockerfile, context.resolve("Dockerfile"));
-            int status = jvm.execute(project, List.of(tool, "build", "--tag", image, "--file", context.resolve("Dockerfile").toString(), context.toString()));
+            Files.copy(dockerfile, context.resolve(DOCKERFILE));
+            int status = jvm.execute(project, List.of(tool, BUILD, "--tag", image, "--file", context.resolve(DOCKERFILE).toString(), context.toString()));
             if (status == 0) {
                 jvm.timed("image built", started);
                 System.out.println(image);
@@ -340,7 +358,7 @@ final class BuildCommand {
         String name = project.jarName();
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
-        List<Path> runtime = DependencySync.classpath(project, libraries, "runtime");
+        List<Path> runtime = DependencySync.classpath(project, libraries, RUNTIME);
         List<Path> classpath = new ArrayList<>(applicationRoots(project, runtime));
         classpath.addAll(runtime);
         ReachabilityMetadata.Selection metadata = DependencySync.reachabilityMetadata(project, options, runtime);
