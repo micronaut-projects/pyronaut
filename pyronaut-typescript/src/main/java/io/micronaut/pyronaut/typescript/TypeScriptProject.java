@@ -79,7 +79,7 @@ final class TypeScriptProject {
      * it, into a jar that has what it runs with.
      *
      * <p>The file has the settings the command reads and no other: what the shared model has for a build of images,
-     * for the toolchain, for validation, for the modes of the tests and of development is left out until the command
+     * for the toolchain but the Java version a project needs, for validation, for the modes of the tests and of development is left out until the command
      * does something with it, and is refused where a file gives it. Of a build it has the reachability metadata a
      * native executable is built with: whether it is used, its version and the modules that take none of it. The
      * metadata is resolved as an artifact, so the address of an archive of it is no setting here. Test resources
@@ -103,7 +103,10 @@ final class TypeScriptProject {
         .formats(null, NATIVE)
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library", "docker-jvm", "native")
-        .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build.native-base", "tool.pyronaut.build.docker",
+        // of the toolchain, the Java version the project needs at least, which the command honours; not the download
+        .without("tool.pyronaut.toolchain.distribution", "tool.pyronaut.toolchain.type", "tool.pyronaut.toolchain.aot-cache",
+            "tool.pyronaut.toolchain.version", "tool.pyronaut.toolchain.release-tag", "tool.pyronaut.toolchain.download-url")
+        .without("tool.pyronaut.validation", "tool.pyronaut.build.native-base", "tool.pyronaut.build.docker",
             "tool.pyronaut.build.metadata.repository-url", "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
             // the settings of test resources that the command does not read: it starts a server of its own for the
             // project, with the JDK of the project, and keeps its log with its settings

@@ -92,6 +92,42 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void aSiblingThatConstrainsWhatTheReferencedDefinitionConstrainsKeepsBothConstraints() throws Exception {
+        Path classesDir = Files.createDirectories(tempDir.resolve("classes"));
+        Path schemaEntry = Files.createDirectories(classesDir.resolve("META-INF/micronaut-configuration-schemas"))
+            .resolve("demo.json");
+        Files.writeString(schemaEntry, """
+            {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "x-micronaut": {"prefix": "demo"},
+              "$defs": {
+                "Port": {"type": "integer", "minimum": 5}
+              },
+              "type": "object",
+              "properties": {
+                "port": {"$ref": "#/$defs/Port", "minimum": 1, "description": "The port"},
+                "other": {"$ref": "#/$defs/Port", "maximum": 9}
+              }
+            }
+            """, StandardCharsets.UTF_8);
+
+        Path output = tempDir.resolve("out/micronaut-application.schema.json");
+        new MicronautApplicationJsonSchemaBundler().write(List.of(classesDir.toString()), output);
+
+        Map<String, Object> parsed = JsonMapper.createDefault().readValue(Files.readString(output), Map.class);
+        Map<String, Object> demo = (Map<String, Object>) ((Map<String, Object>) parsed.get("properties")).get("demo");
+        Map<String, Object> properties = (Map<String, Object>) demo.get("properties");
+        // both minimums hold, as they do beside the reference, and what describes the value stays on it
+        Map<String, Object> port = (Map<String, Object>) properties.get("port");
+        assertEquals("The port", port.get("description"));
+        assertEquals(List.of(Map.of("type", "integer", "minimum", 5), Map.of("minimum", 1)), port.get("allOf"));
+        assertFalse(port.containsKey("minimum"));
+        // a sibling that constrains something else is added to the definition
+        assertEquals(Map.of("type", "integer", "minimum", 5, "maximum", 9), properties.get("other"));
+    }
+
+    @Test
     void resolutionCacheDoesNotBypassLockedOrUpdatingLocks() throws Exception {
         Path cache = Files.createDirectories(tempDir.resolve("cache"));
         ResolutionCache.write(cache, "abc", Map.of(InstallScope.RUNTIME, List.of("a.jar")));
