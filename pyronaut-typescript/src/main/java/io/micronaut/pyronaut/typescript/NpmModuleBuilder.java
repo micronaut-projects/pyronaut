@@ -44,7 +44,8 @@ import java.util.stream.Stream;
 final class NpmModuleBuilder {
 
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
-    private static final Set<String> IGNORED_DIRS = Set.of("node_modules", ".git", "dist");
+    // what a package worked on beside the project has that is not its JavaScript; its dist is what it exports
+    private static final Set<String> IGNORED_DIRS = Set.of("node_modules", ".git");
 
     private NpmModuleBuilder() {
     }
@@ -63,29 +64,33 @@ final class NpmModuleBuilder {
             Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
             // and what the libraries depend on, which the application runs with as it runs with them, wherever npm
             // installed it: beside the application's packages, or in a library's own node_modules
-            Path root = npmRoot(project, kind, libraries);
+            List<Path> roots = npmRoots(project, libraries);
+            Path root = npmRoot(project, kind, roots);
             libraries.npmDependencies().stream().filter(name -> Files.isDirectory(root.resolve(name))).forEach(wanted::add);
             List<String> packages = List.copyOf(wanted);
             if (packages.isEmpty() || !Files.isDirectory(root)) {
                 JvmCommand.deleteRecursively(output);
                 return 0;
             }
-            return build(project, libraries, jvm, root, packages, told, output, stamp, started);
+            return build(project, libraries, jvm, root, roots, packages, told, output, stamp, started);
         }
     }
 
-    // The node_modules the modules are read from: the project's, joined, where a library has a package that npm
-    // installed for it alone and not beside the project's, with the library's own, as Node.js would find the package
-    // from the library
-    private static Path npmRoot(Project project, String kind, Libraries libraries) throws IOException {
-        Path own = project.nodeModules();
+    // The node_modules npm installed packages in: the project's, and that of each library that has a package npm
+    // installed for it alone and not beside the project's
+    private static List<Path> npmRoots(Project project, Libraries libraries) {
         Map<Path, List<String>> declared = new LinkedHashMap<>();
         for (Libraries.Library library : libraries.all()) {
             declared.put(library.project().directory(), library.project().npmDependencies());
         }
-        List<Path> roots = npmRoots(own, declared);
+        return npmRoots(project.nodeModules(), declared);
+    }
+
+    // The node_modules the modules are read from: the project's, or those roots joined, as Node.js would find a
+    // package from the library that depends on it
+    private static Path npmRoot(Project project, String kind, List<Path> roots) throws IOException {
         if (roots.size() == 1) {
-            return own;
+            return roots.get(0);
         }
         Path joined = project.state().resolve("npm").resolve(kind + "-node_modules");
         NodeModules.join(joined, roots);
@@ -109,9 +114,9 @@ final class NpmModuleBuilder {
         return roots;
     }
 
-    private static int build(Project project, Libraries libraries, JvmCommand jvm, Path nodeModules, List<String> packages, List<String> told,
-                             Path output, Path stamp, long started) throws IOException, InterruptedException {
-        String inputs = JvmCommand.digest(installedPackages(project, nodeModules, packages));
+    private static int build(Project project, Libraries libraries, JvmCommand jvm, Path nodeModules, List<Path> roots, List<String> packages,
+                             List<String> told, Path output, Path stamp, long started) throws IOException, InterruptedException {
+        String inputs = JvmCommand.digest(installedPackages(project, nodeModules, roots, packages));
         if (Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             return 0;
         }
@@ -138,11 +143,13 @@ final class NpmModuleBuilder {
         Thread ending = new Thread(process::destroy, "micronaut-child");
         Runtime.getRuntime().addShutdownHook(ending);
         int status;
+        boolean traced = System.getenv("MICRONAUT_TRACE") != null;
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = said.readLine()) != null) {
-                if (!line.startsWith("warning: ") || heard.contains(warned(line))) {
-                    System.err.println(line);
+                String shown = said(line, heard, traced);
+                if (shown != null) {
+                    System.err.println(shown);
                 }
             }
             status = process.waitFor();
@@ -190,11 +197,13 @@ final class NpmModuleBuilder {
         return end < 0 ? text : text.substring(0, end);
     }
 
-    private static void swapDirectories(Path output, Path staged, Path replaced) throws IOException {
+    static void swapDirectories(Path output, Path staged, Path replaced) throws IOException {
         Files.createDirectories(output.getParent());
+        boolean kept = false;
         if (Files.exists(output)) {
             try {
                 Files.move(output, replaced);
+                kept = true;
             } catch (IOException locked) {
                 // Windows may hold a brief handle lock on the old output directory; delete staged cleanly and retry once.
                 try {
@@ -208,14 +217,24 @@ final class NpmModuleBuilder {
                 }
             }
         }
-        Files.move(staged, output);
+        try {
+            Files.move(staged, output);
+        } catch (IOException e) {
+            // the modules that worked before are left in place
+            if (kept && !Files.exists(output)) {
+                Files.move(replaced, output);
+            }
+            throw e;
+        }
     }
 
     static String installedPackages(Project project, Libraries libraries, List<String> packages) throws IOException {
-        return installedPackages(project, project.nodeModules(), packages);
+        return installedPackages(project, project.nodeModules(), List.of(project.nodeModules()), packages);
     }
 
-    static String installedPackages(Project project, Path nodeModules, List<String> packages) throws IOException {
+    // what the package manager wrote is read where it wrote it, in each node_modules it installed in: a joined
+    // node_modules has the packages and none of those files
+    static String installedPackages(Project project, Path nodeModules, List<Path> roots, List<String> packages) throws IOException {
         StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
         for (String name : packages) {
             Path pkgDir = nodeModules.resolve(name);
@@ -235,12 +254,14 @@ final class NpmModuleBuilder {
                 }
             }
         }
-        for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
-            Path marker = nodeModules.resolve(written);
-            if (Files.isRegularFile(marker)) {
-                installed.append(written).append(' ')
-                    .append(Files.size(marker)).append(' ')
-                    .append(Files.getLastModifiedTime(marker).toMillis()).append('\n');
+        for (Path root : roots) {
+            for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
+                Path marker = root.resolve(written);
+                if (Files.isRegularFile(marker)) {
+                    installed.append(marker).append(' ')
+                        .append(Files.size(marker)).append(' ')
+                        .append(Files.getLastModifiedTime(marker).toMillis()).append('\n');
+                }
             }
         }
         return installed.append(jarsState(project.classpathFile("build"))).toString();

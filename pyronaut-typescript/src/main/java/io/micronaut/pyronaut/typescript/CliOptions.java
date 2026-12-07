@@ -191,20 +191,17 @@ record CliOptions(
             normalized.add(args[i]);
         }
         if (projectDir != null) {
-            if (subcommand.equals("create")) {
-                // Adjust create target relative to --project-dir when relative.
-                if (normalized.size() >= 2 && !normalized.get(1).startsWith("-")) {
-                    Path target = Path.of(normalized.get(1));
-                    if (!target.isAbsolute()) {
-                        normalized.set(1, Path.of(projectDir).resolve(target).normalize().toString());
-                    }
-                }
-            } else if (!subcommand.equals("version") && !subcommand.equals("--version") && !subcommand.equals("-V")) {
+            // create takes it as the directory the project is created in, apart from the name of the project
+            if (!subcommand.equals("version") && !subcommand.equals("--version") && !subcommand.equals("-V")) {
                 normalized.add("--project-dir");
                 normalized.add(projectDir);
             }
         }
         return normalized;
+    }
+
+    private static boolean isEscaped(char next) {
+        return Character.isWhitespace(next) || next == '"' || next == '\'' || next == '\\';
     }
 
     /**
@@ -242,7 +239,9 @@ record CliOptions(
             } else if (c == '"' || c == '\'') {
                 quote = c;
                 inToken = true;
-            } else if (c == '\\' && i + 1 < text.length()) {
+            } else if (c == '\\' && i + 1 < text.length() && isEscaped(text.charAt(i + 1))) {
+                // a backslash escapes a space, a quote or itself; before anything else it is a backslash, as in
+                // C:\work\app on Windows
                 current.append(text.charAt(++i));
                 inToken = true;
             } else if (Character.isWhitespace(c)) {

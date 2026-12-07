@@ -58,7 +58,7 @@ final class TypeScriptProject {
 
     static final FieldSpec BUILD_OPTIONS = new FieldSpec(
         "tool.pyronaut.build.options", ValueType.STRING_ARRAY,
-        "Options for the processors that read the sources as the project is built, each as key=value.", null, List.of(), List.of());
+        "Options for the processors that read the sources as the application and its tests are compiled, each as key=value: [\"micronaut.typescript.loop.state.messages=false\"].", null, List.of(), List.of());
 
     /**
      * The format of an executable: the application as `native-image` of GraalVM builds it, for the machine it is

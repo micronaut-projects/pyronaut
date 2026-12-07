@@ -58,7 +58,12 @@ final class ManagedProcess {
     }
 
     boolean waitFor(long timeout, TimeUnit unit) throws InterruptedException {
-        return process.waitFor(timeout, unit);
+        boolean ended = process.waitFor(timeout, unit);
+        if (ended) {
+            // a process that ended is stopped by no one: a relaunch would otherwise keep a hook for each child
+            unregisterHook();
+        }
+        return ended;
     }
 
     int exitValue() {

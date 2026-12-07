@@ -75,6 +75,7 @@ public final class MicronautMain {
 
           "micronaut": {
             "jvm": { "options": ["-Xmx384m"] },
+            "build": { "options": ["micronaut.typescript.loop.state.messages=false"] },
             "container": {
               "baseImage": "container-registry.oracle.com/graalvm/jdk:25",
               "image": "registry.example.com/shop:1.0.0"
@@ -83,6 +84,8 @@ public final class MicronautMain {
 
         micronaut build --format docker-jvm then writes dist/Dockerfile, which runs the jar with those
         options on that image, and builds the image of that name with docker or podman.
+        Each of the build options, as key=value, is given to the processors that read the sources,
+        as the application is compiled and as its tests are.
         """;
 
     private MicronautMain() {

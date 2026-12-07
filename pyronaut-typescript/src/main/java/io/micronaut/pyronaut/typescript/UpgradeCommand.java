@@ -21,6 +21,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +99,11 @@ final class UpgradeCommand {
             return 0;
         }
         upgrade.changes().forEach(change -> System.out.println("[micronaut] " + change));
+        String unresolvable = unresolvable(written, CommandVersions.CORE, CommandVersions.PLATFORM, System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS"));
+        if (unresolvable != null) {
+            System.err.println("micronaut upgrade: " + unresolvable);
+            return 1;
+        }
         if (dryRun) {
             System.out.println("[micronaut] Nothing was written: --dry-run");
             return 0;
@@ -250,10 +256,15 @@ final class UpgradeCommand {
         return null;
     }
 
-    private static void writeAtomic(Path file, String content) throws IOException {
+    static void writeAtomic(Path file, String content) throws IOException {
         Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
         try {
             Files.writeString(temporary, content, StandardCharsets.UTF_8);
+            // a temporary file is the owner's alone: the manifest keeps who may read it
+            PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+            if (view != null) {
+                Files.setPosixFilePermissions(temporary, view.readAttributes().permissions());
+            }
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
@@ -262,6 +273,28 @@ final class UpgradeCommand {
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    /**
+     * @param description a {@code package.json}
+     * @param core        the version of Micronaut Core of this command
+     * @param platform    the version of the platform of this command
+     * @param snapshots   PYRONAUT_SONATYPE_SNAPSHOTS, which has the snapshot repository searched, or null
+     * @return why the project could not resolve a snapshot this command names, or null where it could: sync searches
+     *     no snapshot repository unless the project names its repositories or the environment asks for it
+     */
+    static String unresolvable(String description, String core, String platform, String snapshots) {
+        String snapshot = core.endsWith("-SNAPSHOT") ? core : platform.endsWith("-SNAPSHOT") ? platform : null;
+        if (snapshot == null || (snapshots != null && Boolean.parseBoolean(snapshots.strip()))) {
+            return null;
+        }
+        if (Json.parse(description) instanceof Map<?, ?> root && root.get("micronaut") instanceof Map<?, ?> micronaut
+            && micronaut.get("repositories") instanceof List<?> repositories && !repositories.isEmpty()) {
+            return null;
+        }
+        return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
+            + " repository the project does not name, so npm install could not resolve it. Nothing was written: install a"
+            + " released /cli, or name the repositories in micronaut.repositories";
     }
 
     /**

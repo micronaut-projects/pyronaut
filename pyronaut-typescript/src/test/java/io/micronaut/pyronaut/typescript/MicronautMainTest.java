@@ -220,6 +220,19 @@ class MicronautMainTest {
 
         assertEquals(List.of("-Dmsg=hello world", "-Dalt=single quoted", "-Xmx1g"),
             CliOptions.splitShellArgs("-Dmsg=\"hello world\" -Dalt='single quoted' -Xmx1g"));
+        // a backslash before an ordinary character is one, as in a path of Windows
+        assertEquals(List.of("-Dconfig=C:\\work\\app", "-Dname=a b", "-Dq=\"", "-Dslash=\\"),
+            CliOptions.splitShellArgs("-Dconfig=C:\\work\\app -Dname=a\\ b -Dq=\\\" -Dslash=\\\\"));
+
+        // create takes --project-dir as the directory the project is created in, after the name or before it
+        assertEquals(List.of("create", "shop", "--project-dir", "/tmp/apps"),
+            CliOptions.normalizeSubcommand(new String[] {"--project-dir", "/tmp/apps", "create", "shop"}));
+        assertEquals(List.of("create", "--minimal", "shop", "--project-dir", "/tmp/apps"),
+            CliOptions.normalizeSubcommand(new String[] {"--project-dir=/tmp/apps", "create", "--minimal", "shop"}));
+        CreateCommand.Request created = CreateCommand.Request.parse(List.of("--minimal", "shop", "--project-dir", directory.resolve("apps").toString()));
+        assertEquals("shop", created.name());
+        assertEquals(directory.resolve("apps/shop").toAbsolutePath().normalize(), created.directory());
+        assertEquals(Path.of("shop").toAbsolutePath().normalize(), CreateCommand.Request.parse(List.of("shop")).directory());
     }
 
     @Test
@@ -242,10 +255,12 @@ class MicronautMainTest {
 
         // JvmCommand writes @argfile with quoted arguments so Windows CLI limits are avoided
         Path argsFile = directory.resolve("compile.args");
-        JvmCommand jvm = new JvmCommand(true, false, new io.micronaut.pyronaut.toolchain.Jdk(directory, "25", "25"));
+        io.micronaut.pyronaut.toolchain.Jdk fixtureJdk = new io.micronaut.pyronaut.toolchain.Jdk(directory, "25", "25");
+        JvmCommand jvm = new JvmCommand(true, false, fixtureJdk);
         List<String> argCmd = jvm.javaWithArgsFile(List.of(directory.resolve("a.jar")),
             List.of("-Dslf4j.internal.verbosity=ERROR", "--classpath", directory.resolve("b c.jar").toString()), argsFile);
-        assertEquals(List.of(directory.resolve("bin/java").toString(), "--enable-native-access=ALL-UNNAMED",
+        // bin/java.exe on Windows
+        assertEquals(List.of(fixtureJdk.java().toString(), "--enable-native-access=ALL-UNNAMED",
             "--sun-misc-unsafe-memory-access=allow", "@" + argsFile), argCmd);
         String argsText = Files.readString(argsFile);
         assertTrue(argsText.contains("-cp\n\""), argsText);
@@ -277,6 +292,18 @@ class MicronautMainTest {
         assertEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
         Files.writeString(workedIndex, "v2-updated");
         assertNotEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        // what a worked package exports from its dist is part of it
+        Path built = Files.writeString(Files.createDirectories(workedTarget.resolve("dist")).resolve("index.js"), "built v1");
+        String npm2 = NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg"));
+        Files.writeString(built, "built v2, rebuilt");
+        assertNotEquals(npm2, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        // what the package manager wrote is read in each node_modules it installed in, not in the joined one
+        Path libraryModules = Files.createDirectories(directory.resolve("library/node_modules"));
+        Path joined = Files.createDirectories(directory.resolve(".micronaut/npm/main-node_modules"));
+        List<Path> roots = List.of(directory.resolve("node_modules"), libraryModules);
+        String npm3 = NpmModuleBuilder.installedPackages(project, joined, roots, List.of("zod"));
+        Files.writeString(libraryModules.resolve(".package-lock.json"), "{}");
+        assertNotEquals(npm3, NpmModuleBuilder.installedPackages(project, joined, roots, List.of("zod")));
 
         Path jarDep = Files.writeString(directory.resolve("dep.jar"), "v1");
         Path runtimeList = Files.writeString(directory.resolve("rt.classpath"), jarDep + "\n");
@@ -316,5 +343,26 @@ class MicronautMainTest {
         }
 
         assertEquals(java.util.Set.of("acme/messages.properties"), BuildCommand.jarResourceNames(List.of(jar)));
+    }
+
+    @Test
+    void theModulesThatWorkedAreKeptWhereTheNewOnesCannotBeMovedInPlace() throws IOException {
+        Path output = Files.createDirectories(directory.resolve("npm/main"));
+        Files.writeString(output.resolve("zod.js"), "worked");
+        Path missing = directory.resolve("npm/main.new.1");
+
+        assertThrows(IOException.class, () -> NpmModuleBuilder.swapDirectories(output, missing, directory.resolve("npm/main.old.1")));
+        assertEquals("worked", Files.readString(output.resolve("zod.js")));
+    }
+
+    @Test
+    void aDirectoryOfTestsIsSelectedByTheNamesItsTestsHave() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"app\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        Path feature = Files.createDirectories(directory.resolve("test/my-feature"));
+        Files.writeString(feature.resolve("orders.test.ts"), "");
+        Project project = Project.load(directory);
+
+        assertEquals("my_feature.orders_test", TestSources.testClass(project.tests(), feature.resolve("orders.test.ts")));
+        assertEquals(List.of("my_feature.*"), MicronautMain.testPatterns(project, List.of("test/my-feature")));
     }
 }

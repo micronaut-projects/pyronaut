@@ -21,9 +21,12 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -83,7 +86,8 @@ class UpgradeCommandTest {
     @Test
     void theCommandWritesTheFileUnlessItIsAskedNotTo() throws IOException {
         Path file = directory.resolve("package.json");
-        String old = "{ \"micronaut\": { \"core\": \"5.0.0\", \"platform\": \"5.0.0\" } }";
+        // the repositories it names have whatever this command names, a snapshot of a development build too
+        String old = "{ \"micronaut\": { \"core\": \"5.0.0\", \"platform\": \"5.0.0\", \"repositories\": [\"https://repo.example/maven\"] } }";
         Files.writeString(file, old);
         assertEquals(0, MicronautMain.run(new String[] {"upgrade", "--dry-run", "--project-dir", directory.toString()}));
         assertEquals(old, Files.readString(file));
@@ -123,5 +127,31 @@ class UpgradeCommandTest {
 
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"core\": ");
         assertEquals(1, MicronautMain.run(new String[] {"upgrade", "--project-dir", directory.toString()}));
+    }
+
+    @Test
+    void aSnapshotIsNotNamedWhereTheProjectCouldNotResolveIt() {
+        String plain = "{ \"name\": \"shop\", \"micronaut\": { \"core\": \"5.3.0\" } }";
+        // the default repositories, where sync searches no snapshot repository
+        assertTrue(UpgradeCommand.unresolvable(plain, "5.4.0-SNAPSHOT", "5.3.0", null).contains("5.4.0-SNAPSHOT"));
+        assertTrue(UpgradeCommand.unresolvable(plain, "5.4.0", "5.4.0-SNAPSHOT", "false").contains("5.4.0-SNAPSHOT"));
+        // a release, repositories the project names, or the snapshot repository asked for
+        assertNull(UpgradeCommand.unresolvable(plain, "5.4.0", "5.4.0", null));
+        assertNull(UpgradeCommand.unresolvable("{ \"micronaut\": { \"repositories\": [\"https://repo.example/snapshots\"] } }", "5.4.0-SNAPSHOT", "5.3.0", null));
+        assertNull(UpgradeCommand.unresolvable(plain, "5.4.0-SNAPSHOT", "5.3.0", "true"));
+    }
+
+    @Test
+    void theManifestKeepsWhoMayReadIt() throws IOException {
+        Path file = Files.writeString(directory.resolve("package.json"), "{}");
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) == null) {
+            return;
+        }
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+
+        UpgradeCommand.writeAtomic(file, "{ \"name\": \"shop\" }");
+
+        assertEquals("{ \"name\": \"shop\" }", Files.readString(file));
+        assertEquals(PosixFilePermissions.fromString("rw-r--r--"), Files.getPosixFilePermissions(file));
     }
 }
