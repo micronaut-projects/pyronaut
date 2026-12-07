@@ -285,15 +285,18 @@ public final class JavaToolchain {
                 Thread reading = Thread.currentThread();
                 // A download that stops without ending would hold the lock on the kept JDKs for good, and every other
                 // command of the machine with it: one that brings nothing for a while is given up.
-                Thread watch = Thread.ofPlatform().daemon().name("micronaut-jdk-download").start(() -> {
+                Thread watch = Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
                     try {
                         while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
                             Thread.sleep(1000);
                         }
                         reading.interrupt();
                         response.body().close();
-                    } catch (InterruptedException | IOException e) {
-                        // the download ended, or the stream was closed already
+                    } catch (InterruptedException e) {
+                        // the download ended
+                        Thread.currentThread().interrupt();
+                    } catch (IOException e) {
+                        // the stream was closed already
                     }
                 });
                 try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
