@@ -52,8 +52,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
-    private static final String VERSION = "version";
-    private static final String SOURCES = "sources";
+    private static final String VERSION_KEY = "version";
+    private static final String SOURCES_KEY = "sources";
 
     /**
      * @param directory the directory of a project
@@ -82,18 +82,18 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         }
         Map<String, Object> configuration = (Map<String, Object>) tables((Map<String, Object>) field);
         String name = text(packageJson.get("name"), root.getFileName().toString());
-        String version = text(packageJson.get(VERSION), "0.0.0");
-        Map<String, Object> sourceDirectories = configuration.get(SOURCES) instanceof Map<?, ?> named ? new LinkedHashMap<>((Map<String, Object>) named) : new LinkedHashMap<>();
+        String version = text(packageJson.get(VERSION_KEY), "0.0.0");
+        Map<String, Object> sourceDirectories = configuration.get(SOURCES_KEY) instanceof Map<?, ?> named ? new LinkedHashMap<>((Map<String, Object>) named) : new LinkedHashMap<>();
         // the two directories Pyronaut has no key for are read here, and the rest of the table by its reader
         String sources = text(sourceDirectories.remove("typescript"), "src");
         String tests = text(sourceDirectories.remove("typescript-test"), "test");
-        if (configuration.containsKey(SOURCES)) {
-            configuration.put(SOURCES, sourceDirectories);
+        if (configuration.containsKey(SOURCES_KEY)) {
+            configuration.put(SOURCES_KEY, sourceDirectories);
         }
         // the tables of a pyproject.toml: the reader of Pyronaut maps them
         Map<String, Object> project = new LinkedHashMap<>();
         project.put("name", name.replaceAll("[^A-Za-z0-9._-]", "-"));
-        project.put(VERSION, version);
+        project.put(VERSION_KEY, version);
         Map<String, Object> tree = new LinkedHashMap<>();
         tree.put("project", project);
         tree.put("tool", Map.of("pyronaut", configuration));
@@ -109,7 +109,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         field.forEach((key, value) -> {
             String name = kebab(key);
             if (value instanceof String version && (name.equals("platform") || name.equals("core"))) {
-                tables.put(name, Map.of(VERSION, version));
+                tables.put(name, Map.of(VERSION_KEY, version));
             } else if (value instanceof Map<?, ?> nested && !name.equals("artifact-exclusions")) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> table = (Map<String, Object>) nested;
