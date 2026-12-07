@@ -86,4 +86,24 @@ class DotEnvTest {
         assertEquals("line1\\n# kept\nline2", variables.get("BACKTICK"));
         assertEquals("first\nsecond", variables.get("MULTILINE"));
     }
+
+    @Test
+    void whatIsNoVariableSaysNothing() {
+        assertTrue(DotEnv.parse(null).isEmpty());
+        assertTrue(DotEnv.parse("").isEmpty());
+        Map<String, String> variables = DotEnv.parse("""
+            export
+            exported=1
+            1NAME=2
+            NAME WITH SPACES=3
+            # COMMENTED=4
+            """);
+        assertEquals(Map.of("exported", "1"), variables);
+    }
+
+    @Test
+    void anEscapeDoubleQuotesDoNotKnowIsKeptAndAQuotedValueMayEndTheFile() {
+        assertEquals(Map.of("PATH_LIKE", "C:\\x\\", "LAST", "end"), DotEnv.parse("PATH_LIKE=\"C:\\x\\\\\"\nLAST='end'"));
+        assertEquals(Map.of("OPEN", "'never closed"), DotEnv.parse("OPEN='never closed"));
+    }
 }
