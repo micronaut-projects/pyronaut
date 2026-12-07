@@ -69,8 +69,7 @@ final class ProcessorOptions {
      * @return the options, each as {@code -Akey=value}, in the order of their keys
      */
     static List<String> of(String configuration) {
-        Map<String, Boolean> options = collectOptions(configuration);
-        return options == null ? List.of() : toArguments(options);
+        return collectOptions(configuration).map(ProcessorOptions::toArguments).orElse(List.of());
     }
 
     private static Optional<List<String>> read(List<Path> resourceRoots, boolean strict) throws IOException {
@@ -78,9 +77,9 @@ final class ProcessorOptions {
         for (Path root : resourceRoots) {
             Path file = root.resolve(FILE);
             if (Files.isRegularFile(file)) {
-                Map<String, Boolean> options = collectOptions(Files.readString(file, StandardCharsets.UTF_8));
-                if (options != null) {
-                    options.forEach(merged::putIfAbsent);
+                Optional<Map<String, Boolean>> options = collectOptions(Files.readString(file, StandardCharsets.UTF_8));
+                if (options.isPresent()) {
+                    options.get().forEach(merged::putIfAbsent);
                 } else if (strict) {
                     return Optional.empty();
                 }
@@ -89,18 +88,18 @@ final class ProcessorOptions {
         return Optional.of(toArguments(merged));
     }
 
-    // null where the configuration is no JSON
-    private static Map<String, Boolean> collectOptions(String configuration) {
+    // nothing where the configuration is no JSON
+    private static Optional<Map<String, Boolean>> collectOptions(String configuration) {
         Object parsed;
         try {
             parsed = Json.parse(configuration);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             // a file that is no JSON is reported where the application reads it
-            return null;
+            return Optional.empty();
         }
         Map<String, Boolean> switches = new TreeMap<>();
         collect("", parsed, switches);
-        return switches;
+        return Optional.of(switches);
     }
 
     private static List<String> toArguments(Map<String, Boolean> switches) {

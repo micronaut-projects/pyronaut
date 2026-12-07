@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -275,6 +276,22 @@ class ProjectTest {
         // beside each other they are two directories, whatever their names begin with
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescript\": \"src\", \"typescriptTest\": \"src-test\" } } }");
         assertEquals(directory.toAbsolutePath().normalize().resolve("src-test"), Project.load(directory).tests());
+    }
+
+    @Test
+    void theSourcesOfTheApplicationAreCompiledWithWhatTheConfigurationSwitchesOnForTheProcessors() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        Project project = Project.load(directory);
+
+        assertTrue(project.sourceOptions(true).contains("-Amicronaut.security.enabled=true"), project.sourceOptions(true).toString());
+        // the tests are compiled with no options of the processors
+        assertFalse(project.sourceOptions(false).contains("-Amicronaut.security.enabled=true"));
+
+        // a configuration that cannot be read is said where the sources are compiled
+        Files.write(configuration, new byte[] {'{', (byte) 0xC3, (byte) 0x28, '}'});
+        assertThrows(UncheckedIOException.class, () -> project.sourceOptions(true));
     }
 
     @Test

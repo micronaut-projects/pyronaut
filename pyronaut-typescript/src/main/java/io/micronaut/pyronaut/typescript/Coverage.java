@@ -36,6 +36,9 @@ import java.util.stream.Stream;
  */
 final class Coverage {
 
+    // a row of the table: the source, the share of its lines that ran, how many of how many, and what did not run
+    private static final String ROW = "  %s  %6s  %9s  %s%n";
+
     private final Map<String, Source> sources = new TreeMap<>();
 
     private Coverage() {
@@ -60,39 +63,15 @@ final class Coverage {
         return coverage;
     }
 
-    // Functions that share a name in a source, as functions without one do, are told apart by the order they come
-    // in: the n-th FN of a name in a record and its n-th FNDA are one function, which a report of the same source
-    // has in the same place
     private void add(List<String> report) {
-        Source current = null;
-        Map<String, Integer> declared = new HashMap<>();
-        Map<String, Integer> called = new HashMap<>();
+        Record current = null;
         for (String line : report) {
             if (line.startsWith("SF:")) {
-                current = sources.computeIfAbsent(normalizeSourcePath(line.substring(3).strip()), source -> new Source());
-                declared.clear();
-                called.clear();
+                current = new Record(sources.computeIfAbsent(normalizeSourcePath(line.substring(3).strip()), source -> new Source()));
             } else if (line.equals("end_of_record")) {
                 current = null;
             } else if (current != null) {
-                int comma = line.indexOf(',');
-                if (line.startsWith("DA:") && comma > 0) {
-                    int lineNumber = Integer.parseInt(line.substring(3, comma).strip());
-                    int secondComma = line.indexOf(',', comma + 1);
-                    String countToken = (secondComma > 0 ? line.substring(comma + 1, secondComma) : line.substring(comma + 1)).strip();
-                    current.lines.merge(lineNumber, Long.parseLong(countToken), Long::sum);
-                } else if (line.startsWith("FNDA:") && comma > 0) {
-                    current.calls.merge(Source.function(line.substring(comma + 1), called), Long.parseLong(line.substring(5, comma).strip()), Long::sum);
-                } else if (line.startsWith("FN:") && comma > 0) {
-                    int startLine = Integer.parseInt(line.substring(3, comma).strip());
-                    String namePart = line.substring(comma + 1);
-                    int endComma = namePart.indexOf(',');
-                    if (endComma > 0 && isDigits(namePart.substring(0, endComma).strip())) {
-                        // LCOV 2.0 format: FN:<startLine>,<endLine>,<name>
-                        namePart = namePart.substring(endComma + 1);
-                    }
-                    current.functions.putIfAbsent(Source.function(namePart, declared), startLine);
-                }
+                current.add(line);
             }
         }
     }
@@ -178,7 +157,7 @@ final class Coverage {
             table.append(row(width, source.getKey(), counted.run(), counted.lines.size(), counted.missed()));
         }
         for (String source : unloaded) {
-            table.append(String.format(Locale.ROOT, "  %-" + width + "s  %6s  %9s  %s%n", source, "-", "", "loaded by no test"));
+            table.append(String.format(Locale.ROOT, ROW, padded(source, width), "-", "", "loaded by no test"));
         }
         table.append(row(width, "All sources that were loaded", run, lines, ""));
         return table.toString();
@@ -186,7 +165,11 @@ final class Coverage {
 
     private static String row(int width, String name, long run, long lines, String missed) {
         String share = lines == 0 ? "-" : String.format(Locale.ROOT, "%.1f%%", 100.0 * run / lines);
-        return String.format(Locale.ROOT, "  %-" + width + "s  %6s  %9s  %s%n", name, share, run + "/" + lines, missed.isEmpty() ? "" : "not run: " + missed).stripTrailing() + System.lineSeparator();
+        return String.format(Locale.ROOT, ROW, padded(name, width), share, run + "/" + lines, missed.isEmpty() ? "" : "not run: " + missed).stripTrailing() + System.lineSeparator();
+    }
+
+    private static String padded(String name, int width) {
+        return name + " ".repeat(Math.max(0, width - name.length()));
     }
 
     private static final class Source {
@@ -209,6 +192,10 @@ final class Coverage {
             other.calls.forEach((fn, count) -> calls.merge(fn, count, Long::sum));
         }
 
+        private static String range(int from, int to) {
+            return from == to ? String.valueOf(from) : from + "-" + to;
+        }
+
         long run() {
             return lines.values().stream().filter(count -> count > 0).count();
         }
@@ -216,26 +203,72 @@ final class Coverage {
         // the lines that did not run, as ranges: 12-14, 20
         String missed() {
             List<String> ranges = new ArrayList<>();
-            Integer from = null;
-            Integer to = null;
+            // the range that is open, by its first line and its last: none where the first is no line
+            int from = 0;
+            int to = 0;
             for (Map.Entry<Integer, Long> line : lines.entrySet()) {
-                if (line.getValue() > 0) {
-                    continue;
+                if (line.getValue() <= 0) {
+                    int number = line.getKey();
+                    if (from > 0 && number != to + 1) {
+                        ranges.add(range(from, to));
+                        from = 0;
+                    }
+                    if (from == 0) {
+                        from = number;
+                    }
+                    to = number;
                 }
-                if (to != null && line.getKey() == to + 1) {
-                    to = line.getKey();
-                    continue;
-                }
-                if (from != null) {
-                    ranges.add(from.equals(to) ? from.toString() : from + "-" + to);
-                }
-                from = line.getKey();
-                to = from;
             }
-            if (from != null) {
-                ranges.add(from.equals(to) ? from.toString() : from + "-" + to);
+            if (from > 0) {
+                ranges.add(range(from, to));
             }
             return String.join(", ", ranges);
+        }
+    }
+
+    // A record of a source in one report. Functions that share a name in a source, as functions without one do, are
+    // told apart by the order they come in: the n-th FN of a name in a record and its n-th FNDA are one function,
+    // which a report of the same source has in the same place.
+    private static final class Record {
+        private final Source source;
+        private final Map<String, Integer> declared = new HashMap<>();
+        private final Map<String, Integer> called = new HashMap<>();
+
+        private Record(Source source) {
+            this.source = source;
+        }
+
+        void add(String line) {
+            int comma = line.indexOf(',');
+            if (comma <= 0) {
+                return;
+            }
+            if (line.startsWith("DA:")) {
+                lineRun(line, comma);
+            } else if (line.startsWith("FNDA:")) {
+                source.calls.merge(Source.function(line.substring(comma + 1), called), Long.parseLong(line.substring(5, comma).strip()), Long::sum);
+            } else if (line.startsWith("FN:")) {
+                functionDeclared(line, comma);
+            }
+        }
+
+        // DA:<line>,<count>, or with LCOV 2.0 DA:<line>,<count>,<checksum>
+        private void lineRun(String line, int comma) {
+            int lineNumber = Integer.parseInt(line.substring(3, comma).strip());
+            int secondComma = line.indexOf(',', comma + 1);
+            String countToken = (secondComma > 0 ? line.substring(comma + 1, secondComma) : line.substring(comma + 1)).strip();
+            source.lines.merge(lineNumber, Long.parseLong(countToken), Long::sum);
+        }
+
+        // FN:<line>,<name>, or with LCOV 2.0 FN:<line>,<end line>,<name>
+        private void functionDeclared(String line, int comma) {
+            int startLine = Integer.parseInt(line.substring(3, comma).strip());
+            String namePart = line.substring(comma + 1);
+            int endComma = namePart.indexOf(',');
+            if (endComma > 0 && isDigits(namePart.substring(0, endComma).strip())) {
+                namePart = namePart.substring(endComma + 1);
+            }
+            source.functions.putIfAbsent(Source.function(namePart, declared), startLine);
         }
     }
 }

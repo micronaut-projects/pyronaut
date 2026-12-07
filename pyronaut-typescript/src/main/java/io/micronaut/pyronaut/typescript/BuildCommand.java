@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.jar.JarFile;
@@ -456,12 +457,12 @@ final class BuildCommand {
             if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
                 throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
             }
-            byte[] configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
-            if (configuration != null) {
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            if (configuration.isPresent()) {
                 if (!include.file()) {
                     resources.add(include.path());
                 }
-                NativeLogback.Configuration names = NativeLogback.read(configuration);
+                NativeLogback.Configuration names = NativeLogback.read(configuration.get());
                 logged.addAll(names.classes());
                 configurations.addAll(names.includes());
             }
@@ -471,18 +472,18 @@ final class BuildCommand {
 
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
     // no link of the project leads out of it
-    private static byte[] includedFile(Path directory, String path) throws IOException {
+    private static Optional<byte[]> includedFile(Path directory, String path) throws IOException {
         Path root = directory.toRealPath();
         Path file = root.resolve(path).normalize();
         if (!file.startsWith(root) || !Files.isRegularFile(file)) {
-            return null;
+            return Optional.empty();
         }
         Path real = file.toRealPath();
         if (!real.startsWith(root)) {
-            return null;
+            return Optional.empty();
         }
         try (InputStream in = Files.newInputStream(real)) {
-            return configuration(in, path);
+            return Optional.of(configuration(in, path));
         }
     }
 
@@ -497,30 +498,46 @@ final class BuildCommand {
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
-    private static byte[] resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+    private static Optional<byte[]> resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
         for (Path entry : classpath) {
+            Optional<byte[]> found = Optional.empty();
             if (Files.isDirectory(entry)) {
-                Path file = named.get(name);
-                if (file != null && file.startsWith(entry)) {
-                    try (InputStream in = Files.newInputStream(file)) {
-                        return configuration(in, name);
-                    }
-                }
+                found = directoryResource(entry, named.get(name), name);
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                try (ZipFile zip = new ZipFile(entry.toFile())) {
-                    ZipEntry found = zip.getEntry(name);
-                    if (found != null && !found.isDirectory()) {
-                        if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
-                            throw new IOException("The configuration of Logback " + name + " in " + entry.getFileName() + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
-                        }
-                        try (InputStream in = zip.getInputStream(found)) {
-                            return configuration(in, name + " in " + entry.getFileName());
-                        }
-                    }
-                }
+                found = jarResource(entry, name);
+            }
+            if (found.isPresent()) {
+                return found;
             }
         }
-        return null;
+        return Optional.empty();
+    }
+
+    // The resource of a directory of the class path, where the file of its name is in it
+    private static Optional<byte[]> directoryResource(Path directory, Path file, String name) throws IOException {
+        if (file == null || !file.startsWith(directory)) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            return Optional.of(configuration(in, name));
+        }
+    }
+
+    // The resource of a jar of the class path, where it has an entry of its name
+    private static Optional<byte[]> jarResource(Path jar, String name) throws IOException {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry found = zip.getEntry(name);
+            if (found == null || found.isDirectory()) {
+                return Optional.empty();
+            }
+            String described = name + " in " + jar.getFileName();
+            if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
+                throw new IOException("The configuration of Logback " + described + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+            }
+            try (InputStream in = zip.getInputStream(found)) {
+                return Optional.of(configuration(in, described));
+            }
+        }
     }
 
     /**
