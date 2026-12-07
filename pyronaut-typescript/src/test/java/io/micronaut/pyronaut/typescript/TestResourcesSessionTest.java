@@ -15,39 +15,59 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import com.sun.net.httpserver.HttpServer;
 import io.micronaut.pyronaut.config.model.ProjectModel;
-import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A session stops the server it started, and leaves running the one that ran before: which of the two it has is
- * told by the server the library answers with, not by the port that took a connection before.
+ * A session stops the server it launched, and leaves running one it attached to.
  */
 class TestResourcesSessionTest {
 
     @Test
-    void theServerThatRanBeforeIsTheOneThatAnswersOnItsPortWithItsToken() {
-        ServerSettings running = new ServerSettings(8901, "token", 60);
-        assertFalse(TestResourcesSession.startedAnew(Optional.of(running), new ServerSettings(8901, "token", 60)));
-        // where settings were there and the library started another server, as one for a port that some other
-        // service took or for a token the server did not take, the session started it and stops it
-        assertTrue(TestResourcesSession.startedAnew(Optional.of(running), new ServerSettings(8902, "token", 60)));
-        assertTrue(TestResourcesSession.startedAnew(Optional.of(running), new ServerSettings(8901, "other", 60)));
-        assertTrue(TestResourcesSession.startedAnew(Optional.empty(), running));
+    void aServerTheSessionAttachedToIsLeftRunning(@TempDir Path dir) throws Exception {
+        // a server on the project's port, which answers as one of test resources does: the library attaches to it
+        // without launching anything, and the session neither owns nor stops it
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        List<String> asked = new CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            asked.add(exchange.getRequestURI().getPath());
+            byte[] body = "[\"datasources.default.url\"]".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            ProjectModel.TestResources configured = new ProjectModel.TestResources(
+                true, true, null, port, false, List.of(), null, null, null, null, null, Map.of(), Map.of(), null, null, null, List.of());
+            Path jar = Files.writeString(dir.resolve("server.jar"), "");
+            TestResourcesSession session = TestResourcesSession.start(dir.resolve("settings"), configured, List.of(jar), dir.resolve("no-java"));
+
+            assertFalse(session.started());
+            assertEquals("http://localhost:" + port, session.uri());
+            session.stop();
+            assertFalse(asked.contains("/stop"), asked.toString());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -61,6 +81,7 @@ class TestResourcesSessionTest {
 
     @Test
     void argfileIncludesNativeAccessRedactsTokenAndQuotesSpaces(@TempDir Path dir) throws Exception {
+        Path jar = Files.createDirectories(dir.resolve("path with spaces")).resolve("app.jar");
         ServerUtils.ProcessParameters parameters = new ServerUtils.ProcessParameters() {
             @Override
             public String getMainClass() {
@@ -74,7 +95,7 @@ class TestResourcesSessionTest {
 
             @Override
             public List<File> getClasspath() {
-                return List.of(new File("/tmp/path with spaces/app.jar"));
+                return List.of(jar.toFile());
             }
 
             @Override
@@ -105,7 +126,14 @@ class TestResourcesSessionTest {
 
         Path argsFile = dir.resolve("server.args");
         TestResourcesSession.writeArgfile(argsFile, lines);
-        String content = Files.readString(argsFile, StandardCharsets.UTF_8);
-        assertTrue(content.contains("\"/tmp/path with spaces/app.jar\""));
+        // the launcher reads the path with spaces as one entry of the class path, on every system
+        List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "@" + argsFile, "-XshowSettings:properties", "-version");
+        Process launcher = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String shown = new String(launcher.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, launcher.waitFor(), shown);
+        assertTrue(shown.contains("java.class.path = " + jar.toAbsolutePath().normalize()), shown);
+        if (Files.getFileStore(dir).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class)) {
+            assertEquals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(argsFile));
+        }
     }
 }
