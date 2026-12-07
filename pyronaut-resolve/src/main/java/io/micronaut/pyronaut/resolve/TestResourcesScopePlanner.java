@@ -53,7 +53,7 @@ final class TestResourcesScopePlanner {
     private static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        "io.micronaut.testresources:micronaut-test-resources-client"
+        TEST_RESOURCES_CLIENT_MODULE
     );
 
     private final RepositorySystem repositorySystem;
@@ -147,21 +147,10 @@ final class TestResourcesScopePlanner {
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
         if (includeDefaultDependencies) {
-            for (String defaultDependency : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
-                if (defaultDependency.startsWith("io.micronaut.testresources:") && version != null) {
-                    resolvedCoordinates.add(defaultDependency + ":" + version);
-                } else {
-                    resolvedCoordinates.add(defaultDependency);
-                }
-            }
+            resolvedCoordinates.addAll(defaultServerCoordinates(version));
         }
-        LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>();
-        List<MavenDependency> inferred = Boolean.FALSE.equals(testResources.inferClasspath())
-            ? List.of()
-            : version == null
-                ? TestResourcesClasspath.inferTestResourcesClasspath(appDependencies)
-                : TestResourcesClasspath.inferTestResourcesClasspath(appDependencies, version);
-        coordinates.addAll(inferred);
+        LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>(
+            inferredServerDependencies(testResources, version, appDependencies));
 
         List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
         for (String additionalModule : additionalModules) {
@@ -176,6 +165,27 @@ final class TestResourcesScopePlanner {
             .map(TestResourcesScopePlanner::coordinate)
             .forEach(resolvedCoordinates::add);
         return List.copyOf(resolvedCoordinates);
+    }
+
+    // The modules the server always has, those of Test Resources at its version where one is known
+    private static List<String> defaultServerCoordinates(String version) {
+        return InstallScope.TEST_RESOURCES_SERVER.defaultDependencies().stream()
+            .map(dependency -> dependency.startsWith(TEST_RESOURCES_GROUP + ":") && version != null
+                ? dependency + ":" + version
+                : dependency)
+            .toList();
+    }
+
+    // The modules of the server the dependencies of the application call for, unless inference is turned off
+    private static List<MavenDependency> inferredServerDependencies(ProjectModel.TestResources testResources,
+                                                                    String version,
+                                                                    List<MavenDependency> appDependencies) {
+        if (Boolean.FALSE.equals(testResources.inferClasspath())) {
+            return List.of();
+        }
+        return version == null
+            ? TestResourcesClasspath.inferTestResourcesClasspath(appDependencies)
+            : TestResourcesClasspath.inferTestResourcesClasspath(appDependencies, version);
     }
 
     private static List<MavenDependency> appDependenciesForServerInference(ProjectModel model) {

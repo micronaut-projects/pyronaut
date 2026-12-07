@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 final class DependencySync {
 
     static final String LOCK_FILE = "micronaut.lock";
+    private static final String ARTIFACT = "artifact";
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
     private static final Pattern SAFE_VERSION = Pattern.compile("[A-Za-z0-9._-]+");
 
@@ -176,14 +177,14 @@ final class DependencySync {
             return Optional.empty();
         }
         if (!locked) {
-            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), "artifact"));
+            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), ARTIFACT));
         }
         List<String> changes = new ArrayList<>();
         if (!dependencies.added().isEmpty()) {
-            changes.add(counted(dependencies.added().size(), "artifact") + " added");
+            changes.add(counted(dependencies.added().size(), ARTIFACT) + " added");
         }
         if (!dependencies.removed().isEmpty()) {
-            changes.add(counted(dependencies.removed().size(), "artifact") + " removed");
+            changes.add(counted(dependencies.removed().size(), ARTIFACT) + " removed");
         }
         if (!dependencies.republished().isEmpty()) {
             changes.add(counted(dependencies.republished().size(), "snapshot") + " published again");
