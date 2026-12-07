@@ -268,18 +268,22 @@ final class AetherSessionFactory {
                 );
             } else {
                 String id = REPOSITORY_ID_PREFIX + resolved.size();
-                String url = value.contains("://")
-                    ? validateRepositoryUrl(value, validateProjectTrust)
-                    : repositoryPath(value, projectDirectory, validateProjectTrust).toUri().toString();
+                String url;
+                if (value.contains("://")) {
+                    checkRepositoryUrl(value, validateProjectTrust);
+                    url = value;
+                } else {
+                    url = repositoryPath(value, projectDirectory, validateProjectTrust).toUri().toString();
+                }
                 resolved.put(id, newRemoteRepository(id, url, forceUpdates));
             }
         }
         return List.copyOf(resolved.values());
     }
 
-    private static String validateRepositoryUrl(String value, boolean validateProjectTrust) {
+    private static void checkRepositoryUrl(String value, boolean validateProjectTrust) {
         if (!validateProjectTrust) {
-            return value;
+            return;
         }
         URI uri;
         try {
@@ -288,11 +292,10 @@ final class AetherSessionFactory {
             throw new ProjectModelException("Invalid repository URL: " + value, e);
         }
         String scheme = uri.getScheme();
-        if ("https".equalsIgnoreCase(scheme) || "file".equalsIgnoreCase(scheme)) {
-            return value;
-        }
-        if ("http".equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost())) {
-            return value;
+        boolean secure = "https".equalsIgnoreCase(scheme) || "file".equalsIgnoreCase(scheme);
+        boolean loopback = "http".equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost());
+        if (secure || loopback) {
+            return;
         }
         throw new ProjectModelException(
             "Refusing insecure project repository URL '" + value + "': use https:// (or configure HTTP mirrors in ~/.pyronaut/settings.toml)");
