@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.nativemetadata;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Iterator;
@@ -50,6 +51,8 @@ public final class NativeLogback {
     private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
     private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
+    // the drive of a path on Windows, which makes it absolute or relative to another directory than the application's
+    private static final Pattern DRIVE = Pattern.compile("[A-Za-z]:");
     private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\b(resource|file)\\s*=\\s*([\"'])([^\"']+)\\2");
 
     private NativeLogback() {
@@ -94,21 +97,25 @@ public final class NativeLogback {
                     addInclude(true, reader.getAttributeValue(null, "file"), included);
                 }
             }
-        } catch (XMLStreamException e) {
+        } catch (XMLStreamException _) {
             // what is no XML is read as Logback's own text, as far as it goes
             classes.clear();
             included.clear();
-            String text = COMMENT.matcher(new String(configuration, StandardCharsets.UTF_8)).replaceAll("");
-            Matcher named = CLASS_ATTR.matcher(text);
-            while (named.find()) {
-                collectClassAttribute(named.group(2), classes);
-            }
-            Matcher includes = INCLUDE.matcher(text);
-            while (includes.find()) {
-                addInclude(includes.group(1).equals("file"), includes.group(3), included);
-            }
+            readText(new String(configuration, StandardCharsets.UTF_8), classes, included);
         }
         return new Configuration(classes, included);
+    }
+
+    private static void readText(String configuration, Set<String> classes, Set<Include> included) {
+        String text = COMMENT.matcher(configuration).replaceAll("");
+        Matcher named = CLASS_ATTR.matcher(text);
+        while (named.find()) {
+            collectClassAttribute(named.group(2), classes);
+        }
+        Matcher includes = INCLUDE.matcher(text);
+        while (includes.find()) {
+            addInclude(includes.group(1).equals("file"), includes.group(3), included);
+        }
     }
 
     /**
@@ -208,22 +215,24 @@ public final class NativeLogback {
         return stripped;
     }
 
+    // A file relative to the directory the application runs in: not an absolute one, on any system, not a URL, and
+    // none that leads out of the directory or that is no path at all
     private static String normalizeProjectRelativeIncludeFile(String file) {
         String trimmed = file.strip().replace('\\', '/');
-        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.contains("://")) {
-            return null;
-        }
-        try {
-            if (Path.of(trimmed).isAbsolute()) {
-                return null;
-            }
-        } catch (RuntimeException e) {
-            return null;
-        }
-        if (trimmed.equals("..") || trimmed.startsWith("../") || trimmed.contains("/../")) {
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.contains("://") || DRIVE.matcher(trimmed).lookingAt()
+            || trimmed.equals("..") || trimmed.startsWith("../") || trimmed.contains("/../") || !isPath(trimmed)) {
             return null;
         }
         return trimmed;
+    }
+
+    private static boolean isPath(String file) {
+        try {
+            Path.of(file);
+            return true;
+        } catch (InvalidPathException _) {
+            return false;
+        }
     }
 
     private static String escapeJson(String value) {

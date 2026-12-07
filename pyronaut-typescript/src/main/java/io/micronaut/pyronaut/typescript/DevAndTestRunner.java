@@ -47,6 +47,11 @@ final class DevAndTestRunner {
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
+    private static final String COVERAGE = "coverage";
+    // the names a test file of the project ends with, whose lines no coverage counts
+    private static final String TEST_SUFFIX = ".test.ts";
+    private static final String SPEC_SUFFIX = ".spec.ts";
+    private static final String LOG_PREFIX = "[micronaut] ";
     private static final Pattern TEST_EXTENSION = Pattern.compile(".*\\.(test|spec)\\.(ts|tsx|mts|cts)$");
 
     private DevAndTestRunner() {
@@ -101,6 +106,40 @@ final class DevAndTestRunner {
             return frontEndResult.status();
         }
         List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = pagesOf(project, selected);
+        int pageTests = options.selected().isEmpty() || !pages.isEmpty()
+            ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages)
+            : 0;
+        if (!pages.isEmpty() && selected.isEmpty()) {
+            return pageTests;
+        }
+        Path directory = project.state().resolve("test");
+        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, RUNTIME);
+        List<Path> testClasspath = DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "test"),
+            DependencySync.classpath(project, libraries, BUILD));
+        Configured configured = configured(project);
+        Path manifest = testManifest(project, libraries, options, configured, selected, testClasspath);
+        List<Path> classpath = new ArrayList<>();
+        if (Files.isDirectory(project.npmModules("test"))) {
+            classpath.add(project.npmModules("test"));
+        }
+        classpath.addAll(testClasspath);
+        if (options.coverage()) {
+            classpath.addAll(DependencySync.graalTool(project, options, classpath, COVERAGE, COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
+        }
+        Path sources = directory.resolve("test-sources.properties");
+        TestSources.write(sources, project);
+        List<String> properties = testProperties(project, options, sources);
+        properties.addAll(testResources.properties(project, libraries, jvm));
+        Step watching = options.watch() ? testsWatcher(project, sources, needed) : null;
+        int ended = withCoverage(project, options, properties,
+            () -> develop(project, libraries, options, jvm, directory, launcher(project, options, jvm, classpath, properties, manifest), watching, configured));
+        // the tests of the pages failed and those of the application did not: the command failed
+        return ended == 0 ? pageTests : ended;
+    }
+
+    // Takes the files and the directories of the front end out of what was asked for, and returns them
+    private static List<String> pagesOf(Project project, List<String> selected) {
         List<String> pages = new ArrayList<>();
         Path web = project.web();
         if (web != null) {
@@ -118,21 +157,17 @@ final class DevAndTestRunner {
                 return false;
             });
         }
-        int pageTests = options.selected().isEmpty() || !pages.isEmpty()
-            ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages)
-            : 0;
-        if (!pages.isEmpty() && selected.isEmpty()) {
-            return pageTests;
-        }
-        Path directory = project.state().resolve("test");
-        Path reports = project.state().resolve("reports").resolve("tests");
-        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, RUNTIME);
-        List<Path> testClasspath = DependencySync.classpath(project, libraries, "test");
-        List<Path> buildClasspath = DependencySync.classpath(project, libraries, BUILD);
-        Configured configured = configured(project);
-        DevLaunchManifest described = manifest(project, libraries, directory, RUNTIME, configured);
+        return pages;
+    }
+
+    // What the launcher is told of the tests: the application is compiled against what it runs with, and the tests
+    // against what they have beside
+    private static Path testManifest(Project project, Libraries libraries, CliOptions options, Configured configured, List<String> selected,
+                                     List<Path> testClasspath) throws IOException {
+        Path reports = testReports(project);
+        DevLaunchManifest described = manifest(project, libraries, project.state().resolve("test"), RUNTIME, configured);
         described.testMode()
-            .classpath("test.compile-classpath", "test-compile.argfile", DependencySync.withBuildScope(testClasspath, buildClasspath))
+            .classpath("test.compile-classpath", "test-compile.argfile", testClasspath)
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
@@ -148,62 +183,63 @@ final class DevAndTestRunner {
         if (!patterns.isEmpty()) {
             described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
-        Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
-        List<Path> classpath = new ArrayList<>();
-        if (Files.isDirectory(project.npmModules("test"))) {
-            classpath.add(project.npmModules("test"));
-        }
-        classpath.addAll(DependencySync.withBuildScope(testClasspath, buildClasspath));
-        if (options.coverage()) {
-            classpath.addAll(DependencySync.graalTool(project, options, classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
-        }
-        Path sources = directory.resolve("test-sources.properties");
-        TestSources.write(sources, project);
+        return described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
+    }
+
+    private static Path testReports(Project project) {
+        return project.state().resolve("reports").resolve("tests");
+    }
+
+    // What the listener of the tests is told: where it writes events.ndjson, which an editor follows the runs by,
+    // and which file each test class is; and the name a test is selected by
+    private static List<String> testProperties(Project project, CliOptions options, Path sources) {
         List<String> properties = new ArrayList<>(List.of(
-            "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
+            "-Dpyronaut.dev.test.events=" + testReports(project).resolve("events.ndjson"),
             "-Dpyronaut.dev.test.project-dir=" + project.directory(),
             "-Dpyronaut.dev.test.sources=" + sources));
         if (options.testName() != null) {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
-        properties.addAll(testResources.properties(project, libraries, jvm));
-        // a test file that is added while the tests are watched is one the listener is told the source of as well,
-        // and a test that imports an installed package no test imported before has its modules read: the launcher
-        // starts again, as for a changed project file
-        Step watching = null;
-        if (options.watch()) {
-            Set<String> started = Set.copyOf(needed);
-            Set<Path> roots = new LinkedHashSet<>(List.of(project.sources(), project.tests()));
-            // the first poll reads the imports again: a test edited while the modules were read is one it sees
-            long[] seen = {Long.MIN_VALUE};
-            watching = () -> {
-                TestSources.write(sources, project);
-                long state = sourcesState(roots);
-                if (state == seen[0]) {
-                    return false;
-                }
-                seen[0] = state;
-                return !Set.copyOf(project.testPackages()).equals(started);
-            };
+        return properties;
+    }
+
+    // A test file that is added while the tests are watched is one the listener is told the source of as well, and a
+    // test that imports an installed package no test imported before has its modules read: the launcher starts
+    // again, as for a changed project file
+    private static Step testsWatcher(Project project, Path sources, List<String> needed) {
+        Set<String> started = Set.copyOf(needed);
+        Set<Path> roots = new LinkedHashSet<>(List.of(project.sources(), project.tests()));
+        // the first poll reads the imports again: a test edited while the modules were read is one it sees
+        long[] seen = {Long.MIN_VALUE};
+        return () -> {
+            TestSources.write(sources, project);
+            long state = sourcesState(roots);
+            if (state == seen[0]) {
+                return false;
+            }
+            seen[0] = state;
+            return !Set.copyOf(project.testPackages()).equals(started);
+        };
+    }
+
+    // Runs the tests, and with --coverage adds up what they ran once they ended. Each application of the run, one
+    // for each test file, writes the lines it ran into a directory of this run's own, which another run of the tests
+    // at the same time neither removes nor adds to. It is made last, so that whatever fails after it is within what
+    // removes it.
+    private static int withCoverage(Project project, CliOptions options, List<String> properties, TestRun run) throws IOException, InterruptedException {
+        if (!options.coverage()) {
+            return run.run();
         }
-        // each application of the run, one for each test file, writes the lines it ran into this directory: one of
-        // this run's own, which another run of the tests at the same time neither removes nor adds to. It is made
-        // last, so that whatever fails after it is within what removes it.
-        Path counted = options.coverage() ? Files.createTempDirectory(Files.createDirectories(project.state().resolve("coverage")), "run-") : null;
+        Path counted = Files.createTempDirectory(Files.createDirectories(project.state().resolve(COVERAGE)), "run-");
         try {
-            if (counted != null) {
-                properties.add("-Dmicronaut.typescript.coverage=" + counted);
+            properties.add("-Dmicronaut.typescript.coverage=" + counted);
+            int ended = run.run();
+            if (ended != RESTART && ended != RELAUNCH) {
+                System.out.print(coverage(counted, project.sources(), project.directory()));
             }
-            List<String> command = launcher(project, options, jvm, classpath, properties, manifest);
-            int ended = develop(project, libraries, options, jvm, directory, command, watching, configured);
-            if (counted != null && ended != RESTART && ended != RELAUNCH) {
-                coverage(project, counted);
-            }
-            return ended == 0 ? pageTests : ended;
+            return ended;
         } finally {
-            if (counted != null) {
-                JvmCommand.deleteRecursively(counted);
-            }
+            JvmCommand.deleteRecursively(counted);
         }
     }
 
@@ -266,7 +302,7 @@ final class DevAndTestRunner {
                 return RELAUNCH;
             }
             if (System.getenv("MICRONAUT_TRACE") != null) {
-                System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
+                System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
             }
             ProcessBuilder application = jvm.process(project, command);
             JvmCommand.applyDotEnv(application.environment(), project.directory());
@@ -335,7 +371,7 @@ final class DevAndTestRunner {
         boolean edited = now != watched.projectWritten;
         watched.projectWritten = now;
         if (edited && restartFor(watching.project())) {
-            System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
             return Ended.RESTART;
         }
         long envNow = modifiedMillis(watched.envFile);
@@ -391,35 +427,50 @@ final class DevAndTestRunner {
         try {
             return !Project.load(project.directory()).described().equals(project.described());
         } catch (IOException | RuntimeException e) {
-            System.err.println("[micronaut] " + Project.FILE_NAME + " changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed and cannot be read, so the application runs on as it was: " + e.getMessage());
             return false;
         }
     }
 
-    private static void coverage(Project project, Path counted) throws IOException {
-        Path sources = project.sources().toAbsolutePath().normalize();
-        Coverage coverage = Coverage.read(counted).of(sources, project.directory().toAbsolutePath().normalize());
-        Path report = project.directory().resolve("coverage").resolve("lcov.info");
+    /**
+     * Adds up what the applications of a run wrote of the lines they ran, for the sources of the application: a
+     * report in the format editors and services read, {@code coverage/lcov.info}, and a table for whoever ran the
+     * tests.
+     *
+     * @param counted          the directory the applications wrote what they ran into
+     * @param sources          the directory of the sources of the application
+     * @param projectDirectory the directory of the project
+     * @return what is said to whoever ran the tests
+     * @throws IOException if a report cannot be read or written
+     */
+    static String coverage(Path counted, Path sources, Path projectDirectory) throws IOException {
+        Path normalizedSources = sources.toAbsolutePath().normalize();
+        Path normalizedProject = projectDirectory.toAbsolutePath().normalize();
+        Coverage coverage = Coverage.read(counted).of(normalizedSources, normalizedProject);
+        Path report = projectDirectory.resolve(COVERAGE).resolve("lcov.info");
         if (coverage.isEmpty()) {
+            // the report of an earlier run is not this run's
             Files.deleteIfExists(report);
-            System.out.println("[micronaut] No line of a source of the application was run by a test: no coverage is written");
-            return;
+            return LOG_PREFIX + "No line of a source of the application was run by a test: no coverage is written" + System.lineSeparator();
         }
         String lcov = coverage.lcov();
         JvmCommand.write(report, lcov);
         List<String> unloaded = new ArrayList<>();
-        try (Stream<Path> files = Files.walk(sources)) {
+        try (Stream<Path> files = Files.walk(normalizedSources)) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String path = project.directory().toAbsolutePath().normalize().relativize(file).toString().replace(File.separatorChar, '/');
-                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.endsWith(".test.ts") && !path.endsWith(".spec.ts") && !lcov.contains("SF:" + path + "\n")) {
+                String path = normalizedProject.relativize(file).toString().replace(File.separatorChar, '/');
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !isTestFile(path) && !lcov.contains("SF:" + path + "\n")) {
                     unloaded.add(path);
                 }
             }
         }
-        System.out.println();
-        System.out.println("Lines of the TypeScript sources that the tests ran");
-        System.out.print(coverage.table(unloaded));
-        System.out.println("Written to " + project.directory().relativize(report));
+        return System.lineSeparator() + "Lines of the TypeScript sources that the tests ran" + System.lineSeparator()
+            + coverage.table(unloaded) + "Written to " + projectDirectory.relativize(report) + System.lineSeparator();
+    }
+
+    // Whether a file is one of the tests by its name
+    private static boolean isTestFile(String name) {
+        return name.endsWith(TEST_SUFFIX) || name.endsWith(SPEC_SUFFIX);
     }
 
     // What the launcher is told of the project in either mode, with the options of the processors as they were read
@@ -512,6 +563,12 @@ final class DevAndTestRunner {
             }
         }
         return count * 31 + latest;
+    }
+
+    // A run of the tests in the launcher: its status
+    @FunctionalInterface
+    private interface TestRun {
+        int run() throws IOException, InterruptedException;
     }
 
     // What is done every half second while the launcher runs

@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.nativemetadata;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 
@@ -118,5 +119,75 @@ class NativeLogbackTest {
         assertEquals(Set.of("ch.qos.logback.core.ConsoleAppender", "ch.qos.logback.classic.encoder.JsonEncoder"), read.classes());
         assertEquals(List.of(new NativeLogback.Include(false, "logging/appenders.xml"), new NativeLogback.Include(true, "logging/appenders.xml")),
             List.copyOf(read.includes()));
+    }
+
+    @Test
+    void whatIsNoXmlIsReadAsTextAsFarAsItGoes() {
+        // an unclosed element, and a file Logback is given by a placeholder it fills in: no XML reader takes either
+        String text = """
+            <configuration>
+                <!-- <appender name="OLD" class="com.example.Removed"/> -->
+                <appender name="A" class="com.example.Appender">
+                    <encoder class='${ENCODER:-com.example.Encoder}'/>
+                <include resource="logging/appenders.xml"/>
+                <include optional="true" file='logging/local.xml'/>
+                <include file="/etc/logback.xml"/>
+            </configuration
+            """;
+
+        NativeLogback.Configuration read = NativeLogback.read(text.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(Set.of("com.example.Appender", "com.example.Encoder"), read.classes());
+        assertEquals(List.of(new NativeLogback.Include(false, "logging/appenders.xml"), new NativeLogback.Include(true, "logging/local.xml")),
+            List.copyOf(read.includes()));
+    }
+
+    @Test
+    void anIncludedFileIsOneRelativeToTheDirectoryOfTheApplicationAndInIt() {
+        String xml = """
+            <configuration>
+                <include file="logging/local.xml"/>
+                <include file="logging\\windows.xml"/>
+                <include file="  "/>
+                <include file="C:/logback.xml"/>
+                <include file="c:logback.xml"/>
+                <include file="file://host/logback.xml"/>
+                <include file=".."/>
+                <include file="logging/../../outside.xml"/>
+                <include resource="../outside.xml"/>
+                <include resource="logging/../../outside.xml"/>
+                <include resource="/"/>
+                <include resource="//logging/levels.xml"/>
+            </configuration>
+            """;
+
+        assertEquals(List.of("logging/local.xml", "logging/windows.xml", "logging/levels.xml"), List.copyOf(NativeLogback.includes(xml)));
+    }
+
+    @Test
+    void aNameNoPathCanHaveIsNoFileThatIsIncluded() {
+        // no XML has the character, so the text is read as Logback's own
+        byte[] configuration = "<configuration><include file=\"logging/a\u0000b.xml\"/></configuration>".getBytes(StandardCharsets.UTF_8);
+
+        assertEquals(Set.of(), NativeLogback.read(configuration).includes());
+    }
+
+    @Test
+    void aNameOfAClassIsWrittenAsJsonHasIt() {
+        assertEquals("""
+            [
+              {
+                "name": "a\\\"\\\\\\b\\f\\n\\r\\t\\u0001",
+                "allPublicConstructors": true,
+                "allPublicMethods": true
+              }
+            ]
+            """, NativeLogback.configuration(List.of("a\"\\\b\f\n\r\t\u0001")));
+        assertEquals("""
+            {
+              "reflection": [
+              ]
+            }
+            """, NativeLogback.reachabilityMetadataConfiguration(List.of()));
     }
 }
