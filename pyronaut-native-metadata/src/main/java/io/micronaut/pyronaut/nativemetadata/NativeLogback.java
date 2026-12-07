@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
@@ -52,6 +53,14 @@ public final class NativeLogback {
     private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\b(resource|file)\\s*=\\s*([\"'])([^\"']+)\\2");
 
     private NativeLogback() {
+    }
+
+    /**
+     * @return the configurations Logback looks for at the root of the class path as it starts, in its order: it reads
+     *     the first of them the class path has, and what that includes
+     */
+    public static List<String> entryConfigurations() {
+        return List.of("logback-test.xml", "logback.xml");
     }
 
     /**

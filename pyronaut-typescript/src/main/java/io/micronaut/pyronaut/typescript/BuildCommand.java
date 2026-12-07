@@ -229,7 +229,7 @@ final class BuildCommand {
         command.add(Project.MAIN_CLASS);
         command.addAll(options.applicationArguments());
         if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + String.join(" ", command));
+            System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
         }
         ProcessBuilder builder = jvm.process(project, command).inheritIO();
         JvmCommand.applyDotEnv(builder.environment(), project.directory());
@@ -256,16 +256,40 @@ final class BuildCommand {
             roots.add(project.webOutput());
         }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
-        Path defaults = project.state().resolve("defaults");
         boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile("runtime"));
         if (hasLogback) {
             List<Path> runtime = runtimeClasspath.isEmpty() ? DependencySync.classpath(project, Libraries.of(project), "runtime") : runtimeClasspath;
             if (runtime.stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
-                JvmCommand.write(defaults.resolve("logback.xml"), Packaging.logback());
-                roots.add(defaults);
+                roots.add(defaultLogging(project));
             }
         }
         return roots;
+    }
+
+    /**
+     * @param project the project
+     * @return the directory of the command's configuration of Logback, written where it is not there as it is: a
+     *     build that writes it again changes the time the jar is told to be written again by
+     * @throws IOException if it cannot be written
+     */
+    static Path defaultLogging(Project project) throws IOException {
+        Path defaults = project.state().resolve("defaults");
+        JvmCommand.writeIfChanged(defaults.resolve("logback.xml"), Packaging.logback());
+        return defaults;
+    }
+
+    /**
+     * @param project the project
+     * @param jar     the jar of the application
+     * @return the Dockerfile beside the jar that runs it, noted as what the build writes, which clean removes
+     * @throws IOException if it cannot be written
+     */
+    static Path dockerfile(Project project, Path jar) throws IOException {
+        TypeScriptProject.Settings settings = project.typescript();
+        Path dockerfile = jar.resolveSibling("Dockerfile");
+        JvmCommand.writeIfChanged(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        recordOutput(project, dockerfile);
+        return dockerfile;
     }
 
     static String buildFingerprint(String format, Path jar, Project project, Libraries libraries, List<Path> packagedRoots, Path classpathFile)
@@ -279,8 +303,7 @@ final class BuildCommand {
     private static int containerImage(Project project, JvmCommand jvm, Path jar) throws IOException, InterruptedException {
         long started = System.nanoTime();
         TypeScriptProject.Settings settings = project.typescript();
-        Path dockerfile = jar.resolveSibling("Dockerfile");
-        JvmCommand.write(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        Path dockerfile = dockerfile(project, jar);
         System.out.println(project.directory().relativize(dockerfile));
         String tool = Packaging.containerTool();
         if (tool == null) {
@@ -399,10 +422,10 @@ final class BuildCommand {
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
         Map<String, Path> named = resourceFiles(classpath);
         Deque<NativeLogback.Include> configurations = new ArrayDeque<>();
-        for (String name : named.keySet()) {
-            if (NativeLogback.isConfiguration(name)) {
-                configurations.add(new NativeLogback.Include(false, name));
-            }
+        // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
+        // a configuration is is no configuration unless one includes it
+        for (String name : NativeLogback.entryConfigurations()) {
+            configurations.add(new NativeLogback.Include(false, name));
         }
         Set<String> logged = new TreeSet<>();
         Set<String> resources = new TreeSet<>();

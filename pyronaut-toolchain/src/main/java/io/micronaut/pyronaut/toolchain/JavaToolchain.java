@@ -90,6 +90,10 @@ public final class JavaToolchain {
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
     private static final String SKIP_CHECKSUM_ENV = "MICRONAUT_JDK_SKIP_CHECKSUM";
+    private static final String MACOS = "macos";
+    private static final String WINDOWS = "windows";
+    private static final String AARCH64 = "aarch64";
+    private static final String X64 = "x64";
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_CHECKSUM_BYTES = 8 * 1024;
     // how long a download may go without a byte before it is given up, with the lock on the kept JDKs it holds
@@ -97,6 +101,8 @@ public final class JavaToolchain {
     // an entry of NO_PROXY that names a port: host:port, *.domain:port or .domain:port
     private static final Pattern HOST_PORT = Pattern.compile("([^:\\[\\]]+):(\\d+)");
     private static final Pattern SHA256_PATTERN = Pattern.compile("[0-9a-fA-F]{64}");
+    // the directories of the downloads at work, beside the JDKs that are kept
+    private static final String DOWNLOAD_PREFIX = ".download-";
     private static final int TAR_BLOCK = 512;
     private static final int MAX_TAR_ATTRIBUTES = 1024 * 1024;
     private static final ConcurrentMap<Path, Object> DOWNLOAD_LOCKS = new ConcurrentHashMap<>();
@@ -143,9 +149,9 @@ public final class JavaToolchain {
         }
         List<Jdk> kept = new ArrayList<>();
         try (Stream<Path> directories = Files.list(sdks)) {
-            // a directory whose name starts with a dot is a download at work, or the lock: none is a JDK kept
+            // a download at work is no JDK kept; a JDK whose directory starts with another dot is
             for (Path directory : directories.filter(Files::isDirectory)
-                .filter(directory -> !directory.getFileName().toString().startsWith(".")).sorted().toList()) {
+                .filter(directory -> !directory.getFileName().toString().startsWith(DOWNLOAD_PREFIX)).sorted().toList()) {
                 Jdk jdk = Jdk.read(directory);
                 if (jdk != null && jdk.serves(javaVersion)) {
                     kept.add(jdk);
@@ -251,15 +257,44 @@ public final class JavaToolchain {
     static String defaultDownloadFor(String osName, String osArch) {
         String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
         String arch = osArch == null ? "" : osArch.toLowerCase(Locale.ROOT);
-        String platform = os.contains("mac") ? "macos" : os.contains("win") ? "windows" : os.contains("linux") ? "linux" : null;
-        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "aarch64" : arch.equals("x86_64") || arch.equals("amd64") ? "x64" : null;
-        if (platform == null || cpu == null
-            || (platform.equals("macos") && cpu.equals("x64"))
-            || (platform.equals("windows") && cpu.equals("aarch64"))) {
+        String platform = platformOf(os);
+        String cpu = cpuOf(arch);
+        if (platform == null || cpu == null || !hasBuild(platform, cpu)) {
             throw new IllegalStateException("No GraalVM is downloaded for " + os + " on " + arch + ": install one and name it with JAVA_HOME");
         }
         return DOWNLOADS + "/" + JAVA_VERSION + "/latest/graalvm-jdk-" + JAVA_VERSION + "_" + platform + "-" + cpu + "_bin."
-            + (platform.equals("windows") ? "zip" : "tar.gz");
+            + (platform.equals(WINDOWS) ? "zip" : "tar.gz");
+    }
+
+    // The name of the operating system in the names of the downloads, or null for one there is none for
+    private static String platformOf(String os) {
+        if (os.contains("mac")) {
+            return MACOS;
+        }
+        if (os.contains("win")) {
+            return WINDOWS;
+        }
+        if (os.contains("linux")) {
+            return "linux";
+        }
+        return null;
+    }
+
+    // The name of the processor in the names of the downloads, or null for one there is none for
+    private static String cpuOf(String arch) {
+        if (arch.equals(AARCH64) || arch.equals("arm64")) {
+            return AARCH64;
+        }
+        if (arch.equals("x86_64") || arch.equals("amd64")) {
+            return X64;
+        }
+        return null;
+    }
+
+    // There is no GraalVM for macOS on Intel, nor for Windows on ARM
+    private static boolean hasBuild(String platform, String cpu) {
+        return !(platform.equals(MACOS) && cpu.equals(X64))
+            && !(platform.equals(WINDOWS) && cpu.equals(AARCH64));
     }
 
     // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones. A JDK that does
@@ -268,110 +303,17 @@ public final class JavaToolchain {
         Path normalizedSdks = sdks.toAbsolutePath().normalize();
         Files.createDirectories(normalizedSdks);
         validateDownloadUri(url);
-        String urlPath = url.getPath();
-        String rawName = urlPath == null ? "" : urlPath.substring(urlPath.lastIndexOf('/') + 1);
-        String name = rawName.isBlank() || rawName.equals(".") || rawName.equals("..") || rawName.contains("\0")
-            ? "jdk-archive"
-            : rawName;
-        Path working = Files.createTempDirectory(normalizedSdks, ".download-");
+        String name = archiveName(url);
+        Path working = Files.createTempDirectory(normalizedSdks, DOWNLOAD_PREFIX);
         // set where the JDK that was kept could not be put back: what is left of the download is then left too
         boolean keepWorking = false;
         try {
             // under a name of its own: what the address ends in is told to the user and is no name of a file here
             Path archive = working.resolve(name.toLowerCase(Locale.ROOT).endsWith(".zip") ? "archive.zip" : "archive.tar.gz");
-            MessageDigest digest = sha256Digest();
-            URI resolvedArchiveUri;
-            HttpClient.Builder building = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(30));
-            proxy(url).ifPresent(building::proxy);
-            try (HttpClient client = building.build()) {
-                HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, STALLED);
-                if (response.statusCode() != 200) {
-                    response.body().close();
-                    throw new IOException(url + " answered " + response.statusCode());
-                }
-                resolvedArchiveUri = response.uri();
-                long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-                if (size > MAX_ARCHIVE_BYTES) {
-                    response.body().close();
-                    throw new IOException(url + " is " + size + " bytes, more than a JDK is");
-                }
-                messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
-                AtomicLong progressed = new AtomicLong(System.nanoTime());
-                Thread reading = Thread.currentThread();
-                // A download that stops without ending would hold the lock on the kept JDKs for good, and every other
-                // command of the machine with it: one that brings nothing for a while is given up.
-                Thread watch = Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
-                    try {
-                        while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
-                            Thread.sleep(1000);
-                        }
-                        reading.interrupt();
-                        response.body().close();
-                    } catch (InterruptedException e) {
-                        // the download ended
-                        Thread.currentThread().interrupt();
-                    } catch (IOException e) {
-                        // the stream was closed already
-                    }
-                });
-                try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
-                    byte[] buffer = new byte[1 << 16];
-                    long read = 0;
-                    long told = 0;
-                    while (true) {
-                        int count = in.read(buffer);
-                        if (count < 0) {
-                            break;
-                        }
-                        out.write(buffer, 0, count);
-                        digest.update(buffer, 0, count);
-                        progressed.set(System.nanoTime());
-                        read += count;
-                        if (read > MAX_ARCHIVE_BYTES) {
-                            throw new IOException(url + " sent more than " + MAX_ARCHIVE_BYTES + " bytes, more than a JDK is");
-                        }
-                        if (size > 0 && (read - told) * 4 >= size) {
-                            told = read;
-                            messages.accept("  " + read * 100 / size + "%");
-                        }
-                    }
-                    if (size > 0 && read != size) {
-                        throw new IOException(url + " ended after " + read + " of " + size + " bytes");
-                    }
-                } catch (IOException e) {
-                    if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
-                        Thread.interrupted();
-                        throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
-                    }
-                    throw e;
-                } finally {
-                    watch.interrupt();
-                }
-                String expectedSha256 = sha256;
-                boolean skipChecksum = "true".equalsIgnoreCase(named(SKIP_CHECKSUM_ENV));
-                if (expectedSha256 == null && !skipChecksum) {
-                    expectedSha256 = fetchCompanionSha256(client, resolvedArchiveUri);
-                }
-                String has = HexFormat.of().formatHex(digest.digest());
-                if (expectedSha256 != null && !expectedSha256.equals(has)) {
-                    throw new IOException(name + " from " + url.getHost() + " is not the archive that was asked for: its SHA-256 checksum is " + has + " and not " + expectedSha256);
-                }
-                if (expectedSha256 == null) {
-                    messages.accept("  SHA-256 " + has + " (not checked: " + SKIP_CHECKSUM_ENV + "=true)");
-                }
-            }
+            fetch(url, archive, name, sha256);
             Path unpacked = Files.createDirectory(working.resolve("unpacked"));
             unpack(archive, unpacked, MAX_UNPACKED_BYTES, MAX_ENTRIES);
-            Path top;
-            try (Stream<Path> entries = Files.list(unpacked)) {
-                List<Path> directories = entries.filter(entry -> Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)).toList();
-                if (directories.size() != 1) {
-                    throw new IOException(name + " does not hold one directory");
-                }
-                top = directories.get(0);
-            }
+            Path top = topDirectory(unpacked, name);
             Jdk unpackedJdk = Jdk.read(top);
             if (unpackedJdk == null) {
                 throw new IOException(name + " does not hold a JDK");
@@ -379,11 +321,7 @@ public final class JavaToolchain {
             if (!unpackedJdk.serves(javaVersion)) {
                 throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
             }
-            String topName = top.getFileName().toString();
-            if (topName.isBlank() || topName.equals(".") || topName.equals("..")) {
-                throw new IOException(name + " holds an invalid directory name: " + topName);
-            }
-            Path kept = normalizedSdks.resolve(topName).normalize();
+            Path kept = normalizedSdks.resolve(top.getFileName().toString()).normalize();
             if (!kept.getParent().equals(normalizedSdks)) {
                 throw new IOException(name + " resolves outside " + normalizedSdks);
             }
@@ -400,25 +338,10 @@ public final class JavaToolchain {
             }
             Jdk jdk;
             try {
-                move(top, kept);
-                jdk = Jdk.read(kept);
-                if (jdk == null) {
-                    throw new IOException(name + " does not hold a JDK");
-                }
+                jdk = moveIntoPlace(top, kept, name);
             } catch (IOException | RuntimeException e) {
                 if (previous != null) {
-                    try {
-                        if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
-                            move(kept, working.resolve("failed"));
-                        }
-                        move(previous, kept);
-                    } catch (IOException restore) {
-                        keepWorking = true;
-                        e.addSuppressed(restore);
-                        e.addSuppressed(new IOException("The JDK that was in " + kept + " could not be put back, and is kept in "
-                            + previous + ": move it back to " + kept + " to use it again"));
-                        messages.accept("The JDK that was in " + kept + " is kept in " + previous + ": move it back to use it again");
-                    }
+                    keepWorking = !putBack(previous, kept, working, e);
                 }
                 throw e;
             }
@@ -556,6 +479,161 @@ public final class JavaToolchain {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
+    // The name of the archive a download is told to the user by: the last part of its address, where that is a name
+    private static String archiveName(URI url) {
+        String urlPath = url.getPath();
+        String rawName = urlPath == null ? "" : urlPath.substring(urlPath.lastIndexOf('/') + 1);
+        return rawName.isBlank() || rawName.equals(".") || rawName.equals("..") || rawName.contains("\0")
+            ? "jdk-archive"
+            : rawName;
+    }
+
+    // Downloads the archive, following redirects to HTTPS only, through the proxy the environment names, refuses
+    // one larger than a JDK is, and checks its SHA-256 checksum
+    private void fetch(URI url, Path archive, String name, String sha256) throws IOException {
+        MessageDigest digest = sha256Digest();
+        HttpClient.Builder building = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(30));
+        proxy(url).ifPresent(building::proxy);
+        try (HttpClient client = building.build()) {
+            HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, STALLED);
+            if (response.statusCode() != 200) {
+                response.body().close();
+                throw new IOException(url + " answered " + response.statusCode());
+            }
+            URI resolvedArchiveUri = response.uri();
+            long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+            if (size > MAX_ARCHIVE_BYTES) {
+                response.body().close();
+                throw new IOException(url + " is " + size + " bytes, more than a JDK is");
+            }
+            messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
+            receive(response, archive, digest, size, url);
+            verifyChecksum(client, resolvedArchiveUri, sha256, HexFormat.of().formatHex(digest.digest()), name, url);
+        }
+    }
+
+    // Saves the body of the response as the archive. A download that stops without ending would hold the lock on the
+    // kept JDKs for good, and every other command of the machine with it: one that brings nothing for a while is given up.
+    private void receive(HttpResponse<InputStream> response, Path archive, MessageDigest digest, long size, URI url) throws IOException {
+        AtomicLong progressed = new AtomicLong(System.nanoTime());
+        Thread watch = watchForStall(progressed, Thread.currentThread(), response);
+        try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
+            copyArchive(in, out, digest, size, url, progressed);
+        } catch (IOException e) {
+            if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
+                Thread.interrupted();
+                throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
+            }
+            throw e;
+        } finally {
+            watch.interrupt();
+        }
+    }
+
+    // A thread that interrupts the reading thread and closes the body once nothing was read for STALLED
+    private static Thread watchForStall(AtomicLong progressed, Thread reading, HttpResponse<InputStream> response) {
+        return Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
+            try {
+                while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
+                    Thread.sleep(1000);
+                }
+                reading.interrupt();
+                response.body().close();
+            } catch (InterruptedException e) {
+                // the download ended
+                Thread.currentThread().interrupt();
+            } catch (IOException e) {
+                // the stream was closed already
+            }
+        });
+    }
+
+    // Copies what is downloaded, telling the user how far it is every quarter of its size where the size is known
+    private void copyArchive(InputStream in, OutputStream out, MessageDigest digest, long size, URI url, AtomicLong progressed) throws IOException {
+        byte[] buffer = new byte[1 << 16];
+        long read = 0;
+        long told = 0;
+        int count;
+        while ((count = in.read(buffer)) >= 0) {
+            out.write(buffer, 0, count);
+            digest.update(buffer, 0, count);
+            progressed.set(System.nanoTime());
+            read += count;
+            if (read > MAX_ARCHIVE_BYTES) {
+                throw new IOException(url + " sent more than " + MAX_ARCHIVE_BYTES + " bytes, more than a JDK is");
+            }
+            if (size > 0 && (read - told) * 4 >= size) {
+                told = read;
+                messages.accept("  " + read * 100 / size + "%");
+            }
+        }
+        if (size > 0 && read != size) {
+            throw new IOException(url + " ended after " + read + " of " + size + " bytes");
+        }
+    }
+
+    // Checks the archive against the checksum the project names or, without one, the .sha256 file beside the archive,
+    // unless the environment says not to
+    private void verifyChecksum(HttpClient client, URI resolvedArchiveUri, String sha256, String has, String name, URI url) throws IOException {
+        String expectedSha256 = sha256;
+        boolean skipChecksum = "true".equalsIgnoreCase(named(SKIP_CHECKSUM_ENV));
+        if (expectedSha256 == null && !skipChecksum) {
+            expectedSha256 = fetchCompanionSha256(client, resolvedArchiveUri);
+        }
+        if (expectedSha256 != null && !expectedSha256.equals(has)) {
+            throw new IOException(name + " from " + url.getHost() + " is not the archive that was asked for: its SHA-256 checksum is " + has + " and not " + expectedSha256);
+        }
+        if (expectedSha256 == null) {
+            messages.accept("  SHA-256 " + has + " (not checked: " + SKIP_CHECKSUM_ENV + "=true)");
+        }
+    }
+
+    // The one directory an archive of a JDK unpacks to
+    private static Path topDirectory(Path unpacked, String name) throws IOException {
+        Path top;
+        try (Stream<Path> entries = Files.list(unpacked)) {
+            List<Path> directories = entries.filter(entry -> Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)).toList();
+            if (directories.size() != 1) {
+                throw new IOException(name + " does not hold one directory");
+            }
+            top = directories.get(0);
+        }
+        String topName = top.getFileName().toString();
+        if (topName.isBlank() || topName.equals(".") || topName.equals("..") || topName.startsWith(DOWNLOAD_PREFIX)) {
+            throw new IOException(name + " holds an invalid directory name: " + topName);
+        }
+        return top;
+    }
+
+    private static Jdk moveIntoPlace(Path top, Path kept, String name) throws IOException {
+        move(top, kept);
+        Jdk jdk = Jdk.read(kept);
+        if (jdk == null) {
+            throw new IOException(name + " does not hold a JDK");
+        }
+        return jdk;
+    }
+
+    // Puts the JDK that was kept back where it was, after the new one could not be put there; where it cannot be,
+    // the user is told where it is, the failure says so, and false is returned
+    private boolean putBack(Path previous, Path kept, Path working, Exception failure) {
+        try {
+            if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
+                move(kept, working.resolve("failed"));
+            }
+            move(previous, kept);
+            return true;
+        } catch (IOException restore) {
+            failure.addSuppressed(restore);
+            failure.addSuppressed(new IOException("The JDK that was in " + kept + " could not be put back, and is kept in "
+                + previous + ": move it back to " + kept + " to use it again"));
+            messages.accept("The JDK that was in " + kept + " is kept in " + previous + ": move it back to use it again");
+            return false;
+        }
+    }
+
     private static void move(Path from, Path to) throws IOException {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
@@ -661,6 +739,9 @@ public final class JavaToolchain {
         byte[] block = new byte[TAR_BLOCK];
         long total = 0;
         int entries = 0;
+        // the size an extended header gives the entry that follows: the tar of the system reads that many bytes of
+        // the entry, whatever the size in the entry's own header says
+        long extendedSize = -1;
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             while (true) {
                 int read = in.readNBytes(block, 0, TAR_BLOCK);
@@ -674,34 +755,100 @@ public final class JavaToolchain {
                     continue;
                 }
                 char type = (char) (block[156] & 0xff);
-                switch (type) {
-                    case 'S', '3', '4', '6' -> throw new IOException(archive.getFileName() + " holds an entry of type " + type + ", which no JDK holds");
-                    case 'x', 'g', 'L', 'K' -> {
-                        // a header of the entry that follows, or of all of them
-                    }
-                    default -> {
-                        if (++entries > maxEntries) {
-                            throw new IOException(archive.getFileName() + " holds more than " + maxEntries + " entries, more than a JDK has");
-                        }
-                    }
+                entries = countTarEntry(archive, type, entries, maxEntries);
+                boolean extended = type == 'x' || type == 'g';
+                long size = tarSize(block, archive);
+                if (extendedSize >= 0 && !extended && type != 'L' && type != 'K') {
+                    size = extendedSize;
+                    extendedSize = -1;
                 }
-                long padded = (tarSize(block, archive) + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
+                long padded = (size + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
                 checkTotal(archive, total + padded, maxBytes);
-                if (type == 'x' || type == 'g') {
-                    if (padded > MAX_TAR_ATTRIBUTES) {
-                        throw new IOException(archive.getFileName() + " holds an extended header larger than a JDK has");
-                    }
-                    // the attributes of a sparse file are refused as well
-                    byte[] attributes = in.readNBytes((int) padded);
+                if (extended) {
+                    byte[] attributes = readExtendedHeader(in, archive, size, padded);
                     total += attributes.length;
-                    if (new String(attributes, StandardCharsets.UTF_8).contains("GNU.sparse.")) {
-                        throw new IOException(archive.getFileName() + " holds a sparse file, which no JDK holds");
-                    }
+                    extendedSize = sizeGivenBy(attributes, size, type, archive, extendedSize);
                 } else {
                     total += skip(in, padded, block);
                 }
             }
         }
+    }
+
+    // The entries counted with the one a header of the given type starts: a sparse file, a device or a pipe is no
+    // part of a JDK, and a header of the entry that follows, or of all of them, is no entry of its own
+    private static int countTarEntry(Path archive, char type, int entries, int maxEntries) throws IOException {
+        return switch (type) {
+            case 'S', '3', '4', '6' -> throw new IOException(archive.getFileName() + " holds an entry of type " + type + ", which no JDK holds");
+            case 'x', 'g', 'L', 'K' -> entries;
+            default -> {
+                if (entries + 1 > maxEntries) {
+                    throw new IOException(archive.getFileName() + " holds more than " + maxEntries + " entries, more than a JDK has");
+                }
+                yield entries + 1;
+            }
+        };
+    }
+
+    // The size an extended header gives the entry that follows, or the one given before where it gives none
+    private static long sizeGivenBy(byte[] attributes, long size, char type, Path archive, long givenBefore) throws IOException {
+        long given = extendedSize(attributes, (int) Math.min(size, attributes.length), archive);
+        if (given >= 0 && type == 'g') {
+            throw new IOException(archive.getFileName() + " gives every entry one size, which no JDK does");
+        }
+        return given >= 0 ? given : givenBefore;
+    }
+
+    // The records of an extended header, those of a sparse file refused
+    private static byte[] readExtendedHeader(InputStream in, Path archive, long size, long padded) throws IOException {
+        if (padded > MAX_TAR_ATTRIBUTES) {
+            throw new IOException(archive.getFileName() + " holds an extended header larger than a JDK has");
+        }
+        byte[] attributes = in.readNBytes((int) padded);
+        if (new String(attributes, 0, (int) Math.min(size, attributes.length), StandardCharsets.UTF_8).contains("GNU.sparse.")) {
+            throw new IOException(archive.getFileName() + " holds a sparse file, which no JDK holds");
+        }
+        return attributes;
+    }
+
+    // The size the records of an extended header give, or -1 where they give none. A record is its length in
+    // decimal digits, a space, a keyword, an equals sign, its value and a newline; of the records that give a size,
+    // the last is the one the tar of the system reads.
+    static long extendedSize(byte[] attributes, int length, Path archive) throws IOException {
+        long size = -1;
+        int at = 0;
+        while (at < length) {
+            int space = at;
+            long recordLength = 0;
+            while (space < length && attributes[space] >= '0' && attributes[space] <= '9') {
+                recordLength = recordLength * 10 + (attributes[space] - '0');
+                if (recordLength > length) {
+                    throw invalidExtendedHeader(archive);
+                }
+                space++;
+            }
+            int end = at + (int) recordLength;
+            if (space == at || space >= length || attributes[space] != ' ' || end > length || end <= space + 1 || attributes[end - 1] != '\n') {
+                throw invalidExtendedHeader(archive);
+            }
+            String record = new String(attributes, space + 1, end - space - 2, StandardCharsets.UTF_8);
+            if (record.startsWith("size=")) {
+                size = decimal(record.substring("size=".length()), archive);
+            }
+            at = end;
+        }
+        return size;
+    }
+
+    private static long decimal(String digits, Path archive) throws IOException {
+        if (digits.isEmpty() || digits.length() > 18 || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            throw invalidExtendedHeader(archive);
+        }
+        return Long.parseLong(digits);
+    }
+
+    private static IOException invalidExtendedHeader(Path archive) {
+        return new IOException(archive.getFileName() + " holds an extended header that is not valid");
     }
 
     private static void checkTotal(Path archive, long total, long maxBytes) throws IOException {
@@ -790,53 +937,64 @@ public final class JavaToolchain {
         int entries = 0;
         boolean posix = Files.getFileAttributeView(into, PosixFileAttributeView.class) != null;
         try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
-            while (true) {
-                ZipEntry entry = in.getNextEntry();
-                if (entry == null) {
-                    break;
-                }
+            ZipEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
                 if (++entries > maxEntries) {
                     throw new IOException(archive.getFileName() + " has more than " + maxEntries + " entries, more than a JDK has");
                 }
-                String entryName = entry.getName();
-                if (entryName.contains("\0") || entryName.contains("\\")) {
-                    throw new IOException("Unsafe zip entry name: " + entryName);
-                }
-                Path target = into.resolve(entryName).normalize();
-                if (!target.startsWith(into)) {
-                    throw new IOException("Zip entry escapes target directory: " + entryName);
-                }
+                Path target = zipTarget(into, entry);
                 if (entry.isDirectory()) {
                     if (!target.equals(into)) {
                         Files.createDirectories(target);
                     }
                 } else {
-                    if (target.equals(into)) {
-                        throw new IOException("Unsafe zip entry name: " + entryName);
-                    }
-                    Files.createDirectories(target.getParent());
-                    try (OutputStream out = Files.newOutputStream(target)) {
-                        while (true) {
-                            int count = in.read(buffer);
-                            if (count < 0) {
-                                break;
-                            }
-                            total += count;
-                            if (total > maxBytes) {
-                                throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
-                            }
-                            out.write(buffer, 0, count);
-                        }
-                    }
-                    if (posix && entryName.contains("/bin/")) {
-                        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(target, LinkOption.NOFOLLOW_LINKS);
-                        permissions.add(PosixFilePermission.OWNER_EXECUTE);
-                        Files.setPosixFilePermissions(target, permissions);
+                    total = unzipFile(in, target, buffer, total, maxBytes, archive);
+                    if (posix && entry.getName().contains("/bin/")) {
+                        makeOwnerExecutable(target);
                     }
                 }
                 in.closeEntry();
             }
         }
+    }
+
+    // Where an entry of a zip is unpacked to, which is never outside the directory unpacked into
+    private static Path zipTarget(Path into, ZipEntry entry) throws IOException {
+        String entryName = entry.getName();
+        if (entryName.contains("\0") || entryName.contains("\\")) {
+            throw new IOException("Unsafe zip entry name: " + entryName);
+        }
+        Path target = into.resolve(entryName).normalize();
+        if (!target.startsWith(into)) {
+            throw new IOException("Zip entry escapes target directory: " + entryName);
+        }
+        if (!entry.isDirectory() && target.equals(into)) {
+            throw new IOException("Unsafe zip entry name: " + entryName);
+        }
+        return target;
+    }
+
+    // Writes the current entry of the zip, and returns how many bytes the zip has unpacked to with it
+    private static long unzipFile(InputStream in, Path target, byte[] buffer, long total, long maxBytes, Path archive) throws IOException {
+        long unpacked = total;
+        Files.createDirectories(target.getParent());
+        try (OutputStream out = Files.newOutputStream(target)) {
+            int count;
+            while ((count = in.read(buffer)) >= 0) {
+                unpacked += count;
+                if (unpacked > maxBytes) {
+                    throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
+                }
+                out.write(buffer, 0, count);
+            }
+        }
+        return unpacked;
+    }
+
+    private static void makeOwnerExecutable(Path file) throws IOException {
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+        permissions.add(PosixFilePermission.OWNER_EXECUTE);
+        Files.setPosixFilePermissions(file, permissions);
     }
 
     // With the tar of the system, which keeps links and permissions on Unix .tar.gz archives

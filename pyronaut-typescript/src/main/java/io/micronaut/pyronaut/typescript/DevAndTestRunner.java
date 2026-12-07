@@ -258,7 +258,7 @@ final class DevAndTestRunner {
                 }
             }
             if (System.getenv("MICRONAUT_TRACE") != null) {
-                System.err.println("[micronaut] " + String.join(" ", command));
+                System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
             }
             ProcessBuilder application = jvm.process(project, command);
             JvmCommand.applyDotEnv(application.environment(), project.directory());

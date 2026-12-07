@@ -64,7 +64,7 @@ final class TestResourcesSession {
     private final boolean started;
     private final Process process;
 
-    private TestResourcesSession(Path directory, ServerSettings server, boolean started, Process process) {
+    TestResourcesSession(Path directory, ServerSettings server, boolean started, Process process) {
         this.directory = directory;
         this.server = server;
         this.started = started;
@@ -167,7 +167,15 @@ final class TestResourcesSession {
                 FileLock ignored = channel.lock()) {
             // under the lock a server is started with: the settings may be those of a server another command started
             // after this one's ended, which is that command's to stop
-            Optional<ServerSettings> written = ServerUtils.readServerSettings(directory);
+            Optional<ServerSettings> written;
+            try {
+                written = ServerUtils.readServerSettings(directory);
+            } catch (RuntimeException e) {
+                // settings that cannot be read tell nothing of whose they are: they stay, and only the process this
+                // session launched is ended
+                terminateProcess(process);
+                return;
+            }
             if (written.isPresent() && !isThisServer(written.get())) {
                 terminateProcess(process);
                 return;

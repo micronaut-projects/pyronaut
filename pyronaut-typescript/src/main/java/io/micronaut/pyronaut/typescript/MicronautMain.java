@@ -32,6 +32,7 @@ import java.util.function.Function;
  */
 public final class MicronautMain {
 
+    private static final String ERROR_PREFIX = "micronaut: ";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -122,7 +123,7 @@ public final class MicronautMain {
                     default -> GenerateCommand.run(rest);
                 };
             } catch (IOException e) {
-                System.err.println("micronaut: " + e.getMessage());
+                System.err.println(ERROR_PREFIX + e.getMessage());
                 return 1;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -178,13 +179,13 @@ public final class MicronautMain {
                 }
             };
         } catch (IllegalArgumentException | IllegalStateException e) {
-            System.err.println("micronaut: " + e.getMessage());
+            System.err.println(ERROR_PREFIX + e.getMessage());
             return 8;
         } catch (IOException e) {
-            System.err.println("micronaut: " + e);
+            System.err.println(ERROR_PREFIX + e);
             return 10;
         } catch (RuntimeException e) {
-            System.err.println("micronaut: " + (e.getMessage() == null ? e : e.getMessage()));
+            System.err.println(ERROR_PREFIX + (e.getMessage() == null ? e : e.getMessage()));
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 e.printStackTrace(System.err);
             }
