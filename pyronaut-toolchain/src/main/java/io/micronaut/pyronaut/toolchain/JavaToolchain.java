@@ -28,6 +28,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -81,6 +82,8 @@ public final class JavaToolchain {
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
     private static final int MAX_REDIRECTS = 5;
+    private static final int TAR_BLOCK = 512;
+    private static final int MAX_TAR_ATTRIBUTES = 1024 * 1024;
     private static final ConcurrentMap<Path, Object> DOWNLOAD_LOCKS = new ConcurrentHashMap<>();
 
     private final Function<String, String> environment;
@@ -125,7 +128,9 @@ public final class JavaToolchain {
         }
         List<Jdk> kept = new ArrayList<>();
         try (Stream<Path> directories = Files.list(sdks)) {
-            for (Path directory : directories.filter(Files::isDirectory).sorted().toList()) {
+            // a directory whose name starts with a dot is a download at work, or the lock: none is a JDK kept
+            for (Path directory : directories.filter(Files::isDirectory)
+                .filter(directory -> !directory.getFileName().toString().startsWith(".")).sorted().toList()) {
                 Jdk jdk = Jdk.read(directory);
                 if (jdk != null && jdk.serves(javaVersion)) {
                     kept.add(jdk);
@@ -222,6 +227,8 @@ public final class JavaToolchain {
             ? "jdk-archive"
             : rawName;
         Path working = Files.createTempDirectory(normalizedSdks, ".download-");
+        // set where the JDK that was kept could not be put back: what is left of the download is then left too
+        boolean keepWorking = false;
         try {
             Path archive = working.resolve(name);
             try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(30)).build()) {
@@ -312,7 +319,11 @@ public final class JavaToolchain {
                         }
                         move(previous, kept);
                     } catch (IOException restore) {
+                        keepWorking = true;
                         e.addSuppressed(restore);
+                        e.addSuppressed(new IOException("The JDK that was in " + kept + " could not be put back, and is kept in "
+                            + previous + ": move it back to " + kept + " to use it again"));
+                        messages.accept("The JDK that was in " + kept + " is kept in " + previous + ": move it back to use it again");
                     }
                 }
                 throw e;
@@ -320,7 +331,9 @@ public final class JavaToolchain {
             messages.accept("Installed " + jdk.describe() + " in " + kept);
             return jdk;
         } finally {
-            deleteRecursively(working);
+            if (!keepWorking) {
+                deleteRecursively(working);
+            }
         }
     }
 
@@ -406,7 +419,7 @@ public final class JavaToolchain {
             unzip(archive, normalizedInto, maxBytes, maxEntries);
         } else if (isGzip(archive)) {
             // the tar of the system unpacks it, which is told no limit: what it would write is counted first
-            checkGunzippedSize(archive, maxBytes);
+            checkTar(archive, maxBytes, maxEntries);
             untar(archive, normalizedInto);
         } else {
             throw new IOException(archive.getFileName() + " is neither a zip nor a tar compressed with gzip");
@@ -422,21 +435,107 @@ public final class JavaToolchain {
         }
     }
 
-    private static void checkGunzippedSize(Path archive, long maxBytes) throws IOException {
-        byte[] buffer = new byte[1 << 16];
+    // Reads the tar as the tar of the system would, without writing anything: it may unpack to no more bytes and
+    // entries than the limits allow, and hold only what a JDK holds, files, directories and links. A sparse file
+    // would be written larger than the archive holds, and a device or a pipe is no part of a JDK.
+    static void checkTar(Path archive, long maxBytes, int maxEntries) throws IOException {
+        byte[] block = new byte[TAR_BLOCK];
         long total = 0;
+        int entries = 0;
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             while (true) {
-                int count = in.read(buffer);
-                if (count < 0) {
+                int read = in.readNBytes(block, 0, TAR_BLOCK);
+                total += read;
+                checkTotal(archive, total, maxBytes);
+                if (read < TAR_BLOCK) {
+                    // the end of what was compressed
                     return;
                 }
-                total += count;
-                if (total > maxBytes) {
-                    throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
+                if (isZeros(block)) {
+                    continue;
+                }
+                char type = (char) (block[156] & 0xff);
+                switch (type) {
+                    case 'S', '3', '4', '6' -> throw new IOException(archive.getFileName() + " holds an entry of type " + type + ", which no JDK holds");
+                    case 'x', 'g', 'L', 'K' -> {
+                        // a header of the entry that follows, or of all of them
+                    }
+                    default -> {
+                        if (++entries > maxEntries) {
+                            throw new IOException(archive.getFileName() + " holds more than " + maxEntries + " entries, more than a JDK has");
+                        }
+                    }
+                }
+                long padded = (tarSize(block, archive) + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
+                checkTotal(archive, total + padded, maxBytes);
+                if (type == 'x' || type == 'g') {
+                    if (padded > MAX_TAR_ATTRIBUTES) {
+                        throw new IOException(archive.getFileName() + " holds an extended header larger than a JDK has");
+                    }
+                    // the attributes of a sparse file are refused as well
+                    byte[] attributes = in.readNBytes((int) padded);
+                    total += attributes.length;
+                    if (new String(attributes, StandardCharsets.UTF_8).contains("GNU.sparse.")) {
+                        throw new IOException(archive.getFileName() + " holds a sparse file, which no JDK holds");
+                    }
+                } else {
+                    total += skip(in, padded, block);
                 }
             }
         }
+    }
+
+    private static void checkTotal(Path archive, long total, long maxBytes) throws IOException {
+        if (total > maxBytes) {
+            throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
+        }
+    }
+
+    // Reads past bytes of the stream, as many as there are up to the count
+    private static long skip(InputStream in, long count, byte[] buffer) throws IOException {
+        long skipped = 0;
+        while (skipped < count) {
+            int read = in.read(buffer, 0, (int) Math.min(buffer.length, count - skipped));
+            if (read < 0) {
+                break;
+            }
+            skipped += read;
+        }
+        return skipped;
+    }
+
+    private static boolean isZeros(byte[] block) {
+        for (byte b : block) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The size field of a tar header: octal digits, or a number in base 256 where its first bit is set
+    static long tarSize(byte[] block, Path archive) throws IOException {
+        long size = 0;
+        if ((block[124] & 0x80) != 0) {
+            for (int i = 125; i < 136; i++) {
+                if (size > (Long.MAX_VALUE >> 8)) {
+                    throw new IOException(archive.getFileName() + " holds an entry larger than a JDK is");
+                }
+                size = (size << 8) | (block[i] & 0xff);
+            }
+            return size;
+        }
+        int i = 124;
+        while (i < 136 && (block[i] == ' ' || block[i] == 0)) {
+            i++;
+        }
+        for (; i < 136 && block[i] != ' ' && block[i] != 0; i++) {
+            if (block[i] < '0' || block[i] > '7') {
+                throw new IOException(archive.getFileName() + " holds a tar header that is not valid");
+            }
+            size = size * 8 + (block[i] - '0');
+        }
+        return size;
     }
 
     // The tar the system installs where it installs its commands, before one that the PATH may name elsewhere

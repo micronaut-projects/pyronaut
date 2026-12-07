@@ -3,6 +3,7 @@ package io.micronaut.pyronaut.processor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -11,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CompilerDaemonTest {
@@ -39,6 +41,16 @@ class CompilerDaemonTest {
                 null
             )
         );
+    }
+
+    @Test
+    void aRecordOfAPortNoDaemonCouldListenOnIsStale(@TempDir Path directory) throws Exception {
+        for (String port : List.of("0", "-1", "65536", "70000")) {
+            Files.writeString(directory.resolve("daemon.properties"), "port=" + port + "\ntoken=secret\npid=1\nlaunchId=launch\n");
+            assertNull(CompilerDaemon.readEndpoint(directory), port);
+        }
+        Files.writeString(directory.resolve("daemon.properties"), "port=65535\ntoken=secret\npid=1\nlaunchId=launch\n");
+        assertEquals(65_535, CompilerDaemon.readEndpoint(directory).port());
     }
 
     @Test

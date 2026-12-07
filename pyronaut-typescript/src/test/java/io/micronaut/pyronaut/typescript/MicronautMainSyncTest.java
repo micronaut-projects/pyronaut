@@ -84,6 +84,30 @@ class MicronautMainSyncTest {
         assertFalse(Files.exists(dist), "a dist that only the build wrote to is removed");
     }
 
+    @Test
+    void cleanRemovesOnlyTheFilesOfTheProjectsOwnDist(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path elsewhere = Files.createDirectories(directory.resolve("elsewhere"));
+        Files.writeString(project.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Project loaded = Project.load(project);
+        Path kept = Files.writeString(elsewhere.resolve("shop-1.0.0.jar"), "kept");
+
+        // a directory of dist that is a link
+        Path dist = Files.createDirectories(project.resolve("dist"));
+        Files.createSymbolicLink(dist.resolve("linked"), elsewhere);
+        MicronautMain.recordOutput(loaded, dist.resolve("linked").resolve("shop-1.0.0.jar"));
+        MicronautMain.clean(loaded);
+        assertTrue(Files.isRegularFile(kept));
+
+        // dist that is a link
+        Files.delete(dist.resolve("linked"));
+        Files.delete(dist);
+        Files.createSymbolicLink(dist, elsewhere);
+        MicronautMain.recordOutput(loaded, dist.resolve("shop-1.0.0.jar"));
+        MicronautMain.clean(loaded);
+        assertTrue(Files.isRegularFile(kept));
+    }
+
     private static PyprojectModel.Toolchain toolchain(Integer javaVersion) {
         return new PyprojectModel.Toolchain(null, null, null, javaVersion, null, null);
     }
