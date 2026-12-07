@@ -37,10 +37,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class TuiIncrementalEventStream implements AutoCloseable {
 
     private static final int READ_CHUNK_SIZE = 16 * 1024;
+    private static final String TEST_ID = "testId";
 
     private final Path eventsFile;
     private final AtomicBoolean shuttingDown;
-    private final UiController controller;
     private final AtomicBoolean running = new AtomicBoolean();
     private final IncrementalTestTracker tracker;
     private final ByteArrayOutputStream lineBytes = new ByteArrayOutputStream(512);
@@ -50,7 +50,6 @@ final class TuiIncrementalEventStream implements AutoCloseable {
     TuiIncrementalEventStream(Path eventsFile, AtomicBoolean shuttingDown, UiController controller) {
         this.eventsFile = eventsFile;
         this.shuttingDown = shuttingDown;
-        this.controller = controller;
         this.tracker = new IncrementalTestTracker(controller);
     }
 
@@ -85,11 +84,13 @@ final class TuiIncrementalEventStream implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception ignored) {
+                // the live tree is a view only: an event that cannot be read leaves it as it is, and the next pass reads on
             }
         }
         try {
             drainNewLines();
         } catch (Exception ignored) {
+            // the stream is closing: what cannot be read is left out of the live tree
         }
     }
 
@@ -117,19 +118,24 @@ final class TuiIncrementalEventStream implements AutoCloseable {
                 }
                 offset += read;
                 buffer.flip();
-                byte[] chunk = buffer.array();
-                for (int i = 0; i < read; i++) {
-                    byte value = chunk[i];
-                    if (value == '\n') {
-                        String line = lineBytes.toString(StandardCharsets.UTF_8).trim();
-                        lineBytes.reset();
-                        if (!line.isEmpty()) {
-                            tracker.accept(line);
-                        }
-                    } else if (value != '\r') {
-                        lineBytes.write(value);
-                    }
+                acceptBytes(buffer.array(), read);
+            }
+        }
+    }
+
+    // Collects bytes into lines, a line ending at a line feed and without its carriage return, and hands each line
+    // that is not blank to the tracker
+    private void acceptBytes(byte[] chunk, int length) {
+        for (int i = 0; i < length; i++) {
+            byte value = chunk[i];
+            if (value == '\n') {
+                String line = lineBytes.toString(StandardCharsets.UTF_8).trim();
+                lineBytes.reset();
+                if (!line.isEmpty()) {
+                    tracker.accept(line);
                 }
+            } else if (value != '\r') {
+                lineBytes.write(value);
             }
         }
     }
@@ -195,19 +201,20 @@ final class TuiIncrementalEventStream implements AutoCloseable {
                     controller.resetTestTree();
                     controller.notify("Tests running (live updates)", UiModel.Severity.INFO);
                 }
-                case "test_started" -> onTestStarted(TuiJsonCodec.jsonString(event, "testId"));
+                case "test_started" -> onTestStarted(TuiJsonCodec.jsonString(event, TEST_ID));
                 case "test_output" -> onTestOutput(
-                    TuiJsonCodec.jsonString(event, "testId"),
+                    TuiJsonCodec.jsonString(event, TEST_ID),
                     TuiJsonCodec.jsonString(payload, "stream"),
                     TuiJsonCodec.jsonString(payload, "text")
                 );
                 case "test_finished" -> onTestFinished(
-                    TuiJsonCodec.jsonString(event, "testId"),
+                    TuiJsonCodec.jsonString(event, TEST_ID),
                     TuiJsonCodec.jsonString(event, "status"),
                     TuiJsonCodec.jsonString(payload, "failure")
                 );
                 case "session_finished" -> updateSummary();
                 default -> {
+                    // other events change nothing in the tree
                 }
             }
         }

@@ -27,7 +27,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -37,6 +36,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -653,16 +653,18 @@ class FatJarPackagerTest {
     }
 
     @Test
-    void theJarIsReadableByWhoeverRunsIt() throws Exception {
-        Path file = Files.createTempFile("application", ".jar");
-        try {
-            FatJarPackager.readableByAll(file);
-            if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
-                assertEquals("rw-r--r--",
-                    PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
-            }
-        } finally {
-            Files.deleteIfExists(file);
+    void theJarHasThePermissionsAFileWrittenBesideItHas() throws Exception {
+        Path directory = Files.createDirectories(temporaryDirectory.resolve("permissions"));
+        Path file = Files.createTempFile(directory, "application", ".jar");
+        Path plain = Files.createFile(directory.resolve("plain.txt"));
+        FatJarPackager.permissionsOfANewFile(file);
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+            // what the umask gives a new file: nothing that a restrictive umask takes away is given back
+            assertEquals(Files.getPosixFilePermissions(plain), Files.getPosixFilePermissions(file));
+        }
+        // and nothing is left beside it
+        try (Stream<Path> left = Files.list(directory)) {
+            assertEquals(2, left.count());
         }
     }
 }

@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,7 +56,7 @@ class MicronautMainTest {
         String before = MicronautMain.jarsState(classpath);
 
         Files.write(jar, new byte[] {1, 2, 3, 4});
-        Files.setLastModifiedTime(jar, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
+        Files.setLastModifiedTime(jar, FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
 
         assertNotEquals(before, MicronautMain.jarsState(classpath));
         assertEquals(MicronautMain.jarsState(classpath), MicronautMain.jarsState(classpath));
@@ -204,6 +205,48 @@ class MicronautMainTest {
             MicronautMain.npmRoots(own.getParent(), Map.of(library, List.of("zod", "dayjs"))));
         // a library whose packages npm put beside the application's adds nothing
         assertEquals(List.of(own.getParent()), MicronautMain.npmRoots(own.getParent(), Map.of(other, List.of("zod"))));
+    }
+
+    @Test
+    void aPackageTheApplicationAndALibraryHaveInVersionsThatAreNotCompatibleIsRefusedWithBoth() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        Files.createDirectories(own.resolve("zod"));
+        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        Path library = directory.resolve("library");
+        Files.createDirectories(library.resolve("node_modules/zod"));
+        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"3.24.2\" }");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, List.of("zod"))));
+        assertTrue(refused.getMessage().contains("4.1.0 in " + own.resolve("zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("3.24.2 in " + library.resolve("node_modules/zod")), refused.getMessage());
+
+        // a version npm would give the library in its place is the application's
+        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.0.2\" }");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, List.of("zod"))));
+        assertEquals("4", MicronautMain.compatibility("4.1.0-beta.1"));
+        assertEquals("0.3", MicronautMain.compatibility("0.3.9"));
+        assertEquals("0.0.4", MicronautMain.compatibility("0.0.4"));
+    }
+
+    @Test
+    void aPackageInstalledAgainOnlyForWhatANamedPackageDependsOnChangesWhatIsInstalled() throws IOException {
+        // a project of a workspace: its packages and those of the workspace, joined
+        Path workspace = directory.resolve("workspace/node_modules");
+        Path own = directory.resolve("workspace/app/node_modules");
+        Files.createDirectories(own.resolve("zod"));
+        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        Files.createDirectories(workspace.resolve("zod-core"));
+        Path lock = Files.writeString(workspace.resolve(".package-lock.json"), "{ \"zod-core\": \"1.0.0\" }");
+        Path joined = directory.resolve("joined");
+        NodeModules.join(joined, List.of(own, workspace));
+        List<Path> installations = List.of(own, workspace);
+        String before = MicronautMain.installedPackages(joined, List.of("zod"), installations);
+
+        // npm installed another version of what zod depends on, and nothing of zod itself
+        Files.writeString(lock, "{ \"zod-core\": \"1.0.1\" }");
+        Files.setLastModifiedTime(lock, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(lock).toMillis() + 2000));
+        assertNotEquals(before, MicronautMain.installedPackages(joined, List.of("zod"), installations));
     }
 
     @Test

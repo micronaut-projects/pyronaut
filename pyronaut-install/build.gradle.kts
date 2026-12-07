@@ -31,6 +31,7 @@ dependencies {
         exclude(group = "org.apache.maven.resolver", module = "maven-resolver-transport-apache")
     }
     testImplementation(libs.maven.resolver.transport.file)
+    testImplementation(libs.networknt.json.schema.validator)
 }
 
 application {
