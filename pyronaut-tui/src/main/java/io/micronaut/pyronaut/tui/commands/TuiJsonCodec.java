@@ -30,6 +30,11 @@ import java.util.Map;
 final class TuiJsonCodec {
 
     private static final String MANAGEMENT_METHOD_PREFIX = "io.micronaut.management.endpoint.";
+    private static final String ROUTES = "routes";
+    private static final String SCOPE = "scope";
+    private static final String DEFAULT_SCOPE = "default";
+    private static final String IMAGE_NAME = "imageName";
+    private static final String RESOLVER = "resolver";
     private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
     private static final Argument<Map<String, Object>> MAP_ARGUMENT = Argument.mapOf(String.class, Object.class);
     private static final Argument<List<Object>> LIST_ARGUMENT = Argument.listOf(Object.class);
@@ -135,7 +140,7 @@ final class TuiJsonCodec {
         if (root.isEmpty()) {
             return List.of();
         }
-        Object nestedRoutes = root.get("routes");
+        Object nestedRoutes = root.get(ROUTES);
         if (nestedRoutes instanceof List<?> list) {
             return summarizeRouteArray(list);
         }
@@ -166,7 +171,7 @@ final class TuiJsonCodec {
         LinkedHashSet<String> routes = new LinkedHashSet<>();
         for (Object item : items) {
             if (item instanceof Map<?, ?> map) {
-                String route = summarizeObject("routes", map);
+                String route = summarizeObject(ROUTES, map);
                 if (!isControlPanelRoute(route)) {
                     routes.add(route);
                 }
@@ -182,7 +187,7 @@ final class TuiJsonCodec {
 
     private static String summarizeObject(String key, Map<?, ?> object) {
         return switch (key) {
-            case "routes" -> {
+            case ROUTES -> {
                 String method = firstNonBlank(jsonString(object, "method"), joinStringArray(object.get("methods")));
                 String uri = firstNonBlank(jsonString(object, "uri"), jsonString(object, "path"));
                 if (method == null && uri == null) {
@@ -200,29 +205,29 @@ final class TuiJsonCodec {
                 String name = firstNonBlank(jsonString(object, "name"), "<unknown>");
                 String status = firstNonBlank(jsonString(object, "status"), "unknown");
                 String image = firstNonBlank(jsonString(object, "image"), "unknown-image");
-                String scope = firstNonBlank(jsonString(object, "scope"), "default");
+                String scope = firstNonBlank(jsonString(object, SCOPE), DEFAULT_SCOPE);
                 yield name + " [" + status + "] image=" + image + " scope=" + scope;
             }
             case "managedContainers" -> {
                 String name = firstNonBlank(jsonString(object, "name"), "<unknown>");
                 String id = firstNonBlank(jsonString(object, "id"), "unknown");
-                String image = firstNonBlank(jsonString(object, "imageName"), "unknown-image");
-                String scope = firstNonBlank(jsonString(object, "scope"), "default");
+                String image = firstNonBlank(jsonString(object, IMAGE_NAME), "unknown-image");
+                String scope = firstNonBlank(jsonString(object, SCOPE), DEFAULT_SCOPE);
                 yield name + " [running] image=" + image + " scope=" + scope + " id=" + id;
             }
             case "startingContainers" -> {
-                String name = firstNonBlank(jsonString(object, "name"), jsonString(object, "imageName"));
+                String name = firstNonBlank(jsonString(object, "name"), jsonString(object, IMAGE_NAME));
                 yield name == null ? "starting" : name + " [starting]";
             }
             case "pullingContainers" -> {
-                String name = firstNonBlank(jsonString(object, "name"), jsonString(object, "imageName"));
+                String name = firstNonBlank(jsonString(object, "name"), jsonString(object, IMAGE_NAME));
                 yield name == null ? "pulling" : name + " [pulling]";
             }
             case "properties" -> {
                 String keyName = firstNonBlank(jsonString(object, "key"), "<key>");
                 String value = firstNonBlank(jsonString(object, "value"), "<value>");
-                String resolver = firstNonBlank(jsonString(object, "resolver"), "resolver");
-                String scope = firstNonBlank(jsonString(object, "scope"), "default");
+                String resolver = firstNonBlank(jsonString(object, RESOLVER), RESOLVER);
+                String scope = firstNonBlank(jsonString(object, SCOPE), DEFAULT_SCOPE);
                 yield keyName + "=" + value + " (" + resolver + "/" + scope + ")";
             }
             case "resolvedProperties" -> {
@@ -232,7 +237,7 @@ final class TuiJsonCodec {
             }
             case "errors" -> {
                 String property = firstNonBlank(jsonString(object, "property"), "<property>");
-                String resolver = firstNonBlank(jsonString(object, "resolver"), "resolver");
+                String resolver = firstNonBlank(jsonString(object, RESOLVER), RESOLVER);
                 String message = jsonString(object, "message");
                 if (message == null) {
                     message = firstStackTraceLine(jsonString(object, "stackTrace"));

@@ -218,15 +218,9 @@ public final class PyronautTestEventsListener implements TestReportListener {
         String className = test.className();
         String uniqueId = test.uniqueId();
         if (className.endsWith(".py") && uniqueId.startsWith("[engine:pyronaut-pytest]")) {
-            UniqueId.Segment segment = UniqueId.parse(uniqueId).getLastSegment();
-            String value = segment.getValue();
-            if ("invocation".equals(segment.getType())) {
-                int node = value.indexOf("::");
-                if (node >= 0) {
-                    return pytestFile(className) + value.substring(node);
-                }
-            } else if ("test".equals(segment.getType())) {
-                return pytestFile(className) + "::" + value;
+            String pytestId = pytestId(className, uniqueId);
+            if (pytestId != null) {
+                return pytestId;
             }
         }
         String source = sources.get(className);
@@ -236,26 +230,45 @@ public final class PyronautTestEventsListener implements TestReportListener {
             source = sources.get(className);
         }
         if (source != null) {
-            if (uniqueId.contains(DYNAMIC_TEST_SEGMENT)) {
-                String existing = dynamicIds.get(uniqueId);
-                if (existing != null) {
-                    return existing;
-                }
-                // What JUnit calls a test it was handed while the file ran is its position among the others, which says
-                // nothing to whoever reads the file: the name it shows is the one the file gives it. If nested
-                // describe blocks share a test name, disambiguate colliding uniqueIds deterministically within the run.
-                String base = source + "::" + test.displayName();
-                String resolved = base;
-                int duplicate = 2;
-                while (!usedDynamicIds.add(resolved)) {
-                    resolved = base + " (" + duplicate++ + ")";
-                }
-                dynamicIds.put(uniqueId, resolved);
-                return resolved;
-            }
-            return source + "::" + test.name();
+            return uniqueId.contains(DYNAMIC_TEST_SEGMENT)
+                ? dynamicTestId(test, source)
+                : source + "::" + test.name();
         }
         return className + "::" + test.name();
+    }
+
+    // The node id of a test of the pytest engine, or null where its last segment names none
+    private String pytestId(String className, String uniqueId) {
+        UniqueId.Segment segment = UniqueId.parse(uniqueId).getLastSegment();
+        String value = segment.getValue();
+        if ("invocation".equals(segment.getType())) {
+            int node = value.indexOf("::");
+            if (node >= 0) {
+                return pytestFile(className) + value.substring(node);
+            }
+        } else if ("test".equals(segment.getType())) {
+            return pytestFile(className) + "::" + value;
+        }
+        return null;
+    }
+
+    private String dynamicTestId(TestId test, String source) {
+        String uniqueId = test.uniqueId();
+        String existing = dynamicIds.get(uniqueId);
+        if (existing != null) {
+            return existing;
+        }
+        // What JUnit calls a test it was handed while the file ran is its position among the others, which says
+        // nothing to whoever reads the file: the name it shows is the one the file gives it. If nested
+        // describe blocks share a test name, disambiguate colliding uniqueIds deterministically within the run.
+        String base = source + "::" + test.displayName();
+        String resolved = base;
+        int duplicate = 2;
+        while (!usedDynamicIds.add(resolved)) {
+            resolved = base + " (" + duplicate++ + ")";
+        }
+        dynamicIds.put(uniqueId, resolved);
+        return resolved;
     }
 
     private void refreshSources() {
