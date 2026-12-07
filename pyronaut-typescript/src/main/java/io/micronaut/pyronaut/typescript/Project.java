@@ -85,7 +85,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         if (!(read instanceof Map<?, ?> packageJson)) {
             throw new IllegalArgumentException(file + " is not a JSON object");
         }
-        if (!packageJson.containsKey(FIELD)) {
+        if (!(packageJson.get(FIELD) instanceof Map<?, ?>)) {
             throw new IllegalArgumentException(file + " has no \"" + FIELD + "\" field: it names the Micronaut platform and the Java dependencies of the project");
         }
         ProjectModel model;
@@ -95,8 +95,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
         TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
-        Path sources = root.resolve(typescript.sources()).normalize();
-        Path tests = root.resolve(typescript.testSources()).normalize();
+        Path sources = root.resolve(text(typescript.sources(), "src")).normalize();
+        Path tests = root.resolve(text(typescript.testSources(), "test")).normalize();
         // The tests are compiled apart from the application and against it, and a test file among the sources of the
         // application is left out of it: a directory that held both would be in the application and out of it.
         if (sources.startsWith(tests) || tests.startsWith(sources)) {

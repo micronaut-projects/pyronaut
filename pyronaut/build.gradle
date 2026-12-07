@@ -88,7 +88,9 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-bom",
     ":micronaut-pyronaut-build-annotations",
     ":micronaut-pyronaut-config-model",
+    ":micronaut-pyronaut-config-python",
     ":micronaut-pyronaut-dev",
+    ":micronaut-pyronaut-dev-launch",
     ":micronaut-pyronaut-direct-source",
     ":micronaut-pyronaut-imports",
     ":micronaut-pyronaut-install",
@@ -100,6 +102,7 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-pytest",
     ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
+    ":micronaut-pyronaut-resolve",
     ":micronaut-pyronaut-run",
     ":micronaut-pyronaut-run-python",
     ":micronaut-pyronaut-test",
@@ -322,6 +325,16 @@ tasks.register("prepareWheelSources", Sync) {
             }
             def target = new File(sharedMavenPoms, "${artifactMatcher.group(1)}-${versionMatcher.group(1)}.pom")
             Files.copy(pom.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        // Every module of Pyronaut a tool carries has its POM in the wheel: the installer stages a jar without one
+        // with a POM that declares no dependencies, and what depends on the module then misses what it needs.
+        def stagedPoms = (sharedMavenPoms.listFiles() ?: []).collect { it.name } as Set
+        toolsRoot.listFiles()?.findAll { it.isDirectory() }.each { toolDir ->
+            (new File(toolDir, "lib").listFiles() ?: []).findAll { it.name ==~ /micronaut-pyronaut-.*\.jar/ }.each { jar ->
+                if (!stagedPoms.contains(jar.name.replaceAll(/\.jar$/, ".pom"))) {
+                    throw new GradleException("${toolDir.name}/lib/${jar.name} has no Maven POM in the wheel: add its project to wheelMavenProjectPaths")
+                }
+            }
         }
         def sharedByName = [:]
         def sharedOrigins = [:].withDefault { [] }
