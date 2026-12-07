@@ -24,6 +24,29 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ToolClasspathInstallerTest {
+
+    @Test
+    void aJunctionIsMadeOnlyForPathsThatCmdReadsAsWritten() {
+        assertTrue(ToolClasspathInstaller.isPlainWindowsPath("C:\\Users\\me\\.pyronaut\\tools\\dev\\1.0.0-SNAPSHOT"));
+        assertTrue(ToolClasspathInstaller.isPlainWindowsPath("C:/Program Files/pyronaut/current"));
+        for (String path : new String[] {"C:\\a&b", "C:\\a|b", "C:\\a\"b", "C:\\%PATH%", "C:\\a^b", "C:\\a<b", "C:\\a>b", "C:\\a!b", "C:\\a(b)", ""}) {
+            assertFalse(ToolClasspathInstaller.isPlainWindowsPath(path), path);
+        }
+    }
+
+    @Test
+    void aFailedSwapKeepsThePreviousLayout(@TempDir Path tempDir) throws Exception {
+        Path current = Files.createDirectories(tempDir.resolve("current"));
+        Files.writeString(current.resolve("layout.txt"), "previous");
+
+        assertThrows(java.io.IOException.class,
+            () -> ToolClasspathInstaller.replaceDirectory(tempDir.resolve("missing-replacement"), current));
+
+        assertEquals("previous", Files.readString(current.resolve("layout.txt")));
+        try (var children = Files.list(tempDir)) {
+            assertEquals(List.of(current), children.toList());
+        }
+    }
     @Test
     void materializesBundledMavenAndControlPanelArtifactsOffline(@TempDir Path tempDir) throws Exception {
         Path packagedTools = packagedTools(tempDir);

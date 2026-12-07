@@ -49,7 +49,8 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
                 "Node": {
                   "type": "object",
                   "properties": {
-                    "next": {"$ref": "#/$defs/Node", "description": "Recursive link"}
+                    "next": {"$ref": "#/$defs/Node", "description": "Recursive link"},
+                    "weight": {"type": "integer", "minimum": 1}
                   }
                 }
               },
@@ -73,6 +74,16 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
         Map<String, Object> root = (Map<String, Object>) ((Map<String, Object>) server.get("properties")).get("root");
         assertEquals("Root node", root.get("description"));
         assertEquals("object", root.get("type"));
+
+        // the recursive link keeps the constraints of the node at the second level and below
+        Map<String, Object> next = (Map<String, Object>) ((Map<String, Object>) root.get("properties")).get("next");
+        assertEquals("#/$defs/demo.server.Node", next.get("$ref"));
+        assertEquals("Recursive link", next.get("description"));
+        Map<String, Object> node = (Map<String, Object>) ((Map<String, Object>) parsed.get("$defs")).get("demo.server.Node");
+        Map<String, Object> nodeProperties = (Map<String, Object>) node.get("properties");
+        assertEquals("object", node.get("type"));
+        assertEquals(Map.of("type", "integer", "minimum", 1), nodeProperties.get("weight"));
+        assertEquals("#/$defs/demo.server.Node", ((Map<String, Object>) nodeProperties.get("next")).get("$ref"));
 
         MicronautApplicationJsonSchemaBundler.SchemaWriteResult cached =
             bundler.write(List.of(classesDir.toString()), output);
