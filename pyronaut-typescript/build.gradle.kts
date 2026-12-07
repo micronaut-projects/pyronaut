@@ -32,6 +32,8 @@ application {
 // What the command was built with, as a class: a project it creates is one for the Micronaut Core it compiles and
 // runs the project with. A class and no resource, so that a native executable has it without being told.
 val commandVersions = tasks.register("commandVersions") {
+    group = "build"
+    description = "Writes the versions of Micronaut the command is built with as a class."
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
     val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
