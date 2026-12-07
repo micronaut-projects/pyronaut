@@ -36,7 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The {@code "micronaut"} field of a {@code package.json} is read into the model the {@code [tool.pyronaut]} tables
@@ -452,5 +454,50 @@ class ProjectTest {
 
         Project loadedPnpm = Project.load(pnpmApp);
         assertEquals(esbuildBin.toRealPath(), loadedPnpm.esbuild().toRealPath());
+    }
+
+    @Test
+    void theCompilerIsTheOneNpmOrPnpmInstalledAndIsSaidToBeMissingWhereNeitherDid() throws IOException {
+        assumeTrue(System.getenv("MICRONAUT_TYPESCRIPT_TSC") == null, "the environment names the compiler");
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        String platform = Project.platformOf(System.getProperty("os.name", ""));
+        String relative = "@typescript/typescript-" + platform + "-" + Project.cpuOf(System.getProperty("os.arch", ""));
+        String binary = "lib/" + (platform.equals("win32") ? "tsc.exe" : "tsc");
+
+        Project none = Project.load(directory);
+        IllegalStateException missing = assertThrows(IllegalStateException.class, () -> none.tsc(true));
+        assertTrue(missing.getMessage().startsWith("The TypeScript compiler is not installed: " + directory.resolve("node_modules").resolve(relative).resolve(binary)),
+            missing.getMessage());
+        assertTrue(assertThrows(IllegalStateException.class, none::tsc).getMessage().endsWith("the project needs the typescript package among its devDependencies."));
+
+        // pnpm links typescript from its store, beside the package of the platform
+        Path store = Files.createDirectories(directory.resolve("node_modules/.pnpm/typescript@7.1.0/node_modules/typescript"));
+        Path linked = store.getParent().resolve(relative).resolve(binary);
+        Files.createDirectories(linked.getParent());
+        Files.writeString(linked, "");
+        Files.createSymbolicLink(directory.resolve("node_modules/typescript"), store);
+        assertEquals(linked.toRealPath(), Project.load(directory).tsc(true).toRealPath());
+
+        // npm installs the package of the platform at the top
+        Path installed = directory.resolve("node_modules").resolve(relative).resolve(binary);
+        Files.createDirectories(installed.getParent());
+        Files.writeString(installed, "");
+        assertEquals(installed.toRealPath(), Project.load(directory).tsc(true).toRealPath());
+        assertEquals(installed.toRealPath(), Project.load(directory).tsc().toRealPath());
+    }
+
+    @Test
+    void aProjectIsTheSameAsAnotherReadOfItsFileUntilTheFileSaysSomethingElse() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Project project = Project.load(directory);
+        Project again = Project.load(directory);
+        assertEquals(project, project);
+        assertEquals(project, again);
+        assertEquals(project.hashCode(), again.hashCode());
+        assertNotEquals(project, "shop");
+        assertEquals("Project[directory=" + project.directory() + ", name=shop, version=1.0.0]", project.toString());
+
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.1.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertNotEquals(project, Project.load(directory));
     }
 }
