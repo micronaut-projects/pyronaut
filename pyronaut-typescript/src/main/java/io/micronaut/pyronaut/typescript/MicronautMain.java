@@ -1380,7 +1380,8 @@ public final class MicronautMain {
         Step watching = null;
         if (options.watch()) {
             Set<String> started = Set.copyOf(needed);
-            long[] seen = {sourcesState()};
+            // the first poll reads the imports again: a test edited while the modules were read is one it sees
+            long[] seen = {Long.MIN_VALUE};
             watching = () -> {
                 writeTestSources(sources);
                 long state = sourcesState();
@@ -1832,10 +1833,12 @@ public final class MicronautMain {
         long started = System.nanoTime();
         Path output = project.npmModules(kind);
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
-        // Another command of the project, development mode beside a build, writes the same modules: one at a time
+        // Another command of the project, development mode beside a build, writes the same modules: one at a time,
+        // and what one removes as well
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.lock()) {
+            recoverInterruptedSwap(output);
             // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
             Libraries libraries = libraries();
             Set<String> libraryNames = libraries.names();
@@ -1875,6 +1878,47 @@ public final class MicronautMain {
         return joined;
     }
 
+    /**
+     * Tidies what a command that ended before it was done left beside the modules, which no command is at work on
+     * while the lock is held: a layout it had not written whole, and the one it had moved aside to put the new one
+     * in its place. Where it ended between the two renames, the one it moved aside is the only whole layout, and is
+     * put back.
+     *
+     * @param output the directory of the modules
+     * @throws IOException if what was left cannot be moved or removed
+     */
+    static void recoverInterruptedSwap(Path output) throws IOException {
+        Path parent = output.getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            return;
+        }
+        String name = output.getFileName().toString();
+        List<Path> replaced = new ArrayList<>();
+        try (Stream<Path> siblings = Files.list(parent)) {
+            for (Path sibling : siblings.toList()) {
+                String file = sibling.getFileName().toString();
+                if (file.startsWith(name + ".new-")) {
+                    deleteRecursively(sibling);
+                } else if (file.startsWith(name + ".old-")) {
+                    replaced.add(sibling);
+                }
+            }
+        }
+        if (!Files.exists(output) && !replaced.isEmpty()) {
+            Path latest = replaced.getFirst();
+            for (Path candidate : replaced) {
+                if (Files.getLastModifiedTime(candidate).compareTo(Files.getLastModifiedTime(latest)) > 0) {
+                    latest = candidate;
+                }
+            }
+            Files.move(latest, output);
+            replaced.remove(latest);
+        }
+        for (Path left : replaced) {
+            deleteRecursively(left);
+        }
+    }
+
     private int npmModules(String kind, Path root, List<String> packages, List<String> told, Path output, Path stamp, long started)
         throws IOException, InterruptedException {
         String inputs = digest(installedPackages(root, packages));
@@ -1888,15 +1932,6 @@ public final class MicronautMain {
         // time of two renames.
         Path staged = output.resolveSibling(output.getFileName() + ".new-" + ProcessHandle.current().pid());
         Path replaced = output.resolveSibling(output.getFileName() + ".old-" + ProcessHandle.current().pid());
-        // what a command that ended before it was done left: none is at work, since this one holds the lock
-        if (Files.isDirectory(output.getParent())) {
-            try (Stream<Path> siblings = Files.list(output.getParent())) {
-                for (Path left : siblings.filter(sibling -> sibling.getFileName().toString().startsWith(output.getFileName() + ".new-")
-                    || sibling.getFileName().toString().startsWith(output.getFileName() + ".old-")).toList()) {
-                    deleteRecursively(left);
-                }
-            }
-        }
         List<String> command = java(classpath("build"));
         // a tool of the build has no logger either, and SLF4J is not to say so on every run
         command.add("-Dslf4j.internal.verbosity=ERROR");

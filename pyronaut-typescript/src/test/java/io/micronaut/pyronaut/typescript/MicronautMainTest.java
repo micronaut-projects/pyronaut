@@ -359,4 +359,24 @@ class MicronautMainTest {
         IOException refused = assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources, jar), project));
         assertTrue(refused.getMessage().contains("logging/large.xml"), refused.getMessage());
     }
+
+    @Test
+    void theLayoutACommandMovedAsideIsPutBackWhereItEndedBeforeItsNewOneWasInPlace(@TempDir Path directory) throws IOException {
+        Path output = directory.resolve("npm-modules-main");
+        // ended between the two renames: the whole layout is the one moved aside, and the new one is not whole
+        Files.writeString(Files.createDirectories(output.resolveSibling("npm-modules-main.old-41")).resolve("module.js"), "whole");
+        Files.writeString(Files.createDirectories(output.resolveSibling("npm-modules-main.new-41")).resolve("module.js"), "partial");
+
+        MicronautMain.recoverInterruptedSwap(output);
+
+        assertEquals("whole", Files.readString(output.resolve("module.js")));
+        assertFalse(Files.exists(output.resolveSibling("npm-modules-main.old-41")));
+        assertFalse(Files.exists(output.resolveSibling("npm-modules-main.new-41")));
+
+        // a rebuild that then fails leaves what is in place, and a layout in place is kept over one moved aside
+        Files.createDirectories(output.resolveSibling("npm-modules-main.old-42"));
+        MicronautMain.recoverInterruptedSwap(output);
+        assertEquals("whole", Files.readString(output.resolve("module.js")));
+        assertFalse(Files.exists(output.resolveSibling("npm-modules-main.old-42")));
+    }
 }
