@@ -62,6 +62,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -80,6 +81,12 @@ public final class JavaToolchain {
      * The Java version Micronaut Core 5.4 and its guest languages need.
      */
     public static final int JAVA_VERSION = 25;
+
+    // what a download of a JDK may come to: an archive of GraalVM is some hundreds of megabytes, and unpacked about
+    // a gigabyte; well beyond either, what is downloaded or unpacked is no JDK
+    static final long MAX_ARCHIVE_BYTES = 2L * 1024 * 1024 * 1024;
+    static final long MAX_UNPACKED_BYTES = 6L * 1024 * 1024 * 1024;
+    static final int MAX_ENTRIES = 200_000;
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
     private static final String SKIP_CHECKSUM_ENV = "MICRONAUT_JDK_SKIP_CHECKSUM";
@@ -280,6 +287,10 @@ public final class JavaToolchain {
                 }
                 resolvedArchiveUri = response.uri();
                 long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+                if (size > MAX_ARCHIVE_BYTES) {
+                    response.body().close();
+                    throw new IOException(url + " is " + size + " bytes, more than a JDK is");
+                }
                 messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
                 AtomicLong progressed = new AtomicLong(System.nanoTime());
                 Thread reading = Thread.currentThread();
@@ -312,6 +323,9 @@ public final class JavaToolchain {
                         digest.update(buffer, 0, count);
                         progressed.set(System.nanoTime());
                         read += count;
+                        if (read > MAX_ARCHIVE_BYTES) {
+                            throw new IOException(url + " sent more than " + MAX_ARCHIVE_BYTES + " bytes, more than a JDK is");
+                        }
                         if (size > 0 && (read - told) * 4 >= size) {
                             told = read;
                             messages.accept("  " + read * 100 / size + "%");
@@ -343,7 +357,7 @@ public final class JavaToolchain {
                 }
             }
             Path unpacked = Files.createDirectory(working.resolve("unpacked"));
-            unpack(archive, unpacked);
+            unpack(archive, unpacked, MAX_UNPACKED_BYTES, MAX_ENTRIES);
             Path top;
             try (Stream<Path> entries = Files.list(unpacked)) {
                 List<Path> directories = entries.filter(entry -> Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)).toList();
@@ -367,22 +381,36 @@ public final class JavaToolchain {
             if (!kept.getParent().equals(normalizedSdks)) {
                 throw new IOException(name + " resolves outside " + normalizedSdks);
             }
-            if (Files.exists(kept)) {
+            Path previous = null;
+            if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
                 Jdk existing = Jdk.read(kept);
                 if (existing != null && existing.serves(javaVersion)) {
                     messages.accept("Using existing " + existing.describe() + " in " + kept);
                     return existing;
                 }
-                deleteRecursively(kept);
+                // set aside, and removed with the rest of the download only once the new one is in its place
+                previous = working.resolve("previous");
+                move(kept, previous);
             }
+            Jdk jdk;
             try {
-                Files.move(top, kept, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(top, kept);
-            }
-            Jdk jdk = Jdk.read(kept);
-            if (jdk == null) {
-                throw new IOException(name + " does not hold a JDK");
+                move(top, kept);
+                jdk = Jdk.read(kept);
+                if (jdk == null) {
+                    throw new IOException(name + " does not hold a JDK");
+                }
+            } catch (IOException | RuntimeException e) {
+                if (previous != null) {
+                    try {
+                        if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
+                            move(kept, working.resolve("failed"));
+                        }
+                        move(previous, kept);
+                    } catch (IOException restore) {
+                        e.addSuppressed(restore);
+                    }
+                }
+                throw e;
             }
             messages.accept("Installed " + jdk.describe() + " in " + kept);
             return jdk;
@@ -516,6 +544,14 @@ public final class JavaToolchain {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
+    private static void move(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(from, to);
+        }
+    }
+
     private static HttpResponse<InputStream> sendWithValidatedRedirects(HttpClient client, URI initialUrl, Duration timeout) throws IOException {
         URI current = initialUrl;
         for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
@@ -570,15 +606,57 @@ public final class JavaToolchain {
     }
 
     static void unpack(Path archive, Path into) throws IOException {
+        unpack(archive, into, MAX_UNPACKED_BYTES, MAX_ENTRIES);
+    }
+
+    /**
+     * Unpacks a zip, or a tar compressed with gzip, refusing one that unpacks to more than the limits allow.
+     *
+     * @param archive    the archive
+     * @param into       the directory to unpack into
+     * @param maxBytes   the most bytes it may unpack to
+     * @param maxEntries the most entries a zip may have
+     * @throws IOException if it cannot be unpacked, or is beyond the limits
+     */
+    static void unpack(Path archive, Path into, long maxBytes, int maxEntries) throws IOException {
         Path normalizedInto = into.toAbsolutePath().normalize();
         // what the archive is, is told by its first bytes: the address it came from may name neither, or
         // redirect to one that names the other, and only bsdtar would take a zip for a tar
         if (isZip(archive)) {
-            unzip(archive, normalizedInto);
-        } else {
+            unzip(archive, normalizedInto, maxBytes, maxEntries);
+        } else if (isGzip(archive)) {
+            // the tar of the system unpacks it, which is told no limit: what it would write is counted first
+            checkGunzippedSize(archive, maxBytes);
             untar(archive, normalizedInto);
+        } else {
+            throw new IOException(archive.getFileName() + " is neither a zip nor a tar compressed with gzip");
         }
         verifyNoEscapingSymlinks(normalizedInto);
+    }
+
+    private static boolean isGzip(Path archive) throws IOException {
+        byte[] signature = new byte[2];
+        try (InputStream in = Files.newInputStream(archive)) {
+            return in.readNBytes(signature, 0, signature.length) == signature.length
+                && (signature[0] & 0xff) == 0x1f && (signature[1] & 0xff) == 0x8b;
+        }
+    }
+
+    private static void checkGunzippedSize(Path archive, long maxBytes) throws IOException {
+        byte[] buffer = new byte[1 << 16];
+        long total = 0;
+        try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
+            while (true) {
+                int count = in.read(buffer);
+                if (count < 0) {
+                    return;
+                }
+                total += count;
+                if (total > maxBytes) {
+                    throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
+                }
+            }
+        }
     }
 
     // The tar the system installs where it installs its commands, before one that the PATH may name elsewhere
@@ -608,14 +686,19 @@ public final class JavaToolchain {
             && (signature[2] == 3 && signature[3] == 4 || signature[2] == 5 && signature[3] == 6);
     }
 
-    private static void unzip(Path archive, Path into) throws IOException {
+    private static void unzip(Path archive, Path into, long maxBytes, int maxEntries) throws IOException {
         byte[] buffer = new byte[1 << 16];
+        long total = 0;
+        int entries = 0;
         boolean posix = Files.getFileAttributeView(into, PosixFileAttributeView.class) != null;
         try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             while (true) {
                 ZipEntry entry = in.getNextEntry();
                 if (entry == null) {
                     break;
+                }
+                if (++entries > maxEntries) {
+                    throw new IOException(archive.getFileName() + " has more than " + maxEntries + " entries, more than a JDK has");
                 }
                 String entryName = entry.getName();
                 if (entryName.contains("\0") || entryName.contains("\\")) {
@@ -639,6 +722,10 @@ public final class JavaToolchain {
                             int count = in.read(buffer);
                             if (count < 0) {
                                 break;
+                            }
+                            total += count;
+                            if (total > maxBytes) {
+                                throw new IOException(archive.getFileName() + " unpacks to more than " + maxBytes + " bytes, more than a JDK is");
                             }
                             out.write(buffer, 0, count);
                         }
