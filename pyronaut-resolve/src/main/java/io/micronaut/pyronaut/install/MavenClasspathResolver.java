@@ -420,13 +420,10 @@ final class MavenClasspathResolver {
             List<Dependency> managedDependencies = managedDependencies(model, repositories, session);
             if (progressListener != null) progressListener.reset();
             Map<String, String> managedVersions = managedVersions(managedDependencies, configuration);
-            List<String> scopeCoordinates;
-            if (scope == InstallScope.TEST_RESOURCES_SERVER) {
-                scopeCoordinates = testResourcesServerScopeCoordinates(model, repositories, managedDependencies,
-                    managedVersions, configuration, session, includeDefaultDependencies);
-            } else {
-                scopeCoordinates = coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
-            }
+            List<String> scopeCoordinates = scope == InstallScope.TEST_RESOURCES_SERVER
+                ? testResourcesServerScopeCoordinates(model, repositories, managedDependencies,
+                    managedVersions, configuration, session, includeDefaultDependencies)
+                : coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
                 lock.check();
@@ -438,9 +435,9 @@ final class MavenClasspathResolver {
             collectRequest.setRepositories(repositories);
             managedDependencies.forEach(collectRequest::addManagedDependency);
 
-            for (String coordinate : coordinates) {
-                collectRequest.addDependency(toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
-            }
+            Function<String, Dependency> dependencyOf = coordinate ->
+                toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides());
+            coordinates.forEach(coordinate -> collectRequest.addDependency(dependencyOf.apply(coordinate)));
 
             // Build the complete dependency graph before resolving artifacts. The
             // combined resolver otherwise interleaves graph discovery and downloads,
@@ -450,11 +447,7 @@ final class MavenClasspathResolver {
             // repeat once so those newly materialized artifacts are included before
             // the fixed progress denominator is used by resolution.
             collected = repositorySystem.collectDependencies(session, collectRequest);
-            if (progressListener != null) progressListener.begin();
-            if (progressListener != null && model.settings() != null && requiresPyronautManagedDependencies(model)) {
-                String toolVersion = normalizedVersion(pyronautVersionProvider.get());
-                if (toolVersion != null) progressListener.artifactPlanned(PYRONAUT_GROUP + ":" + PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
-            }
+            beginPlan(progressListener, model);
             planArtifacts(progressListener, collected);
 
             DependencyRequest dependencyRequest = new DependencyRequest(
@@ -466,24 +459,8 @@ final class MavenClasspathResolver {
             if (forceUpdates && !offline && evictResolvedArtifacts(localRepositoryPath, result)) {
                 result = repositorySystem.resolveDependencies(session, dependencyRequest);
             }
-            List<String> featureCoordinates = scope == InstallScope.DEVELOPMENT_RUNTIME
-                && coordinates.contains(controlPanelUiCoordinate())
-                ? controlPanelFeatureCoordinates(model, result)
-                : List.of();
-            if (!featureCoordinates.isEmpty()) {
-                // Optional panels are only useful when the application uses
-                // the library they inspect, which is known only once the
-                // application graph has been resolved.
-                for (String coordinate : featureCoordinates) {
-                    collectRequest.addDependency(toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
-                }
-                collected = repositorySystem.collectDependencies(session, collectRequest);
-                planArtifacts(progressListener, collected);
-                dependencyRequest = new DependencyRequest(
-                    collected.getRoot(),
-                    DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
-                );
-                result = repositorySystem.resolveDependencies(session, dependencyRequest);
+            if (scope == InstallScope.DEVELOPMENT_RUNTIME && coordinates.contains(controlPanelUiCoordinate())) {
+                result = resolveFeaturePanels(model, result, collectRequest, dependencyOf, session, progressListener);
             }
             List<Path> classpath = classpathOf(result);
             List<Artifact> editorBinaries = result.getArtifactResults().stream()
@@ -499,13 +476,50 @@ final class MavenClasspathResolver {
                 configuration.verification().verifiedArtifacts());
         } catch (DependencyResolutionException | DependencyCollectionException e) {
             String message = "Dependency resolution failed for scope '" + scope.cliValue() + "': " + e.getMessage()
-                + missingDescriptorDetails(e, localRepositoryPath, offline);
-            if (proxyConfiguration != null) {
-                message = message + " (proxy " + proxyConfiguration.summary() + ")";
-            }
-            message = message + lock.resolutionHint();
+                + missingDescriptorDetails(e, localRepositoryPath, offline)
+                + (proxyConfiguration != null ? " (proxy " + proxyConfiguration.summary() + ")" : "")
+                + lock.resolutionHint();
             throw new ProjectModelException(message, e);
         }
+    }
+
+    // Plans the Pyronaut BOM the resolution reads for a project that has its versions managed by Pyronaut
+    private void beginPlan(DependencyProgressListener progressListener, ProjectModel model) {
+        if (progressListener == null) {
+            return;
+        }
+        progressListener.begin();
+        if (model.settings() != null && requiresPyronautManagedDependencies(model)) {
+            String toolVersion = normalizedVersion(pyronautVersionProvider.get());
+            if (toolVersion != null) {
+                progressListener.artifactPlanned(PYRONAUT_GROUP + ":" + PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
+            }
+        }
+    }
+
+    // Resolves the graph again with the optional panels of the control panel for the libraries the application uses
+    private DependencyResult resolveFeaturePanels(ProjectModel model,
+                                                  DependencyResult result,
+                                                  CollectRequest collectRequest,
+                                                  Function<String, Dependency> dependencyOf,
+                                                  CloseableSession session,
+                                                  DependencyProgressListener progressListener)
+        throws DependencyCollectionException, DependencyResolutionException {
+        List<String> featureCoordinates = controlPanelFeatureCoordinates(model, result);
+        if (featureCoordinates.isEmpty()) {
+            return result;
+        }
+        // Optional panels are only useful when the application uses
+        // the library they inspect, which is known only once the
+        // application graph has been resolved.
+        featureCoordinates.forEach(coordinate -> collectRequest.addDependency(dependencyOf.apply(coordinate)));
+        CollectResult collected = repositorySystem.collectDependencies(session, collectRequest);
+        planArtifacts(progressListener, collected);
+        DependencyRequest dependencyRequest = new DependencyRequest(
+            collected.getRoot(),
+            DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
+        );
+        return repositorySystem.resolveDependencies(session, dependencyRequest);
     }
 
     private static Map<String, String> managedVersions(List<Dependency> managedDependencies,
@@ -1239,11 +1253,6 @@ final class MavenClasspathResolver {
     }
 
     /**
-     * Adds a default module unless the project excludes it globally, so that an
-     * exclusion keeps the module off the classpath rather than only removing it
-     * as a transitive dependency.
-     */
-    /**
      * Adds the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on, for a
      * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
      * {@code [project]}, and that build's versions must not be mixed with the SDK's.
@@ -1261,6 +1270,11 @@ final class MavenClasspathResolver {
         }
     }
 
+    /**
+     * Adds a default module unless the project excludes it globally, so that an
+     * exclusion keeps the module off the classpath rather than only removing it
+     * as a transitive dependency.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              ProjectModel.Dependencies dependencies,
                                              String module,
@@ -1359,29 +1373,38 @@ final class MavenClasspathResolver {
             );
         }
         if (requiresPyronautManagedDependencies(model)) {
-            String toolVersion = normalizedVersion(pyronautVersionProvider.get());
-            if (toolVersion == null) {
-                throw new ProjectModelException(
-                    "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
-                );
-            }
-            try {
-                addManagedDependenciesFromBom(
-                    new DefaultArtifact(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, "", "pom", toolVersion),
-                    repositories,
-                    session,
-                    visitedBoms,
-                    managed
-                );
-            } catch (ProjectModelException ignored) {
-                // Every Pyronaut module is published with the tool version. The
-                // BOM is useful for custom management, but a source checkout or
-                // an incomplete local repository must not make direct-source
-                // versionless Pyronaut dependencies unusable.
-            }
-            addFallbackPyronautManagedDependencies(model, toolVersion, managed);
+            addPyronautManagedDependencies(model, repositories, session, visitedBoms, managed);
         }
         return List.copyOf(managed.values());
+    }
+
+    // The versions of the Pyronaut modules: the BOM of the running tool where it can be read, else the tool's version
+    private void addPyronautManagedDependencies(ProjectModel model,
+                                                List<RemoteRepository> repositories,
+                                                CloseableSession session,
+                                                LinkedHashSet<String> visitedBoms,
+                                                Map<String, Dependency> managed) {
+        String toolVersion = normalizedVersion(pyronautVersionProvider.get());
+        if (toolVersion == null) {
+            throw new ProjectModelException(
+                "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
+            );
+        }
+        try {
+            addManagedDependenciesFromBom(
+                new DefaultArtifact(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, "", "pom", toolVersion),
+                repositories,
+                session,
+                visitedBoms,
+                managed
+            );
+        } catch (ProjectModelException ignored) {
+            // Every Pyronaut module is published with the tool version. The
+            // BOM is useful for custom management, but a source checkout or
+            // an incomplete local repository must not make direct-source
+            // versionless Pyronaut dependencies unusable.
+        }
+        addFallbackPyronautManagedDependencies(model, toolVersion, managed);
     }
 
     private static void addFallbackPyronautManagedDependencies(ProjectModel model,
