@@ -41,6 +41,7 @@ final class DevAndTestRunner {
     static final int RESTART = -2;
     static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
+    private static final String VITEST = "vitest";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
@@ -85,11 +86,11 @@ final class DevAndTestRunner {
         }
         List<String> needed = project.testPackages();
         Set<String> packages = new LinkedHashSet<>(needed);
-        if (NodeModules.resolvePackage(project.directory(), "vitest") != null) {
-            packages.add("vitest");
+        if (NodeModules.resolvePackage(project.directory(), VITEST) != null) {
+            packages.add(VITEST);
         }
         status = NpmModuleBuilder.build(project, libraries, jvm, "test", List.copyOf(packages),
-            needed.stream().filter(name -> !name.equals("vitest")).toList());
+            needed.stream().filter(name -> !name.equals(VITEST)).toList());
         if (status != 0) {
             return status;
         }
@@ -239,23 +240,18 @@ final class DevAndTestRunner {
 
     private static int develop(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path directory, List<String> command, Step whileRunning,
                                Configured snapshot) throws IOException, InterruptedException {
-        Path projectFile = project.directory().resolve(Project.FILE_NAME);
-        Path envFile = project.directory().resolve(".env");
         // what the sources are compiled with of the configuration, options of the processors in no reload: those the
         // manifest was written with, for every start of the launcher, which compiles with them
-        String configured = snapshot.written();
-        List<String> processorOptions = snapshot.processorOptions();
+        Watched watched = new Watched(project.directory().resolve(Project.FILE_NAME), project.directory().resolve(".env"),
+            snapshot.written(), snapshot.processorOptions());
         while (true) {
-            long written = modifiedMillis(projectFile);
-            long envWritten = modifiedMillis(envFile);
-            String libraryFiles = libraries.written();
+            watched.projectWritten = modifiedMillis(watched.projectFile);
+            watched.envWritten = modifiedMillis(watched.envFile);
+            watched.libraryFiles = libraries.written();
             // an edit since the options were read switches others on before the launcher starts
-            if (!configurationWritten(project).equals(configured)) {
-                Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
-                if (optionsNow.isPresent() && !optionsNow.get().equals(processorOptions)) {
-                    System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again");
-                    return RELAUNCH;
-                }
+            if (!configurationWritten(project).equals(watched.configured) && optionsSwitched(project, watched.processorOptions)) {
+                System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again");
+                return RELAUNCH;
             }
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
@@ -263,72 +259,18 @@ final class DevAndTestRunner {
             ProcessBuilder application = jvm.process(project, command);
             JvmCommand.applyDotEnv(application.environment(), project.directory());
             ManagedProcess managed = ManagedProcess.start(application.inheritIO(), "micronaut-child");
-            boolean changed = false;
-            boolean library = false;
-            boolean recompiled = false;
+            Ended ended;
             try {
-                while (!managed.waitFor(500, TimeUnit.MILLISECONDS)) {
-                    try {
-                        if (whileRunning != null && whileRunning.run()) {
-                            changed = true;
-                            System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
-                            managed.stop();
-                            break;
-                        }
-                        String libraryNow = libraries.written();
-                        if (!libraryNow.equals(libraryFiles)) {
-                            libraryFiles = libraryNow;
-                            System.err.println("[micronaut] A library of the project changed: compiling it");
-                            if (TypeScriptCompiler.compileLibraries(libraries, options, jvm) == 0) {
-                                library = true;
-                                System.err.println("[micronaut] Starting again with the library as it is now");
-                                managed.stop();
-                                break;
-                            }
-                        }
-                        String configuredNow = configurationWritten(project);
-                        if (!configuredNow.equals(configured)) {
-                            configured = configuredNow;
-                            // a file that is no JSON yet is one somebody is in the middle of editing
-                            Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
-                            if (optionsNow.isPresent() && !optionsNow.get().equals(processorOptions)) {
-                                recompiled = true;
-                                System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again and starting again");
-                                managed.stop();
-                                break;
-                            }
-                        }
-                        long now = modifiedMillis(projectFile);
-                        if (now != written) {
-                            written = now;
-                            if (restartFor(project)) {
-                                changed = true;
-                                System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
-                                managed.stop();
-                                break;
-                            }
-                        }
-                        long envNow = modifiedMillis(envFile);
-                        if (envNow != envWritten) {
-                            envWritten = envNow;
-                            changed = true;
-                            System.err.println("[micronaut] .env changed: starting again with the updated environment");
-                            managed.stop();
-                            break;
-                        }
-                    } catch (IOException | RuntimeException transientFailure) {
-                        System.err.println("[micronaut] Watch iteration error (continuing): " + transientFailure.getMessage());
-                    }
-                }
+                ended = endedFor(new Watching(project, libraries, options, jvm), managed, watched, whileRunning);
             } finally {
                 if (managed.process().isAlive()) {
                     managed.stop();
                 }
             }
-            if (changed) {
+            if (ended == Ended.RESTART) {
                 return RESTART;
             }
-            if (library || recompiled) {
+            if (ended == Ended.LIBRARY || ended == Ended.RECOMPILE) {
                 // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
             }
@@ -336,6 +278,79 @@ final class DevAndTestRunner {
                 return managed.exitValue();
             }
         }
+    }
+
+    // Waits for the launcher to end, and ends it where it is to start again. A look at what is watched that fails is
+    // said, and the launcher is watched on.
+    private static Ended endedFor(Watching watching, ManagedProcess managed, Watched watched, Step whileRunning)
+        throws InterruptedException {
+        while (!managed.waitFor(500, TimeUnit.MILLISECONDS)) {
+            try {
+                Ended ended = watchOnce(watching, watched, whileRunning);
+                if (ended != Ended.RUNNING) {
+                    managed.stop();
+                    return ended;
+                }
+            } catch (IOException | RuntimeException transientFailure) {
+                System.err.println("[micronaut] Watch iteration error (continuing): " + transientFailure.getMessage());
+            }
+        }
+        return Ended.EXITED;
+    }
+
+    // One look at what the launcher is started again for: the tests import other npm packages, a library of the
+    // project changed and compiled, the configuration switches other options of the processors on, or the project
+    // file or the .env file changed
+    private static Ended watchOnce(Watching watching, Watched watched, Step whileRunning) throws IOException, InterruptedException {
+        if (whileRunning != null && whileRunning.run()) {
+            System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
+            return Ended.RESTART;
+        }
+        String libraryNow = watching.libraries().written();
+        boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
+        watched.libraryFiles = libraryNow;
+        if (libraryEdited && libraryCompiled(watching)) {
+            return Ended.LIBRARY;
+        }
+        String configuredNow = configurationWritten(watching.project());
+        boolean configurationEdited = !configuredNow.equals(watched.configured);
+        watched.configured = configuredNow;
+        if (configurationEdited && optionsSwitched(watching.project(), watched.processorOptions)) {
+            System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again and starting again");
+            return Ended.RECOMPILE;
+        }
+        long now = modifiedMillis(watched.projectFile);
+        boolean edited = now != watched.projectWritten;
+        watched.projectWritten = now;
+        if (edited && restartFor(watching.project())) {
+            System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            return Ended.RESTART;
+        }
+        long envNow = modifiedMillis(watched.envFile);
+        boolean envEdited = envNow != watched.envWritten;
+        watched.envWritten = envNow;
+        if (envEdited) {
+            System.err.println("[micronaut] .env changed: starting again with the updated environment");
+            return Ended.RESTART;
+        }
+        return Ended.RUNNING;
+    }
+
+    // Whether the options of the processors the configuration switches on are others than those the sources were
+    // compiled with: a file that is no JSON yet is one somebody is in the middle of editing
+    private static boolean optionsSwitched(Project project, List<String> processorOptions) throws IOException {
+        Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
+        return optionsNow.isPresent() && !optionsNow.get().equals(processorOptions);
+    }
+
+    // Compiles a library of the project that changed: whether the launcher is to start again with it
+    private static boolean libraryCompiled(Watching watching) throws IOException, InterruptedException {
+        System.err.println("[micronaut] A library of the project changed: compiling it");
+        if (TypeScriptCompiler.compileLibraries(watching.libraries(), watching.options(), watching.jvm()) != 0) {
+            return false;
+        }
+        System.err.println("[micronaut] Starting again with the library as it is now");
+        return true;
     }
 
     private static Configured configured(Project project) throws IOException {
@@ -506,4 +521,45 @@ final class DevAndTestRunner {
     record Configured(String written, List<String> processorOptions) {
     }
 
+    // How the launcher of development mode ended, or that it runs on: by itself, to start again with what the
+    // project file or the .env file says, to start again with a library that was compiled, or to compile the
+    // sources again with other options
+    private enum Ended {
+        RUNNING,
+        EXITED,
+        RESTART,
+        LIBRARY,
+        RECOMPILE
+    }
+
+    /**
+     * What development mode compiles a library that changed with.
+     *
+     * @param project   the project
+     * @param libraries the libraries of the project
+     * @param options   what the command was asked
+     * @param jvm       what starts the JVM of the compile tool
+     */
+    private record Watching(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) {
+    }
+
+    // What development mode watches while the launcher runs: when the project file and the .env file were written,
+    // the sources of the libraries, and the configuration with the options of the processors the sources were
+    // compiled with
+    private static final class Watched {
+        private final Path projectFile;
+        private final Path envFile;
+        private final List<String> processorOptions;
+        private long projectWritten;
+        private long envWritten;
+        private String libraryFiles;
+        private String configured;
+
+        private Watched(Path projectFile, Path envFile, String configured, List<String> processorOptions) {
+            this.projectFile = projectFile;
+            this.envFile = envFile;
+            this.configured = configured;
+            this.processorOptions = processorOptions;
+        }
+    }
 }
