@@ -32,6 +32,8 @@ import java.util.Map;
 public record ProjectModel(Project project,
                              BuildSystem buildSystem,
                              Settings settings) {
+    private static final String JVM_MODE = "jvm";
+    private static final String NATIVE_MODE = "native";
 
     /**
      * Project table.
@@ -146,10 +148,10 @@ public record ProjectModel(Project project,
      * @param legacyMode the legacy JVM/native build mode represented by this format
      */
     public record PackagingFormat(String value, String legacyMode) {
-        public static final PackagingFormat FAT_JAR = new PackagingFormat("fat-jar", "jvm");
-        public static final PackagingFormat DOCKER_JVM = new PackagingFormat("docker-jvm", "jvm");
-        public static final PackagingFormat DOCKER_NATIVE = new PackagingFormat("docker-native", "native");
-        public static final PackagingFormat DOCKER_CREMA = new PackagingFormat("docker-crema", "native");
+        public static final PackagingFormat FAT_JAR = new PackagingFormat("fat-jar", JVM_MODE);
+        public static final PackagingFormat DOCKER_JVM = new PackagingFormat("docker-jvm", JVM_MODE);
+        public static final PackagingFormat DOCKER_NATIVE = new PackagingFormat("docker-native", NATIVE_MODE);
+        public static final PackagingFormat DOCKER_CREMA = new PackagingFormat("docker-crema", NATIVE_MODE);
 
         /**
          * The formats the projects of every language can have, in the order they are listed.

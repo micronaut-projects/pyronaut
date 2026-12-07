@@ -710,44 +710,60 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 )));
             }
             for (InstallScope installScope : scopes) {
-                try {
-                    MavenClasspathResolver.ResolvedScopeDetails details = futures.get(installScope).get();
-                    progressReporter.finishScope(installScope, details.classpath().size());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Dependency resolution was interrupted", e);
-                } catch (ExecutionException e) {
-                    RuntimeException failure = e.getCause() instanceof RuntimeException runtime
-                        ? runtime
-                        : new IllegalStateException("Dependency resolution failed", e.getCause());
-                    failures.put(installScope, failure);
-                    progressReporter.failScope(installScope);
-                }
+                awaitScope(installScope, futures.get(installScope), failures, progressReporter);
             }
         }
         for (InstallScope installScope : scopes) {
             RuntimeException failure = failures.get(installScope);
             if (failure == null) {
                 renderer.renderScope(installScope, futures.get(installScope).resultNow().root());
-            } else if (failure instanceof ProjectModelException e
-                && e.getCause() instanceof DependencyResolutionException dependencyResolutionException) {
-                resolutionFailure = true;
-                renderer.renderResolutionError(
-                    installScope,
-                    DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyResolutionException)
-                );
-            } else if (failure instanceof ProjectModelException e
-                && e.getCause() instanceof DependencyCollectionException dependencyCollectionException) {
-                resolutionFailure = true;
-                renderer.renderResolutionError(
-                    installScope,
-                    DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyCollectionException)
-                );
             } else {
-                throw failure;
+                renderResolutionFailure(renderer, installScope, failure);
+                resolutionFailure = true;
             }
         }
         return resolutionFailure ? InstallExitCode.RESOLUTION_ERROR.code() : InstallExitCode.SUCCESS.code();
+    }
+
+    // Waits for the resolution of a scope, and notes its failure where it failed
+    private static void awaitScope(InstallScope installScope,
+                                   Future<MavenClasspathResolver.ResolvedScopeDetails> future,
+                                   Map<InstallScope, RuntimeException> failures,
+                                   InstallProgressReporter progressReporter) {
+        try {
+            MavenClasspathResolver.ResolvedScopeDetails details = future.get();
+            progressReporter.finishScope(installScope, details.classpath().size());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Dependency resolution was interrupted", e);
+        } catch (ExecutionException e) {
+            RuntimeException failure = e.getCause() instanceof RuntimeException runtime
+                ? runtime
+                : new IllegalStateException("Dependency resolution failed", e.getCause());
+            failures.put(installScope, failure);
+            progressReporter.failScope(installScope);
+        }
+    }
+
+    // Renders a scope that could not be resolved, and throws any other failure
+    private static void renderResolutionFailure(DependencyTreeRenderer renderer,
+                                                InstallScope installScope,
+                                                RuntimeException failure) {
+        if (failure instanceof ProjectModelException e
+            && e.getCause() instanceof DependencyResolutionException dependencyResolutionException) {
+            renderer.renderResolutionError(
+                installScope,
+                DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyResolutionException)
+            );
+        } else if (failure instanceof ProjectModelException e
+            && e.getCause() instanceof DependencyCollectionException dependencyCollectionException) {
+            renderer.renderResolutionError(
+                installScope,
+                DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyCollectionException)
+            );
+        } else {
+            throw failure;
+        }
     }
 
     private Path resolveLocalRepository(Path root) {

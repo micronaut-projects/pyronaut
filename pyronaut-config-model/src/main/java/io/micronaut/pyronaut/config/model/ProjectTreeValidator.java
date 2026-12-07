@@ -73,74 +73,86 @@ final class ProjectTreeValidator {
 
     private void validateFieldValue(FieldSpec field, JsonNode value) {
         switch (field.type()) {
-            case STRING -> {
-                if (!value.isString()) {
-                    throw invalidType(field.canonicalPath(), "string");
-                }
-                validateEnumIfApplicable(field, value.getStringValue());
-            }
+            case STRING -> validateString(field, value);
             case BOOLEAN -> {
                 if (!value.isBoolean()) {
                     throw invalidType(field.canonicalPath(), "boolean");
                 }
             }
-            case INTEGER -> {
-                Number raw = value.isNumber() ? value.getNumberValue() : null;
-                if (!(raw instanceof Integer || raw instanceof Long || raw instanceof BigInteger)) {
-                    throw invalidType(field.canonicalPath(), "integer");
-                }
-                BigInteger integer = raw instanceof BigInteger bigInteger
-                    ? bigInteger
-                    : BigInteger.valueOf(raw.longValue());
-                if (integer.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0
-                    || integer.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) < 0) {
-                    throw new ProjectModelException("Invalid value for '" + name(field.canonicalPath()) + "': integer out of range");
-                }
-            }
-            case STRING_ARRAY -> {
-                if (!value.isArray()) {
-                    throw invalidType(field.canonicalPath(), "array");
-                }
-                for (int i = 0; i < value.size(); i++) {
-                    JsonNode element = value.get(i);
-                    if (element == null || !element.isString()) {
-                        throw new ProjectModelException(
-                            "Invalid type for '" + name(field.canonicalPath()) + "[" + i + "]': expected string");
-                    }
-                }
-            }
-            case STRING_MAP -> {
-                if (!value.isObject()) {
-                    throw invalidType(field.canonicalPath(), kind.table());
-                }
-                for (Map.Entry<String, JsonNode> entry : value.entries()) {
-                    JsonNode entryValue = entry.getValue();
-                    if (entryValue == null || !entryValue.isString()) {
-                        throw new ProjectModelException(
-                            "Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string");
-                    }
-                }
-            }
-            case STRING_ARRAY_MAP -> {
-                if (!value.isObject()) {
-                    throw invalidType(field.canonicalPath(), kind.table());
-                }
-                for (Map.Entry<String, JsonNode> entry : value.entries()) {
-                    JsonNode array = entry.getValue();
-                    if (array == null || !array.isArray()) {
-                        throw new ProjectModelException(
-                            "Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected array");
-                    }
-                    for (JsonNode item : array.values()) {
-                        if (item == null || !item.isString()) {
-                            throw new ProjectModelException(
-                                "Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey()
-                                    + "': expected string array");
-                        }
-                    }
-                }
-            }
+            case INTEGER -> validateInteger(field, value);
+            case STRING_ARRAY -> validateStringArray(field, value);
+            case STRING_MAP -> validateStringMap(field, value);
+            case STRING_ARRAY_MAP -> validateStringArrayMap(field, value);
             default -> throw new IllegalArgumentException("Unsupported field type: " + field.type());
+        }
+    }
+
+    private void validateString(FieldSpec field, JsonNode value) {
+        if (!value.isString()) {
+            throw invalidType(field.canonicalPath(), "string");
+        }
+        validateEnumIfApplicable(field, value.getStringValue());
+    }
+
+    private void validateInteger(FieldSpec field, JsonNode value) {
+        Number raw = value.isNumber() ? value.getNumberValue() : null;
+        if (!(raw instanceof Integer || raw instanceof Long || raw instanceof BigInteger)) {
+            throw invalidType(field.canonicalPath(), "integer");
+        }
+        BigInteger integer = raw instanceof BigInteger bigInteger
+            ? bigInteger
+            : BigInteger.valueOf(raw.longValue());
+        if (integer.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0
+            || integer.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) < 0) {
+            throw new ProjectModelException("Invalid value for '" + name(field.canonicalPath()) + "': integer out of range");
+        }
+    }
+
+    private void validateStringArray(FieldSpec field, JsonNode value) {
+        if (!value.isArray()) {
+            throw invalidType(field.canonicalPath(), "array");
+        }
+        for (int i = 0; i < value.size(); i++) {
+            JsonNode element = value.get(i);
+            if (element == null || !element.isString()) {
+                throw new ProjectModelException(
+                    "Invalid type for '" + name(field.canonicalPath()) + "[" + i + "]': expected string");
+            }
+        }
+    }
+
+    private void validateStringMap(FieldSpec field, JsonNode value) {
+        if (!value.isObject()) {
+            throw invalidType(field.canonicalPath(), kind.table());
+        }
+        for (Map.Entry<String, JsonNode> entry : value.entries()) {
+            JsonNode entryValue = entry.getValue();
+            if (entryValue == null || !entryValue.isString()) {
+                throw new ProjectModelException(
+                    "Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string");
+            }
+        }
+    }
+
+    private void validateStringArrayMap(FieldSpec field, JsonNode value) {
+        if (!value.isObject()) {
+            throw invalidType(field.canonicalPath(), kind.table());
+        }
+        for (Map.Entry<String, JsonNode> entry : value.entries()) {
+            validateStringArrayEntry(field, entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void validateStringArrayEntry(FieldSpec field, String key, JsonNode array) {
+        if (array == null || !array.isArray()) {
+            throw new ProjectModelException(
+                "Invalid type for '" + name(field.canonicalPath()) + "." + key + "': expected array");
+        }
+        for (JsonNode item : array.values()) {
+            if (item == null || !item.isString()) {
+                throw new ProjectModelException(
+                    "Invalid type for '" + name(field.canonicalPath()) + "." + key + "': expected string array");
+            }
         }
     }
 
@@ -173,19 +185,26 @@ final class ProjectTreeValidator {
         Set<String> shorthands = new HashSet<>();
         for (FieldSpec field : kind.fields()) {
             for (String path : kind.paths(field)) {
-                fields.add(path);
-                for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
-                    sections.add(path.substring(0, dot));
-                }
-                if (kind.shorthand(field)) {
-                    int lastDot = path.lastIndexOf('.');
-                    if (lastDot > 0) {
-                        shorthands.add(path.substring(0, lastDot));
-                    }
-                }
+                addPath(path, kind.shorthand(field), fields, sections, shorthands);
             }
         }
         refuseUnknown(settings, kind.settings(), fields, sections, shorthands);
+    }
+
+    // a field's path, the sections it is in and, where a string may stand for its section, that section
+    private static void addPath(String path,
+                                boolean shorthand,
+                                Set<String> fields,
+                                Set<String> sections,
+                                Set<String> shorthands) {
+        fields.add(path);
+        for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
+            sections.add(path.substring(0, dot));
+        }
+        int lastDot = path.lastIndexOf('.');
+        if (shorthand && lastDot > 0) {
+            shorthands.add(path.substring(0, lastDot));
+        }
     }
 
     private void refuseUnknown(JsonNode table,
@@ -195,27 +214,33 @@ final class ProjectTreeValidator {
                                Set<String> shorthands) {
         for (Map.Entry<String, JsonNode> entry : table.entries()) {
             String at = path + "." + entry.getKey();
-            JsonNode value = entry.getValue();
             // a key is one name: a key "a.b" is no section a with a setting b, which the readers would not find
             if (entry.getKey().indexOf('.') >= 0) {
                 throw new ProjectModelException("Unknown setting '" + at + "': a key names one setting or section, and nests by an object");
             }
-            if (fields.contains(at)) {
-                continue;
+            if (!fields.contains(at)) {
+                if (!sections.contains(at)) {
+                    throw new ProjectModelException(
+                        "Unknown setting '" + at + "'" + known(path, entry.getKey(), fields, sections));
+                }
+                refuseUnknownInSection(entry.getValue(), at, fields, sections, shorthands);
             }
-            if (!sections.contains(at)) {
-                throw new ProjectModelException(
-                    "Unknown setting '" + at + "'" + known(path, entry.getKey(), fields, sections));
-            }
-            if (value == null || value.isNull()) {
-                continue;
-            }
-            if (value.isObject()) {
-                refuseUnknown(value, at, fields, sections, shorthands);
-            } else if (!(value.isString() && shorthands.contains(at))) {
-                throw new ProjectModelException(
-                    "Invalid type for '" + at + "': expected " + (shorthands.contains(at) ? "string or " : "") + kind.table());
-            }
+        }
+    }
+
+    private void refuseUnknownInSection(JsonNode value,
+                                        String at,
+                                        Set<String> fields,
+                                        Set<String> sections,
+                                        Set<String> shorthands) {
+        if (value == null || value.isNull()) {
+            return;
+        }
+        if (value.isObject()) {
+            refuseUnknown(value, at, fields, sections, shorthands);
+        } else if (!(value.isString() && shorthands.contains(at))) {
+            throw new ProjectModelException(
+                "Invalid type for '" + at + "': expected " + (shorthands.contains(at) ? "string or " : "") + kind.table());
         }
     }
 
