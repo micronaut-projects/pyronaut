@@ -1,0 +1,242 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.context.typescript.TypeScriptApplication;
+import io.micronaut.pyronaut.toolchain.JavaToolchain;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * The commands that start the tools and the application, on a project whose dependencies were resolved before, with
+ * classes of the tests standing in for the compile tool, the tool of the npm packages and the application.
+ */
+class MicronautMainBuildTest {
+
+    @TempDir
+    Path directory;
+
+    private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    private PrintStream originalOut;
+    private PrintStream originalErr;
+    private Path project;
+    private Path localRepository;
+
+    @BeforeEach
+    void prepareProject() throws IOException, URISyntaxException {
+        // the tools run with a GraalVM, which the command finds as it would for a user
+        assumeTrue(JavaToolchain.ofThisMachine(line -> { }).find(JavaToolchain.JAVA_VERSION).isPresent(), "no GraalVM to run the tools with");
+        originalOut = System.out;
+        originalErr = System.err;
+        System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        project = directory.resolve("shop").toAbsolutePath().normalize();
+        localRepository = Files.createDirectories(directory.resolve("m2")).toAbsolutePath().normalize();
+        Files.createDirectories(project);
+        Files.writeString(project.resolve(Project.FILE_NAME), """
+            {
+              "name": "shop",
+              "version": "1.0.0",
+              "dependencies": { "zod": "^4.1.0" },
+              "devDependencies": { "vitest": "^5.1.0" },
+              "micronaut": {
+                "repositories": ["mavenCentral"],
+                "sources": { "typescript": "src", "typescriptTest": "test" }
+              }
+            }
+            """);
+        Files.createDirectories(project.resolve("src"));
+        Files.writeString(project.resolve("src/main.ts"), "export {}\n");
+        Files.createDirectories(project.resolve("test/api"));
+        Files.writeString(project.resolve("test/books.test.ts"), "");
+        Files.writeString(project.resolve("test/api/orders-v2.spec.ts"), "");
+        Files.writeString(project.resolve("test/README.md"), "");
+        Files.createDirectories(project.resolve("resources"));
+        Files.writeString(project.resolve("resources/application.json"), "{}\n");
+        Path tsc = project.resolve("node_modules/@typescript/typescript-" + platform() + "-" + cpu() + "/lib/" + (platform().equals("win32") ? "tsc.exe" : "tsc"));
+        Files.createDirectories(tsc.getParent());
+        Files.writeString(tsc, "");
+        for (String name : List.of("zod", "vitest")) {
+            Files.createDirectories(project.resolve("node_modules").resolve(name));
+            Files.writeString(project.resolve("node_modules").resolve(name).resolve("package.json"), "{\"name\": \"" + name + "\"}");
+        }
+
+        // resolved before: the tools run on the class path of these tests, the application on the classes that
+        // stand in for it, and development mode on nothing it can start with
+        Path empty = Files.createDirectories(directory.resolve("empty"));
+        Path testClasses = Path.of(TypeScriptApplication.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        List<String> testClasspath = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
+            .filter(entry -> !entry.isBlank() && Files.exists(Path.of(entry)))
+            .toList();
+        writeClasspath("build", testClasspath);
+        writeClasspath("runtime", List.of(testClasses.toString()));
+        writeClasspath("development-runtime", List.of(empty.toString()));
+        writeClasspath("test", List.of(empty.toString()));
+        String[] options = {"sync", "--offline"};
+        Path stamp = project.resolve(".micronaut/resolved/sync.sha256");
+        Files.writeString(stamp, MicronautMain.syncInputs(Project.load(project), MicronautMain.Options.parse(options),
+            project.resolve("micronaut.lock"), localRepository));
+    }
+
+    @AfterEach
+    void restoreOutput() {
+        if (originalOut != null) {
+            System.setOut(originalOut);
+            System.setErr(originalErr);
+        }
+    }
+
+    @Test
+    void syncCompilesTheSourcesAndWritesTheConfigurationAnEditorReads() throws IOException {
+        assertEquals(0, command("sync", "--timings"), this::err);
+
+        assertTrue(err().contains("[micronaut] dependencies (as resolved before) in "), this::err);
+        assertTrue(err().contains("[micronaut] sources compiled in "), this::err);
+        assertEquals("{\n  \"extends\": \"./.micronaut/work/main/tsconfig.editor.json\"\n}\n", Files.readString(project.resolve("tsconfig.json")));
+        List<String> arguments = Files.readAllLines(project.resolve(".micronaut/work/main/arguments.txt"));
+        assertEquals(project.resolve("src").toString(), arguments.get(arguments.indexOf("--sources") + 1));
+        assertEquals(project.resolve("node_modules").toString(), arguments.get(arguments.indexOf("--node-modules") + 1));
+
+        // a configuration of the project's own is left alone
+        Files.writeString(project.resolve("tsconfig.json"), "{}");
+        assertEquals(0, command("sync"));
+        assertEquals("{}", Files.readString(project.resolve("tsconfig.json")));
+    }
+
+    @Test
+    void buildWritesTheJarOfTheApplicationAndCleanRemovesIt() throws IOException {
+        assertEquals(0, command("build", "--timings"), this::err);
+
+        Path jar = project.resolve("dist/shop-1.0.0.jar");
+        assertTrue(Files.isRegularFile(jar));
+        assertEquals("dist" + File.separator + "shop-1.0.0.jar", out().trim());
+        assertTrue(err().contains("warning: zod/index.js needs the module fs of Node.js"), this::err);
+        assertTrue(err().contains("[micronaut] jar written in "), this::err);
+        Path packages = project.resolve(".micronaut/npm/main/packages.txt");
+        assertEquals(List.of("zod"), Files.readAllLines(packages));
+
+        // the npm packages did not change: their modules are not written again
+        Files.delete(packages);
+        assertEquals(0, command("build"));
+        assertFalse(Files.exists(packages));
+
+        assertEquals(0, command("clean"));
+        assertFalse(Files.exists(project.resolve("dist")));
+        assertFalse(Files.exists(project.resolve(".micronaut")));
+    }
+
+    @Test
+    void runStartsTheApplicationWithItsArguments() throws IOException {
+        assertEquals(0, command("run", "--", "--port", "8081"), this::err);
+
+        assertEquals(List.of("--port", "8081"), Files.readAllLines(project.resolve("ran.txt")));
+    }
+
+    @Test
+    void aCompilationThatFailsEndsTheCommandWithItsStatus() throws IOException {
+        Files.writeString(project.resolve("src/exit-status"), "3");
+
+        assertEquals(3, command("sync"));
+        assertEquals(3, command("build"));
+        assertEquals(3, command("run"));
+        assertFalse(Files.exists(project.resolve("dist")));
+    }
+
+    @Test
+    void aProjectWithoutSourcesSaysSo() throws IOException {
+        try (Stream<Path> files = Files.walk(project.resolve("src"))) {
+            for (Path file : files.sorted((a, b) -> b.compareTo(a)).toList()) {
+                Files.delete(file);
+            }
+        }
+
+        assertEquals(8, command("build"));
+        assertTrue(err().contains("micronaut: The project has no sources: "), this::err);
+    }
+
+    @Test
+    void developmentModeAndTheTestsDescribeTheProjectToTheLauncher() throws IOException {
+        // the launcher cannot start without the development runtime, and the command ends with it
+        assertNotEquals(0, command("dev"));
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/dev/dev.properties")));
+
+        assertNotEquals(0, command("test", "--watch"));
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/test/test.properties")));
+        assertEquals(List.of("api.orders_v2_spec=test/api/orders-v2.spec.ts", "books_test=test/books.test.ts"),
+            Files.readAllLines(project.resolve(".micronaut/test/test-sources.properties")));
+        // the tests have Vitest among their npm packages, and hear nothing of its modules
+        assertEquals(List.of("zod", "vitest"), Files.readAllLines(project.resolve(".micronaut/npm/test/packages.txt")));
+        assertFalse(err().contains("warning: vitest"), this::err);
+    }
+
+    private int command(String... arguments) {
+        out.reset();
+        err.reset();
+        String[] options = Stream.concat(Stream.of(arguments[0], "--offline", "--project-dir", project.toString(), "--local-repository", localRepository.toString()),
+            Arrays.stream(arguments).skip(1)).toArray(String[]::new);
+        return MicronautMain.run(options);
+    }
+
+    private void writeClasspath(String scope, List<String> entries) throws IOException {
+        Path file = project.resolve(".micronaut/resolved").resolve(scope + ".classpath");
+        Files.createDirectories(file.getParent());
+        Files.write(file, entries);
+    }
+
+    private static String platform() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("mac")) {
+            return "darwin";
+        }
+        return os.contains("win") ? "win32" : "linux";
+    }
+
+    private static String cpu() {
+        String arch = System.getProperty("os.arch", "");
+        return arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+    }
+
+    private String out() {
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private String err() {
+        return err.toString(StandardCharsets.UTF_8);
+    }
+}

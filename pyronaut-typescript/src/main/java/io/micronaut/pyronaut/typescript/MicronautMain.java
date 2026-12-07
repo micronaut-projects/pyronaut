@@ -192,7 +192,7 @@ public final class MicronautMain {
         checkRepositories(localRepository);
         List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        String inputs = syncInputs(lock, localRepository);
+        String inputs = syncInputs(project, options, lock, localRepository);
         // --locked checks every artifact against the lock each time, and so takes nothing resolved before: an
         // artifact of the local repository may have changed since. A class path whose artifacts are not all there
         // any more, as after the local repository was pruned, is resolved again, which downloads them.
@@ -206,7 +206,7 @@ public final class MicronautMain {
                 Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            Files.writeString(stamp, syncInputs(lock, localRepository));
+            Files.writeString(stamp, syncInputs(project, options, lock, localRepository));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (declarations) {
@@ -228,8 +228,16 @@ public final class MicronautMain {
         }
     }
 
-    // The digest of what a resolution depends on: the project file, the lock, the local repository and the options
-    private String syncInputs(Path lock, Path localRepository) throws IOException {
+    /**
+     * @param project         the project
+     * @param options         what the command was asked
+     * @param lock            the lock of the project, which may not be there
+     * @param localRepository the local Maven repository
+     * @return the digest of what a resolution depends on: the project file, the lock, the local repository and the
+     *     options
+     * @throws IOException if the project file or the lock cannot be read
+     */
+    static String syncInputs(Project project, Options options, Path lock, Path localRepository) throws IOException {
         return digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
     }
