@@ -480,15 +480,6 @@ final class AddCommand {
         }
     }
 
-    /**
-     * What a merge did.
-     *
-     * @param done what was added, a line each, with {@code {}} where "would be " goes if nothing was written
-     * @param left what could not be added
-     */
-    record Result(List<String> done, List<String> left) {
-    }
-
     // A directory of the temporary directory that only the user can read and write. Where files have no POSIX
     // permissions, as on Windows, the temporary directory is the user's own.
     static Path privateTempDirectory(String prefix) throws IOException {
@@ -496,5 +487,14 @@ final class AddCommand {
             return Files.createTempDirectory(prefix, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         }
         return Files.createTempDirectory(prefix); // NOSONAR the temporary directory of a Windows user is the user's
+    }
+
+    /**
+     * What a merge did.
+     *
+     * @param done what was added, a line each, with {@code {}} where "would be " goes if nothing was written
+     * @param left what could not be added
+     */
+    record Result(List<String> done, List<String> left) {
     }
 }
