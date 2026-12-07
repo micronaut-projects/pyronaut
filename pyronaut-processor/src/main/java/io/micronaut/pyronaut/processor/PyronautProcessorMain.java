@@ -317,7 +317,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     private Integer process(Path root, RunState state) throws IOException {
         ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
             ? ExternalProjectLayout.read(root) : null;
-        ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PythonProject.FILE_NAME)) : readExternalConfiguration(root, modelReader);
+        ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PythonProject.FILE_NAME)) : readExternalConfiguration(root);
         Integer processedByDaemon = processInDaemon(root, model);
         if (processedByDaemon != null) {
             return processedByDaemon;
@@ -829,7 +829,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         return classpath;
     }
 
-    private static ProjectModel readExternalConfiguration(Path root, ProjectModelReader reader) {
+    private static ProjectModel readExternalConfiguration(Path root) {
         Path projectToml = root.resolve("project.toml");
         return Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
     }
