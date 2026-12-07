@@ -294,7 +294,11 @@ public final class JavaToolchain {
                 jdk = moveIntoPlace(top, kept, name);
             } catch (IOException | RuntimeException e) {
                 if (previous != null) {
-                    keepWorking = !putBack(previous, kept, working, e);
+                    // the download holds the only copy of the previous JDK until it is back in its place
+                    keepWorking = true;
+                    if (putBack(previous, kept, working, e)) {
+                        keepWorking = false;
+                    }
                 }
                 throw e;
             }
@@ -397,7 +401,11 @@ public final class JavaToolchain {
             failure.addSuppressed(restore);
             failure.addSuppressed(new IOException("The JDK that was in " + kept + " could not be put back, and is kept in "
                 + previous + ": move it back to " + kept + " to use it again"));
-            messages.accept("The JDK that was in " + kept + " is kept in " + previous + ": move it back to use it again");
+            try {
+                messages.accept("The JDK that was in " + kept + " is kept in " + previous + ": move it back to use it again");
+            } catch (RuntimeException report) {
+                failure.addSuppressed(report);
+            }
             return false;
         }
     }

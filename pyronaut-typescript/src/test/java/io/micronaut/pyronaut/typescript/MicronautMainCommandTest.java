@@ -119,9 +119,21 @@ class MicronautMainCommandTest {
     }
 
     @Test
+    void anExplicitSettingOfSonatypeSnapshotsIsLeftAsItIs() throws IOException {
+        Path local = Files.createDirectories(directory.resolve("empty-m2"));
+        writeProject("[\"mavenCentral\"]");
+        System.setProperty(SNAPSHOTS, "true");
+
+        assertEquals(4, MicronautMain.run(new String[]{"sync", "--offline", "--project-dir", directory.toString(),
+            "--local-repository", local.toString()}), this::err);
+        assertEquals("true", System.getProperty(SNAPSHOTS));
+    }
+
+    @Test
     void aResolutionThatCannotBeDoneOfflineFailsEveryCommandThatNeedsIt() throws IOException {
         Path local = Files.createDirectories(directory.resolve("empty-m2"));
         writeProject("[\"mavenCentral\"]");
+        System.clearProperty(SNAPSHOTS);
 
         for (String command : new String[]{"sync", "build", "run", "dev", "test"}) {
             err.reset();
@@ -129,8 +141,9 @@ class MicronautMainCommandTest {
                 "--local-repository", local.toString()}), command + ": " + err());
             assertTrue(err().startsWith("micronaut: "), this::err);
         }
-        // a command of this project resolves from the repositories it names
-        assertEquals("false", System.getProperty(SNAPSHOTS));
+        // a command of this project resolves from the repositories it names, unless the environment asks for
+        // Sonatype's snapshots: that setting is left as it is
+        assertEquals(System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null ? "false" : null, System.getProperty(SNAPSHOTS));
         assertFalse(Files.exists(directory.resolve("micronaut.lock")));
 
         // checked against a lock, or verified against the one there, it fails as well, and leaves the lock alone

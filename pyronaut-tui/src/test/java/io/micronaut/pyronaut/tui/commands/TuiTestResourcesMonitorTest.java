@@ -48,7 +48,7 @@ class TuiTestResourcesMonitorTest {
 
     @BeforeEach
     void startServer() throws IOException {
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::handle);
         server.start();
         serverUri = "http://127.0.0.1:" + server.getAddress().getPort();
