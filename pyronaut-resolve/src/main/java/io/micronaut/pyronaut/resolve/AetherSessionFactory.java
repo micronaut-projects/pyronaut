@@ -50,7 +50,6 @@ import org.eclipse.aether.util.repository.DefaultProxySelector;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -276,7 +275,7 @@ final class AetherSessionFactory {
                     checkRepositoryUrl(value, validateProjectTrust);
                     url = value;
                 } else {
-                    url = repositoryPath(value, projectDirectory, validateProjectTrust).toUri().toString();
+                    url = repositoryPath(value, projectDirectory).toUri().toString();
                 }
                 resolved.put(id, newRemoteRepository(id, url, forceUpdates));
             }
@@ -315,35 +314,12 @@ final class AetherSessionFactory {
             || normalized.equals("[::1]");
     }
 
-    static Path repositoryPath(String value, Path projectDirectory, boolean validateProjectTrust) {
+    // A relative path is read from the project directory, and may name a directory beside the project, such as a
+    // repository a build writes next to it: an absolute path or a file: URL could name the same directory.
+    static Path repositoryPath(String value, Path projectDirectory) {
         Path declared = Path.of(value);
-        Path normalizedProject = projectDirectory == null ? null : projectDirectory.toAbsolutePath().normalize();
-        boolean relative = !declared.isAbsolute();
-        Path path = relative && normalizedProject != null ? normalizedProject.resolve(declared) : declared;
-        Path resolved = path.toAbsolutePath().normalize();
-        if (validateProjectTrust && normalizedProject != null && relative && !isWithin(resolved, normalizedProject)) {
-            throw new ProjectModelException("Project repository path escapes project directory: " + value);
-        }
-        return resolved;
-    }
-
-    // Within the project as written, and where the path exists, also once its links are followed.
-    private static boolean isWithin(Path path, Path project) {
-        if (!path.startsWith(project)) {
-            return false;
-        }
-        Path existing = path;
-        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
-            existing = existing.getParent();
-        }
-        if (existing == null) {
-            return true;
-        }
-        try {
-            return existing.toRealPath().startsWith(project.toRealPath());
-        } catch (IOException e) {
-            return false;
-        }
+        Path path = declared.isAbsolute() || projectDirectory == null ? declared : projectDirectory.toAbsolutePath().resolve(declared);
+        return path.toAbsolutePath().normalize();
     }
 
     static boolean evictResolvedArtifacts(Path localRepositoryPath, DependencyResult result) {
