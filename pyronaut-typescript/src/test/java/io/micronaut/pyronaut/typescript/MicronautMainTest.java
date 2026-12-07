@@ -346,6 +346,38 @@ class MicronautMainTest {
     }
 
     @Test
+    void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // a fixture no configuration includes, larger than a configuration can be
+        Files.write(Files.createDirectories(resources.resolve("fixtures")).resolve("logback-export.xml"), new byte[2 * 1024 * 1024]);
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources), project);
+
+        assertEquals(Set.of("com.example.Appender"), logged.classes());
+        assertEquals(Set.of("logback.xml"), logged.resources());
+    }
+
+    @Test
+    void theConfigurationOfLogbackForTestsThatAJarAloneHasIsReadBesideTheProjectsOwn(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // the class path's only logback-test.xml, which Logback reads before logback.xml
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logback-test.xml"));
+            zip.write("<configuration><encoder class=\"com.example.LibraryEncoder\"/></configuration>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources, jar), project);
+
+        assertEquals(Set.of("com.example.Appender", "com.example.LibraryEncoder"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logback-test.xml"), logged.resources());
+    }
+
+    @Test
     void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefused(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));

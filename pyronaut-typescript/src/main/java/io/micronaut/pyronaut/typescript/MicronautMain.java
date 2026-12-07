@@ -856,11 +856,11 @@ public final class MicronautMain {
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
         Map<String, Path> named = resourceFiles(classpath);
+        // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
+        // a configuration is is no configuration unless one includes it
         Deque<NativeLogback.Include> configurations = new ArrayDeque<>();
-        for (String name : named.keySet()) {
-            if (NativeLogback.isConfiguration(name)) {
-                configurations.add(new NativeLogback.Include(false, name));
-            }
+        for (String name : NativeLogback.entryConfigurations()) {
+            configurations.add(new NativeLogback.Include(false, name));
         }
         Set<String> logged = new TreeSet<>();
         Set<String> resources = new TreeSet<>();
