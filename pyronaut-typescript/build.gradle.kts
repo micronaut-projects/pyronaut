@@ -92,6 +92,8 @@ val npmVersion = providers.gradleProperty("npm.version")
     .orElse(project.version.toString())
 
 val commandVersions = tasks.register<GenerateCommandVersionsTask>("commandVersions") {
+    group = "build"
+    description = "Generates the versions of Micronaut and of the command that the command reports."
     coreVersion.set(providers.gradleProperty("pyronaut.micronaut.core.version"))
     platformVersion.set(providers.gradleProperty("pyronaut.micronaut.platform.version"))
     metadataVersion.set(libs.versions.graalvm.reachability.metadata)
@@ -256,6 +258,7 @@ val cleanNpmDist = tasks.register<Delete>("cleanNpmDist") {
 // The archives npm publishes, as `npm pack` names them
 fun npmArchive(name: String, assembled: TaskProvider<Sync>, archive: Provider<String>) = tasks.register<Tar>("npm${name}Archive") {
     group = "npm"
+    description = "Packs the npm package $name as npm pack does."
     dependsOn(cleanNpmDist)
     compression = Compression.GZIP
     archiveFileName.set(archive)
