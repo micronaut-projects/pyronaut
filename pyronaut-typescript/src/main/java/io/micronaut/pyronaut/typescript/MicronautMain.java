@@ -236,21 +236,7 @@ public final class MicronautMain {
 
     static int run(String[] args) {
         if (args.length > 0 && List.of("create", "generate", "g", "add").contains(args[0])) {
-            // no project yet, or nothing of it to resolve: the options of these are their own
-            List<String> rest = List.of(args).subList(1, args.length);
-            try {
-                return switch (args[0]) {
-                    case "create" -> CreateCommand.run(rest);
-                    case "add" -> AddCommand.run(rest);
-                    default -> GenerateCommand.run(rest);
-                };
-            } catch (IOException e) {
-                System.err.println("micronaut: " + e.getMessage());
-                return 1;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return 130;
-            }
+            return withoutProject(args[0], List.of(args).subList(1, args.length));
         }
         Options options;
         try {
@@ -307,6 +293,23 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 130;
+        }
+    }
+
+    // There is no project yet, or nothing of it to resolve: the options of these commands are their own
+    private static int withoutProject(String command, List<String> args) {
+        try {
+            return switch (command) {
+                case "create" -> CreateCommand.run(args);
+                case "add" -> AddCommand.run(args);
+                default -> GenerateCommand.run(args);
+            };
+        } catch (IOException e) {
+            System.err.println(ERROR_PREFIX + e.getMessage());
+            return 1;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 130;
