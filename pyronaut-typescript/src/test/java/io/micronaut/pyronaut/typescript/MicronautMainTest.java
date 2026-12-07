@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.resolve.InstallScope;
 import io.micronaut.pyronaut.resolve.ProjectDependencies;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -370,6 +371,29 @@ class MicronautMainTest {
         assertEquals(List.of("my_feature.*"), MicronautMain.testPatterns(project, List.of("test/my-feature")));
     }
     @Test
+    void theOutputIsKeptForTheOptionsTheCompilerIsToldOfNotForAnEditSinceTheyWereRead(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"notes\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false}}}");
+        Project project = Project.load(directory);
+        List<String> read = ProcessorOptions.of(project.resourceRoots());
+        Path state = Files.createDirectories(project.state().resolve("classes").resolve("dev-typescript-work"));
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", List.of(state), read);
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+
+        // edited after the options were read for the compiler: the output stays for the options it was told of
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev", List.of(state), read);
+        assertTrue(Files.isRegularFile(state.resolve("state")));
+        List<String> now = ProcessorOptions.of(project.resourceRoots());
+        assertNotEquals(read, now, "the edit switches other options on");
+        // and the compiler is told of those that were read, which the output was kept for
+        List<String> told = project.sourceOptions(true, read);
+        assertTrue(told.containsAll(read));
+        assertFalse(told.containsAll(now), told.toString());
+    }
+
+    @Test
     void outputCompiledWithOtherSecurityOptionsIsCompiledAnew(@TempDir Path directory) throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"name\": \"notes\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
         Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
@@ -424,7 +448,40 @@ class MicronautMainTest {
             zip.write("<included><encoder class=\"ch.qos.logback.classic.encoder.JsonEncoder\"/></included>".getBytes(StandardCharsets.UTF_8));
         }
 
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources, jar), project);
         assertEquals(Set.of("com.example.LocalAppender", "com.example.JarAppender", "ch.qos.logback.classic.encoder.JsonEncoder"),
-            BuildCommand.loggedClasses(List.of(resources, jar), project));
+            logged.classes());
+        // the jar has no metadata of its own: what is included of it, at any depth, is a resource of the image
+        assertEquals(Set.of("logback.xml", "logging/appenders.xml", "logging/encoders.xml"), logged.resources());
+    }
+
+    @Test
+    void aFileOfLogbackThatALinkOfTheProjectLeadsOutOfItToIsNotRead(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"logging/linked.xml\"/></configuration>");
+        Path outside = Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        try {
+            Files.createSymbolicLink(Files.createDirectories(project.resolve("logging")).resolve("linked.xml"), outside);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+
+        assertEquals(Set.of(), BuildCommand.logged(List.of(resources), project).classes());
+    }
+
+    @Test
+    void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefused(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include resource=\"logging/large.xml\"/></configuration>");
+        Path jar = directory.resolve("large.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logging/large.xml"));
+            zip.write(new byte[2 * 1024 * 1024]);
+        }
+
+        IOException refused = assertThrows(IOException.class, () -> BuildCommand.logged(List.of(resources, jar), project));
+        assertTrue(refused.getMessage().contains("logging/large.xml"), refused.getMessage());
     }
 }

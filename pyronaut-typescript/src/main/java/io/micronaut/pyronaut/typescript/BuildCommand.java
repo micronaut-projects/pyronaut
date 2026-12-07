@@ -53,6 +53,9 @@ final class BuildCommand {
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
+    // how large a configuration of Logback that is read for a native executable can be, and how many it includes
+    private static final int MAX_LOGBACK_CONFIGURATION_BYTES = 1024 * 1024;
+    private static final int MAX_LOGBACK_CONFIGURATIONS = 1024;
 
     private BuildCommand() {
     }
@@ -340,13 +343,15 @@ final class BuildCommand {
     private static Path imageResources(Project project, List<Path> classpath, List<Path> libraryJars) throws IOException {
         Set<String> resources = new TreeSet<>(jarResourceNames(libraryJars));
         resources.addAll(resourceFiles(classpath).keySet());
-        Set<String> logged = loggedClasses(classpath, project.directory());
+        Logged logged = logged(classpath, project.directory());
+        // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
+        resources.addAll(logged.resources());
         Path directory = project.state().resolve("native").resolve("resources");
         JvmCommand.write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
-        if (logged.isEmpty()) {
+        if (logged.classes().isEmpty()) {
             Files.deleteIfExists(directory.resolve(NativeLogback.FILE_NAME));
         } else {
-            JvmCommand.write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
+            JvmCommand.write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged.classes()));
         }
         return directory;
     }
@@ -371,16 +376,12 @@ final class BuildCommand {
     }
 
     /**
-     * The classes the configurations of Logback among the resources name, and those of what they include, by
-     * whatever name, as Logback finds it: a resource on the whole class path, its jars as well, and a file relative to
-     * the directory the application runs in, which is the project's.
-     *
      * @param classpath the class path of the image
      * @param directory the directory of the project
-     * @return the names of the classes
-     * @throws IOException if a configuration cannot be read
+     * @return what the configurations of Logback need of the image
+     * @throws IOException if a configuration cannot be read, or is larger than a configuration can be
      */
-    static Set<String> loggedClasses(List<Path> classpath, Path directory) throws IOException {
+    static Logged logged(List<Path> classpath, Path directory) throws IOException {
         Map<String, Path> named = resourceFiles(classpath);
         Deque<NativeLogback.Include> configurations = new ArrayDeque<>();
         for (String name : named.keySet()) {
@@ -389,26 +390,54 @@ final class BuildCommand {
             }
         }
         Set<String> logged = new TreeSet<>();
+        Set<String> resources = new TreeSet<>();
         Set<NativeLogback.Include> read = new HashSet<>();
         while (!configurations.isEmpty()) {
             NativeLogback.Include include = configurations.poll();
             if (!read.add(include)) {
                 continue;
             }
+            if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
+                throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
+            }
             byte[] configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
             if (configuration != null) {
+                if (!include.file()) {
+                    resources.add(include.path());
+                }
                 NativeLogback.Configuration names = NativeLogback.read(configuration);
                 logged.addAll(names.classes());
                 configurations.addAll(names.includes());
             }
         }
-        return logged;
+        return new Logged(logged, resources);
     }
 
-    // A file a configuration of Logback includes, where it is one
+    // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
+    // no link of the project leads out of it
     private static byte[] includedFile(Path directory, String path) throws IOException {
-        Path file = directory.resolve(path).normalize();
-        return file.startsWith(directory.normalize()) && Files.isRegularFile(file) ? Files.readAllBytes(file) : null;
+        Path root = directory.toRealPath();
+        Path file = root.resolve(path).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
+            return null;
+        }
+        Path real = file.toRealPath();
+        if (!real.startsWith(root)) {
+            return null;
+        }
+        try (InputStream in = Files.newInputStream(real)) {
+            return configuration(in, path);
+        }
+    }
+
+    // A configuration of Logback, which is a small file: one larger than a configuration can be is refused rather
+    // than read whole
+    private static byte[] configuration(InputStream in, String name) throws IOException {
+        byte[] read = in.readNBytes(MAX_LOGBACK_CONFIGURATION_BYTES + 1);
+        if (read.length > MAX_LOGBACK_CONFIGURATION_BYTES) {
+            throw new IOException("The configuration of Logback " + name + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+        }
+        return read;
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
@@ -417,14 +446,19 @@ final class BuildCommand {
             if (Files.isDirectory(entry)) {
                 Path file = named.get(name);
                 if (file != null && file.startsWith(entry)) {
-                    return Files.readAllBytes(file);
+                    try (InputStream in = Files.newInputStream(file)) {
+                        return configuration(in, name);
+                    }
                 }
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
                 try (ZipFile zip = new ZipFile(entry.toFile())) {
                     ZipEntry found = zip.getEntry(name);
                     if (found != null && !found.isDirectory()) {
+                        if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
+                            throw new IOException("The configuration of Logback " + name + " in " + entry.getFileName() + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+                        }
                         try (InputStream in = zip.getInputStream(found)) {
-                            return in.readAllBytes();
+                            return configuration(in, name + " in " + entry.getFileName());
                         }
                     }
                 }
@@ -492,4 +526,17 @@ final class BuildCommand {
         }
         return libraries;
     }
+
+    /**
+     * What the configurations of Logback among the resources need of an image, and what they include, by whatever
+     * name, as Logback finds it: a resource on the whole class path, its jars as well, and a file relative to the
+     * directory the application runs in, which is the project's.
+     *
+     * @param classes   the names of the classes they name, which Logback makes by reflection
+     * @param resources the names of the resources of the class path they include, at any depth: an image has a
+     *                  resource of a jar only where it is told of it
+     */
+    record Logged(Set<String> classes, Set<String> resources) {
+    }
+
 }

@@ -40,8 +40,10 @@ final class TypeScriptCompiler {
         if (!Files.isDirectory(sources)) {
             throw new IllegalStateException("The project has no sources: " + sources + " is no directory");
         }
+        // read once: the output is kept for the options the compiler is told of
+        List<String> processorOptions = application ? ProcessorOptions.of(project.resourceRoots()) : List.of();
         if (application) {
-            forgetOutputOfOtherOptions(project, kind, List.of(project.classes(kind), project.work(kind)));
+            forgetOutputOfOtherOptions(project, kind, List.of(project.classes(kind), project.work(kind)), processorOptions);
         }
         List<Path> buildClasspath = DependencySync.classpath(project, libraries, "build");
         List<Path> effectiveClasspath = DependencySync.withBuildScope(against, buildClasspath);
@@ -54,7 +56,7 @@ final class TypeScriptCompiler {
             "--classpath", String.join(File.pathSeparator, effectiveClasspath.stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(),
             "--work", project.work(kind).toString()));
-        toolArgs.addAll(project.compilerOptions(application));
+        toolArgs.addAll(project.compilerOptions(application, processorOptions));
         Path documentation = project.sourcesFile(application ? "runtime" : "test");
         List<String> documented = Files.isRegularFile(documentation)
             ? Files.readAllLines(documentation).stream().filter(line -> !line.isBlank()).toList()
@@ -83,7 +85,18 @@ final class TypeScriptCompiler {
      * @throws IOException if the output cannot be removed
      */
     static void forgetOutputOfOtherOptions(Project project, String kind, List<Path> outputs) throws IOException {
-        String options = String.join("\n", ProcessorOptions.of(project.resourceRoots())) + "\n";
+        forgetOutputOfOtherOptions(project, kind, outputs, ProcessorOptions.of(project.resourceRoots()));
+    }
+
+    /**
+     * @param project          the project
+     * @param kind             the kind of the output
+     * @param outputs          the directories of the output and of the state the compiler keeps of it
+     * @param processorOptions the options of the processors the compiler is told of, as they were read for it
+     * @throws IOException if the output cannot be removed
+     */
+    static void forgetOutputOfOtherOptions(Project project, String kind, List<Path> outputs, List<String> processorOptions) throws IOException {
+        String options = String.join("\n", processorOptions) + "\n";
         Path stamp = project.state().resolve("classes").resolve(kind + ".processor-options");
         if (Files.isRegularFile(stamp) && Files.readString(stamp, StandardCharsets.UTF_8).equals(options)) {
             return;
