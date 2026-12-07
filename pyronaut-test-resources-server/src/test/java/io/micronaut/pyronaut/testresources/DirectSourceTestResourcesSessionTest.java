@@ -192,6 +192,43 @@ final class DirectSourceTestResourcesSessionTest {
         }
     }
 
+    @Test
+    void closeLeavesTheServerOfAnotherCommandRunning(@TempDir Path projectRoot) throws Exception {
+        RecordingServerManager manager = new RecordingServerManager();
+        Path settingsDirectory = projectRoot.resolve(".micronaut/test-resources");
+        DirectSourceTestResourcesSession session = DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { });
+        // the server of this session ended, and another command started one of its own in the same directory
+        ServerUtils.writeServerSettings(settingsDirectory, new ServerSettings(9124, "token-of-another-command", null, null));
+
+        session.close();
+
+        assertEquals(0, manager.stopCalls);
+        assertEquals(9124, ServerUtils.readServerSettings(settingsDirectory).orElseThrow().getPort());
+    }
+
+    @Test
+    void closeSaysWhyTheServerDidNotStopUnlessItWasGoneAlready(@TempDir Path projectRoot) throws Exception {
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream originalErr = System.err;
+        System.setErr(new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            RecordingServerManager manager = new RecordingServerManager();
+            manager.stopFailure = new java.net.ConnectException("Connection refused");
+            DirectSourceTestResourcesSession.open(projectRoot.resolve("gone"), manager, line -> { }).close();
+            assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(Files.exists(projectRoot.resolve("gone/.micronaut/test-resources/test-resources.properties")));
+
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("the server answered 500");
+            DirectSourceTestResourcesSession.open(projectRoot.resolve("failing"), manager, line -> { }).close();
+            assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8)
+                .contains("Unable to stop direct-source Test Resources server: the server answered 500"), err::toString);
+            assertFalse(Files.exists(projectRoot.resolve("failing/.micronaut/test-resources/test-resources.properties")));
+        } finally {
+            System.setErr(originalErr);
+        }
+    }
+
     private static final class RecordingServerManager implements PyronautTestResourcesServerMain.ServerManager {
         private boolean running;
         private int stopCalls;
@@ -199,6 +236,7 @@ final class DirectSourceTestResourcesSessionTest {
         private Integer lastIdleTimeoutMinutes;
         private boolean failStart;
         private boolean externalTokenOnStart;
+        private IOException stopFailure;
 
         @Override
         public PyronautTestResourcesServerMain.ServerStatus start(
@@ -227,9 +265,12 @@ final class DirectSourceTestResourcesSessionTest {
         }
 
         @Override
-        public boolean stop(Path settingsDir) {
+        public boolean stop(Path settingsDir) throws IOException {
             stopCalls++;
             running = false;
+            if (stopFailure != null) {
+                throw stopFailure;
+            }
             return true;
         }
     }

@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.context.typescript.TypeScriptApplication;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
+import io.micronaut.testresources.server.TestResourcesService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -113,16 +114,21 @@ class MicronautMainBuildTest {
         if (System.getProperty("pyronaut.sonatype.snapshots.enabled") == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null) {
             System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
         }
-        String[] options = {"sync", "--offline"};
-        Path stamp = project.resolve(".micronaut/resolved/sync.sha256");
-        // the class paths of the scopes, and the sources of the libraries an editor shows the documentation of
+        // the sources of the libraries an editor shows the documentation of
         Path resolved = project.resolve(".micronaut/resolved");
         Files.writeString(resolved.resolve("runtime.sources"), "\n");
         Files.writeString(resolved.resolve("test.sources"), "\n");
-        List<Path> lists = Stream.concat(Stream.of("build", "runtime", "development-runtime", "test").map(scope -> resolved.resolve(scope + ".classpath")),
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+    }
+
+    // what was resolved stands: the stamp is of the class paths of the scopes and of the sources of the libraries
+    private void stamp(List<String> scopes) throws IOException {
+        String[] options = {"sync", "--offline"};
+        Path resolved = project.resolve(".micronaut/resolved");
+        List<Path> lists = Stream.concat(scopes.stream().map(scope -> resolved.resolve(scope + ".classpath")),
             Stream.of("runtime", "test").map(scope -> resolved.resolve(scope + ".sources"))).toList();
         Project loaded = Project.load(project);
-        Files.writeString(stamp, DependencySync.resolutionStamp(loaded, Libraries.of(loaded), CliOptions.parse(options),
+        Files.writeString(resolved.resolve("sync.sha256"), DependencySync.resolutionStamp(loaded, Libraries.of(loaded), CliOptions.parse(options),
             project.resolve("micronaut.lock"), localRepository, lists));
     }
 
@@ -218,6 +224,99 @@ class MicronautMainBuildTest {
         // the tests have Vitest among their npm packages, and hear nothing of its modules
         assertEquals(List.of("zod", "vitest"), Files.readAllLines(project.resolve(".micronaut/npm/test/packages.txt")));
         assertFalse(err().contains("warning: vitest"), this::err);
+    }
+
+    @Test
+    void syncCompilesTheTestsForAnEditorAndSaysWhereTheyDoNotCompile() throws IOException {
+        assertEquals(0, command("sync"), this::err);
+
+        // the tests are compiled against the classes of the application, and have a configuration an editor reads
+        List<String> arguments = Files.readAllLines(project.resolve(".micronaut/work/test/arguments.txt"));
+        assertEquals(project.resolve("test").toString(), arguments.get(arguments.indexOf("--sources") + 1));
+        assertFalse(arguments.contains("--tests-in"), arguments::toString);
+        assertEquals(MicronautMain.testConfiguration(project.resolve("test"), project.resolve("src"), project.resolve(".micronaut/work/test/tsconfig.editor.json")),
+            Files.readString(project.resolve("test/tsconfig.json")));
+
+        Files.writeString(project.resolve("test/exit-status"), "2");
+        assertEquals(0, command("sync"));
+        assertTrue(err().contains("The tests do not compile."), this::err);
+
+        // without Vitest the tests are not compiled, which is said
+        deleteTree(project.resolve("node_modules/vitest"));
+        assertEquals(0, command("sync"));
+        assertTrue(err().contains("vitest is not installed"), this::err);
+        assertFalse(err().contains("The tests do not compile."), this::err);
+
+        // nor are they where there are none
+        deleteTree(project.resolve("test"));
+        assertEquals(0, command("sync"));
+        assertFalse(err().contains("vitest is not installed"), this::err);
+    }
+
+    @Test
+    void theCompileToolIsGivenTheSourcesOfTheLibrariesForTheirDocumentation() throws IOException {
+        Path sources = directory.resolve("library-sources.jar");
+        Files.writeString(project.resolve(".micronaut/resolved/runtime.sources"), sources + "\n\n");
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+
+        assertEquals(0, command("sync"), this::err);
+
+        List<String> arguments = Files.readAllLines(project.resolve(".micronaut/work/main/arguments.txt"));
+        assertEquals(sources.toString(), arguments.get(arguments.indexOf("--documentation") + 1));
+        assertFalse(Files.readAllLines(project.resolve(".micronaut/work/test/arguments.txt")).contains("--documentation"));
+    }
+
+    @Test
+    void theServerOfTestResourcesIsStartedOnceForTheCommandAndAnewForOtherSettings() throws IOException, URISyntaxException {
+        // the server that stands in for that of test resources is among the classes of these tests
+        writeClasspath("test-resources-server", List.of(Path.of(TestResourcesService.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString()));
+        writeTestResources("{ \"enabled\": true }");
+        Path settings = project.resolve(".micronaut/test-resources/test-resources.properties");
+
+        // a command starts the server before the application, and stops it as it ends
+        assertNotEquals(0, command("dev"));
+        assertTrue(err().contains("[micronaut] test resources at http://localhost:"), this::err);
+        assertFalse(Files.exists(settings));
+
+        // development mode that starts again within the command keeps the server, unless its settings changed
+        try (TestResourcesManager testResources = new TestResourcesManager()) {
+            JvmCommand jvm = new JvmCommand(true, false);
+            Project loaded = Project.load(project);
+            List<String> first = testResources.properties(loaded, Libraries.of(loaded), jvm);
+            assertTrue(Files.isRegularFile(settings));
+            assertEquals(first, testResources.properties(loaded, Libraries.of(loaded), jvm));
+
+            writeTestResources("{ \"enabled\": true, \"clientTimeout\": 90 }");
+            loaded = Project.load(project);
+            assertNotEquals(first, testResources.properties(loaded, Libraries.of(loaded), jvm));
+
+            // and a project without test resources has the server stopped
+            writeTestResources("{ \"enabled\": false }");
+            loaded = Project.load(project);
+            assertEquals(List.of(), testResources.properties(loaded, Libraries.of(loaded), jvm));
+            assertFalse(Files.exists(settings));
+        }
+    }
+
+    private void writeTestResources(String testResources) throws IOException {
+        String described = Files.readString(project.resolve(Project.FILE_NAME));
+        int start = described.indexOf("\"testResources\"");
+        if (start >= 0) {
+            described = described.substring(0, start) + described.substring(described.indexOf('\n', start) + 1);
+        }
+        Files.writeString(project.resolve(Project.FILE_NAME),
+            described.replace("\"micronaut\": {\n", "\"micronaut\": {\n    \"testResources\": " + testResources + ",\n"));
+        stamp(testResources.contains("true")
+            ? List.of("build", "runtime", "development-runtime", "test", "test-resources-server")
+            : List.of("build", "runtime", "development-runtime", "test"));
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        try (Stream<Path> files = Files.walk(root)) {
+            for (Path file : files.sorted((a, b) -> b.compareTo(a)).toList()) {
+                Files.delete(file);
+            }
+        }
     }
 
     private int command(String... arguments) {
