@@ -312,6 +312,53 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void aModelWithOnlyTheCoreVersionTakesThePlatformOfThatVersion() throws Exception {
+        Path repository = tempDir.resolve("repo-core-version-only");
+        writeArtifact(repository, "com.example", "platform-managed", "2.3.4");
+        writeBom(repository, "io.micronaut", "micronaut-core-bom", "1.0.0", List.of());
+        writeBom(
+            repository,
+            "io.micronaut.platform",
+            "micronaut-platform",
+            "1.0.0",
+            List.of(new ManagedDependency("com.example", "platform-managed", "2.3.4"))
+        );
+
+        Path project = tempDir.resolve("project-core-version-only");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "install-test"
+            version = "1.0.0"
+
+            [tool.pyronaut]
+            repositories = ["%s"]
+
+            [tool.pyronaut.core]
+            version = "1.0.0"
+
+            [tool.pyronaut.platform]
+            version = ""
+
+            [tool.pyronaut.dependencies]
+            runtime = ["com.example:platform-managed"]
+            build = []
+            test = []
+
+            [tool.pyronaut.test-resources]
+            enabled = false
+            """.formatted(repository.toUri()));
+
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
+        command.projectDir = project;
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        List<String> runtimeEntries = Files.readAllLines(
+            project.resolve("__pyronaut__").resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.endsWith("platform-managed-2.3.4.jar")));
+    }
+
+    @Test
     void injectsMicronautManagementOnlyIntoDevelopmentRuntimeManifest() throws Exception {
         Path repository = tempDir.resolve("repo-management-default");
         writeArtifact(repository, "com.example", "runtime-dep", "1.0.0");

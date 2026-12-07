@@ -171,7 +171,25 @@ final class DevAndTestRunner {
             // Dev launcher compares timestamps; runtimeClasspath already primed compilation above.
             command.add("-Dpyronaut.typescript.main-compiled=true");
         }
-        int ended = develop(project, libraries, options, jvm, directory, command, options.watch() ? () -> TestSources.write(sources, project) : null);
+        // a test file that is added while the tests are watched is one the listener is told the source of as well,
+        // and a test that imports an installed package no test imported before has its modules read: the launcher
+        // starts again, as for a changed project file
+        Step watching = null;
+        if (options.watch()) {
+            Set<String> started = Set.copyOf(needed);
+            Set<Path> roots = new LinkedHashSet<>(List.of(project.sources(), project.tests()));
+            long[] seen = {sourcesState(roots)};
+            watching = () -> {
+                TestSources.write(sources, project);
+                long state = sourcesState(roots);
+                if (state == seen[0]) {
+                    return false;
+                }
+                seen[0] = state;
+                return !Set.copyOf(project.testPackages()).equals(started);
+            };
+        }
+        int ended = develop(project, libraries, options, jvm, directory, command, watching);
         if (options.coverage() && ended != RESTART && ended != RELAUNCH) {
             coverage(project, counted);
         }
@@ -224,8 +242,11 @@ final class DevAndTestRunner {
             try {
                 while (!managed.waitFor(500, TimeUnit.MILLISECONDS)) {
                     try {
-                        if (whileRunning != null) {
-                            whileRunning.run();
+                        if (whileRunning != null && whileRunning.run()) {
+                            changed = true;
+                            System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
+                            managed.stop();
+                            break;
                         }
                         String libraryNow = libraries.written();
                         if (!libraryNow.equals(libraryFiles)) {
@@ -383,8 +404,35 @@ final class DevAndTestRunner {
         }
     }
 
+    /**
+     * @param roots directories of sources
+     * @return what changes when a source file is added, removed or written: their number and the time the last was
+     *     written
+     * @throws IOException if a directory cannot be read
+     */
+    static long sourcesState(Set<Path> roots) throws IOException {
+        long count = 0;
+        long latest = 0;
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    count++;
+                    latest = Math.max(latest, Files.getLastModifiedTime(file).toMillis());
+                }
+            }
+        }
+        return count * 31 + latest;
+    }
+
+    // What is done every half second while the launcher runs
     @FunctionalInterface
     private interface Step {
-        void run() throws IOException;
+        /**
+         * @return whether the launcher is to start again
+         */
+        boolean run() throws IOException;
     }
 }
