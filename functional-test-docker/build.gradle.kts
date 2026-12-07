@@ -1,4 +1,5 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
+import io.micronaut.pyronaut.gradle.IncludedSourcesJar
 import io.micronaut.pyronaut.gradle.PyronautTestHome
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.Configuration
@@ -659,7 +660,7 @@ fun copyMavenArtifact(
     // the documentation of the editor stubs is read from the sources
     sourcesFile?.takeIf { it.isFile }?.let {
         val stagedSources = artifactDir.resolve("$artifactId-$version-sources.jar")
-        it.copyTo(stagedSources, overwrite = true)
+        IncludedSourcesJar.copy(it, stagedSources)
         writeSha1(stagedSources)
         writeFixtureRepositoryMarker(artifactDir, stagedSources.name)
     }
