@@ -82,6 +82,8 @@ public final class JavaToolchain {
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
     private static final int MAX_REDIRECTS = 5;
+    // the directories of the downloads at work, beside the JDKs that are kept
+    private static final String DOWNLOAD_PREFIX = ".download-";
     private static final int TAR_BLOCK = 512;
     private static final int MAX_TAR_ATTRIBUTES = 1024 * 1024;
     private static final ConcurrentMap<Path, Object> DOWNLOAD_LOCKS = new ConcurrentHashMap<>();
@@ -128,9 +130,9 @@ public final class JavaToolchain {
         }
         List<Jdk> kept = new ArrayList<>();
         try (Stream<Path> directories = Files.list(sdks)) {
-            // a directory whose name starts with a dot is a download at work, or the lock: none is a JDK kept
+            // a download at work is no JDK kept; a JDK whose directory starts with another dot is
             for (Path directory : directories.filter(Files::isDirectory)
-                .filter(directory -> !directory.getFileName().toString().startsWith(".")).sorted().toList()) {
+                .filter(directory -> !directory.getFileName().toString().startsWith(DOWNLOAD_PREFIX)).sorted().toList()) {
                 Jdk jdk = Jdk.read(directory);
                 if (jdk != null && jdk.serves(javaVersion)) {
                     kept.add(jdk);
@@ -226,7 +228,7 @@ public final class JavaToolchain {
         String name = rawName.isBlank() || rawName.equals(".") || rawName.equals("..") || rawName.contains("\0")
             ? "jdk-archive"
             : rawName;
-        Path working = Files.createTempDirectory(normalizedSdks, ".download-");
+        Path working = Files.createTempDirectory(normalizedSdks, DOWNLOAD_PREFIX);
         // set where the JDK that was kept could not be put back: what is left of the download is then left too
         boolean keepWorking = false;
         try {
@@ -278,7 +280,7 @@ public final class JavaToolchain {
                 top = directories.get(0);
             }
             String topName = top.getFileName().toString();
-            if (topName.isBlank() || topName.equals(".") || topName.equals("..")) {
+            if (topName.isBlank() || topName.equals(".") || topName.equals("..") || topName.startsWith(DOWNLOAD_PREFIX)) {
                 throw new IOException(name + " holds an invalid directory name: " + topName);
             }
             Path kept = normalizedSdks.resolve(topName).normalize();
@@ -442,6 +444,9 @@ public final class JavaToolchain {
         byte[] block = new byte[TAR_BLOCK];
         long total = 0;
         int entries = 0;
+        // the size an extended header gives the entry that follows: the tar of the system reads that many bytes of
+        // the entry, whatever the size in the entry's own header says
+        long extendedSize = -1;
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             while (true) {
                 int read = in.readNBytes(block, 0, TAR_BLOCK);
@@ -466,23 +471,81 @@ public final class JavaToolchain {
                         }
                     }
                 }
-                long padded = (tarSize(block, archive) + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
+                boolean extended = type == 'x' || type == 'g';
+                long size = tarSize(block, archive);
+                if (extendedSize >= 0 && !extended && type != 'L' && type != 'K') {
+                    size = extendedSize;
+                    extendedSize = -1;
+                }
+                long padded = (size + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
                 checkTotal(archive, total + padded, maxBytes);
-                if (type == 'x' || type == 'g') {
-                    if (padded > MAX_TAR_ATTRIBUTES) {
-                        throw new IOException(archive.getFileName() + " holds an extended header larger than a JDK has");
-                    }
-                    // the attributes of a sparse file are refused as well
-                    byte[] attributes = in.readNBytes((int) padded);
+                if (extended) {
+                    byte[] attributes = readExtendedHeader(in, archive, size, padded);
                     total += attributes.length;
-                    if (new String(attributes, StandardCharsets.UTF_8).contains("GNU.sparse.")) {
-                        throw new IOException(archive.getFileName() + " holds a sparse file, which no JDK holds");
+                    long given = extendedSize(attributes, (int) Math.min(size, attributes.length), archive);
+                    if (given >= 0 && type == 'g') {
+                        throw new IOException(archive.getFileName() + " gives every entry one size, which no JDK does");
+                    }
+                    if (given >= 0) {
+                        extendedSize = given;
                     }
                 } else {
                     total += skip(in, padded, block);
                 }
             }
         }
+    }
+
+    // The records of an extended header, those of a sparse file refused
+    private static byte[] readExtendedHeader(InputStream in, Path archive, long size, long padded) throws IOException {
+        if (padded > MAX_TAR_ATTRIBUTES) {
+            throw new IOException(archive.getFileName() + " holds an extended header larger than a JDK has");
+        }
+        byte[] attributes = in.readNBytes((int) padded);
+        if (new String(attributes, 0, (int) Math.min(size, attributes.length), StandardCharsets.UTF_8).contains("GNU.sparse.")) {
+            throw new IOException(archive.getFileName() + " holds a sparse file, which no JDK holds");
+        }
+        return attributes;
+    }
+
+    // The size the records of an extended header give, or -1 where they give none. A record is its length in
+    // decimal digits, a space, a keyword, an equals sign, its value and a newline; of the records that give a size,
+    // the last is the one the tar of the system reads.
+    static long extendedSize(byte[] attributes, int length, Path archive) throws IOException {
+        long size = -1;
+        int at = 0;
+        while (at < length) {
+            int space = at;
+            long recordLength = 0;
+            while (space < length && attributes[space] >= '0' && attributes[space] <= '9') {
+                recordLength = recordLength * 10 + (attributes[space] - '0');
+                if (recordLength > length) {
+                    throw invalidExtendedHeader(archive);
+                }
+                space++;
+            }
+            int end = at + (int) recordLength;
+            if (space == at || space >= length || attributes[space] != ' ' || end > length || end <= space + 1 || attributes[end - 1] != '\n') {
+                throw invalidExtendedHeader(archive);
+            }
+            String record = new String(attributes, space + 1, end - space - 2, StandardCharsets.UTF_8);
+            if (record.startsWith("size=")) {
+                size = decimal(record.substring("size=".length()), archive);
+            }
+            at = end;
+        }
+        return size;
+    }
+
+    private static long decimal(String digits, Path archive) throws IOException {
+        if (digits.isEmpty() || digits.length() > 18 || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            throw invalidExtendedHeader(archive);
+        }
+        return Long.parseLong(digits);
+    }
+
+    private static IOException invalidExtendedHeader(Path archive) {
+        return new IOException(archive.getFileName() + " holds an extended header that is not valid");
     }
 
     private static void checkTotal(Path archive, long total, long maxBytes) throws IOException {
