@@ -38,6 +38,7 @@ import java.util.Optional;
 final class TuiJunitReportParser {
 
     private static final int MAX_FAILURE_MESSAGE_LENGTH = 400;
+    private static final String TESTSUITE = "testsuite";
 
     private TuiJunitReportParser() {
     }
@@ -95,21 +96,11 @@ final class TuiJunitReportParser {
     }
 
     private static ReportSummary summarizeDocument(Document document) {
-        List<Element> suites = new ArrayList<>();
         Element root = document.getDocumentElement();
         if (root == null) {
             return new ReportSummary(0, 0, 0, 0, List.of());
         }
-        if ("testsuite".equals(root.getTagName())) {
-            suites.add(root);
-        } else if ("testsuites".equals(root.getTagName())) {
-            NodeList nodes = root.getElementsByTagName("testsuite");
-            for (int i = 0; i < nodes.getLength(); i++) {
-                if (nodes.item(i) instanceof Element element) {
-                    suites.add(element);
-                }
-            }
-        }
+        List<Element> suites = suitesOf(root);
 
         int total = 0;
         int failed = 0;
@@ -133,6 +124,22 @@ final class TuiJunitReportParser {
         }
         int passed = Math.max(0, total - failed - skipped);
         return new ReportSummary(total, passed, failed, skipped, cases);
+    }
+
+    // The suites of a report whose root is one suite, or a list of them
+    private static List<Element> suitesOf(Element root) {
+        List<Element> suites = new ArrayList<>();
+        if (TESTSUITE.equals(root.getTagName())) {
+            suites.add(root);
+        } else if ("testsuites".equals(root.getTagName())) {
+            NodeList nodes = root.getElementsByTagName(TESTSUITE);
+            for (int i = 0; i < nodes.getLength(); i++) {
+                if (nodes.item(i) instanceof Element element) {
+                    suites.add(element);
+                }
+            }
+        }
+        return suites;
     }
 
     private static TestCaseResult toCase(Element testcase) {

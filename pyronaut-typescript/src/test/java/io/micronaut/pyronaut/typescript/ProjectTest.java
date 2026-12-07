@@ -21,8 +21,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -114,6 +118,44 @@ class ProjectTest {
         assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": {} }");
         assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+    }
+
+    @Test
+    void blankResourceDirectoriesAreTheDefaultOnesAndNotTheProject() throws IOException {
+        Path root = directory.toAbsolutePath().normalize();
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"\", \"testResources\": \" \" } } }");
+        Project blank = Project.load(directory);
+        assertEquals(root.resolve("resources"), blank.resources());
+        assertEquals(root.resolve("test-resources"), blank.testResourcesDirectory());
+        Files.createDirectories(directory.resolve("resources"));
+        Files.createDirectories(directory.resolve("test-resources"));
+        assertEquals(List.of(root.resolve("resources")), blank.resourceRoots());
+        assertEquals(List.of(root.resolve("test-resources")), blank.testResourceRoots());
+    }
+
+    @Test
+    void theTestsFindTheirOwnResourcesBeforeThoseOfTheApplication() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"testResources\": \"fixtures\" } } }");
+        Files.writeString(Files.createDirectories(directory.resolve("resources")).resolve("application.properties"), "from=main");
+        Path fixtures = Files.createDirectories(directory.resolve("fixtures"));
+        Files.writeString(fixtures.resolve("application.properties"), "from=tests");
+        Files.writeString(fixtures.resolve("only-in-tests.txt"), "found");
+        Project project = Project.load(directory);
+
+        // the launcher reads the resources of the tests ahead of those of the application
+        Path root = directory.toAbsolutePath().normalize();
+        assertEquals(List.of(root.resolve("fixtures")), project.testResourceRoots());
+        assertEquals(List.of(root.resolve("resources")), project.resourceRoots());
+        List<Path> tests = new ArrayList<>(project.testResourceRoots());
+        tests.addAll(project.resourceRoots());
+        URL[] urls = new URL[tests.size()];
+        for (int i = 0; i < urls.length; i++) {
+            urls[i] = tests.get(i).toUri().toURL();
+        }
+        try (URLClassLoader loader = new URLClassLoader(urls, null)) {
+            assertEquals("found", new String(loader.getResourceAsStream("only-in-tests.txt").readAllBytes(), StandardCharsets.UTF_8));
+            assertEquals("from=tests", new String(loader.getResourceAsStream("application.properties").readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
     @Test

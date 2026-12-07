@@ -106,6 +106,7 @@ final class TuiWatchLoop {
         try {
             watchService.close();
         } catch (IOException ignored) {
+            // the watcher is stopping: a service that fails to close watches nothing more
         }
         if (thread != null) {
             thread.interrupt();
@@ -207,11 +208,13 @@ final class TuiWatchLoop {
                         );
                         keyToDirectory.put(key, dir);
                     } catch (IOException ignored) {
+                        // a directory that cannot be watched is left out, and its siblings are still watched
                     }
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException ignored) {
+            // a tree that cannot be walked is left unwatched, as a directory that cannot be registered is
         }
     }
 
