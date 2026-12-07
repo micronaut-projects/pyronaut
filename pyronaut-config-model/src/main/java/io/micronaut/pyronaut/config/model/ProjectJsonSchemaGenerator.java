@@ -112,6 +112,15 @@ public final class ProjectJsonSchemaGenerator {
         if (!field.enumValues().isEmpty()) {
             schema.put("enum", file.values(field));
         }
+        if (file.isJson()) {
+            // a JSON file may give a setting as null, which is read as though it were left out: its default
+            schema.put("type", List.of(schema.get("type"), "null"));
+            if (schema.get("enum") instanceof List<?> values) {
+                List<Object> nullable = new ArrayList<>(values);
+                nullable.add(null);
+                schema.put("enum", nullable);
+            }
+        }
         if (file.defaultValue(field) != null) {
             schema.put("default", file.defaultValue(field));
         }
