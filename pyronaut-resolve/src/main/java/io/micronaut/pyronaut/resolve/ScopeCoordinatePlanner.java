@@ -71,63 +71,92 @@ final class ScopeCoordinatePlanner {
         if (scope == InstallScope.TEST_RESOURCES_SERVER) {
             return testResourcesPlanner.testResourcesServerCoordinates(model, managedVersions, includeDefaultDependencies);
         }
-        if (model.settings().dependencies() == null) {
+        ProjectModel.Dependencies dependencies = model.settings().dependencies();
+        if (dependencies == null) {
             return List.of();
         }
-        ProjectModel.Dependencies dependencies = model.settings().dependencies();
-        if (scope == InstallScope.BUILD) {
-            LinkedHashSet<String> build = new LinkedHashSet<>();
-            if (dependencies.build() != null) {
-                build.addAll(dependencies.build());
-            }
-            for (String module : language.buildModules()) {
-                addDefaultCoordinate(build, dependencies, module, managedVersions);
-            }
-            return List.copyOf(build);
+        Set<String> coordinates = switch (scope) {
+            case BUILD -> buildCoordinates(dependencies, managedVersions, language);
+            case RUNTIME -> runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
+            case DEVELOPMENT_RUNTIME -> developmentRuntimeCoordinates(
+                model, dependencies, managedVersions, language, everyPlatform, testResourcesPlanner);
+            default -> testCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
+        };
+        return List.copyOf(coordinates);
+    }
+
+    private static Set<String> buildCoordinates(ProjectModel.Dependencies dependencies,
+                                                Map<String, String> managedVersions,
+                                                GuestLanguage language) {
+        LinkedHashSet<String> build = new LinkedHashSet<>();
+        if (dependencies.build() != null) {
+            build.addAll(dependencies.build());
         }
-        if (scope == InstallScope.RUNTIME) {
-            LinkedHashSet<String> runtime = new LinkedHashSet<>();
-            if (dependencies.runtime() != null) {
-                runtime.addAll(dependencies.runtime());
-            }
-            for (String module : language.runtimeModules()) {
-                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-            }
-            String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
-            if (testResourcesClient != null) {
-                runtime.add(testResourcesClient);
-            }
-            if (ControlPanelFeatureResolver.controlPanelProductionEnabled(model)) {
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-                addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-                runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
-                runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
-            }
-            return List.copyOf(runtime);
+        for (String module : language.buildModules()) {
+            addDefaultCoordinate(build, dependencies, module, managedVersions);
         }
-        if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
-            LinkedHashSet<String> runtime = new LinkedHashSet<>(
-                coordinatesForScope(model, InstallScope.RUNTIME, managedVersions, true, language, everyPlatform, testResourcesPlanner));
-            if (dependencies.developmentRuntime() != null) {
-                runtime.addAll(dependencies.developmentRuntime());
-            }
-            for (String module : language.developmentModules()) {
-                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-            }
+        return build;
+    }
+
+    private static Set<String> runtimeCoordinates(ProjectModel model,
+                                                  ProjectModel.Dependencies dependencies,
+                                                  Map<String, String> managedVersions,
+                                                  GuestLanguage language,
+                                                  TestResourcesScopePlanner testResourcesPlanner) {
+        LinkedHashSet<String> runtime = new LinkedHashSet<>();
+        if (dependencies.runtime() != null) {
+            runtime.addAll(dependencies.runtime());
+        }
+        for (String module : language.runtimeModules()) {
+            addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+        }
+        String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
+        if (testResourcesClient != null) {
+            runtime.add(testResourcesClient);
+        }
+        if (ControlPanelFeatureResolver.controlPanelProductionEnabled(model)) {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-            if (everyPlatform || isMacOs()) {
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
-            }
-            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
             addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-            if (!model.settings().controlPanelConfigured() || ControlPanelFeatureResolver.controlPanelEnabled(model)) {
-                runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
-                runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
-            }
-            return List.copyOf(runtime);
+            runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
+            runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
         }
-        LinkedHashSet<String> merged = new LinkedHashSet<>();
-        merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions, true, language, everyPlatform, testResourcesPlanner));
+        return runtime;
+    }
+
+    // What the application runs with, and what development mode adds: its modules, management, the support of
+    // macOS where the lock is of every platform or this is macOS, and the control panel unless it is turned off
+    private static Set<String> developmentRuntimeCoordinates(ProjectModel model,
+                                                             ProjectModel.Dependencies dependencies,
+                                                             Map<String, String> managedVersions,
+                                                             GuestLanguage language,
+                                                             boolean everyPlatform,
+                                                             TestResourcesScopePlanner testResourcesPlanner) {
+        Set<String> runtime = runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
+        if (dependencies.developmentRuntime() != null) {
+            runtime.addAll(dependencies.developmentRuntime());
+        }
+        for (String module : language.developmentModules()) {
+            addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+        }
+        addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+        if (everyPlatform || isMacOs()) {
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
+        }
+        addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
+        addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+        if (!model.settings().controlPanelConfigured() || ControlPanelFeatureResolver.controlPanelEnabled(model)) {
+            runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
+            runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
+        }
+        return runtime;
+    }
+
+    private static Set<String> testCoordinates(ProjectModel model,
+                                               ProjectModel.Dependencies dependencies,
+                                               Map<String, String> managedVersions,
+                                               GuestLanguage language,
+                                               TestResourcesScopePlanner testResourcesPlanner) {
+        Set<String> merged = runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
         }
@@ -136,7 +165,7 @@ final class ScopeCoordinatePlanner {
         }
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
-        return List.copyOf(merged);
+        return merged;
     }
 
     static Dependency toDependency(ProjectModel model,
