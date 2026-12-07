@@ -15,7 +15,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -133,7 +132,7 @@ class PyronautDelegatingTuiCommandWorkflowTest {
 
     @Test
     void theRunWorkflowStartsTheApplicationAndShowsItsEndpointsUntilItIsStopped() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/routes", exchange -> respond(exchange, "[{\"method\": \"GET\", \"uri\": \"/books\"}]"));
         server.createContext("/health", exchange -> respond(exchange, "{\"status\": \"UP\"}"));
         server.start();
