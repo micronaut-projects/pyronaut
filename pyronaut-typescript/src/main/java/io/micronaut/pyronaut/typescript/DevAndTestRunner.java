@@ -41,6 +41,8 @@ final class DevAndTestRunner {
     static final int RESTART = -2;
     static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
+    private static final String BUILD = "build";
+    private static final String RUNTIME = "runtime";
     private static final String VITEST = "vitest";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
@@ -62,13 +64,13 @@ final class DevAndTestRunner {
         FrontEndRunner.prepare(project, libraries, jvm, false, true, true);
         Path directory = project.state().resolve("dev");
         Configured configured = configured(project);
-        Path manifest = manifest(project, libraries, directory, "runtime", configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        Path manifest = manifest(project, libraries, directory, RUNTIME, configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "development-runtime"),
-            DependencySync.classpath(project, libraries, "build")));
+            DependencySync.classpath(project, libraries, BUILD)));
         List<ManagedProcess> bundlers = FrontEndRunner.watchBundlers(project, jvm);
         try {
             return develop(project, libraries, options, jvm, directory,
@@ -124,11 +126,11 @@ final class DevAndTestRunner {
         }
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
-        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, "runtime");
+        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, RUNTIME);
         List<Path> testClasspath = DependencySync.classpath(project, libraries, "test");
-        List<Path> buildClasspath = DependencySync.classpath(project, libraries, "build");
+        List<Path> buildClasspath = DependencySync.classpath(project, libraries, BUILD);
         Configured configured = configured(project);
-        DevLaunchManifest described = manifest(project, libraries, directory, "runtime", configured);
+        DevLaunchManifest described = manifest(project, libraries, directory, RUNTIME, configured);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", DependencySync.withBuildScope(testClasspath, buildClasspath))
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
@@ -427,7 +429,7 @@ final class DevAndTestRunner {
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile",
-                DependencySync.withBuildScope(DependencySync.classpath(project, libraries, scope), DependencySync.classpath(project, libraries, "build")))
+                DependencySync.withBuildScope(DependencySync.classpath(project, libraries, scope), DependencySync.classpath(project, libraries, BUILD)))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true, configured.processorOptions())))
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
