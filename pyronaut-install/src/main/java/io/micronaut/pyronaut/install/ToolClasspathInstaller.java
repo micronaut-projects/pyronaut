@@ -374,7 +374,7 @@ final class ToolClasspathInstaller {
 
     private static boolean tryCreateJunction(Path link, Path target) {
         try {
-            Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString())
+            Process process = new ProcessBuilder(windowsCommandProcessor(), "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true)
                 .start();
             try (InputStream in = process.getInputStream()) {
@@ -727,5 +727,17 @@ final class ToolClasspathInstaller {
                 artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion(), artifact.getExtension(), artifact.getClassifier()
             );
         }
+    }
+
+    // The command processor of Windows where Windows installs it, before one that the PATH may name elsewhere
+    private static String windowsCommandProcessor() {
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            Path installed = Path.of(systemRoot, "System32", "cmd.exe");
+            if (Files.isExecutable(installed)) {
+                return installed.toString();
+            }
+        }
+        return "cmd.exe";
     }
 }
