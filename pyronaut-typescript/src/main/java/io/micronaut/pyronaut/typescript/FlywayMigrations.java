@@ -19,8 +19,6 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -28,8 +26,9 @@ import java.util.stream.Stream;
  */
 final class FlywayMigrations {
 
-    // A version of Flyway has parts, separated by dots or underscores: V4_2 and V4.2 come after V4 and before V5
-    private static final Pattern MIGRATION = Pattern.compile("V(\\d+)(?:[._]\\d+)*__.*\\.sql");
+    private static final String PREFIX = "V";
+    private static final String SEPARATOR = "__";
+    private static final String SUFFIX = ".sql";
 
     private FlywayMigrations() {
     }
@@ -45,16 +44,35 @@ final class FlywayMigrations {
             // Flyway reads the migrations of the directories within the location too
             try (Stream<Path> files = Files.walk(migrations)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
-                    Matcher numbered = MIGRATION.matcher(file.getFileName().toString());
-                    if (numbered.matches()) {
-                        BigInteger version = new BigInteger(numbered.group(1));
-                        if (version.compareTo(highest) > 0) {
-                            highest = version;
-                        }
+                    BigInteger version = majorVersion(file.getFileName().toString());
+                    if (version != null && version.compareTo(highest) > 0) {
+                        highest = version;
                     }
                 }
             }
         }
         return highest.add(BigInteger.ONE);
+    }
+
+    /**
+     * A version of Flyway has parts, separated by dots or underscores: V4_2 and V4.2 come after V4 and before V5. The
+     * name is read part by part rather than with a repeated group of a regular expression, which would recurse once a
+     * part.
+     *
+     * @param name the name of a file
+     * @return the first part of the version of a versioned migration of that name, or null if it names none
+     */
+    static BigInteger majorVersion(String name) {
+        int separator = name.indexOf(SEPARATOR);
+        if (!name.startsWith(PREFIX) || !name.endsWith(SUFFIX) || separator < 0 || separator + SEPARATOR.length() > name.length() - SUFFIX.length()) {
+            return null;
+        }
+        String[] parts = name.substring(PREFIX.length(), separator).split("[._]", -1);
+        for (String part : parts) {
+            if (part.isEmpty() || !part.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                return null;
+            }
+        }
+        return new BigInteger(parts[0]);
     }
 }

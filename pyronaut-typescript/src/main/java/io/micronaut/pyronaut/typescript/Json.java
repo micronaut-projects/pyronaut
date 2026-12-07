@@ -61,40 +61,48 @@ final class Json {
 
     private static void write(Object value, String indent, StringBuilder text) {
         if (value instanceof Map<?, ?> object) {
-            if (object.isEmpty()) {
-                text.append("{}");
-                return;
-            }
-            text.append('{');
-            String inner = indent + "  ";
-            boolean first = true;
-            for (Map.Entry<?, ?> member : object.entrySet()) {
-                text.append(first ? "\n" : ",\n").append(inner);
-                quote(String.valueOf(member.getKey()), text);
-                text.append(": ");
-                write(member.getValue(), inner, text);
-                first = false;
-            }
-            text.append('\n').append(indent).append('}');
+            writeObject(object, indent, text);
         } else if (value instanceof List<?> array) {
-            if (array.isEmpty()) {
-                text.append("[]");
-                return;
-            }
-            text.append('[');
-            String inner = indent + "  ";
-            boolean first = true;
-            for (Object element : array) {
-                text.append(first ? "\n" : ",\n").append(inner);
-                write(element, inner, text);
-                first = false;
-            }
-            text.append('\n').append(indent).append(']');
+            writeArray(array, indent, text);
         } else if (value instanceof String string) {
             quote(string, text);
         } else {
             text.append(value);
         }
+    }
+
+    private static void writeObject(Map<?, ?> object, String indent, StringBuilder text) {
+        if (object.isEmpty()) {
+            text.append("{}");
+            return;
+        }
+        text.append('{');
+        String inner = indent + "  ";
+        boolean first = true;
+        for (Map.Entry<?, ?> member : object.entrySet()) {
+            text.append(first ? "\n" : ",\n").append(inner);
+            quote(String.valueOf(member.getKey()), text);
+            text.append(": ");
+            write(member.getValue(), inner, text);
+            first = false;
+        }
+        text.append('\n').append(indent).append('}');
+    }
+
+    private static void writeArray(List<?> array, String indent, StringBuilder text) {
+        if (array.isEmpty()) {
+            text.append("[]");
+            return;
+        }
+        text.append('[');
+        String inner = indent + "  ";
+        boolean first = true;
+        for (Object element : array) {
+            text.append(first ? "\n" : ",\n").append(inner);
+            write(element, inner, text);
+            first = false;
+        }
+        text.append('\n').append(indent).append(']');
     }
 
     private static void quote(String string, StringBuilder text) {

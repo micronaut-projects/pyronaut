@@ -52,13 +52,13 @@ final class TypeScriptProject {
      * The format of an executable: the application as `native-image` of GraalVM builds it, for the machine it is
      * built on.
      */
-    static final ProjectModel.PackagingFormat NATIVE = new ProjectModel.PackagingFormat("native", "native");
+    static final ProjectModel.PackagingFormat NATIVE = new ProjectModel.PackagingFormat("native", ProjectModel.PackagingFormat.DOCKER_NATIVE.legacyMode());
 
     /**
      * The format of a library: a jar of the classes of the project and nothing it depends on, for the applications
      * that depend on the package.
      */
-    static final ProjectModel.PackagingFormat LIBRARY = new ProjectModel.PackagingFormat("library", "jvm");
+    static final ProjectModel.PackagingFormat LIBRARY = new ProjectModel.PackagingFormat("library", ProjectModel.PackagingFormat.FAT_JAR.legacyMode());
 
     /**
      * The {@code package.json} of a TypeScript project: the name and the version are the package's, and the settings
@@ -88,8 +88,9 @@ final class TypeScriptProject {
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES, "test-resources")
         .formats(ProjectModel.PackagingFormat.DOCKER_JVM, LIBRARY)
         .formats(null, NATIVE)
-        .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
-        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar", "library", "docker-jvm", "native")
+        .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, ProjectModel.PackagingFormat.FAT_JAR.value())
+        .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, ProjectModel.PackagingFormat.FAT_JAR.value(), LIBRARY.value(), ProjectModel.PackagingFormat.DOCKER_JVM.value(),
+            NATIVE.value())
         // of the toolchain, the Java version the project needs at least, which the command honours; not the download
         .without("tool.pyronaut.toolchain.distribution", "tool.pyronaut.toolchain.type", "tool.pyronaut.toolchain.aot-cache",
             "tool.pyronaut.toolchain.version", "tool.pyronaut.toolchain.release-tag", "tool.pyronaut.toolchain.download-url")
