@@ -113,22 +113,7 @@ public final class MicronautMain {
             return 2;
         }
         if (subcommandArgs != null) {
-            List<String> rest = subcommandArgs.subList(1, subcommandArgs.size());
-            try {
-                return switch (subcommandArgs.get(0)) {
-                    case "create" -> CreateCommand.run(rest);
-                    case "add" -> AddCommand.run(rest);
-                    case "info", "version", "--version", "-V" -> InfoCommand.run(subcommandArgs);
-                    case "upgrade" -> UpgradeCommand.run(rest);
-                    default -> GenerateCommand.run(rest);
-                };
-            } catch (IOException e) {
-                System.err.println(ERROR_PREFIX + e.getMessage());
-                return 1;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return 130;
-            }
+            return withoutProject(subcommandArgs);
         }
         CliOptions options;
         try {
@@ -190,6 +175,26 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 130;
+        }
+    }
+
+    // There is no project yet, or nothing of it to resolve: the options of these commands are their own
+    private static int withoutProject(List<String> subcommandArgs) {
+        List<String> rest = subcommandArgs.subList(1, subcommandArgs.size());
+        try {
+            return switch (subcommandArgs.get(0)) {
+                case "create" -> CreateCommand.run(rest);
+                case "add" -> AddCommand.run(rest);
+                case "info", "version", "--version", "-V" -> InfoCommand.run(subcommandArgs);
+                case "upgrade" -> UpgradeCommand.run(rest);
+                default -> GenerateCommand.run(rest);
+            };
+        } catch (IOException e) {
+            System.err.println(ERROR_PREFIX + e.getMessage());
+            return 1;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 130;

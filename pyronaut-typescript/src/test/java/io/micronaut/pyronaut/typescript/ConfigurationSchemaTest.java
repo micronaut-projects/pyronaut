@@ -91,4 +91,16 @@ class ConfigurationSchemaTest {
         String updated = ConfigurationSchema.named(input, "../s\"x.json");
         assertEquals("\uFEFF{\r\n  \"$schema\": \"../s\\\"x.json\",\r\n  \"a\": 1\r\n}\r\n", updated);
     }
+
+    @Test
+    void aReferenceIsWrittenAsAJsonString() {
+        assertEquals("{\n  \"$schema\": \"a\\\\b\\b\\f\\n\\r\\t\\u0001\"\n}", ConfigurationSchema.named("{}", "a\\b\b\f\n\r\t\u0001"));
+    }
+
+    @Test
+    void textBeforeTheObjectIsNoConfigurationToName(@TempDir Path directory) throws IOException {
+        assertEquals("// {}", ConfigurationSchema.named("// {}", "../s.json"));
+        assertEquals(List.of(), ConfigurationSchema.name(directory.resolve("resources"), directory.resolve("s.json")));
+        assertEquals("../s.json", ConfigurationSchema.relativeSchemaReference(directory.resolve("resources"), directory.resolve("s.json")));
+    }
 }
