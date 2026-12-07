@@ -7755,7 +7755,8 @@ _DEV_COMPILER_JAR = re.compile(
 )
 
 
-_PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev-\d[^/\\]*\.jar$")
+# the launcher of pyronaut-dev and the manifest it reads, DevLaunchManifest, which is a jar of its own
+_PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev(?:-launch)?-\d[^/\\]*\.jar$")
 
 
 def _micronaut_dev_jar(classpath: Sequence[str]) -> str | None:
@@ -7767,7 +7768,7 @@ def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | 
     """
     Where the reloading launcher of pyronaut-dev comes from: the jar named in
     PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else the jar of
-    the pyronaut-dev distribution. An override that names no pyronaut-dev jar,
+    the pyronaut-dev distribution, each with the jar of its launch manifest\n    beside it. An override that names no pyronaut-dev jar,
     such as a module's class directories, joins whole.
     """
     override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
@@ -7778,10 +7779,8 @@ def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | 
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
         return None
-    for entry in _delegate_lib_entries(executable, include_control_panel=False):
-        if _PYRONAUT_DEV_JAR.match(Path(entry).name):
-            return [entry]
-    return None
+    found = [entry for entry in _delegate_lib_entries(executable, include_control_panel=False) if _PYRONAUT_DEV_JAR.match(Path(entry).name)]
+    return found or None
 
 
 def _dev_compiler_entries(build_entries: Sequence[str]) -> list[str]:

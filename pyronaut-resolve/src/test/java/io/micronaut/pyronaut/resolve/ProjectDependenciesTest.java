@@ -30,8 +30,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -253,6 +258,50 @@ class ProjectDependenciesTest {
         );
         assertEquals("secure-proxy", dual.load().orElseThrow().host());
         assertEquals("plain-proxy", dual.loadHttp().orElseThrow().host());
+    }
+
+    @Test
+    void overlappingResolutionsOfTwoProjectsEachRecordInTheirOwnLock() throws Exception {
+        Path remoteRepo = Files.createDirectories(tempDir.resolve("remote-repo"));
+        writeJarArtifact(remoteRepo, "com.example", "app", "1.0", "");
+        writeJarArtifact(remoteRepo, "com.example", "dep", "2.0", "");
+        ProjectDependencies dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT);
+        Path localRepo = tempDir.resolve("local-repo");
+        Map<String, Path> projects = Map.of("com.example:app:1.0", Files.createDirectories(tempDir.resolve("app")),
+            "com.example:dep:2.0", Files.createDirectories(tempDir.resolve("dep")));
+        for (int round = 0; round < 5; round++) {
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<?>> running = new ArrayList<>();
+                for (Map.Entry<String, Path> project : projects.entrySet()) {
+                    ProjectModel model = new ProjectModel(
+                        new ProjectModel.Project(project.getValue().getFileName().toString(), "1.0.0", List.of()),
+                        null,
+                        new ProjectModel.Settings(
+                            null, null, List.of(remoteRepo.toUri().toString()), null,
+                            new ProjectModel.Dependencies(List.of(project.getKey()), List.of(), List.of(), List.of()),
+                            null, null, null, null, null, null, null, null, false, null
+                        )
+                    );
+                    running.add(pool.submit(() -> {
+                        start.await();
+                        return dependencies.resolve(new ProjectDependencies.Request(model, project.getValue(), localRepo, false,
+                            List.of(InstallScope.RUNTIME), "micronaut.lock", ProjectDependencies.Lock.UPDATE,
+                            "Micronaut", "micronaut sync", "micronaut sync --update"));
+                    }));
+                }
+                start.countDown();
+                for (Future<?> each : running) {
+                    each.get();
+                }
+            }
+            for (Map.Entry<String, Path> project : projects.entrySet()) {
+                String artifact = project.getKey().split(":")[1];
+                List<String> paths = DependencyLock.read(project.getValue().resolve("micronaut.lock")).stream().map(DependencyLock.Entry::path).toList();
+                assertFalse(paths.isEmpty(), project.getKey());
+                assertTrue(paths.stream().allMatch(p -> p.startsWith("com/example/" + artifact + "/")), project.getKey() + " records " + paths);
+            }
+        }
     }
 
     private static void writeJarArtifact(Path repository, String group, String artifact, String version, String body) throws IOException {
