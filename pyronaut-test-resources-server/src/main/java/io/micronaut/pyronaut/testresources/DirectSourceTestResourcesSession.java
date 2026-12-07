@@ -47,6 +47,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static final String SETTINGS_DIRECTORY = ".micronaut/test-resources";
     private static final String LOCK_FILE = "start.lock";
     private static final String ACCESS_TOKEN_PROPERTY = "micronaut.test.resources.server.access.token";
+    private static final String STOP_FAILURE = "Unable to stop direct-source Test Resources server: ";
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
     private static final String SERVER_CLASSPATH_MANIFEST =
@@ -238,28 +239,39 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             return;
         }
         statusSink.accept("[test-resources] stop owned server");
-        if (!Files.isDirectory(settingsDirectory)) {
-            return;
+        if (Files.isDirectory(settingsDirectory)) {
+            stopOwnedServer();
         }
-        // under the lock a launcher starts a server with: what is stopped and deleted is this session's server alone,
-        // not one another command started after it ended
+    }
+
+    // Under the lock a launcher starts a server with: what is stopped and deleted is this session's server alone, not
+    // one another command started after it ended
+    private void stopOwnedServer() {
         try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock ignored = channel.lock()) {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
-            String token = clientProperties.get(ACCESS_TOKEN_PROPERTY);
-            if (settings.isPresent() && (token == null || !settings.get().getAccessToken().filter(token::equals).isPresent())) {
+            if (settings.isPresent() && !isThisSessionsServer(settings.get())) {
                 return;
             }
-            try {
-                serverManager.stop(settingsDirectory);
-            } catch (IOException e) {
-                if (!isAlreadyStoppedFailure(e)) {
-                    System.err.println("Unable to stop direct-source Test Resources server: " + e.getMessage());
-                }
-            }
+            stopServer();
             deleteServerSettings(settingsDirectory);
         } catch (IOException e) {
-            System.err.println("Unable to stop direct-source Test Resources server: " + e.getMessage());
+            System.err.println(STOP_FAILURE + e.getMessage());
+        }
+    }
+
+    private boolean isThisSessionsServer(ServerSettings settings) {
+        String token = clientProperties.get(ACCESS_TOKEN_PROPERTY);
+        return token != null && settings.getAccessToken().filter(token::equals).isPresent();
+    }
+
+    private void stopServer() {
+        try {
+            serverManager.stop(settingsDirectory);
+        } catch (IOException e) {
+            if (!isAlreadyStoppedFailure(e)) {
+                System.err.println(STOP_FAILURE + e.getMessage());
+            }
         }
     }
 
@@ -294,6 +306,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                 serverManager.stop(settingsDirectory);
             }
         } catch (IOException | RuntimeException ignored) {
+            // the server the start left behind may be gone already: its settings are deleted below all the same
         } finally {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.isEmpty()
