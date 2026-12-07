@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -54,6 +55,9 @@ public final class MicronautApplicationJsonSchemaBundler {
 
     private static final String SCHEMA_RESOURCE_PREFIX = "META-INF/micronaut-configuration-schemas/";
     private static final String ROOT_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
+    // Changes whenever the bundled schema is written differently, so that a schema of an older format is written again
+    private static final String FORMAT = "2";
+    private static final String LOCAL_REF_PREFIX = "#/$defs/";
 
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
@@ -100,8 +104,8 @@ public final class MicronautApplicationJsonSchemaBundler {
         String classpathHash = hashClasspath(mergeClasspath(normalizedClasspath, nativeProvidedJars));
         Path stateFile = schemaFile.resolveSibling(STATE_FILE_NAME);
         String optionState = String.join("\n", new TreeSet<>(processorOptions == null ? List.of() : processorOptions));
-        String presentState = "present:" + classpathHash + "\n" + optionState;
-        String emptyState = "empty:" + classpathHash + "\n" + optionState;
+        String presentState = "present:" + FORMAT + ":" + classpathHash + "\n" + optionState;
+        String emptyState = "empty:" + FORMAT + ":" + classpathHash + "\n" + optionState;
         if (Files.exists(stateFile)) {
             // Compare trimmed values: with no processor options the state ends in a
             // newline that the trimmed read would otherwise never match.
@@ -119,6 +123,7 @@ public final class MicronautApplicationJsonSchemaBundler {
         root.put("title", "Micronaut application configuration schema");
         root.put("type", "object");
         root.put("properties", new LinkedHashMap<String, Object>());
+        root.put("$defs", new LinkedHashMap<String, Object>());
 
         int merged = 0;
         for (String entry : new TreeSet<>(normalizedClasspath)) {
@@ -155,6 +160,9 @@ public final class MicronautApplicationJsonSchemaBundler {
             Files.deleteIfExists(schemaFile);
             writeAtomic(stateFile, emptyState);
             return SchemaWriteResult.none();
+        }
+        if (((Map<?, ?>) root.get("$defs")).isEmpty()) {
+            root.remove("$defs");
         }
         writeAtomic(schemaFile, jsonMapper.writeValueAsString(root));
         writeAtomic(stateFile, presentState);
@@ -255,7 +263,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                     if (prefix == null || prefix.isBlank()) {
                         continue;
                     }
-                    Map<String, Object> normalized = normalizeSchema(schema);
+                    Map<String, Object> normalized = normalizeSchema(schema, (Map<String, Object>) root.get("$defs"), prefix);
                     mergeIntoPath((Map<String, Object>) root.get("properties"), prefix, normalized);
                     merged++;
                 }
@@ -290,7 +298,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                     if (prefix == null || prefix.isBlank()) {
                         continue;
                     }
-                    Map<String, Object> normalized = normalizeSchema(schema);
+                    Map<String, Object> normalized = normalizeSchema(schema, (Map<String, Object>) root.get("$defs"), prefix);
                     mergeIntoPath((Map<String, Object>) root.get("properties"), prefix, normalized);
                     merged++;
                 }
@@ -312,55 +320,47 @@ public final class MicronautApplicationJsonSchemaBundler {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> normalizeSchema(Map<String, Object> schema) {
+    private static Map<String, Object> normalizeSchema(Map<String, Object> schema,
+                                                       Map<String, Object> bundledDefs,
+                                                       String prefix) {
         Map<String, Object> copy = deepCopyMap(schema);
         Object defsObject = copy.remove("$defs");
         Map<String, Object> defs = defsObject instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
         copy.remove("$schema");
         copy.remove("$id");
-        return inlineLocalRefs(copy, defs, new HashSet<>());
+        return inlineLocalRefs(copy, new Definitions(defs, bundledDefs, prefix), new HashSet<>());
     }
 
-    @SuppressWarnings("unchecked")
     private static Map<String, Object> inlineLocalRefs(Map<String, Object> node,
-                                                       Map<String, Object> defs,
+                                                       Definitions definitions,
                                                        Set<String> activeRefs) {
         Map<String, Object> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : node.entrySet()) {
-            resolved.put(entry.getKey(), inlineValue(entry.getValue(), defs, activeRefs));
+            resolved.put(entry.getKey(), inlineValue(entry.getValue(), definitions, activeRefs));
         }
         return resolved;
     }
 
     @SuppressWarnings("unchecked")
-    private static Object inlineValue(Object value, Map<String, Object> defs, Set<String> activeRefs) {
+    private static Object inlineValue(Object value, Definitions definitions, Set<String> activeRefs) {
         if (value instanceof Map<?, ?> mapValue) {
             Object ref = mapValue.get("$ref");
-            if (ref instanceof String refValue && refValue.startsWith("#/$defs/")) {
-                String name = refValue.substring("#/$defs/".length());
+            if (ref instanceof String refValue && refValue.startsWith(LOCAL_REF_PREFIX)) {
+                String name = refValue.substring(LOCAL_REF_PREFIX.length());
                 if (!activeRefs.add(name)) {
-                    Map<String, Object> fallback = new LinkedHashMap<>();
-                    for (Map.Entry<?, ?> entry : mapValue.entrySet()) {
-                        if (!"$ref".equals(entry.getKey())) {
-                            fallback.put(String.valueOf(entry.getKey()),
-                                inlineValue(deepCopyValue(entry.getValue()), defs, activeRefs));
-                        }
-                    }
-                    return fallback;
+                    // A definition that refers to itself cannot be inlined: it is kept once in the
+                    // bundled schema, under a name of its own, and referred to there
+                    Map<String, Object> reference = new LinkedHashMap<>();
+                    reference.put("$ref", LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
+                    putSiblings(reference, mapValue, definitions, activeRefs);
+                    return reference;
                 }
                 try {
-                    Object referenced = defs.get(name);
+                    Object referenced = definitions.source().get(name);
                     if (referenced instanceof Map<?, ?> referencedMap) {
                         Map<String, Object> target = inlineLocalRefs(
-                            deepCopyMap((Map<String, Object>) referencedMap), defs, activeRefs);
-                        if (mapValue.size() > 1) {
-                            for (Map.Entry<?, ?> entry : mapValue.entrySet()) {
-                                String key = String.valueOf(entry.getKey());
-                                if (!"$ref".equals(key)) {
-                                    target.put(key, inlineValue(deepCopyValue(entry.getValue()), defs, activeRefs));
-                                }
-                            }
-                        }
+                            deepCopyMap((Map<String, Object>) referencedMap), definitions, activeRefs);
+                        putSiblings(target, mapValue, definitions, activeRefs);
                         return target;
                     }
                     return referenced;
@@ -368,16 +368,33 @@ public final class MicronautApplicationJsonSchemaBundler {
                     activeRefs.remove(name);
                 }
             }
-            return inlineLocalRefs(deepCopyMap((Map<String, Object>) mapValue), defs, activeRefs);
+            return inlineLocalRefs(deepCopyMap((Map<String, Object>) mapValue), definitions, activeRefs);
         }
         if (value instanceof List<?> list) {
             List<Object> resolved = new ArrayList<>(list.size());
             for (Object element : list) {
-                resolved.add(inlineValue(element, defs, activeRefs));
+                resolved.add(inlineValue(element, definitions, activeRefs));
             }
             return resolved;
         }
         return value;
+    }
+
+    private static void putSiblings(Map<String, Object> target,
+                                    Map<?, ?> reference,
+                                    Definitions definitions,
+                                    Set<String> activeRefs) {
+        for (Map.Entry<?, ?> entry : reference.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            if (!"$ref".equals(key)) {
+                target.put(key, inlineValue(deepCopyValue(entry.getValue()), definitions, activeRefs));
+            }
+        }
+    }
+
+    // A JSON pointer segment escapes '~' and '/'
+    private static String pointerSegment(String name) {
+        return name.replace("~", "~0").replace("/", "~1");
     }
 
     @SuppressWarnings("unchecked")
@@ -541,5 +558,46 @@ public final class MicronautApplicationJsonSchemaBundler {
         GENERATED,
         CACHED,
         NONE
+    }
+
+    /**
+     * The definitions of one schema and the definitions of the bundled schema that the
+     * recursive ones of the schema are kept in.
+     *
+     * @param source the definitions of the schema
+     * @param bundled the definitions of the bundled schema
+     * @param prefix the prefix of the schema
+     * @param names the bundled name of each recursive definition of the schema
+     */
+    private record Definitions(Map<String, Object> source,
+                               Map<String, Object> bundled,
+                               String prefix,
+                               Map<String, String> names) {
+
+        Definitions(Map<String, Object> source, Map<String, Object> bundled, String prefix) {
+            this(source, bundled, prefix, new HashMap<>());
+        }
+
+        @SuppressWarnings("unchecked")
+        String bundledName(String name) {
+            String existing = names.get(name);
+            if (existing != null) {
+                return existing;
+            }
+            // Schemas of other prefixes, or of the same prefix in another jar, may define the same name differently
+            String base = prefix + "." + name;
+            String unique = base;
+            for (int i = 2; bundled.containsKey(unique); i++) {
+                unique = base + "-" + i;
+            }
+            names.put(name, unique);
+            bundled.put(unique, Map.of());
+            Object referenced = source.get(name);
+            Map<String, Object> definition = referenced instanceof Map<?, ?> map
+                ? inlineLocalRefs(deepCopyMap((Map<String, Object>) map), this, new HashSet<>(Set.of(name)))
+                : new LinkedHashMap<>();
+            bundled.put(unique, definition);
+            return unique;
+        }
     }
 }

@@ -112,7 +112,7 @@ public final class DirectSourceDependencyResolver {
                                           boolean offline,
                                           boolean bypassCache,
                                           List<String> fingerprintInputs) throws IOException {
-        String hash = fingerprint(build, runtime, repositories, localRepository, fingerprintInputs);
+        String hash = fingerprint(build, runtime, repositories, localRepository, withLock(fingerprintInputs));
         Path buildManifest = cacheDirectory.resolve(InstallScope.BUILD.manifestFile());
         Path runtimeManifest = cacheDirectory.resolve(InstallScope.RUNTIME.manifestFile());
         if (!bypassCache && !requiresResolution()
@@ -195,7 +195,7 @@ public final class DirectSourceDependencyResolver {
         Map<String, List<String>> artifactExclusions = new LinkedHashMap<>();
         declarations.forEach(d -> mergeExclusions(artifactExclusions, moduleKey(d.coordinate()), d.exclusions()));
         List<String> globalExclusions = pythonSources ? List.of() : JAVA_SOURCE_EXCLUSIONS;
-        List<String> inputs = new ArrayList<>(fingerprintInputs);
+        List<String> inputs = new ArrayList<>(withLock(fingerprintInputs));
         globalExclusions.forEach(exclusion -> inputs.add("exclude=" + exclusion));
         String hash = fingerprint(build, runtime, test, boms, artifactExclusions, repositories, localRepository, inputs);
         Path buildManifest = cacheDirectory.resolve(InstallScope.BUILD.manifestFile());
@@ -356,6 +356,13 @@ public final class DirectSourceDependencyResolver {
             }
         }
         MavenArtifactVerification.writeReport(cacheDirectory, artifacts);
+    }
+
+    // A changed lock, or one that is now enforced, must not reuse manifests resolved without it.
+    private List<String> withLock(List<String> fingerprintInputs) {
+        List<String> inputs = new ArrayList<>(fingerprintInputs);
+        inputs.add("lock=" + resolver.lock().fingerprint());
+        return inputs;
     }
 
     private boolean requiresResolution() {
