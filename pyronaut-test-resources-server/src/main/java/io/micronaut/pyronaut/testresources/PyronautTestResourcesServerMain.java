@@ -128,10 +128,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 case STATUS -> status(settingsDir);
                 case STOP -> stop(settingsDir, sessionFile, isSharedServer(config));
             };
-        } catch (ProjectModelException e) {
-            System.err.println(e.getMessage());
-            return PRECONDITION_FAILED;
-        } catch (IllegalStateException e) {
+        } catch (ProjectModelException | IllegalStateException e) {
             System.err.println(e.getMessage());
             return PRECONDITION_FAILED;
         } catch (Exception e) {
