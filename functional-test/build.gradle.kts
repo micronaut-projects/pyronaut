@@ -764,7 +764,8 @@ fun mavenPomContent(
     }
     if (artifactId == "micronaut-core-bom") {
         content = replacePomProperty(content, "graal.version", functionalTestGraalPyVersion)
-        content = removeImportedBomDependencies(content)
+        // Netty's BOM stays: without it the platform's older Netty BOM manages the Netty modules the core BOM does not list
+        content = removeImportedBomDependencies(content, keepGroupIds = setOf("io.netty"))
     }
     if (artifactId == "micronaut-platform") {
         content = replacePomProperty(content, "graal.version", functionalTestGraalPyVersion)
@@ -794,11 +795,10 @@ fun replacePomProperty(content: String, propertyName: String, value: String): St
     )
 }
 
-fun removeImportedBomDependencies(content: String): String {
-    return content.replace(
-        Regex("""(?s)\n\s*<dependency>\s*(?:(?!</dependency>).)*?<type>pom</type>\s*<scope>import</scope>\s*(?:(?!</dependency>).)*?</dependency>"""),
-        ""
-    )
+fun removeImportedBomDependencies(content: String, keepGroupIds: Set<String> = emptySet()): String {
+    return content.replace(Regex("""(?s)\n\s*<dependency>\s*(?:(?!</dependency>).)*?<type>pom</type>\s*<scope>import</scope>\s*(?:(?!</dependency>).)*?</dependency>""")) { match ->
+        if (keepGroupIds.any { match.value.contains("<groupId>$it</groupId>") }) match.value else ""
+    }
 }
 
 fun removePomDependenciesByGroup(content: String, groupId: String): String {
