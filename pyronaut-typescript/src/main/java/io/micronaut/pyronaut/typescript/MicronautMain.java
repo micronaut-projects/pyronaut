@@ -47,6 +47,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -314,7 +315,8 @@ public final class MicronautMain {
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
         List<Path> lists = new ArrayList<>(scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList());
         // the sources of what the application and its tests are compiled against, for the documentation an editor shows
-        Set<InstallScope> documented = Set.of(InstallScope.RUNTIME, InstallScope.TEST);
+        // in the order of the scopes, which the stamp is written in: an unchanged project keeps its stamp from run to run
+        Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
         documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
         // With --locked nothing is taken as resolved before: every artifact is checked against the lock each time,
         // which is what the option promises. Otherwise what was resolved stands while the class paths list the
