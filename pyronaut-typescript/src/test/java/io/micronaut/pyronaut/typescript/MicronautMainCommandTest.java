@@ -29,7 +29,9 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What the command says and returns before it starts any process: its usage, the mistakes of its arguments and of
@@ -130,6 +132,33 @@ class MicronautMainCommandTest {
         // a command of this project resolves from the repositories it names
         assertEquals("false", System.getProperty(SNAPSHOTS));
         assertFalse(Files.exists(directory.resolve("micronaut.lock")));
+
+        // checked against a lock, or verified against the one there, it fails as well, and leaves the lock alone
+        assertNotEquals(0, MicronautMain.run(new String[]{"sync", "--offline", "--locked", "--project-dir", directory.toString(),
+            "--local-repository", local.toString()}));
+        Files.writeString(directory.resolve("micronaut.lock"), "{}");
+        assertNotEquals(0, MicronautMain.run(new String[]{"sync", "--offline", "--project-dir", directory.toString(),
+            "--local-repository", local.toString()}));
+        assertEquals("{}", Files.readString(directory.resolve("micronaut.lock")));
+    }
+
+    @Test
+    void withoutTheOptionTheLocalRepositoryIsTheOneMavenIsToldOf() throws IOException {
+        assumeTrue(System.getenv("MICRONAUT_LOCAL_REPOSITORY") == null, "the environment names the local repository");
+        Path local = Files.createDirectories(directory.resolve("maven-m2"));
+        writeProject("[\"" + local.toUri() + "\"]");
+        String previous = System.getProperty("maven.repo.local");
+        System.setProperty("maven.repo.local", local.toString());
+        try {
+            assertEquals(8, MicronautMain.run(new String[]{"sync", "--offline", "--project-dir", directory.toString()}));
+            assertTrue(err().contains("is the local Maven repository the artifacts are resolved into"), this::err);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("maven.repo.local");
+            } else {
+                System.setProperty("maven.repo.local", previous);
+            }
+        }
     }
 
     @Test

@@ -196,6 +196,7 @@ class MicronautMainBuildTest {
         assertNotEquals(0, command("dev"));
         assertTrue(Files.isRegularFile(project.resolve(".micronaut/dev/dev.properties")));
 
+        assertNotEquals(0, command("test"));
         assertNotEquals(0, command("test", "--watch"));
         assertTrue(Files.isRegularFile(project.resolve(".micronaut/test/test.properties")));
         assertEquals(List.of("api.orders_v2_spec=test/api/orders-v2.spec.ts", "books_test=test/books.test.ts"),
