@@ -69,6 +69,11 @@ public final class MicronautMain {
     private static final int RESTART = -2;
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
+    private static final String BUILD = "build";
+    private static final String RUNTIME = "runtime";
+    private static final String ERROR_PREFIX = "micronaut: ";
+    private static final String TRACE_ENV = "MICRONAUT_TRACE";
+    private static final String LOG_PREFIX = "[micronaut] ";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -126,7 +131,7 @@ public final class MicronautMain {
             MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
             return switch (options.command()) {
                 case "sync" -> main.sync(true);
-                case "build" -> main.build();
+                case BUILD -> main.build();
                 case "run" -> main.runApplication();
                 case "dev" -> {
                     int ended = main.dev();
@@ -151,16 +156,16 @@ public final class MicronautMain {
                 }
             };
         } catch (IllegalArgumentException | IllegalStateException e) {
-            System.err.println("micronaut: " + e.getMessage());
+            System.err.println(ERROR_PREFIX + e.getMessage());
             return 8;
         } catch (IOException e) {
-            System.err.println("micronaut: " + e);
+            System.err.println(ERROR_PREFIX + e);
             return 10;
         } catch (RuntimeException e) {
             // what the resolver and the model say of a project is said in their message: a dependency that no
             // repository has, a key the configuration does not know
-            System.err.println("micronaut: " + (e.getMessage() == null ? e : e.getMessage()));
-            if (System.getenv("MICRONAUT_TRACE") != null) {
+            System.err.println(ERROR_PREFIX + (e.getMessage() == null ? e : e.getMessage()));
+            if (System.getenv(TRACE_ENV) != null) {
                 e.printStackTrace(System.err);
             }
             return 4;
@@ -184,42 +189,60 @@ public final class MicronautMain {
         if (System.getProperty("pyronaut.sonatype.snapshots.enabled") == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null) {
             System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
         }
-        for (String repository : project.model().pyronaut().repositories() == null ? List.<String>of() : project.model().pyronaut().repositories()) {
-            // a repository that is the local repository would be copied onto itself
-            if (repository.startsWith("file:") && Path.of(java.net.URI.create(repository)).toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
-                throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
-            }
-        }
+        checkRepositories(localRepository);
         List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        String inputs = digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
+        String inputs = syncInputs(lock, localRepository);
         // --locked checks every artifact against the lock each time, and so takes nothing resolved before: an
         // artifact of the local repository may have changed since. A class path whose artifacts are not all there
         // any more, as after the local repository was pruned, is resolved again, which downloads them.
         boolean resolved = !options.update() && !options.locked() && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)
             && scopes.stream().allMatch(scope -> isPresent(project.classpathFile(scope.cliValue())));
         if (!resolved) {
-            ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                : options.update() || !Files.isRegularFile(lock) ? ProjectDependencies.Lock.RECORD : ProjectDependencies.Lock.VERIFY;
             Map<InstallScope, List<Path>> classpaths = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
-                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode));
+                new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, lockMode(lock)));
             Files.createDirectories(stamp.getParent());
             for (Map.Entry<InstallScope, List<Path>> scope : classpaths.entrySet()) {
                 Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            Files.writeString(stamp, digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-                + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT));
+            Files.writeString(stamp, syncInputs(lock, localRepository));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (declarations) {
             // the declarations of the Java API are written by a compilation, which also says what does not compile
-            int compiled = compile("main", project.sources(), classpath("runtime"));
+            int compiled = compile("main", project.sources(), classpath(RUNTIME));
             writeEditorConfiguration();
             return compiled;
         }
         return 0;
+    }
+
+    // A repository that is the local repository would be copied onto itself
+    private void checkRepositories(Path localRepository) {
+        List<String> repositories = project.model().pyronaut().repositories();
+        for (String repository : repositories == null ? List.<String>of() : repositories) {
+            if (repository.startsWith("file:") && Path.of(java.net.URI.create(repository)).toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
+                throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
+            }
+        }
+    }
+
+    // The digest of what a resolution depends on: the project file, the lock, the local repository and the options
+    private String syncInputs(Path lock, Path localRepository) throws IOException {
+        return digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
+            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
+    }
+
+    // --locked checks against the lock, --update and a project without one record it, and otherwise it is verified
+    private ProjectDependencies.Lock lockMode(Path lock) {
+        if (options.locked()) {
+            return ProjectDependencies.Lock.LOCKED;
+        }
+        if (options.update() || !Files.isRegularFile(lock)) {
+            return ProjectDependencies.Lock.RECORD;
+        }
+        return ProjectDependencies.Lock.VERIFY;
     }
 
     /**
@@ -263,7 +286,7 @@ public final class MicronautMain {
     private int build() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
-            status = compile("main", project.sources(), classpath("runtime"));
+            status = compile("main", project.sources(), classpath(RUNTIME));
         }
         if (status == 0) {
             status = npmModules("main", project.npmDependencies());
@@ -290,7 +313,7 @@ public final class MicronautMain {
             }
             List<String> command = java(jars);
             command.addAll(List.of(JAR_TOOL, "--output", jar.toString(), "--classes-dir", project.classes("main").toString(),
-                "--classpath-file", project.classpathFile("runtime").toString(), "--name", project.name(), "--version", project.version(), "--main-class", Project.MAIN_CLASS));
+                "--classpath-file", project.classpathFile(RUNTIME).toString(), "--name", project.name(), "--version", project.version(), "--main-class", Project.MAIN_CLASS));
             for (Path directory : resources) {
                 command.addAll(List.of("--resource-dir", directory.toString()));
             }
@@ -301,7 +324,7 @@ public final class MicronautMain {
         } else {
             new FatJarPackager().packageApplication(FatJarRequest.builder(jar, project.classes("main"), Project.MAIN_CLASS)
                 .resourceDirectories(resources)
-                .classpath(classpath("runtime"))
+                .classpath(classpath(RUNTIME))
                 .applicationName(project.name())
                 .applicationVersion(project.version())
                 .build());
@@ -351,7 +374,7 @@ public final class MicronautMain {
     private int runApplication() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
-            status = compile("main", project.sources(), classpath("runtime"));
+            status = compile("main", project.sources(), classpath(RUNTIME));
         }
         if (status == 0) {
             status = npmModules("main", project.npmDependencies());
@@ -360,7 +383,7 @@ public final class MicronautMain {
             return status;
         }
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
-        classpath.addAll(classpath("runtime"));
+        classpath.addAll(classpath(RUNTIME));
         List<String> command = java(classpath);
         command.add(Project.MAIN_CLASS);
         command.addAll(options.applicationArguments());
@@ -379,7 +402,7 @@ public final class MicronautMain {
             return status;
         }
         Path directory = project.state().resolve("dev");
-        Path manifest = manifest(directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        Path manifest = manifest(directory, RUNTIME).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
@@ -469,20 +492,29 @@ public final class MicronautMain {
         try (Stream<Path> files = Files.walk(project.tests())) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                 String name = file.getFileName().toString();
-                if (!name.endsWith(".test.ts") && !name.endsWith(".spec.ts")) {
-                    continue;
+                if (name.endsWith(".test.ts") || name.endsWith(".spec.ts")) {
+                    lines.add(testClassName(file) + "=" + project.directory().relativize(file).toString().replace(File.separatorChar, '/'));
                 }
-                Path directory = project.tests().relativize(file).getParent();
-                StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
-                String base = name.substring(0, name.length() - ".ts".length());
-                for (int i = 0; i < base.length(); i++) {
-                    char c = base.charAt(i);
-                    type.append(i == 0 ? Character.isJavaIdentifierStart(c) ? c : '_' : Character.isJavaIdentifierPart(c) ? c : '_');
-                }
-                lines.add(type + "=" + project.directory().relativize(file).toString().replace(File.separatorChar, '/'));
             }
         }
         return lines;
+    }
+
+    // The class the build writes for a test file: named after the file, in the package its directory is
+    private String testClassName(Path file) {
+        String name = file.getFileName().toString();
+        Path directory = project.tests().relativize(file).getParent();
+        StringBuilder type = new StringBuilder(directory == null ? "" : directory.toString().replace(File.separatorChar, '.') + ".");
+        String base = name.substring(0, name.length() - ".ts".length());
+        for (int i = 0; i < base.length(); i++) {
+            type.append(identifierPart(base.charAt(i), i == 0));
+        }
+        return type.toString();
+    }
+
+    private static char identifierPart(char c, boolean first) {
+        boolean valid = first ? Character.isJavaIdentifierStart(c) : Character.isJavaIdentifierPart(c);
+        return valid ? c : '_';
     }
 
     // The command line of the launcher: the one of the development runtime that marks a relaunch, which comes
@@ -572,7 +604,7 @@ public final class MicronautMain {
         if (!Files.isDirectory(sources)) {
             throw new IllegalStateException("The project has no sources: " + sources + " is no directory");
         }
-        List<String> command = java(classpath("build"));
+        List<String> command = java(classpath(BUILD));
         command.add(COMPILE_TOOL);
         command.addAll(List.of("--incremental", "true", "--tsc", project.tsc().toString(), "--sources", sources.toString(),
             "--classpath", String.join(File.pathSeparator, against.stream().map(Path::toString).toList()),
@@ -607,7 +639,7 @@ public final class MicronautMain {
             return 0;
         }
         deleteRecursively(output);
-        List<String> command = java(classpath("build"));
+        List<String> command = java(classpath(BUILD));
         command.add(NPM_TOOL);
         command.add(project.nodeModules().toString());
         command.add(output.toString());
@@ -658,7 +690,7 @@ public final class MicronautMain {
     private Jdk jdk() throws IOException {
         if (jdk == null) {
             PyprojectModel.Toolchain named = project.model().pyronaut().toolchain();
-            jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
+            jdk = JavaToolchain.ofThisMachine(line -> System.err.println(LOG_PREFIX + line))
                 .require(requiredJavaVersion(named), named == null ? null : named.downloadUrl(), options.offline());
         }
         return jdk;
@@ -702,8 +734,8 @@ public final class MicronautMain {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
-            if (System.getenv("MICRONAUT_TRACE") != null) {
-                System.err.println("[micronaut] " + String.join(" ", command));
+            if (System.getenv(TRACE_ENV) != null) {
+                System.err.println(LOG_PREFIX + String.join(" ", command));
             }
             Process process = process(command).inheritIO().start();
             Thread ending = new Thread(process::destroy, "micronaut-child");
@@ -713,7 +745,7 @@ public final class MicronautMain {
                 while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                     if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written) {
                         changed = true;
-                        System.err.println("[micronaut] " + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                        System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
                         process.destroy();
                         process.waitFor();
                     }
@@ -735,8 +767,8 @@ public final class MicronautMain {
     }
 
     private int execute(List<String> command) throws IOException, InterruptedException {
-        if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + String.join(" ", command));
+        if (System.getenv(TRACE_ENV) != null) {
+            System.err.println(LOG_PREFIX + String.join(" ", command));
         }
         Process process = process(command).inheritIO().start();
         // the child ends with the command: a signal that ends one ends the other

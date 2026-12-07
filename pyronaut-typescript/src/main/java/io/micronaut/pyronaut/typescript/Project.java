@@ -52,6 +52,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
+    private static final String VERSION = "version";
+    private static final String SOURCES = "sources";
 
     /**
      * @param directory the directory of a project
@@ -80,18 +82,18 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         }
         Map<String, Object> configuration = (Map<String, Object>) tables((Map<String, Object>) field);
         String name = text(packageJson.get("name"), root.getFileName().toString());
-        String version = text(packageJson.get("version"), "0.0.0");
-        Map<String, Object> sourceDirectories = configuration.get("sources") instanceof Map<?, ?> named ? new LinkedHashMap<>((Map<String, Object>) named) : new LinkedHashMap<>();
+        String version = text(packageJson.get(VERSION), "0.0.0");
+        Map<String, Object> sourceDirectories = configuration.get(SOURCES) instanceof Map<?, ?> named ? new LinkedHashMap<>((Map<String, Object>) named) : new LinkedHashMap<>();
         // the two directories Pyronaut has no key for are read here, and the rest of the table by its reader
         String sources = text(sourceDirectories.remove("typescript"), "src");
         String tests = text(sourceDirectories.remove("typescript-test"), "test");
-        if (configuration.containsKey("sources")) {
-            configuration.put("sources", sourceDirectories);
+        if (configuration.containsKey(SOURCES)) {
+            configuration.put(SOURCES, sourceDirectories);
         }
         // the tables of a pyproject.toml: the reader of Pyronaut maps them
         Map<String, Object> project = new LinkedHashMap<>();
         project.put("name", name.replaceAll("[^A-Za-z0-9._-]", "-"));
-        project.put("version", version);
+        project.put(VERSION, version);
         Map<String, Object> tree = new LinkedHashMap<>();
         tree.put("project", project);
         tree.put("tool", Map.of("pyronaut", configuration));
@@ -107,7 +109,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         field.forEach((key, value) -> {
             String name = kebab(key);
             if (value instanceof String version && (name.equals("platform") || name.equals("core"))) {
-                tables.put(name, Map.of("version", version));
+                tables.put(name, Map.of(VERSION, version));
             } else if (value instanceof Map<?, ?> nested && !name.equals("artifact-exclusions")) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> table = (Map<String, Object>) nested;
@@ -187,7 +189,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             return Path.of(configured);
         }
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String platform = platformOf(os);
         String arch = System.getProperty("os.arch", "");
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
         Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpu).resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
@@ -195,5 +197,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalStateException("The TypeScript compiler is not installed: " + executable + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
         }
         return executable;
+    }
+
+    // The name of the operating system in the names of the packages of the TypeScript compiler
+    private static String platformOf(String os) {
+        if (os.contains("mac")) {
+            return "darwin";
+        }
+        return os.contains("win") ? "win32" : "linux";
     }
 }
