@@ -25,8 +25,10 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -87,7 +89,6 @@ final class TestResourcesSession {
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock ignored = channel.lock()) {
-            Optional<ServerSettings> before = running(directory);
             Path log = directory.resolve("server.log");
             Path port = directory.resolve("server.port");
             Path argsFile = directory.resolve(ARGS_FILE);
@@ -110,20 +111,11 @@ final class TestResourcesSession {
                 deleteArtifacts(directory);
                 throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
             }
-            boolean startedAnew = startedAnew(before, server);
-            return new TestResourcesSession(directory, server, startedAnew, startedAnew ? factory.process() : null);
+            // the session owns the server it launched, and no other: the library may connect to one that answers its
+            // port and token, the settings of which were not there before, without launching anything
+            boolean launched = factory.process() != null;
+            return new TestResourcesSession(directory, server, launched, factory.process());
         }
-    }
-
-    /**
-     * @param before the server whose settings were there, and whose port took a connection, before the start
-     * @param server the server the library started or connected to
-     * @return whether the server is one the library started: the one that was there is used only where its port
-     *     and its token are the ones it answers to, and the library otherwise starts another, which this session
-     *     then stops
-     */
-    static boolean startedAnew(Optional<ServerSettings> before, ServerSettings server) {
-        return before.map(known -> known.getPort() != server.getPort() || !known.getAccessToken().equals(server.getAccessToken())).orElse(true);
     }
 
     /**
@@ -173,6 +165,13 @@ final class TestResourcesSession {
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock ignored = channel.lock()) {
+            // under the lock a server is started with: the settings may be those of a server another command started
+            // after this one's ended, which is that command's to stop
+            Optional<ServerSettings> written = ServerUtils.readServerSettings(directory);
+            if (written.isPresent() && !isThisServer(written.get())) {
+                terminateProcess(process);
+                return;
+            }
             try {
                 ServerUtils.stopServer(directory);
             } catch (IOException | RuntimeException e) {
@@ -181,14 +180,13 @@ final class TestResourcesSession {
             terminateProcess(process);
             deleteArtifacts(directory);
         } catch (IOException e) {
-            // Best-effort lock fallback if the directory vanished
-            try {
-                ServerUtils.stopServer(directory);
-            } catch (IOException | RuntimeException ignored) {
-            }
+            // without the lock nothing tells whose the settings are: only the process this session launched is ended
             terminateProcess(process);
-            deleteArtifacts(directory);
         }
+    }
+
+    private boolean isThisServer(ServerSettings written) {
+        return written.getPort() == server.getPort() && written.getAccessToken().equals(server.getAccessToken());
     }
 
     static List<String> buildArgfileLines(ServerUtils.ProcessParameters parameters,
@@ -223,12 +221,15 @@ final class TestResourcesSession {
         for (String token : tokens) {
             content.append(quoteArgfileToken(token)).append(System.lineSeparator());
         }
-        Files.writeString(argsFile, content.toString(), StandardCharsets.UTF_8);
-        try {
-            Files.setPosixFilePermissions(argsFile, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignored) {
-            // Non-POSIX filesystems (e.g. Windows) do not support POSIX file permissions.
+        // a file of this command's alone, made anew: what was there, a link included, is not written through
+        Files.deleteIfExists(argsFile);
+        if (Files.getFileStore(argsFile.getParent()).supportsFileAttributeView(PosixFileAttributeView.class)) {
+            Files.createFile(argsFile, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        } else {
+            Files.createFile(argsFile);
         }
+        Files.writeString(argsFile, content.toString(), StandardCharsets.UTF_8, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
+            LinkOption.NOFOLLOW_LINKS);
     }
 
     static String redactSensitiveArgs(List<String> tokens) {
@@ -362,7 +363,9 @@ final class TestResourcesSession {
             if (process != null && !process.isAlive()) {
                 throw new IllegalStateException("The server of test resources ended as it started, with status " + process.exitValue() + ": see " + log);
             }
-            if (process == null || Files.exists(port)) {
+            // a server on a port of the project's choosing writes no port file: the library asks the port itself, as
+            // often as it says
+            if (process == null || Files.exists(port) || configured.explicitPort() != null) {
                 Thread.sleep(duration.toMillis());
                 return;
             }
