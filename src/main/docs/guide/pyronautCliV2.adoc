@@ -1050,7 +1050,7 @@ Report artifacts (default):
 
 - `__pyronaut__/reports/config-validation/<scenario>/configuration-errors.json`
 - `__pyronaut__/reports/config-validation/<scenario>/configuration-errors.html`
-- `__pyronaut__/.config-validation-cache.properties` (input/resource/classpath fingerprint cache)
+- `__pyronaut__/.config-validation-cache-<scenario>.properties` (input/resource/classpath fingerprint cache, one for each scenario)
 
 Behavior:
 

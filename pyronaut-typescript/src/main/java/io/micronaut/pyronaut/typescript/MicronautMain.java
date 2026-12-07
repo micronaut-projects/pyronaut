@@ -36,6 +36,7 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -67,6 +68,8 @@ import java.util.stream.Stream;
 public final class MicronautMain {
 
     private static final String LOCK_FILE = "micronaut.lock";
+    // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
+    private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
@@ -206,6 +209,8 @@ public final class MicronautMain {
     // repository and the artifacts it listed are still the files they were. The class path of each scope is kept as a file with a path on each line.
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
+        // --update records the lock anew, and it replaces the one there only once every scope resolved: a
+        // resolution that fails, offline or against a repository that is wrong, leaves the last lock that worked
         Path lock = project.directory().resolve(LOCK_FILE);
         Path localRepository = localRepository();
         // The resolver adds the snapshot repository of Sonatype, and Maven's local repository as a repository, for a
@@ -499,6 +504,7 @@ public final class MicronautMain {
         }
         long started = System.nanoTime();
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
+        recordOutput(project, jar);
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
@@ -785,9 +791,53 @@ public final class MicronautMain {
     }
 
     private int clean() throws IOException {
-        deleteRecursively(project.state());
-        deleteRecursively(project.directory().resolve("dist"));
+        clean(project);
         return 0;
+    }
+
+    /**
+     * Removes what the command wrote: what it keeps for the project, and of {@code dist} the files a build wrote
+     * there. Another script of the project may write to {@code dist} as well, and what it wrote is left.
+     *
+     * @param project the project
+     * @throws IOException if a file cannot be removed
+     */
+    static void clean(Project project) throws IOException {
+        Path dist = project.directory().resolve("dist").toAbsolutePath().normalize();
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        if (Files.isRegularFile(outputs)) {
+            for (String line : Files.readAllLines(outputs, StandardCharsets.UTF_8)) {
+                Path file = project.directory().toAbsolutePath().normalize().resolve(line).normalize();
+                if (!line.isBlank() && file.startsWith(dist) && !file.equals(dist) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.delete(file);
+                }
+            }
+        }
+        deleteRecursively(project.state());
+        if (Files.isDirectory(dist, LinkOption.NOFOLLOW_LINKS)) {
+            try (Stream<Path> left = Files.list(dist)) {
+                if (left.findAny().isEmpty()) {
+                    Files.delete(dist);
+                }
+            }
+        }
+    }
+
+    /**
+     * Notes a file the command writes outside what it keeps for the project, which {@code clean} removes.
+     *
+     * @param project the project
+     * @param file    the file
+     * @throws IOException if the note cannot be written
+     */
+    static void recordOutput(Project project, Path file) throws IOException {
+        String line = project.directory().toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize()).toString().replace(File.separatorChar, '/');
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        List<String> recorded = Files.isRegularFile(outputs) ? Files.readAllLines(outputs, StandardCharsets.UTF_8) : List.of();
+        if (!recorded.contains(line)) {
+            Files.createDirectories(outputs.getParent());
+            Files.writeString(outputs, line + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
     }
 
     // Runs the compile tool on a source directory, in a JVM that has the build scope as its class path: on the
@@ -1055,9 +1105,19 @@ public final class MicronautMain {
             // Where a JDK is downloaded from is for the user of the machine to say, in the environment, and not for
             // a project: what is downloaded is run, and is kept for every project of the machine.
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
-                .require(JavaToolchain.JAVA_VERSION, System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), options.offline());
+                .require(requiredJavaVersion(project.model().settings().toolchain()), System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), options.offline());
         }
         return jdk;
+    }
+
+    /**
+     * @param toolchain what the project says of its JDK, if anything
+     * @return the Java version the project runs with at least: the one it names, and never one older than
+     *     Micronaut needs
+     */
+    static int requiredJavaVersion(ProjectModel.Toolchain toolchain) {
+        Integer named = toolchain == null ? null : toolchain.javaVersion();
+        return named == null ? JavaToolchain.JAVA_VERSION : Math.max(JavaToolchain.JAVA_VERSION, named);
     }
 
     // A process of the project, which is told of the JDK as a tool it starts in turn would look for it
