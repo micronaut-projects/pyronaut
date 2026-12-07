@@ -186,4 +186,57 @@ class MicronautMainTest {
         }
         assertFalse(MicronautMain.Options.parse(new String[] {"test"}).watch());
     }
+
+    @Test
+    void aPackageALibraryHasInstalledForItselfIsReadFromItsNodeModules() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules/zod"));
+        Path library = directory.resolve("library");
+        Files.createDirectories(library.resolve("node_modules/dayjs"));
+        Path other = directory.resolve("other");
+        Files.createDirectories(other.resolve("node_modules/zod"));
+
+        assertEquals(List.of(own.getParent(), library.resolve("node_modules")),
+            MicronautMain.npmRoots(own.getParent(), Map.of(library, List.of("zod", "dayjs"))));
+        // a library whose packages npm put beside the application's adds nothing
+        assertEquals(List.of(own.getParent()), MicronautMain.npmRoots(own.getParent(), Map.of(other, List.of("zod"))));
+    }
+
+    @Test
+    void whatIsPackagedChangesWithALinkedLibraryEditedInPlace() throws IOException {
+        Path classes = Files.createDirectories(directory.resolve("library/classes"));
+        Path resource = Files.writeString(classes.resolve("logback.xml"), "<configuration/>");
+        String before = MicronautMain.classpathState(List.of(classes));
+
+        Files.writeString(resource, "<configuration debug=\"true\"/>");
+        Files.setLastModifiedTime(resource, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(resource).toMillis() + 2000));
+
+        assertNotEquals(before, MicronautMain.classpathState(List.of(classes)));
+    }
+
+    @Test
+    void theResourcesOfALibraryInstalledFromNpmAreInTheImage() throws IOException {
+        Path jar = directory.resolve("node_modules/@acme/kit/dist/kit-1.0.0.jar");
+        Files.createDirectories(jar.getParent());
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            for (String name : List.of("META-INF/MANIFEST.MF", "acme/Kit.class", "acme/messages.properties", "META-INF/native-image/acme/reflect-config.json")) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                zip.write(1);
+                zip.closeEntry();
+            }
+        }
+        Path classes = Files.createDirectories(directory.resolve("classes"));
+        Files.writeString(classes.resolve("application.properties"), "a=b");
+
+        assertEquals(java.util.Set.of("acme/messages.properties", "application.properties"),
+            MicronautMain.imageResourceNames(List.of(classes), List.of(jar)));
+    }
+
+    @Test
+    void theVersionOfTheReachabilityMetadataIsAVersion() {
+        assertEquals("0.3.30", MicronautMain.metadataVersion(" 0.3.30 "));
+        assertFalse(MicronautMain.metadataVersion(null).isBlank());
+        for (String path : List.of("../../outside", "a/b", "..", "1.0/../..", "1:2")) {
+            assertThrows(IllegalArgumentException.class, () -> MicronautMain.metadataVersion(path), path);
+        }
+    }
 }
