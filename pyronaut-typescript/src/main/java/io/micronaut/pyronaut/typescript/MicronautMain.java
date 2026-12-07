@@ -1526,9 +1526,7 @@ public final class MicronautMain {
         }
         try {
             List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files);
-            if (System.getenv(TRACE_ENV) != null) {
-                System.err.println(LOG_PREFIX + String.join(" ", command));
-            }
+            trace(command);
             ProcessBuilder tests = process(command).inheritIO();
             tests.environment().putAll(environment);
             Process process;
@@ -1537,16 +1535,11 @@ public final class MicronautMain {
             } catch (IOException e) {
                 throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
             }
-            Thread ending = new Thread(process::destroy, "micronaut-child");
-            Runtime.getRuntime().addShutdownHook(ending);
+            Thread ending = endingWithCommand(process);
             try {
                 return process.waitFor();
             } finally {
-                try {
-                    Runtime.getRuntime().removeShutdownHook(ending);
-                } catch (IllegalStateException e) {
-                    // the JVM is shutting down, and the hook runs
-                }
+                forget(ending);
                 timed("tests of the pages", started);
             }
         } finally {
@@ -1581,9 +1574,7 @@ public final class MicronautMain {
         command.add(Project.MAIN_CLASS);
         Path log = project.state().resolve("test").resolve("pages-application.log");
         Files.createDirectories(log.getParent());
-        if (System.getenv(TRACE_ENV) != null) {
-            System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
-        }
+        trace(command);
         ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
         DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
         System.err.println(LOG_PREFIX + "Starting the application for the tests of the pages, which logs to "
