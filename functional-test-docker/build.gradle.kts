@@ -1178,6 +1178,31 @@ fun installAppOutputsPresent(): Boolean {
         fixtureIdeStubsDir.asFile.isDirectory
 }
 
+// Where the editor stubs found the sources of micronaut-http, and what they made of @Get
+fun editorSourcesReport(manifest: java.io.File, stubs: java.io.File): String {
+    val lines = stubs.readLines()
+    val get = lines.indexOfFirst { it.startsWith("def Get(") }
+    val stub = if (get < 0) "no def Get" else lines.subList(maxOf(0, get - 2), minOf(lines.size, get + 8)).joinToString("\n")
+    if (!manifest.isFile) {
+        return "$stub\nno editor artifact manifest at ${manifest.absolutePath}"
+    }
+    val entries = Regex("\\{[^{}]*\"artifactId\"\\s*:\\s*\"micronaut-http\"[^{}]*}").findAll(manifest.readText()).map { entry ->
+        val source = Regex("\"sourceJar\"\\s*:\\s*\"([^\"]*)\"").find(entry.value)?.groupValues?.get(1)
+        val described = when {
+            source.isNullOrEmpty() -> "no sources jar"
+            !java.io.File(source).isFile -> "the sources jar is not on disk"
+            else -> java.util.zip.ZipFile(source).use { zip ->
+                val entryOfGet = zip.getEntry("io/micronaut/http/annotation/Get.java")
+                "a sources jar of ${java.io.File(source).length()} bytes, " +
+                    if (entryOfGet == null) "without Get.java" else "with Get.java: " +
+                        zip.getInputStream(entryOfGet).bufferedReader().readLines().firstOrNull { it.contains("receives a") }
+            }
+        }
+        "${entry.value}: $described"
+    }.toList()
+    return "$stub\n" + entries.ifEmpty { listOf("no micronaut-http in ${manifest.absolutePath}") }.joinToString("\n")
+}
+
 fun requireFixtureFileContains(file: java.io.File, expected: String, description: String) {
     if (!file.isFile) {
         throw GradleException("Missing $description: ${file.absolutePath}")
@@ -1678,11 +1703,15 @@ val verifyEditorSupport by tasks.registering {
             "def Get(value: str = ...",
             "Micronaut annotation stubs"
         )
-        requireFixtureFileContains(
-            fixtureIdeStubsDir.file("micronaut/http/annotation/__init__.pyi").asFile,
-            "signify the method receives a `HttpMethod.GET`",
-            "Micronaut annotation stub docstrings"
-        )
+        // the documentation is read from the sources jar: what failed says where those of micronaut-http came from
+        val annotationStubs = fixtureIdeStubsDir.file("micronaut/http/annotation/__init__.pyi").asFile
+        val documented = "signify the method receives a `HttpMethod.GET`"
+        if (!annotationStubs.readText().contains(documented)) {
+            throw GradleException(
+                "Expected Micronaut annotation stub docstrings to contain '$documented': ${annotationStubs.absolutePath}\n" +
+                    editorSourcesReport(fixtureResolvedEditorArtifacts.asFile, annotationStubs)
+            )
+        }
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("micronaut/http/__init__.pyi").asFile,
             "class HttpResponse(",
