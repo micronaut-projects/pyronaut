@@ -284,8 +284,8 @@ class ProjectFileTest {
 
         assertTrue(schema.contains("\"app\""));
         assertTrue(schema.contains("\"dialect\""));
-        assertTrue(schema.contains("\"enum\": [\"plain\", \"strict\"]"));
-        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"docker-jvm\"]"));
+        assertTrue(schema.contains("\"enum\": [\"plain\", \"strict\", null]"));
+        assertTrue(schema.contains("\"enum\": [\"fat-jar\", \"docker-jvm\", null]"));
         assertTrue(schema.contains("\"developmentRuntime\""));
         for (String absent : List.of("\"tool\"", "\"pyronaut\"", "\"macros\"", "\"expander\"", "\"build-system\"", "\"dynamic\"", "wheel", "Deprecated alias")) {
             assertFalse(schema.contains(absent), absent);
