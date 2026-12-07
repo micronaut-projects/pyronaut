@@ -525,21 +525,30 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 resolvedEditorArtifacts.put(installScope, details.editorArtifacts());
                 verifiedArtifacts.addAll(details.verifiedArtifacts());
             }
-            for (Future<MavenClasspathResolver.ResolvedScopeDetails> extra : elsewhere) {
-                try {
-                    extra.get();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Dependency resolution was interrupted", e);
-                } catch (ExecutionException e) {
-                    firstFailure = withSuppressed(firstFailure, resolutionFailure(e));
-                }
-            }
+            firstFailure = awaitEveryPlatform(elsewhere, firstFailure);
         }
         if (firstFailure != null) {
             throw firstFailure;
         }
         return new ResolvedScopes(resolved, resolvedEditorArtifacts, verifiedArtifacts);
+    }
+
+    // Waits for the resolutions of the scopes for every platform, which only record the lock: a failure is added to
+    // the first one
+    private static RuntimeException awaitEveryPlatform(List<Future<MavenClasspathResolver.ResolvedScopeDetails>> elsewhere,
+                                                       RuntimeException firstFailure) {
+        RuntimeException failure = firstFailure;
+        for (Future<MavenClasspathResolver.ResolvedScopeDetails> extra : elsewhere) {
+            try {
+                extra.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Dependency resolution was interrupted", e);
+            } catch (ExecutionException e) {
+                failure = withSuppressed(failure, resolutionFailure(e));
+            }
+        }
+        return failure;
     }
 
     private static RuntimeException resolutionFailure(ExecutionException e) {
