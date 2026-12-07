@@ -854,6 +854,106 @@ class PyronautValidateConfigMainTest {
             """);
     }
 
+    @Test
+    void externalTestScenarioValidatesTheTestClasspathWithTheTestResources() throws Exception {
+        Path project = prepareExternalProject();
+        PyronautValidateConfigMain.ValidationSettings settings = validateExternal(project, "--scenario", "test");
+
+        Path output = project.resolve("build/pyronaut");
+        assertTrue(settings.classpathElements().contains(project.resolve("libs/test.jar").toAbsolutePath().normalize().toString()));
+        assertTrue(settings.classpathElements().contains(output.resolve("test-classes").toString()));
+        assertTrue(settings.classpathElements().contains(output.resolve("classes").toString()));
+        assertFalse(settings.classpathElements().contains(project.resolve("libs/runtime.jar").toAbsolutePath().normalize().toString()));
+        assertEquals(List.of(project.resolve("src/main/resources").toAbsolutePath().normalize(),
+            project.resolve("src/test/resources").toAbsolutePath().normalize()), settings.resourcesDirs());
+        assertEquals(List.of("test"), settings.environments());
+        assertEquals(output.resolve("reports/config-validation/test"), settings.outputDir());
+    }
+
+    @Test
+    void externalDevScenarioValidatesTheDevelopmentRuntimeClasspath() throws Exception {
+        Path project = prepareExternalProject();
+        PyronautValidateConfigMain.ValidationSettings settings = validateExternal(project, "--scenario", "dev");
+
+        assertTrue(settings.classpathElements().contains(project.resolve("libs/dev.jar").toAbsolutePath().normalize().toString()));
+        assertFalse(settings.classpathElements().contains(project.resolve("libs/test.jar").toAbsolutePath().normalize().toString()));
+        assertEquals(2, settings.resourcesDirs().size());
+        assertEquals(List.of("dev"), settings.environments());
+    }
+
+    @Test
+    void externalProductionScenarioTakesTheResourceDirectoriesItIsGiven() throws Exception {
+        Path project = prepareExternalProject();
+        PyronautValidateConfigMain.ValidationSettings settings = validateExternal(project, "--resources-dirs", "config");
+
+        assertTrue(settings.classpathElements().contains(project.resolve("libs/runtime.jar").toAbsolutePath().normalize().toString()));
+        assertFalse(settings.classpathElements().contains(project.resolve("libs/dev.jar").toAbsolutePath().normalize().toString()));
+        assertEquals(List.of(project.resolve("config").normalize()), settings.resourcesDirs());
+        assertTrue(settings.classpathElements().contains(project.resolve("config").normalize().toString()));
+        assertEquals(List.of(), settings.environments());
+        assertEquals("production", settings.scenario());
+    }
+
+    @Test
+    void externalProjectReadsTheValidationSettingsOfItsProjectToml() throws Exception {
+        Path project = prepareExternalProject();
+        Files.writeString(project.resolve("project.toml"), """
+            [tool.pyronaut.validation]
+            enabled = false
+            """);
+        AtomicInteger runs = new AtomicInteger();
+        PyronautValidateConfigMain command = new PyronautValidateConfigMain(
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
+            settings -> {
+                runs.incrementAndGet();
+                return new PyronautValidateConfigMain.ValidationExecutionResult(false);
+            }
+        );
+
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--no-cache");
+
+        assertEquals(0, exit);
+        assertEquals(0, runs.get());
+    }
+
+    private PyronautValidateConfigMain.ValidationSettings validateExternal(Path project, String... args) {
+        AtomicReference<PyronautValidateConfigMain.ValidationSettings> captured = new AtomicReference<>();
+        PyronautValidateConfigMain command = new PyronautValidateConfigMain(
+            io.micronaut.pyronaut.config.model.python.PythonProject.reader(),
+            settings -> {
+                captured.set(settings);
+                return new PyronautValidateConfigMain.ValidationExecutionResult(false);
+            }
+        );
+        List<String> arguments = new java.util.ArrayList<>(List.of("--project-dir", project.toString(), "--no-cache"));
+        arguments.addAll(List.of(args));
+
+        int exit = new CommandLine(command).execute(arguments.toArray(String[]::new));
+
+        assertEquals(0, exit);
+        return captured.get();
+    }
+
+    private Path prepareExternalProject() throws Exception {
+        Path project = tempDir.resolve("external");
+        Files.createDirectories(project.resolve("src/main/resources"));
+        Files.createDirectories(project.resolve("src/test/resources"));
+        Files.createDirectories(project.resolve("config"));
+        Files.writeString(project.resolve("build.gradle"), "");
+        new io.micronaut.pyronaut.config.model.ExternalProjectLayout(
+            io.micronaut.pyronaut.config.model.ExternalProjectLayout.ProjectKind.GRADLE,
+            List.of(),
+            List.of(),
+            List.of(project.resolve("src/main/resources")),
+            List.of(project.resolve("src/test/resources")),
+            List.of(),
+            List.of(project.resolve("libs/runtime.jar")),
+            List.of(project.resolve("libs/dev.jar")),
+            List.of(project.resolve("libs/test.jar"))
+        ).write(project);
+        return project;
+    }
+
     private Path prepareProject(String pyprojectToml) throws Exception {
         Path project = tempDir.resolve("app");
         Files.createDirectories(project.resolve("__pyronaut__"));
