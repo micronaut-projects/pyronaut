@@ -170,7 +170,7 @@ public final class MicronautMain {
         } catch (RuntimeException e) {
             System.err.println("micronaut: " + (e.getMessage() == null ? e : e.getMessage()));
             if (System.getenv("MICRONAUT_TRACE") != null) {
-                e.printStackTrace();
+                e.printStackTrace(System.err);
             }
             return 4;
         } catch (InterruptedException e) {
