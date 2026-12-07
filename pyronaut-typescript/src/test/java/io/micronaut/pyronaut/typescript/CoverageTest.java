@@ -207,4 +207,117 @@ class CoverageTest {
         assertFalse(lcov.contains("orders.test.mts"), lcov);
         assertFalse(lcov.contains("orders.spec.tsx"), lcov);
     }
+
+    @Test
+    void whatIsNoRecordOfASourceIsLeftOutAndTheLinesThatDidNotRunAreSaidAsRanges() throws IOException {
+        Path sources = Files.createDirectories(project.resolve("src"));
+        Files.writeString(sources.resolve("orders.ts"), "export class Orders {}\n");
+        Path reports = Files.createDirectories(project.resolve(".micronaut/coverage"));
+        // a line before any source, lines without a count, and one after the record ended count for nothing
+        Files.writeString(reports.resolve("coverage-1.info"), """
+            DA:1,5
+            TN:
+            SF:orders.ts
+            DA:1
+            FN:
+            FNDA:
+            DA:1,1
+            DA:2,0
+            DA:3,0
+            DA:5,0
+            DA:7,1
+            DA:8,0
+            end_of_record
+            DA:2,9
+            """);
+        // a file that is no report
+        Files.writeString(reports.resolve("notes.txt"), "DA:7,1\n");
+
+        Coverage coverage = Coverage.read(reports).of(sources, project);
+
+        assertEquals("""
+            TN:
+            SF:src/orders.ts
+            FNF:0
+            FNH:0
+            DA:1,1
+            DA:2,0
+            DA:3,0
+            DA:5,0
+            DA:7,1
+            DA:8,0
+            LF:6
+            LH:2
+            end_of_record
+            """, coverage.lcov());
+        String table = coverage.table(List.of("src/unused.ts"));
+        assertTrue(table.contains("src/orders.ts"), table);
+        assertTrue(table.contains("33.3%        2/6  not run: 2-3, 5, 8"), table);
+        assertTrue(table.contains("src/unused.ts                      -             loaded by no test"), table);
+        assertTrue(table.contains("All sources that were loaded   33.3%        2/6"), table);
+    }
+
+    @Test
+    void aDirectoryWithoutReportsHasNothingRun() throws IOException {
+        Coverage coverage = Coverage.read(project.resolve("none"));
+
+        assertTrue(coverage.isEmpty());
+        assertEquals("", coverage.lcov());
+        assertEquals("  All sources that were loaded       -        0/0" + System.lineSeparator(), coverage.table(List.of()));
+    }
+
+    @Test
+    void theRunOfTheTestsWritesTheReportOfTheSourcesAndSaysWhichNoTestLoaded() throws IOException {
+        Path sources = Files.createDirectories(project.resolve("src/shop"));
+        Files.writeString(sources.resolve("orders.ts"), "export class Orders {}\n");
+        Files.writeString(sources.resolve("unused.ts"), "export class Unused {}\n");
+        Files.writeString(sources.resolve("types.d.ts"), "export type Id = string;\n");
+        Files.writeString(sources.resolve("orders.test.ts"), "test\n");
+        Files.writeString(sources.resolve("orders.spec.ts"), "test\n");
+        Files.writeString(sources.resolve("README.md"), "read me\n");
+        Path counted = Files.createDirectories(project.resolve(".micronaut/coverage/run-1"));
+        Files.writeString(counted.resolve("coverage-1.info"), """
+            TN:
+            SF:shop/orders.ts
+            DA:1,1
+            end_of_record
+            """);
+
+        String said = MicronautMain.coverage(counted, project.resolve("src"), project);
+
+        assertEquals("""
+            TN:
+            SF:src/shop/orders.ts
+            FNF:0
+            FNH:0
+            DA:1,1
+            LF:1
+            LH:1
+            end_of_record
+            """, Files.readString(project.resolve("coverage/lcov.info")));
+        assertTrue(said.contains("Lines of the TypeScript sources that the tests ran"), said);
+        assertTrue(said.contains("src/shop/orders.ts"), said);
+        // a declaration, a test and what is no TypeScript are no sources a test could run
+        assertTrue(said.contains("src/shop/unused.ts"), said);
+        assertFalse(said.contains("types.d.ts"), said);
+        assertFalse(said.contains("orders.test.ts"), said);
+        assertFalse(said.contains("orders.spec.ts"), said);
+        assertFalse(said.contains("README.md"), said);
+        assertTrue(said.contains("Written to " + Path.of("coverage", "lcov.info")), said);
+    }
+
+    @Test
+    void aRunThatRanNoSourceRemovesTheReportOfAnEarlierOne() throws IOException {
+        Files.createDirectories(project.resolve("src"));
+        Path earlier = Files.createDirectories(project.resolve("coverage")).resolve("lcov.info");
+        Files.writeString(earlier, "TN:\n");
+        Path counted = Files.createDirectories(project.resolve(".micronaut/coverage/run-1"));
+        // what a test ran of a library is none of the sources of the application
+        Files.writeString(counted.resolve("coverage-1.info"), "TN:\nSF:../node_modules/lib/index.ts\nDA:1,1\nend_of_record\n");
+
+        String said = MicronautMain.coverage(counted, project.resolve("src"), project);
+
+        assertFalse(Files.exists(earlier));
+        assertEquals("[micronaut] No line of a source of the application was run by a test: no coverage is written" + System.lineSeparator(), said);
+    }
 }
