@@ -45,8 +45,9 @@ import java.util.function.Function;
  */
 public final class ProjectFile {
 
-    private static final String PROJECT = "project";
-    private static final String SETTINGS = "tool.pyronaut";
+    // where the specification of every project puts the name and version, and the settings of the tool
+    private static final String SPECIFIED_PROJECT = "project";
+    private static final String SPECIFIED_SETTINGS = "tool.pyronaut";
 
     private final String name;
     private final String project;
@@ -193,11 +194,11 @@ public final class ProjectFile {
      * @return the path in this file
      */
     public String path(String specified) {
-        if (within(specified, SETTINGS)) {
-            return join(settings, keys.of(specified.substring(Math.min(specified.length(), SETTINGS.length() + 1))));
+        if (within(specified, SPECIFIED_SETTINGS)) {
+            return join(settings, keys.of(specified.substring(Math.min(specified.length(), SPECIFIED_SETTINGS.length() + 1))));
         }
-        if (within(specified, PROJECT)) {
-            return join(project, specified.substring(Math.min(specified.length(), PROJECT.length() + 1)));
+        if (within(specified, SPECIFIED_PROJECT)) {
+            return join(project, specified.substring(Math.min(specified.length(), SPECIFIED_PROJECT.length() + 1)));
         }
         return specified;
     }
@@ -440,8 +441,8 @@ public final class ProjectFile {
      */
     public static final class Builder {
         private final String name;
-        private String project = PROJECT;
-        private String settings = SETTINGS;
+        private String project = SPECIFIED_PROJECT;
+        private String settings = SPECIFIED_SETTINGS;
         private Keys keys = Keys.KEBAB;
         private boolean strict;
         private final Map<String, List<FieldSpec>> fields = new LinkedHashMap<>();
