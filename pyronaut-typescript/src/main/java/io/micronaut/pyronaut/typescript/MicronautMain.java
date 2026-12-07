@@ -145,16 +145,7 @@ public final class MicronautMain {
 
     static int run(String[] args) {
         if (args.length > 0 && args[0].equals("create")) {
-            // no project yet: its options are its own
-            try {
-                return CreateCommand.run(List.of(args).subList(1, args.length));
-            } catch (IOException e) {
-                System.err.println("micronaut: " + e.getMessage());
-                return 1;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return 130;
-            }
+            return create(List.of(args).subList(1, args.length));
         }
         Options options;
         try {
@@ -210,6 +201,19 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 130;
+        }
+    }
+
+    // There is no project yet: the options of create are its own
+    private static int create(List<String> args) {
+        try {
+            return CreateCommand.run(args);
+        } catch (IOException e) {
+            System.err.println(ERROR_PREFIX + e.getMessage());
+            return 1;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 130;
@@ -508,13 +512,13 @@ public final class MicronautMain {
         }
         // and the schema of the application's configuration, which a configuration in JSON names: one that names
         // none is given the entry, as Pyronaut gives a configuration in TOML its line
-        Path configuration = ConfigurationSchema.write(schema.getParent(), classpath("runtime"));
+        Path configuration = ConfigurationSchema.write(schema.getParent(), classpath(RUNTIME));
         if (configuration != null) {
             List<Path> roots = new ArrayList<>(project.resourceRoots());
             roots.addAll(project.testResourceRoots());
             for (Path root : roots) {
                 for (Path named : ConfigurationSchema.name(root, configuration)) {
-                    System.err.println("[micronaut] " + project.directory().relativize(named) + " names the schema of its configuration now, for an editor");
+                    System.err.println(LOG_PREFIX + project.directory().relativize(named) + " names the schema of its configuration now, for an editor");
                 }
             }
         }
@@ -692,7 +696,7 @@ public final class MicronautMain {
         // compile here either. The tests are compiled against what they have beside.
         DevLaunchManifest described = manifest(directory, RUNTIME);
         described.testMode()
-            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath("build")))
+            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
@@ -751,7 +755,7 @@ public final class MicronautMain {
         List<Path> resources = project.resourceRoots();
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
-            .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath("build")))
+            .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath(BUILD)))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
@@ -926,7 +930,7 @@ public final class MicronautMain {
             // What the project names for its build is compiled against as well. An annotation that the build alone
             // reads, as those of OpenAPI, is imported by the sources and is in no jar the application runs with: it
             // needs its declarations, and the Java types of the classes that carry it need its class.
-            "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath("build")).stream().map(Path::toString).toList()),
+            "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath(BUILD)).stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
         // of the sources of the application, a test file among them is none of it
         command.addAll(project.compilerOptions(application));
