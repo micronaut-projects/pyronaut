@@ -72,6 +72,7 @@ final class CompilerDaemon {
     private static final byte STDOUT = 4;
     private static final byte STDERR = 5;
     private static final byte EXIT = 6;
+    private static final byte SHUTDOWN = 7;
     private static final String COMMAND_PREFIX = "pyronaut.processor.daemon.command-prefix";
     private static final String IDLE_TIMEOUT = "pyronaut.processor.daemon.idle-timeout-seconds";
     private static final Duration START_TIMEOUT = Duration.ofSeconds(15);
@@ -135,7 +136,11 @@ final class CompilerDaemon {
                     try (socket) {
                         // Bound the request header phase so a stalled client cannot wedge the daemon.
                         socket.setSoTimeout(REQUEST_TIMEOUT_MILLIS);
-                        if (serve(socket, token, executor)) {
+                        Served served = serve(socket, token, executor);
+                        if (served == Served.STOP) {
+                            break;
+                        }
+                        if (served == Served.ACTIVE) {
                             deadline = System.nanoTime() + idleTimeoutNanos;
                         }
                     } catch (IOException e) {
@@ -154,35 +159,35 @@ final class CompilerDaemon {
         }
     }
 
-    private static boolean serve(Socket socket,
+    private static Served serve(Socket socket,
                                  String expectedToken,
                                  SessionCompilerExecutor executor) throws IOException {
         socket.setTcpNoDelay(true);
         DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         DataOutputStream output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         if (input.readInt() != MAGIC || input.readInt() != VERSION) {
-            return false;
+            return Served.IDLE;
         }
         byte operation = input.readByte();
         if (!MessageDigest.isEqual(
             expectedToken.getBytes(StandardCharsets.UTF_8),
             readString(input).getBytes(StandardCharsets.UTF_8)
         )) {
-            return false;
+            return Served.IDLE;
         }
         output.writeInt(MAGIC);
         output.writeInt(VERSION);
-        if (operation == PING) {
+        if (operation == PING || operation == SHUTDOWN) {
             output.writeByte(PONG);
             output.flush();
-            return true;
+            return operation == SHUTDOWN ? Served.STOP : Served.ACTIVE;
         }
         if (operation != COMPILE) {
-            return false;
+            return Served.IDLE;
         }
         int argumentCount = input.readInt();
         if (argumentCount < 0 || argumentCount > 10_000) {
-            return false;
+            return Served.IDLE;
         }
         String[] arguments = new String[argumentCount];
         for (int i = 0; i < argumentCount; i++) {
@@ -213,7 +218,7 @@ final class CompilerDaemon {
             output.writeInt(exitCode);
             output.flush();
         }
-        return true;
+        return Served.ACTIVE;
     }
 
     private static int compile(Endpoint endpoint, List<String> arguments) throws IOException {
@@ -273,9 +278,10 @@ final class CompilerDaemon {
                     && existingProcess.isAlive()) {
                     return endpoint;
                 }
-                if (existingProcess != null && existingProcess.isAlive()) {
-                    destroyDaemonProcess(existingProcess);
-                }
+                // A daemon of another launch is asked to stop by the token it wrote, and is never ended by the
+                // process ID the file names: whatever wrote the file, or now has that ID, may be another process.
+                // One that does not answer ends by itself once it has been idle.
+                requestShutdown(endpoint);
             }
             Files.deleteIfExists(directory.resolve(METADATA_FILE));
             return start(directory, launchId);
@@ -346,6 +352,29 @@ final class CompilerDaemon {
         }
     }
 
+    /**
+     * Asks the daemon of an endpoint to stop.
+     *
+     * @param endpoint the endpoint
+     * @return whether the daemon that knows its token answered
+     */
+    static boolean requestShutdown(Endpoint endpoint) {
+        try (Socket socket = connect(endpoint)) {
+            socket.setSoTimeout(CONNECT_TIMEOUT_MILLIS);
+            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            output.writeInt(MAGIC);
+            output.writeInt(VERSION);
+            output.writeByte(SHUTDOWN);
+            writeString(output, endpoint.token());
+            output.flush();
+            DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            requireHeader(input);
+            return input.readByte() == PONG;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static Socket connect(Endpoint endpoint) throws IOException {
         Socket socket = new Socket();
         socket.connect(
@@ -380,7 +409,7 @@ final class CompilerDaemon {
         output.write(bytes);
     }
 
-    private static Endpoint readEndpoint(Path directory) {
+    static Endpoint readEndpoint(Path directory) {
         Path metadata = directory.resolve(METADATA_FILE);
         if (!Files.isRegularFile(metadata)) {
             return null;
@@ -623,7 +652,14 @@ final class CompilerDaemon {
         }
     }
 
-    private record Endpoint(int port, String token, long pid, String launchId) {
+    private enum Served {
+        // nothing a client of the daemon asked for: the idle deadline stands
+        IDLE,
+        ACTIVE,
+        STOP
+    }
+
+    record Endpoint(int port, String token, long pid, String launchId) {
     }
 
     private static final class FrameOutputStream extends OutputStream {

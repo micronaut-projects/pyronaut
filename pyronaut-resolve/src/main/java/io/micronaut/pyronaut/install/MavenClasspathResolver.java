@@ -133,6 +133,8 @@ final class MavenClasspathResolver {
     private final Supplier<String> pyronautVersionProvider;
     // what the language of the project adds to its scopes: Python unless another is named
     private GuestLanguage language = GuestLanguage.PYTHON;
+    // the lock of this resolver's own request; where none is given, the one the installer activated
+    private DependencyLock lock;
 
     MavenClasspathResolver() {
         this(newRepositorySystem(), new ProxyConfigurationLoader(), System::getenv, MavenClasspathResolver::resolvePyronautVersion);
@@ -180,6 +182,20 @@ final class MavenClasspathResolver {
     MavenClasspathResolver language(GuestLanguage language) {
         this.language = language;
         return this;
+    }
+
+    /**
+     * @param lock the lock the artifacts this resolver resolves are recorded in or checked against, which no other
+     *             resolution of the process shares
+     * @return this resolver
+     */
+    MavenClasspathResolver lock(DependencyLock lock) {
+        this.lock = lock;
+        return this;
+    }
+
+    private DependencyLock lock() {
+        return lock == null ? DependencyLock.current() : lock;
     }
 
     List<Path> resolveScope(PyprojectModel model,
@@ -325,7 +341,7 @@ final class MavenClasspathResolver {
         // Keep repository identities in offline mode so Maven Resolver's
         // enhanced local repository manager can match _remote.repositories
         // provenance. The offline session still prohibits every download.
-        DependencyLock lock = DependencyLock.current();
+        DependencyLock lock = lock();
         MavenRepositoryConfiguration configuration = MavenRepositoryConfiguration.load();
         List<RemoteRepository> requestedRepositories = repositoriesForResolution(model, configuration, forceUpdates, projectDirectory);
         ProxyConfigurationLoader.ProxyConfiguration proxyConfiguration = proxyConfigurationLoader.load().orElse(null);
@@ -395,7 +411,7 @@ final class MavenClasspathResolver {
         // recorded origin repository (_remote.repositories) is part of the request,
         // so dropping the remote repositories would reject previously downloaded
         // artifacts. The offline session still prohibits every download.
-        DependencyLock lock = DependencyLock.current();
+        DependencyLock lock = lock();
         MavenRepositoryConfiguration configuration = MavenRepositoryConfiguration.load();
         List<RemoteRepository> requestedRepositories = repositoriesForResolution(model, configuration, forceUpdates, projectDirectory);
         ProxyConfigurationLoader.ProxyConfiguration proxyConfiguration = proxyConfigurationLoader.load().orElse(null);

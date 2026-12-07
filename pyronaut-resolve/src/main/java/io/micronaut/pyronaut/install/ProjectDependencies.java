@@ -54,14 +54,15 @@ public final class ProjectDependencies {
     public Map<InstallScope, List<Path>> resolve(Request request) throws IOException {
         Path root = request.projectDirectory().toAbsolutePath().normalize();
         DependencyLock lock = DependencyLock.open(root.resolve(request.lockFile()), request.lock() == Lock.RECORD, request.lock() == Lock.LOCKED, null);
-        DependencyLock.activate(lock);
+        // the lock is this request's alone, handed to each of its resolvers: another resolution of the process,
+        // for another project, records in and checks against its own
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (InstallScope scope : request.scopes()) {
                     // a resolver for each scope, as the installer has: none of its state is shared
-                    MavenClasspathResolver resolver = new MavenClasspathResolver().language(language);
+                    MavenClasspathResolver resolver = new MavenClasspathResolver().language(language).lock(lock);
                     resolving.put(scope, executor.submit(() -> resolver.resolveScopeDetails(request.model(), scope, request.localRepository(),
                         request.offline(), false, null, root).classpath()));
                 }
@@ -81,8 +82,6 @@ public final class ProjectDependencies {
             }
             lock.write();
             return resolved;
-        } finally {
-            DependencyLock.activate(null);
         }
     }
 

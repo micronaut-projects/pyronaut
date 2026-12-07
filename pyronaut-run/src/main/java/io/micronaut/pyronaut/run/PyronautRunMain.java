@@ -41,7 +41,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
@@ -180,8 +179,13 @@ public class PyronautRunMain implements Callable<Integer> {
         String previousPythonEnabledProperty = System.getProperty(MICRONAUT_PYTHON_ENABLED);
         String previousLoggerConfigProperty = System.getProperty(LOGGER_CONFIG_PROPERTY);
         BeanIntrospectionsProvider previousBeanIntrospectionsProvider = null;
+        // the loader of the application is closed with the run, so that its jars are not held open after it
+        URLClassLoader openedClassLoader = null;
         try (layout) {
             ClassLoader applicationClassLoader = layout.applicationClassLoader();
+            if (applicationClassLoader instanceof URLClassLoader opened) {
+                openedClassLoader = opened;
+            }
             Thread.currentThread().setContextClassLoader(applicationClassLoader);
             if (!isPackagedJar() && ExternalProjectLayout.isExternal(root)) {
                 applyExternalPythonDefault(applicationClassLoader, System.getenv());
@@ -217,6 +221,13 @@ public class PyronautRunMain implements Callable<Integer> {
             restoreSystemProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, previousIntrospectionClassLoaderProperty);
             restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
             restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
+            if (openedClassLoader != null) {
+                try {
+                    openedClassLoader.close();
+                } catch (IOException e) {
+                    System.err.println("Could not close the application class loader: " + e.getMessage());
+                }
+            }
         }
     }
 
@@ -538,7 +549,22 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
+    /**
+     * @param name an entry of the runtime dependencies manifest
+     * @return whether the entry is left off the application class path; by default what
+     *     {@link #includeClasspathEntry(String)} answers, so that a subclass overriding that hook keeps working
+     */
     protected boolean excludeClasspathEntry(String name) {
+        return includeClasspathEntry(name);
+    }
+
+    /**
+     * @param name an entry of the runtime dependencies manifest
+     * @return whether the entry is left off the application class path
+     * @deprecated misnamed: returning {@code true} excludes the entry. Override {@link #excludeClasspathEntry(String)}.
+     */
+    @Deprecated(since = "0.2.0")
+    protected boolean includeClasspathEntry(String name) {
         return false;
     }
 
@@ -602,76 +628,23 @@ public class PyronautRunMain implements Callable<Integer> {
 
     /**
      * Resolved classpath and temporary resources for an external project.
+     *
+     * @param processedClassesRoot processed application classes root
+     * @param classpathUrls ordered application classpath URLs
      */
-    public static final class ResolvedProjectLayout implements AutoCloseable {
-        private final Path processedClassesRoot;
-        private final List<URL> classpathUrls;
-        private final List<URLClassLoader> openedClassLoaders = new CopyOnWriteArrayList<>();
-
-        /**
-         * @param processedClassesRoot processed application classes root
-         * @param classpathUrls ordered application classpath URLs
-         */
-        public ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) {
-            this.processedClassesRoot = processedClassesRoot;
-            this.classpathUrls = List.copyOf(classpathUrls);
-        }
-
-        public Path processedClassesRoot() {
-            return processedClassesRoot;
-        }
-
-        public List<URL> classpathUrls() {
-            return classpathUrls;
+    public record ResolvedProjectLayout(Path processedClassesRoot, List<URL> classpathUrls) implements AutoCloseable {
+        public ResolvedProjectLayout {
+            classpathUrls = List.copyOf(classpathUrls);
         }
 
         ClassLoader applicationClassLoader() {
-            URLClassLoader loader = new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
-            openedClassLoaders.add(loader);
-            return loader;
+            return new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
         }
 
         @Override
         public void close() throws IOException {
-            IOException first = null;
-            for (URLClassLoader loader : openedClassLoaders) {
-                try {
-                    loader.close();
-                } catch (IOException e) {
-                    if (first == null) {
-                        first = e;
-                    } else {
-                        first.addSuppressed(e);
-                    }
-                }
-            }
-            openedClassLoaders.clear();
-            if (first != null) {
-                throw first;
-            }
         }
 
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof ResolvedProjectLayout that)) {
-                return false;
-            }
-            return Objects.equals(processedClassesRoot, that.processedClassesRoot)
-                && Objects.equals(classpathUrls, that.classpathUrls);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(processedClassesRoot, classpathUrls);
-        }
-
-        @Override
-        public String toString() {
-            return "ResolvedProjectLayout[processedClassesRoot=" + processedClassesRoot + ", classpathUrls=" + classpathUrls + "]";
-        }
     }
 
     private static void blockUntilInterrupted() {
