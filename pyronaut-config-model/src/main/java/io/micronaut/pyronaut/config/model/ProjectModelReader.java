@@ -99,34 +99,39 @@ public final class ProjectModelReader {
         } catch (IOException e) {
             throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
         }
+        JsonNode parsed = kind.isJson() ? parseJson(file, contents) : parseToml(file, descriptorName, contents);
+        return readTree(parsed);
+    }
+
+    private static JsonNode parseJson(Path file, String contents) {
         JsonNode parsed;
-        if (kind.isJson()) {
-            try (JsonParser parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), contents)) {
-                if (parser.nextToken() == null) {
-                    throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
-                }
-                parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
-                if (parser.nextToken() != null) {
-                    throw new ProjectModelException("Invalid JSON in " + file + ": unexpected trailing token");
-                }
-            } catch (ProjectModelException e) {
-                throw e;
-            } catch (IOException | RuntimeException e) {
-                throw new ProjectModelException("Invalid JSON in " + file + ": " + e.getMessage(), e);
-            }
-            if (parsed == null || !parsed.isObject()) {
+        try (JsonParser parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), contents)) {
+            if (parser.nextToken() == null) {
                 throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
             }
-        } else {
-            try {
-                parsed = Parser.parse(contents);
-            } catch (TomlStreamReadException e) {
-                throw new ProjectModelException("Invalid TOML in " + file + ": " + e.getMessage(), e);
-            } catch (IOException e) {
-                throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
+            parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
+            if (parser.nextToken() != null) {
+                throw new ProjectModelException("Invalid JSON in " + file + ": unexpected trailing token");
             }
+        } catch (ProjectModelException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            throw new ProjectModelException("Invalid JSON in " + file + ": " + e.getMessage(), e);
         }
-        return readTree(parsed);
+        if (!parsed.isObject()) {
+            throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
+        }
+        return parsed;
+    }
+
+    private static JsonNode parseToml(Path file, String descriptorName, String contents) {
+        try {
+            return Parser.parse(contents);
+        } catch (TomlStreamReadException e) {
+            throw new ProjectModelException("Invalid TOML in " + file + ": " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new ProjectModelException("Failed reading " + descriptorName + ": " + file, e);
+        }
     }
 
     private ProjectModel map(JsonNode parsed) {
@@ -524,7 +529,7 @@ public final class ProjectModelReader {
             if (!table.isObject()) {
                 throw invalidType(field.canonicalPath(), kind.table());
             }
-            var out = new java.util.LinkedHashMap<String, String>(table.size());
+            var out = java.util.LinkedHashMap.<String, String>newLinkedHashMap(table.size());
             for (Map.Entry<String, JsonNode> entry : table.entries()) {
                 if (entry.getValue() == null || !entry.getValue().isString()) {
                     throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string");
@@ -547,22 +552,25 @@ public final class ProjectModelReader {
             }
             var out = new java.util.LinkedHashMap<String, List<String>>();
             for (Map.Entry<String, JsonNode> entry : table.entries()) {
-                JsonNode array = entry.getValue();
-                if (array == null || !array.isArray()) {
-                    throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected array");
-                }
-                var values = new ArrayList<String>();
-                for (JsonNode value : array.values()) {
-                    if (value == null || !value.isString()) {
-                        throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + entry.getKey() + "': expected string array");
-                    }
-                    values.add(value.getStringValue());
-                }
-                out.put(entry.getKey(), List.copyOf(values));
+                out.put(entry.getKey(), readStringArrayEntry(field, entry.getKey(), entry.getValue()));
             }
             return Map.copyOf(out);
         }
         return Map.of();
+    }
+
+    private List<String> readStringArrayEntry(ProjectConfigSpec.FieldSpec field, String key, JsonNode array) {
+        if (array == null || !array.isArray()) {
+            throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + key + "': expected array");
+        }
+        var values = new ArrayList<String>();
+        for (JsonNode value : array.values()) {
+            if (value == null || !value.isString()) {
+                throw new ProjectModelException("Invalid type for '" + name(field.canonicalPath()) + "." + key + "': expected string array");
+            }
+            values.add(value.getStringValue());
+        }
+        return List.copyOf(values);
     }
 
     private ProjectModel.TestResources resolveTestResources(JsonNode parsed) {
