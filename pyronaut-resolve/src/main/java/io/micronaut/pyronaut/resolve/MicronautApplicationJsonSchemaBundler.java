@@ -61,6 +61,7 @@ public final class MicronautApplicationJsonSchemaBundler {
     private static final String DEFS = "$defs";
     private static final String TYPE = "type";
     private static final String OBJECT = "object";
+    private static final String REF = "$ref";
     private static final String LOCAL_REF_PREFIX = "#/$defs/";
     // what only describes a value: what a reference says of these is said of the value where it is referred to
     private static final Set<String> ANNOTATIONS = Set.of(
@@ -382,14 +383,14 @@ public final class MicronautApplicationJsonSchemaBundler {
     @SuppressWarnings("unchecked")
     private static Object inlineValue(Object value, Definitions definitions, Set<String> activeRefs) {
         if (value instanceof Map<?, ?> mapValue) {
-            Object ref = mapValue.get("$ref");
+            Object ref = mapValue.get(REF);
             if (ref instanceof String refValue && refValue.startsWith(LOCAL_REF_PREFIX)) {
                 String name = refValue.substring(LOCAL_REF_PREFIX.length());
                 if (!activeRefs.add(name)) {
                     // A definition that refers to itself cannot be inlined: it is kept once in the
                     // bundled schema, under a name of its own, and referred to there
                     Map<String, Object> reference = new LinkedHashMap<>();
-                    reference.put("$ref", LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
+                    reference.put(REF, LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
                     putSiblings(reference, mapValue, definitions, activeRefs);
                     return reference;
                 }
@@ -451,7 +452,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                                     Set<String> activeRefs) {
         for (Map.Entry<?, ?> entry : reference.entrySet()) {
             String key = String.valueOf(entry.getKey());
-            if (!"$ref".equals(key)) {
+            if (!REF.equals(key)) {
                 target.put(key, inlineValue(deepCopyValue(entry.getValue()), definitions, activeRefs));
             }
         }
@@ -506,39 +507,28 @@ public final class MicronautApplicationJsonSchemaBundler {
         return created;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeSchema(Map<String, Object> target, Map<String, Object> source) {
         for (Map.Entry<String, Object> entry : source.entrySet()) {
-            String key = entry.getKey();
-            Object sourceValue = entry.getValue();
-            Object targetValue = target.get(key);
-            if (targetValue == null) {
-                target.put(key, deepCopyValue(sourceValue));
-                continue;
-            }
-            if (PROPERTIES.equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            mergeKeyword(target, entry.getKey(), entry.getValue());
+        }
+    }
+
+    // Merges a keyword of a schema into a schema of the same value: a keyword it has not is copied, the properties
+    // of both are merged by name, two schemas otherwise are merged, and two lists are joined. A value it has already
+    // stays.
+    @SuppressWarnings("unchecked")
+    private static void mergeKeyword(Map<String, Object> target, String key, Object sourceValue) {
+        Object targetValue = target.get(key);
+        if (targetValue == null) {
+            target.put(key, deepCopyValue(sourceValue));
+        } else if (targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            if (PROPERTIES.equals(key)) {
                 mergeProperties((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if ("additionalProperties".equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            } else {
                 mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
             }
-            if ("items".equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
-                mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if (targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
-                mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if (targetValue instanceof List<?> targetList && sourceValue instanceof List<?> sourceList) {
-                target.put(key, mergeLists(targetList, sourceList));
-                continue;
-            }
-            if (Objects.equals(targetValue, sourceValue)) {
-                continue;
-            }
+        } else if (targetValue instanceof List<?> targetList && sourceValue instanceof List<?> sourceList) {
+            target.put(key, mergeLists(targetList, sourceList));
         }
     }
 

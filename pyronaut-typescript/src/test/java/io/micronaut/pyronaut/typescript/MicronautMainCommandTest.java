@@ -78,6 +78,15 @@ class MicronautMainCommandTest {
     }
 
     @Test
+    void createHasOptionsOfItsOwnAndNeedsNoProject() {
+        assertEquals(0, MicronautMain.run(new String[]{"create", "--help"}));
+        assertTrue(out().startsWith("Usage: micronaut create <name>"), this::out);
+
+        assertEquals(2, MicronautMain.run(new String[]{"create", "--offline"}));
+        assertTrue(err().startsWith("Unknown argument: --offline"), this::err);
+    }
+
+    @Test
     void argumentsTheCommandDoesNotKnowArePrintedWithTheUsage() {
         assertEquals(2, MicronautMain.run(new String[]{}));
         assertTrue(err().startsWith("No command"), this::err);
