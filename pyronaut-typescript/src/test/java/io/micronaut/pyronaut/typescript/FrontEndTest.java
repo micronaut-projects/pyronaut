@@ -198,4 +198,78 @@ class FrontEndTest {
         Files.delete(extraFile);
         assertTrue(FrontEnd.stale(written, roots, stamp));
     }
+
+    @Test
+    void vitestRunsFromTheBinItsPackageNamesWithinThePackage() throws IOException {
+        Path modules = directory.resolve("node_modules");
+        Path vitest = Files.createDirectories(modules.resolve("vitest"));
+        Path packageJson = vitest.resolve("package.json");
+        Path web = directory.resolve("web");
+        // a bin that is a path
+        Files.writeString(packageJson, "{\"bin\": \"cli.mjs\"}");
+        assertEquals(vitest.resolve("cli.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1));
+        // the one bin of a package, by any name
+        Files.writeString(packageJson, "{\"bin\": {\"vt\": \"bin/vt.mjs\"}}");
+        assertEquals(vitest.resolve("bin/vt.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1));
+        // else the entry Vitest has: for bins none of which is vitest, a bin that is no path, a path out of the
+        // package, and metadata that is no object or no JSON
+        for (String metadata : List.of("{\"bin\": {\"a\": \"a.mjs\", \"b\": \"b.mjs\"}}", "{\"bin\": {\"vitest\": 1}}", "{\"bin\": \"../evil.mjs\"}",
+            "{\"bin\": \" \"}", "{}", "[]", "{ not json")) {
+            Files.writeString(packageJson, metadata);
+            assertEquals(vitest.resolve("vitest.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1), metadata);
+        }
+    }
+
+    @Test
+    void theFilesOfTheTestsArePassedToVitestRelativeToTheFrontEnd() {
+        Path modules = directory.resolve("node_modules");
+        Path web = Path.of("front");
+        Path outside = directory.resolve("other/C.test.ts").toAbsolutePath();
+        List<String> command = FrontEnd.runTests(modules, web, null,
+            List.of("front/pages/A.test.ts", web.toAbsolutePath().resolve("B.test.ts").toString(), outside.toString(), "D.test.ts", "."));
+        // the directory the command runs in is every test, and no filter
+        assertEquals(List.of("pages/A.test.ts", "B.test.ts", outside.toString().replace('\\', '/'), "D.test.ts"), command.subList(5, command.size()));
+    }
+
+    @Test
+    void aTestIsSelectedByItsPathADirectoryOfItOrTheEndOfItsPath() throws IOException {
+        Path web = directory.resolve("web");
+        Path live = Files.writeString(Files.createDirectories(web.resolve("pages")).resolve("Cart.integration.test.tsx"), "");
+        List<Path> tests = List.of(live);
+        assertTrue(FrontEnd.needsApplication(web, tests, List.of(web.toAbsolutePath().toString())));
+        assertFalse(FrontEnd.needsApplication(web, tests, List.of(directory.resolve("elsewhere").toAbsolutePath().toString())));
+        // the directory the command runs in has every test
+        assertTrue(FrontEnd.needsApplication(web, tests, List.of(".")));
+        // relative to the front end
+        assertTrue(FrontEnd.needsApplication(web, tests, List.of("pages")));
+        // the end of the path of a test
+        assertTrue(FrontEnd.needsApplication(null, tests, List.of("pages/Cart.integration.test.tsx")));
+        assertFalse(FrontEnd.needsApplication(null, tests, List.of("Other.integration.test.tsx")));
+        // a test of a relative path, by a directory relative to the one the command runs in
+        assertTrue(FrontEnd.needsApplication(null, List.of(Path.of("web", "pages", "Cart.integration.test.tsx")), List.of("web/pages")));
+    }
+
+    @Test
+    void aSourceThatIsAFileIsComparedItselfAndWhatWasWrittenWithoutARecordOfItsInputsIsStale() throws IOException {
+        Path source = Files.writeString(directory.resolve("lib.ts"), "");
+        Path written = Files.writeString(directory.resolve("server.ts"), "");
+        Files.setLastModifiedTime(source, FileTime.from(Instant.parse("2026-11-27T10:00:00Z")));
+        Files.setLastModifiedTime(written, FileTime.from(Instant.parse("2026-11-27T10:00:05Z")));
+        List<Path> roots = List.of(source, directory.resolve("missing"));
+        assertFalse(FrontEnd.stale(written, roots, null));
+        Files.setLastModifiedTime(source, FileTime.from(Instant.parse("2026-11-27T10:00:09Z")));
+        assertTrue(FrontEnd.stale(written, roots, null));
+
+        Files.setLastModifiedTime(source, FileTime.from(Instant.parse("2026-11-27T10:00:00Z")));
+        Path stamp = directory.resolve("state/front-end-client.inputs");
+        assertTrue(FrontEnd.stale(written, roots, stamp));
+        FrontEnd.recordInputs(stamp, roots);
+        assertTrue(Files.readString(stamp).startsWith(source.toAbsolutePath().normalize().toString().replace('\\', '/') + "\t0\t"));
+        assertFalse(FrontEnd.stale(written, roots, stamp));
+        // a file that is added is an input the record does not have
+        Files.writeString(directory.resolve("missing"), "");
+        assertTrue(FrontEnd.stale(written, roots, stamp));
+        // and where there is no record to write, nothing is written
+        FrontEnd.recordInputs(null, roots);
+    }
 }

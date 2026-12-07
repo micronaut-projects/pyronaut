@@ -126,22 +126,11 @@ final class FrontEnd {
      */
     static List<Path> tests(Path web) throws IOException {
         List<Path> found = new ArrayList<>();
-        Files.walkFileTree(web, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                if (!dir.equals(web) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
-                    return FileVisitResult.SKIP_SUBTREE;
-                }
-                return FileVisitResult.CONTINUE;
+        walkSources(web, file -> {
+            if (TEST_FILE.matcher(file.getFileName().toString()).matches()) {
+                found.add(file);
             }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (attrs.isRegularFile() && TEST_FILE.matcher(file.getFileName().toString()).matches()) {
-                    found.add(file);
-                }
-                return FileVisitResult.CONTINUE;
-            }
+            return true;
         });
         Collections.sort(found);
         return found;
@@ -169,28 +158,24 @@ final class FrontEnd {
             .anyMatch(test -> INTEGRATION_TEST_FILE.matcher(test.getFileName().toString()).matches());
     }
 
+    // Whether a test is among what was asked for: a file or a directory, absolute, relative to the front end or to the
+    // project, or the end of the path of the test
     private static boolean matchesSelection(Path normalizedWeb, Path test, String asked) {
-        String normalizedString = asked.replace('\\', '/');
-        Path askedPath = Path.of(normalizedString).normalize();
-        Path testNormalized = test.normalize();
+        Path askedPath = Path.of(asked.replace('\\', '/')).normalize();
         Path testAbsolute = test.toAbsolutePath().normalize();
         if (askedPath.isAbsolute()) {
-            return testAbsolute.startsWith(askedPath.normalize()) || testNormalized.startsWith(askedPath);
+            return testAbsolute.startsWith(askedPath);
         }
-        String rawAsked = askedPath.toString().replace('\\', '/');
-        if (rawAsked.isEmpty() || rawAsked.equals(".")) {
+        if (askedPath.toString().isEmpty()) {
+            // the directory the command runs in: every test
             return true;
         }
-        if (normalizedWeb != null) {
-            Path resolvedFromWeb = normalizedWeb.resolve(askedPath).normalize();
-            if (testAbsolute.startsWith(resolvedFromWeb)) {
-                return true;
-            }
-        }
-        if (testNormalized.startsWith(askedPath) || testAbsolute.startsWith(askedPath.toAbsolutePath().normalize())) {
+        if (normalizedWeb != null && testAbsolute.startsWith(normalizedWeb.resolve(askedPath).normalize())) {
             return true;
         }
-        return testNormalized.endsWith(askedPath) || testAbsolute.endsWith(askedPath);
+        Path testNormalized = test.normalize();
+        return testNormalized.startsWith(askedPath) || testAbsolute.startsWith(askedPath.toAbsolutePath().normalize())
+            || testNormalized.endsWith(askedPath) || testAbsolute.endsWith(askedPath);
     }
 
     /**
@@ -276,28 +261,21 @@ final class FrontEnd {
         return fallback;
     }
 
+    // A file or a directory that was asked for as Vitest filters by it: relative to the front end where it is in it
     private static String normalizeFilter(Path web, String file) {
-        Path normalizedWeb = web.toAbsolutePath().normalize();
         Path rawWeb = web.normalize();
+        Path normalizedWeb = web.toAbsolutePath().normalize();
         Path candidate = Path.of(file.replace('\\', '/')).normalize();
-        if (candidate.isAbsolute()) {
-            if (candidate.startsWith(normalizedWeb)) {
-                return normalizedWeb.relativize(candidate).toString().replace('\\', '/');
-            }
-            if (candidate.startsWith(rawWeb)) {
-                return rawWeb.relativize(candidate).toString().replace('\\', '/');
-            }
-            return candidate.toString().replace('\\', '/');
+        Path absolute = candidate.toAbsolutePath().normalize();
+        Path filter;
+        if (!candidate.isAbsolute() && candidate.startsWith(rawWeb)) {
+            filter = rawWeb.relativize(candidate);
+        } else if (absolute.startsWith(normalizedWeb)) {
+            filter = normalizedWeb.relativize(absolute);
+        } else {
+            filter = candidate;
         }
-        if (candidate.startsWith(rawWeb)) {
-            return rawWeb.relativize(candidate).toString().replace('\\', '/');
-        }
-        Path candidateAbsolute = candidate.toAbsolutePath().normalize();
-        if (candidateAbsolute.startsWith(normalizedWeb)) {
-            return normalizedWeb.relativize(candidateAbsolute).toString().replace('\\', '/');
-        }
-        String posix = candidate.toString().replace('\\', '/');
-        return posix.equals(".") ? "" : posix;
+        return filter.toString().replace('\\', '/');
     }
 
     /**
@@ -313,65 +291,43 @@ final class FrontEnd {
     /**
      * @param written     a file a compilation of the sources writes
      * @param sourceRoots directories or files of the sources (including worked libraries)
-     * @return whether the file is missing, or older than a source
-     * @throws IOException if the sources cannot be read
-     */
-    static boolean stale(Path written, List<Path> sourceRoots) throws IOException {
-        return stale(written, sourceRoots, null);
-    }
-
-    /**
-     * @param written     a file a compilation of the sources writes
-     * @param sourceRoots directories or files of the sources (including worked libraries)
      * @param stamp       optional recorded input listing from the last compilation, used to detect deleted inputs
      * @return whether the file is missing, an input was added, removed, or modified since {@code stamp}, or a source
      *     is newer than {@code written}
      * @throws IOException if the sources cannot be read
      */
     static boolean stale(Path written, List<Path> sourceRoots, Path stamp) throws IOException {
-        if (!Files.isRegularFile(written)) {
+        if (!Files.isRegularFile(written) || inputsChanged(stamp, sourceRoots)) {
             return true;
-        }
-        if (stamp != null) {
-            if (!Files.isRegularFile(stamp) || !Files.readString(stamp, StandardCharsets.UTF_8).equals(snapshot(sourceRoots))) {
-                return true;
-            }
         }
         FileTime time = Files.getLastModifiedTime(written);
         for (Path root : sourceRoots) {
-            if (root == null || !Files.exists(root)) {
-                continue;
-            }
-            if (Files.isRegularFile(root)) {
-                if (Files.getLastModifiedTime(root).compareTo(time) > 0) {
-                    return true;
-                }
-                continue;
-            }
-            boolean[] newer = {false};
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (!dir.equals(root) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isRegularFile() && Files.getLastModifiedTime(file).compareTo(time) > 0) {
-                        newer[0] = true;
-                        return FileVisitResult.TERMINATE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-            if (newer[0]) {
+            if (newerThan(root, time)) {
                 return true;
             }
         }
         return false;
+    }
+
+    // Whether the inputs are not those a compilation recorded: a file was added, taken away or written since
+    private static boolean inputsChanged(Path stamp, List<Path> sourceRoots) throws IOException {
+        return stamp != null && (!Files.isRegularFile(stamp) || !Files.readString(stamp, StandardCharsets.UTF_8).equals(snapshot(sourceRoots)));
+    }
+
+    // Whether a file of a root of the sources, or the root where it is a file, was written after the time
+    private static boolean newerThan(Path root, FileTime time) throws IOException {
+        if (Files.isRegularFile(root)) {
+            return Files.getLastModifiedTime(root).compareTo(time) > 0;
+        }
+        if (!Files.isDirectory(root)) {
+            return false;
+        }
+        boolean[] newer = {false};
+        walkSources(root, file -> {
+            newer[0] = Files.getLastModifiedTime(file).compareTo(time) > 0;
+            return !newer[0];
+        });
+        return newer[0];
     }
 
     /**
@@ -422,37 +378,54 @@ final class FrontEnd {
     private static String snapshot(List<Path> sourceRoots) throws IOException {
         List<String> entries = new ArrayList<>();
         for (Path root : sourceRoots) {
-            if (root == null || !Files.exists(root)) {
-                continue;
-            }
             if (Files.isRegularFile(root)) {
                 entries.add(entryLine(root));
-                continue;
+            } else if (Files.isDirectory(root)) {
+                walkSources(root, file -> entries.add(entryLine(file)));
             }
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (!dir.equals(root) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isRegularFile()) {
-                        entries.add(entryLine(file));
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
         }
         Collections.sort(entries);
         return entries.isEmpty() ? "" : String.join("\n", entries) + "\n";
     }
 
+    // Visits the regular files below a directory, but for those of the directories that are no sources of it: the
+    // client the build writes, the installed packages, what git keeps and what a bundler wrote. The visit ends
+    // where the visitor returns false.
+    private static void walkSources(Path root, SourceVisitor visitor) throws IOException {
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(root) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (attrs.isRegularFile() && !visitor.visit(file)) {
+                    return FileVisitResult.TERMINATE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
     private static String entryLine(Path file) throws IOException {
         return file.toAbsolutePath().normalize().toString().replace('\\', '/') + '\t'
             + Files.size(file) + '\t' + Files.getLastModifiedTime(file).toMillis();
+    }
+
+    /**
+     * What is done with a file of the sources.
+     */
+    @FunctionalInterface
+    private interface SourceVisitor {
+        /**
+         * @param file a regular file of the sources
+         * @return whether the visit goes on
+         * @throws IOException if the file cannot be read
+         */
+        boolean visit(Path file) throws IOException;
     }
 }
