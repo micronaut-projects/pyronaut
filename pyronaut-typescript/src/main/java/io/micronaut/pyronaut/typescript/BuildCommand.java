@@ -70,10 +70,12 @@ final class BuildCommand {
     static void clean(Project project) throws IOException {
         Path dist = project.directory().resolve("dist").toAbsolutePath().normalize();
         Path outputs = project.state().resolve(OUTPUTS_FILE);
-        if (Files.isRegularFile(outputs)) {
+        if (Files.isRegularFile(outputs) && Files.isDirectory(dist, LinkOption.NOFOLLOW_LINKS)) {
+            Path realDist = dist.toRealPath();
+            boolean inProject = realDist.startsWith(project.directory().toRealPath());
             for (String line : Files.readAllLines(outputs, StandardCharsets.UTF_8)) {
-                Path file = project.directory().toAbsolutePath().normalize().resolve(line).normalize();
-                if (!line.isBlank() && file.startsWith(dist) && !file.equals(dist) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                Path file = dist.getParent().resolve(line).normalize();
+                if (inProject && !line.isBlank() && isRecordedOutput(file, dist, realDist)) {
                     Files.delete(file);
                 }
             }
@@ -86,6 +88,16 @@ final class BuildCommand {
                 }
             }
         }
+    }
+
+    // A file of dist itself, as the line names it and once the links of its directories are followed: dist is a
+    // directory of the project and not a link
+    private static boolean isRecordedOutput(Path file, Path dist, Path realDist) throws IOException {
+        if (!file.startsWith(dist) || file.equals(dist) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        Path parent = file.getParent();
+        return parent != null && parent.toRealPath().startsWith(realDist);
     }
 
     /**
@@ -131,7 +143,6 @@ final class BuildCommand {
             return nativeExecutable(project, libraries, options, jvm);
         }
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
-        recordOutput(project, jar);
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
@@ -157,6 +168,7 @@ final class BuildCommand {
             roots.addAll(resources);
             LibraryJar.write(jar, roots, project.name(), project.version());
             JvmCommand.write(stamp, inputs);
+            recordOutput(project, jar);
             jvm.timed("jar written", started);
             System.out.println(project.directory().relativize(jar));
             return 0;
@@ -186,6 +198,8 @@ final class BuildCommand {
                 .build());
         }
         JvmCommand.write(stamp, inputs);
+        // noted once the jar is written: a build that failed before leaves a file of that name alone at clean
+        recordOutput(project, jar);
         jvm.timed("jar written", started);
         System.out.println(project.directory().relativize(jar));
         return format.equals("docker-jvm") ? containerImage(project, jvm, jar) : 0;
@@ -303,7 +317,6 @@ final class BuildCommand {
         String name = project.jarName();
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
-        recordOutput(project, executable);
         List<Path> runtime = DependencySync.classpath(project, libraries, "runtime");
         List<Path> classpath = new ArrayList<>(applicationRoots(project, runtime));
         classpath.addAll(runtime);
@@ -323,6 +336,8 @@ final class BuildCommand {
             Files.deleteIfExists(argsFile);
         }
         if (status == 0) {
+            // noted once it is built: a build that failed before leaves a file of that name alone at clean
+            recordOutput(project, executable);
             jvm.timed("executable built", started);
             System.out.println(project.directory().relativize(executable));
         }
