@@ -18,11 +18,14 @@ package io.micronaut.pyronaut.typescript;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,6 +61,17 @@ final class NpmModuleBuilder {
         }
         long started = System.nanoTime();
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
+        // Another command of the project, development mode beside a build, writes the same modules: one at a time
+        Files.createDirectories(stamp.getParent());
+        try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = channel.lock()) {
+            return build(project, libraries, jvm, packages, told, output, stamp, started);
+        }
+    }
+
+    private static int build(Project project, Libraries libraries, JvmCommand jvm, List<String> packages, List<String> told,
+                             Path output, Path stamp, long started) throws IOException, InterruptedException {
+        Path nodeModules = project.nodeModules();
         String inputs = JvmCommand.digest(installedPackages(project, libraries, packages));
         if (Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             return 0;
@@ -65,7 +79,15 @@ final class NpmModuleBuilder {
         String suffix = ".new." + Long.toHexString(System.nanoTime());
         Path staged = output.resolveSibling(output.getFileName() + suffix);
         Path replaced = output.resolveSibling(output.getFileName() + ".old." + Long.toHexString(System.nanoTime()));
-        JvmCommand.deleteRecursively(staged);
+        // what a command that ended before it was done left: none is at work, since this one holds the lock
+        if (Files.isDirectory(output.getParent())) {
+            try (Stream<Path> siblings = Files.list(output.getParent())) {
+                for (Path left : siblings.filter(sibling -> sibling.getFileName().toString().startsWith(output.getFileName() + ".new.")
+                    || sibling.getFileName().toString().startsWith(output.getFileName() + ".old.")).toList()) {
+                    JvmCommand.deleteRecursively(left);
+                }
+            }
+        }
         List<String> command = new ArrayList<>(jvm.java(project, DependencySync.classpath(project, libraries, "build")));
         command.add("-Dslf4j.internal.verbosity=ERROR");
         command.add(NPM_TOOL);
@@ -179,7 +201,29 @@ final class NpmModuleBuilder {
                     .append(Files.getLastModifiedTime(marker).toMillis()).append('\n');
             }
         }
-        return installed.append(Files.readString(project.classpathFile("build"))).toString();
+        return installed.append(jarsState(project.classpathFile("build"))).toString();
+    }
+
+    /**
+     * @param classpathFile a class path, a jar a line
+     * @return the jars by what they are as well as where: a snapshot jar is written again where it was, and its size
+     *     and time tell one from the other
+     * @throws IOException if the class path cannot be read
+     */
+    static String jarsState(Path classpathFile) throws IOException {
+        StringBuilder state = new StringBuilder();
+        for (String entry : Files.readAllLines(classpathFile)) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            Path jar = Path.of(entry.trim());
+            state.append(entry.trim());
+            if (Files.isRegularFile(jar)) {
+                state.append(' ').append(Files.size(jar)).append(' ').append(Files.getLastModifiedTime(jar).toMillis());
+            }
+            state.append('\n');
+        }
+        return state.toString();
     }
 
     private static void appendWorkedPackageListing(StringBuilder builder, Path root) throws IOException {

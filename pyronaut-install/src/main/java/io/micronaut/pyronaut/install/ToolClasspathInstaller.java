@@ -373,6 +373,10 @@ final class ToolClasspathInstaller {
     }
 
     private static boolean tryCreateJunction(Path link, Path target) {
+        // cmd.exe parses its command line again, so a junction is made only for paths it reads as they are written
+        if (!isPlainWindowsPath(link.toString()) || !isPlainWindowsPath(target.toString())) {
+            return false;
+        }
         try {
             Process process = new ProcessBuilder(windowsCommandProcessor(), "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true)
@@ -389,7 +393,22 @@ final class ToolClasspathInstaller {
         }
     }
 
-    private static void replaceDirectory(Path source, Path destination) throws IOException {
+    static boolean isPlainWindowsPath(String path) {
+        if (path.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            boolean plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '\\' || c == '/' || c == ':' || c == '.' || c == '_' || c == '-' || c == ' ';
+            if (!plain) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static void replaceDirectory(Path source, Path destination) throws IOException {
         if (!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
             moveAtomically(source, destination);
             return;
@@ -399,9 +418,18 @@ final class ToolClasspathInstaller {
         moveAtomically(destination, movedOld);
         try {
             moveAtomically(source, destination);
-        } finally {
+        } catch (IOException | RuntimeException e) {
+            // the previous layout is the only working one: put it back, and keep the backup if that fails too
+            try {
+                moveAtomically(movedOld, destination);
+            } catch (IOException | RuntimeException restoreFailure) {
+                e.addSuppressed(restoreFailure);
+                throw e;
+            }
             deleteDirectory(backup);
+            throw e;
         }
+        deleteDirectory(backup);
     }
 
     private static boolean isWindows() {
@@ -679,6 +707,18 @@ final class ToolClasspathInstaller {
         return value.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
+    // The command processor of Windows where Windows installs it, before one that the PATH may name elsewhere
+    private static String windowsCommandProcessor() {
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            Path installed = Path.of(systemRoot, "System32", "cmd.exe");
+            if (Files.isExecutable(installed)) {
+                return installed.toString();
+            }
+        }
+        return "cmd.exe";
+    }
+
     private record ToolDescriptor(String command, Path file, List<ToolEntry> entries) {
     }
 
@@ -727,17 +767,5 @@ final class ToolClasspathInstaller {
                 artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion(), artifact.getExtension(), artifact.getClassifier()
             );
         }
-    }
-
-    // The command processor of Windows where Windows installs it, before one that the PATH may name elsewhere
-    private static String windowsCommandProcessor() {
-        String systemRoot = System.getenv("SystemRoot");
-        if (systemRoot != null && !systemRoot.isBlank()) {
-            Path installed = Path.of(systemRoot, "System32", "cmd.exe");
-            if (Files.isExecutable(installed)) {
-                return installed.toString();
-            }
-        }
-        return "cmd.exe";
     }
 }

@@ -305,7 +305,8 @@ public final class PyronautInstallMain implements Callable<Integer> {
         }
         Path localRepo = resolveLocalRepository(root);
         try (InstallProgressReporter progressReporter = InstallProgressReporter.create(progress, color)) {
-            new DirectSourceInstaller().install(
+            // the resolver of the invocation, which holds its dependency lock
+            new DirectSourceInstaller(resolver).install(
                 root,
                 sources,
                 localRepo,
