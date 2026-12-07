@@ -1172,7 +1172,7 @@ public final class MicronautMain {
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
             if (System.getenv("MICRONAUT_TRACE") != null) {
-                System.err.println("[micronaut] " + String.join(" ", command));
+                System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
             }
             Process process = process(command).inheritIO().start();
             Thread ending = new Thread(process::destroy, "micronaut-child");
@@ -1228,7 +1228,7 @@ public final class MicronautMain {
 
     private int execute(List<String> command) throws IOException, InterruptedException {
         if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + String.join(" ", command));
+            System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
         }
         Process process = process(command).inheritIO().start();
         // the child ends with the command: a signal that ends one ends the other
