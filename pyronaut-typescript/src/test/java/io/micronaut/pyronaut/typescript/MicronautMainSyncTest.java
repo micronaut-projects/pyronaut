@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What the command reads before it resolves, runs or removes anything.
@@ -92,9 +93,13 @@ class MicronautMainSyncTest {
         Project loaded = Project.load(project);
         Path kept = Files.writeString(elsewhere.resolve("shop-1.0.0.jar"), "kept");
 
-        // a directory of dist that is a link
+        // a directory of dist that is a link, where the account may make one: Windows asks a privilege of it
         Path dist = Files.createDirectories(project.resolve("dist"));
-        Files.createSymbolicLink(dist.resolve("linked"), elsewhere);
+        try {
+            Files.createSymbolicLink(dist.resolve("linked"), elsewhere);
+        } catch (IOException | UnsupportedOperationException e) {
+            assumeTrue(false, "no symbolic link can be made here: " + e);
+        }
         MicronautMain.recordOutput(loaded, dist.resolve("linked").resolve("shop-1.0.0.jar"));
         MicronautMain.clean(loaded);
         assertTrue(Files.isRegularFile(kept));

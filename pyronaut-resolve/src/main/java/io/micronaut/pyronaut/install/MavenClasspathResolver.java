@@ -99,6 +99,7 @@ final class MavenClasspathResolver {
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
     private static final String POM_EXTENSION = "pom";
     private static final String MAVEN_CENTRAL = "mavenCentral";
+    private static final String MAVEN_LOCAL = "mavenLocal";
     private static final String REPOSITORY_ID_PREFIX = "repo-";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
@@ -117,7 +118,7 @@ final class MavenClasspathResolver {
     private static final String SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        "io.micronaut.testresources:micronaut-test-resources-client"
+        TEST_RESOURCES_CLIENT_MODULE
     );
     private static final Set<String> MICRONAUT_CACHE_IMPLEMENTATION_MODULES = Set.of(
         MICRONAUT_CACHE_CAFFEINE_MODULE,
@@ -418,35 +419,11 @@ final class MavenClasspathResolver {
             List<RemoteRepository> repositories = lock.repositories(repositorySystem.newResolutionRepositories(session, requestedRepositories));
             List<Dependency> managedDependencies = managedDependencies(model, repositories, session);
             if (progressListener != null) progressListener.reset();
-            Map<String, String> managedVersions = new LinkedHashMap<>();
-            for (Dependency dependency : managedDependencies) {
-                Artifact artifact = dependency.getArtifact();
-                if (artifact == null || artifact.getVersion() == null || artifact.getVersion().isBlank()) {
-                    continue;
-                }
-                managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
-            }
-            managedVersions.putAll(configuration.versionOverrides());
+            Map<String, String> managedVersions = managedVersions(managedDependencies, configuration);
             List<String> scopeCoordinates;
             if (scope == InstallScope.TEST_RESOURCES_SERVER) {
-                List<MavenDependency> appDependencies = List.of();
-                if (resolvesTestResourcesServer(model)
-                    && !Boolean.FALSE.equals(model.settings().testResources().inferClasspath())) {
-                    appDependencies = appDependenciesForServerInference(
-                        model,
-                        repositories,
-                        managedDependencies,
-                        managedVersions,
-                        configuration.versionOverrides(),
-                        session
-                    );
-                }
-                scopeCoordinates = testResourcesServerCoordinates(
-                    model,
-                    managedVersions,
-                    includeDefaultDependencies,
-                    appDependencies
-                );
+                scopeCoordinates = testResourcesServerScopeCoordinates(model, repositories, managedDependencies,
+                    managedVersions, configuration, session, includeDefaultDependencies);
             } else {
                 scopeCoordinates = coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
             }
@@ -478,20 +455,7 @@ final class MavenClasspathResolver {
                 String toolVersion = normalizedVersion(pyronautVersionProvider.get());
                 if (toolVersion != null) progressListener.artifactPlanned(PYRONAUT_GROUP + ":" + PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
             }
-            if (progressListener != null) {
-                collected.getRoot().accept(new DependencyVisitor() {
-                    @Override
-                    public boolean visitEnter(DependencyNode node) {
-                        if (node.getArtifact() != null) progressListener.artifactPlanned(node.getArtifact().toString());
-                        return true;
-                    }
-
-                    @Override
-                    public boolean visitLeave(DependencyNode node) {
-                        return true;
-                    }
-                });
-            }
+            planArtifacts(progressListener, collected);
 
             DependencyRequest dependencyRequest = new DependencyRequest(
                 collected.getRoot(),
@@ -514,39 +478,14 @@ final class MavenClasspathResolver {
                     collectRequest.addDependency(toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
                 }
                 collected = repositorySystem.collectDependencies(session, collectRequest);
-                if (progressListener != null) {
-                    collected.getRoot().accept(new DependencyVisitor() {
-                        @Override
-                        public boolean visitEnter(DependencyNode node) {
-                            if (node.getArtifact() != null) progressListener.artifactPlanned(node.getArtifact().toString());
-                            return true;
-                        }
-
-                        @Override
-                        public boolean visitLeave(DependencyNode node) {
-                            return true;
-                        }
-                    });
-                }
+                planArtifacts(progressListener, collected);
                 dependencyRequest = new DependencyRequest(
                     collected.getRoot(),
                     DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
                 );
                 result = repositorySystem.resolveDependencies(session, dependencyRequest);
             }
-            List<Path> classpath = result.getArtifactResults().stream()
-                .map(artifactResult -> artifactResult.getArtifact())
-                .filter(Objects::nonNull)
-                // A POM-only artifact is resolved for its dependency management
-                // and its transitives; the .pom file itself is not classpath
-                // content.
-                .filter(artifact -> !POM_EXTENSION.equals(artifact.getExtension()))
-                .map(Artifact::getPath)
-                .filter(Objects::nonNull)
-                .map(Path::toAbsolutePath)
-                .distinct()
-                .sorted(Comparator.naturalOrder())
-                .toList();
+            List<Path> classpath = classpathOf(result);
             List<Artifact> editorBinaries = result.getArtifactResults().stream()
                 .map(ArtifactResult::getArtifact)
                 .filter(Objects::nonNull)
@@ -567,6 +506,69 @@ final class MavenClasspathResolver {
             message = message + lock.resolutionHint();
             throw new ProjectModelException(message, e);
         }
+    }
+
+    private static Map<String, String> managedVersions(List<Dependency> managedDependencies,
+                                                       MavenRepositoryConfiguration configuration) {
+        Map<String, String> managedVersions = new LinkedHashMap<>();
+        for (Dependency dependency : managedDependencies) {
+            Artifact artifact = dependency.getArtifact();
+            if (artifact != null && artifact.getVersion() != null && !artifact.getVersion().isBlank()) {
+                managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
+            }
+        }
+        managedVersions.putAll(configuration.versionOverrides());
+        return managedVersions;
+    }
+
+    private List<String> testResourcesServerScopeCoordinates(ProjectModel model,
+                                                             List<RemoteRepository> repositories,
+                                                             List<Dependency> managedDependencies,
+                                                             Map<String, String> managedVersions,
+                                                             MavenRepositoryConfiguration configuration,
+                                                             CloseableSession session,
+                                                             boolean includeDefaultDependencies) throws DependencyCollectionException {
+        List<MavenDependency> appDependencies = List.of();
+        if (resolvesTestResourcesServer(model)
+            && !Boolean.FALSE.equals(model.settings().testResources().inferClasspath())) {
+            appDependencies = appDependenciesForServerInference(model, repositories, managedDependencies, managedVersions,
+                configuration.versionOverrides(), session);
+        }
+        return testResourcesServerCoordinates(model, managedVersions, includeDefaultDependencies, appDependencies);
+    }
+
+    private static void planArtifacts(DependencyProgressListener progressListener, CollectResult collected) {
+        if (progressListener == null) {
+            return;
+        }
+        collected.getRoot().accept(new DependencyVisitor() {
+            @Override
+            public boolean visitEnter(DependencyNode node) {
+                if (node.getArtifact() != null) progressListener.artifactPlanned(node.getArtifact().toString());
+                return true;
+            }
+
+            @Override
+            public boolean visitLeave(DependencyNode node) {
+                return true;
+            }
+        });
+    }
+
+    private static List<Path> classpathOf(DependencyResult result) {
+        return result.getArtifactResults().stream()
+            .map(ArtifactResult::getArtifact)
+            .filter(Objects::nonNull)
+            // A POM-only artifact is resolved for its dependency management
+            // and its transitives; the .pom file itself is not classpath
+            // content.
+            .filter(artifact -> !POM_EXTENSION.equals(artifact.getExtension()))
+            .map(Artifact::getPath)
+            .filter(Objects::nonNull)
+            .map(Path::toAbsolutePath)
+            .distinct()
+            .sorted(Comparator.naturalOrder())
+            .toList();
     }
 
     private static String missingDescriptorDetails(Exception failure, Path localRepositoryPath, boolean offline) {
@@ -636,7 +638,7 @@ final class MavenClasspathResolver {
     }
 
     private static boolean isMavenLocalArtifact(ArtifactResult artifactResult, Path artifactPath) {
-        if (artifactResult.getRepository() != null && "mavenLocal".equals(artifactResult.getRepository().getId())) {
+        if (artifactResult.getRepository() != null && MAVEN_LOCAL.equals(artifactResult.getRepository().getId())) {
             return true;
         }
         Path remoteRepositories = artifactPath.resolveSibling("_remote.repositories");
@@ -694,55 +696,77 @@ final class MavenClasspathResolver {
         }
         ProjectModel.Dependencies dependencies = model.settings().dependencies();
         if (scope == InstallScope.BUILD) {
-            LinkedHashSet<String> build = new LinkedHashSet<>();
-            if (dependencies.build() != null) {
-                build.addAll(dependencies.build());
-            }
-            for (String module : language.buildModules()) {
-                addDefaultCoordinate(build, dependencies, module, managedVersions);
-            }
-            return List.copyOf(build);
+            return buildCoordinates(dependencies, managedVersions);
         }
         if (scope == InstallScope.RUNTIME) {
-            LinkedHashSet<String> runtime = new LinkedHashSet<>();
-            if (dependencies.runtime() != null) {
-                runtime.addAll(dependencies.runtime());
-            }
-            for (String module : language.runtimeModules()) {
-                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-            }
-            String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
-            if (testResourcesClient != null) {
-                runtime.add(testResourcesClient);
-            }
-            if (controlPanelProductionEnabled(model)) {
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-                addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-                runtime.add(controlPanelManagementCoordinate());
-                runtime.add(controlPanelUiCoordinate());
-            }
-            return List.copyOf(runtime);
+            return runtimeCoordinates(model, dependencies, managedVersions);
         }
         if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
-            LinkedHashSet<String> runtime = new LinkedHashSet<>(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
-            if (dependencies.developmentRuntime() != null) {
-                runtime.addAll(dependencies.developmentRuntime());
-            }
-            for (String module : language.developmentModules()) {
-                addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-            }
-            addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-            if (isMacOs()) {
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
-            }
-            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
-            addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-            if (!model.settings().controlPanelConfigured() || controlPanelEnabled(model)) {
-                runtime.add(controlPanelManagementCoordinate());
-                runtime.add(controlPanelUiCoordinate());
-            }
-            return List.copyOf(runtime);
+            return developmentRuntimeCoordinates(model, dependencies, managedVersions);
         }
+        return testCoordinates(model, dependencies, managedVersions);
+    }
+
+    private List<String> buildCoordinates(ProjectModel.Dependencies dependencies, Map<String, String> managedVersions) {
+        LinkedHashSet<String> build = new LinkedHashSet<>();
+        if (dependencies.build() != null) {
+            build.addAll(dependencies.build());
+        }
+        for (String module : language.buildModules()) {
+            addDefaultCoordinate(build, dependencies, module, managedVersions);
+        }
+        return List.copyOf(build);
+    }
+
+    private List<String> runtimeCoordinates(ProjectModel model,
+                                            ProjectModel.Dependencies dependencies,
+                                            Map<String, String> managedVersions) {
+        LinkedHashSet<String> runtime = new LinkedHashSet<>();
+        if (dependencies.runtime() != null) {
+            runtime.addAll(dependencies.runtime());
+        }
+        for (String module : language.runtimeModules()) {
+            addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+        }
+        String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
+        if (testResourcesClient != null) {
+            runtime.add(testResourcesClient);
+        }
+        if (controlPanelProductionEnabled(model)) {
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+            addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+            runtime.add(controlPanelManagementCoordinate());
+            runtime.add(controlPanelUiCoordinate());
+        }
+        return List.copyOf(runtime);
+    }
+
+    private List<String> developmentRuntimeCoordinates(ProjectModel model,
+                                                       ProjectModel.Dependencies dependencies,
+                                                       Map<String, String> managedVersions) {
+        LinkedHashSet<String> runtime = new LinkedHashSet<>(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
+        if (dependencies.developmentRuntime() != null) {
+            runtime.addAll(dependencies.developmentRuntime());
+        }
+        for (String module : language.developmentModules()) {
+            addDefaultCoordinate(runtime, dependencies, module, managedVersions);
+        }
+        addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+        if (isMacOs()) {
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
+        }
+        addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
+        addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+        if (!model.settings().controlPanelConfigured() || controlPanelEnabled(model)) {
+            runtime.add(controlPanelManagementCoordinate());
+            runtime.add(controlPanelUiCoordinate());
+        }
+        return List.copyOf(runtime);
+    }
+
+    private List<String> testCoordinates(ProjectModel model,
+                                         ProjectModel.Dependencies dependencies,
+                                         Map<String, String> managedVersions) {
         LinkedHashSet<String> merged = new LinkedHashSet<>();
         merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
         if (dependencies.test() != null) {
@@ -779,13 +803,7 @@ final class MavenClasspathResolver {
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
         if (includeDefaultDependencies) {
-            for (String defaultDependency : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
-                if (defaultDependency.startsWith("io.micronaut.testresources:") && version != null) {
-                    resolvedCoordinates.add(defaultDependency + ":" + version);
-                } else {
-                    resolvedCoordinates.add(defaultDependency);
-                }
-            }
+            addDefaultTestResourcesServerDependencies(resolvedCoordinates, version);
         }
         LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>();
         List<MavenDependency> inferred = Boolean.FALSE.equals(testResources.inferClasspath())
@@ -808,6 +826,16 @@ final class MavenClasspathResolver {
             .map(MavenClasspathResolver::coordinate)
             .forEach(resolvedCoordinates::add);
         return List.copyOf(resolvedCoordinates);
+    }
+
+    private static void addDefaultTestResourcesServerDependencies(Set<String> resolvedCoordinates, String version) {
+        for (String defaultDependency : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
+            if (defaultDependency.startsWith("io.micronaut.testresources:") && version != null) {
+                resolvedCoordinates.add(defaultDependency + ":" + version);
+            } else {
+                resolvedCoordinates.add(defaultDependency);
+            }
+        }
     }
 
     boolean resolvesTestResourcesServer(ProjectModel model) {
@@ -1295,11 +1323,7 @@ final class MavenClasspathResolver {
         }
         String coreVersion = normalizedVersion(model.settings().coreVersion());
         String platformVersion = normalizedVersion(model.settings().platformVersion());
-        ProjectModel.TestResources testResources = model.settings().testResources();
-        String testResourcesVersion = !isTestResourcesDisabledViaEnvironment()
-            && testResources != null && Boolean.TRUE.equals(testResources.enabled())
-            ? normalizedVersion(testResources.version())
-            : null;
+        String testResourcesVersion = managedTestResourcesVersion(model.settings().testResources());
         ProjectModel.Dependencies configured = model.settings().dependencies();
         if (coreVersion == null && platformVersion == null && testResourcesVersion == null
             && (configured == null || configured.boms() == null || configured.boms().isEmpty())) {
@@ -1311,17 +1335,11 @@ final class MavenClasspathResolver {
         Map<String, Dependency> managed = new LinkedHashMap<>();
         LinkedHashSet<String> visitedBoms = new LinkedHashSet<>();
         if (configured != null && configured.boms() != null) {
-            for (String bom : configured.boms()) {
-                String[] parts = splitCoordinate(bom, 3, "BOM");
-                addManagedDependenciesFromBom(
-                    new DefaultArtifact(parts[0], parts[1], "", "pom", parts[2]),
-                    repositories, session, visitedBoms, managed
-                );
-            }
+            addConfiguredBoms(configured.boms(), repositories, session, visitedBoms, managed);
         }
         if (testResourcesVersion != null) {
             addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut.testresources", "micronaut-test-resources-bom", "", "pom", testResourcesVersion),
+                new DefaultArtifact(TEST_RESOURCES_GROUP, "micronaut-test-resources-bom", "", "pom", testResourcesVersion),
                 repositories, session, visitedBoms, managed
             );
         }
@@ -1394,6 +1412,27 @@ final class MavenClasspathResolver {
         }
     }
 
+    private String managedTestResourcesVersion(ProjectModel.TestResources testResources) {
+        return !isTestResourcesDisabledViaEnvironment()
+            && testResources != null && Boolean.TRUE.equals(testResources.enabled())
+            ? normalizedVersion(testResources.version())
+            : null;
+    }
+
+    private void addConfiguredBoms(List<String> boms,
+                                   List<RemoteRepository> repositories,
+                                   CloseableSession session,
+                                   LinkedHashSet<String> visitedBoms,
+                                   Map<String, Dependency> managed) {
+        for (String bom : boms) {
+            String[] parts = splitCoordinate(bom, 3, "BOM");
+            addManagedDependenciesFromBom(
+                new DefaultArtifact(parts[0], parts[1], "", "pom", parts[2]),
+                repositories, session, visitedBoms, managed
+            );
+        }
+    }
+
     private void addManagedDependenciesFromBom(Artifact bomArtifact,
                                                List<RemoteRepository> repositories,
                                                CloseableSession session,
@@ -1420,31 +1459,35 @@ final class MavenClasspathResolver {
                 + ": " + reason.getMessage(), e);
         }
         for (Dependency dependency : result.getManagedDependencies()) {
-            Artifact artifact = dependency.getArtifact();
-            if (artifact == null) {
-                continue;
+            if (dependency.getArtifact() != null) {
+                addManagedDependency(dependency, repositories, session, visitedBoms, managedDependencies);
             }
-            if ("pom".equals(artifact.getExtension()) && "import".equals(dependency.getScope())) {
-                addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
-                continue;
-            }
-            managedDependencies.putIfAbsent(managedDependencyKey(artifact), dependency);
-            // A management entry can supply exclusions without a version. Keep its
-            // metadata, but never construct an inferred BOM lookup with an empty version.
-            if (normalizedVersion(artifact.getVersion()) == null) {
-                continue;
-            }
-            if ("pom".equals(artifact.getExtension())) {
-                addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
-            } else if (artifact.getArtifactId().endsWith("-bom")) {
-                addManagedDependenciesFromOptionalBom(
-                    new DefaultArtifact(artifact.getGroupId(), artifact.getArtifactId(), "", "pom", artifact.getVersion()),
-                    repositories,
-                    session,
-                    visitedBoms,
-                    managedDependencies
-                );
-            }
+        }
+    }
+
+    private void addManagedDependency(Dependency dependency,
+                                      List<RemoteRepository> repositories,
+                                      CloseableSession session,
+                                      LinkedHashSet<String> visitedBoms,
+                                      Map<String, Dependency> managedDependencies) {
+        Artifact artifact = dependency.getArtifact();
+        if (POM_EXTENSION.equals(artifact.getExtension()) && "import".equals(dependency.getScope())) {
+            addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
+            return;
+        }
+        managedDependencies.putIfAbsent(managedDependencyKey(artifact), dependency);
+        // A management entry can supply exclusions without a version. Keep its
+        // metadata, but never construct an inferred BOM lookup with an empty version.
+        if (normalizedVersion(artifact.getVersion()) == null) {
+            return;
+        }
+        if (POM_EXTENSION.equals(artifact.getExtension())) {
+            addManagedDependenciesFromBom(artifact, repositories, session, visitedBoms, managedDependencies);
+        } else if (artifact.getArtifactId().endsWith("-bom")) {
+            addManagedDependenciesFromOptionalBom(
+                new DefaultArtifact(artifact.getGroupId(), artifact.getArtifactId(), "", POM_EXTENSION, artifact.getVersion()),
+                repositories, session, visitedBoms, managedDependencies
+            );
         }
     }
 
@@ -1687,6 +1730,7 @@ final class MavenClasspathResolver {
 
         @Override
         public void transferInitiated(TransferEvent event) {
+            // progress is reported once the transfer starts and knows the size of the resource
         }
 
         @Override
@@ -1708,6 +1752,7 @@ final class MavenClasspathResolver {
 
         @Override
         public void transferCorrupted(TransferEvent event) {
+            // the checksum policy of the repository decides what a corrupted transfer does; progress has nothing to show
         }
 
         @Override
@@ -1773,8 +1818,8 @@ final class MavenClasspathResolver {
                 String localPath = resolveLocalMavenRepository().toUri().toString();
                 RepositoryPolicy localPolicy = new RepositoryPolicy(true, RepositoryPolicy.UPDATE_POLICY_NEVER, RepositoryPolicy.CHECKSUM_POLICY_IGNORE);
                 resolved.put(
-                    "mavenLocal",
-                    new RemoteRepository.Builder("mavenLocal", "default", localPath)
+                    MAVEN_LOCAL,
+                    new RemoteRepository.Builder(MAVEN_LOCAL, "default", localPath)
                         .setReleasePolicy(localPolicy)
                         .setSnapshotPolicy(localPolicy)
                         .build()

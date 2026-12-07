@@ -159,7 +159,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             return Path.of(configured);
         }
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String platform = platformOf(os);
         String arch = System.getProperty("os.arch", "");
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
         Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpu).resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
@@ -167,5 +167,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalStateException("The TypeScript compiler is not installed: " + executable + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
         }
         return executable;
+    }
+
+    // The name of the operating system in the names of the packages of the TypeScript compiler
+    private static String platformOf(String os) {
+        if (os.contains("mac")) {
+            return "darwin";
+        }
+        return os.contains("win") ? "win32" : "linux";
     }
 }

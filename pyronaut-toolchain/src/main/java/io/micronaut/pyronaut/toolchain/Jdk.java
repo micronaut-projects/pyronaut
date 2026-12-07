@@ -31,6 +31,8 @@ import java.util.stream.Stream;
  */
 public record Jdk(Path home, String javaVersion, String graalVmVersion) {
 
+    private static final String RELEASE = "release";
+
     /**
      * Reads a JDK from its home directory, or from a directory that holds it as an archive does: below a directory
      * of its name, and on macOS below {@code Contents/Home}.
@@ -46,7 +48,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
         String java = null;
         String graalVm = null;
         try {
-            for (String line : Files.readAllLines(home.resolve("release"))) {
+            for (String line : Files.readAllLines(home.resolve(RELEASE))) {
                 if (line.startsWith("JAVA_VERSION=")) {
                     java = unquoted(line);
                 } else if (line.startsWith("GRAALVM_VERSION=")) {
@@ -65,7 +67,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
     private static Path home(Path directory) {
         String javaExecutable = javaExecutableName();
         for (Path candidate : List.of(directory, directory.resolve("Contents").resolve("Home"))) {
-            if (Files.isRegularFile(candidate.resolve("release")) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
+            if (Files.isRegularFile(candidate.resolve(RELEASE)) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
                 return candidate;
             }
         }
@@ -75,7 +77,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
         try (Stream<Path> entries = Files.list(directory)) {
             for (Path entry : entries.filter(Files::isDirectory).sorted().toList()) {
                 for (Path candidate : List.of(entry, entry.resolve("Contents").resolve("Home"))) {
-                    if (Files.isRegularFile(candidate.resolve("release")) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
+                    if (Files.isRegularFile(candidate.resolve(RELEASE)) && Files.isRegularFile(candidate.resolve("bin").resolve(javaExecutable))) {
                         return candidate;
                     }
                 }

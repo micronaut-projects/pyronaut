@@ -110,6 +110,72 @@ class JavaToolchainTest {
     }
 
     @Test
+    void aJdkKeptUnderAnotherNameThatStartsWithADotIsFoundWithoutADownload() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        // as a download of an archive whose one directory is .graalvm keeps it
+        Path kept = jdk("sdks/.graalvm", "25.0.4", "25.4.4");
+        List<String> said = new ArrayList<>();
+
+        assertEquals(kept, toolchain(sdks, null, said).require(25, null, true).home());
+        assertEquals(List.of(), said);
+    }
+
+    @Test
+    void theSizeAnExtendedHeaderGivesTheEntryThatFollowsIsTheSizeTheTarIsReadBy() throws IOException {
+        // the extended header says the file is empty, and its own header says a block follows: the tar of the system
+        // reads the next header where that block would be, and so does the check
+        Path hidden = directory.resolve("hidden.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(hidden))) {
+            out.write(extendedHeader('x', "10 size=0\n"));
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 512));
+            out.write(tarHeader("graalvm-jdk-25/device", '3', 0));
+            out.write(new byte[1024]);
+        }
+        Path global = directory.resolve("global.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(global))) {
+            out.write(extendedHeader('g', "10 size=0\n"));
+            out.write(new byte[1024]);
+        }
+        Path larger = directory.resolve("larger.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(larger))) {
+            out.write(extendedHeader('x', "13 size=1024\n"));
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 0));
+            out.write(new byte[1024]);
+            out.write(new byte[1024]);
+        }
+
+        IOException device = assertThrows(IOException.class, () -> JavaToolchain.checkTar(hidden, 1 << 20, 100));
+        assertTrue(device.getMessage().contains("type 3"), device.getMessage());
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(global, 1 << 20, 100));
+        // the larger size the extended header gives is the one the limit is held to
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(larger, 2048, 100));
+        JavaToolchain.checkTar(larger, 1 << 20, 100);
+    }
+
+    @Test
+    void anExtendedHeaderIsReadRecordByRecord() throws IOException {
+        Path archive = Path.of("jdk.tar.gz");
+        byte[] records = "20 path=a/long/name\n12 size=512\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(512, JavaToolchain.extendedSize(records, records.length, archive));
+        byte[] none = "20 path=a/long/name\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(-1, JavaToolchain.extendedSize(none, none.length, archive));
+        for (String invalid : new String[] {"8 size=0\n", "x size=0\n", "11 size=-1\n", "99 size=0\n", "10 size=0 "}) {
+            byte[] bytes = invalid.getBytes(StandardCharsets.UTF_8);
+            assertThrows(IOException.class, () -> JavaToolchain.extendedSize(bytes, bytes.length, archive), invalid);
+        }
+    }
+
+    // An extended header of the tar format with its records, padded to whole blocks
+    private static byte[] extendedHeader(char type, String records) {
+        byte[] content = records.getBytes(StandardCharsets.UTF_8);
+        byte[] header = tarHeader("PaxHeaders/entry", type, content.length);
+        byte[] written = new byte[512 + (content.length + 511) / 512 * 512];
+        System.arraycopy(header, 0, written, 0, 512);
+        System.arraycopy(content, 0, written, 512, content.length);
+        return written;
+    }
+
+    @Test
     void aTarIsReadBeforeItIsUnpackedAndRefusedWhereItHoldsMoreThanAJdkDoes() throws IOException {
         Path many = directory.resolve("many.tar.gz");
         Path sparse = directory.resolve("sparse.tar.gz");
