@@ -264,7 +264,7 @@ public final class MicronautMain {
             // repository has, a key the configuration does not know
             System.err.println("micronaut: " + (e.getMessage() == null ? e : e.getMessage()));
             if (System.getenv("MICRONAUT_TRACE") != null) {
-                e.printStackTrace();
+                e.printStackTrace(System.err);
             }
             return 4;
         } catch (InterruptedException e) {
