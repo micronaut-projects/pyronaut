@@ -57,7 +57,7 @@ The default report files are:
 - `configuration-errors.json`
 - `configuration-errors.html`
 
-Pyronaut also writes `__pyronaut__/.config-validation-cache.properties` to avoid repeating unchanged validations.
+Pyronaut also writes `__pyronaut__/.config-validation-cache-<scenario>.properties`, one for each scenario, to avoid repeating unchanged validations.
 
 For Maven and Gradle projects Pyronaut writes the reports and cache under `target/pyronaut` or `build/pyronaut` instead of `__pyronaut__`.
 

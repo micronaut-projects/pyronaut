@@ -141,9 +141,9 @@ public final class MicronautMain {
             System.out.print(USAGE);
             return 0;
         }
-        JvmCommand jvm = new JvmCommand(options.offline(), options.timings());
         try (TestResourcesManager testResources = new TestResourcesManager()) {
             Project project = Project.load(options.projectDirectory());
+            JvmCommand jvm = new JvmCommand(options.offline(), options.timings(), JvmCommand.requiredJavaVersion(project.model().settings().toolchain()));
             Libraries libraries = Libraries.of(project);
             return switch (options.command()) {
                 case "sync" -> syncAndPackages(project, libraries, options, jvm);
@@ -168,8 +168,7 @@ public final class MicronautMain {
                     yield ended;
                 }
                 case "clean" -> {
-                    JvmCommand.deleteRecursively(project.state());
-                    JvmCommand.deleteRecursively(project.directory().resolve("dist"));
+                    BuildCommand.clean(project);
                     yield 0;
                 }
                 default -> {

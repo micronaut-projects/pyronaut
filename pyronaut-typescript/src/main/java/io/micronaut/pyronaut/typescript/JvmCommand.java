@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import io.micronaut.pyronaut.toolchain.Jdk;
 
@@ -52,22 +53,42 @@ final class JvmCommand {
 
     private final boolean offline;
     private final boolean timings;
+    private final int javaVersion;
     private Jdk jdk;
 
     JvmCommand(boolean offline, boolean timings) {
-        this(offline, timings, null);
+        this(offline, timings, JavaToolchain.JAVA_VERSION, null);
+    }
+
+    JvmCommand(boolean offline, boolean timings, int javaVersion) {
+        this(offline, timings, javaVersion, null);
     }
 
     JvmCommand(boolean offline, boolean timings, Jdk jdk) {
+        this(offline, timings, JavaToolchain.JAVA_VERSION, jdk);
+    }
+
+    private JvmCommand(boolean offline, boolean timings, int javaVersion, Jdk jdk) {
         this.offline = offline;
         this.timings = timings;
+        this.javaVersion = javaVersion;
         this.jdk = jdk;
+    }
+
+    /**
+     * @param toolchain what the project says of its JDK, if anything
+     * @return the Java version the project runs with at least: the one it names, and never one older than
+     *     Micronaut needs
+     */
+    static int requiredJavaVersion(ProjectModel.Toolchain toolchain) {
+        Integer named = toolchain == null ? null : toolchain.javaVersion();
+        return named == null ? JavaToolchain.JAVA_VERSION : Math.max(JavaToolchain.JAVA_VERSION, named);
     }
 
     synchronized Jdk jdk() throws IOException {
         if (jdk == null) {
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
-                .require(JavaToolchain.JAVA_VERSION, System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), offline);
+                .require(javaVersion, System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), offline);
         }
         return jdk;
     }

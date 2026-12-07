@@ -24,8 +24,11 @@ import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -48,8 +51,55 @@ import java.util.zip.ZipFile;
 final class BuildCommand {
 
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
+    // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
+    private static final String OUTPUTS_FILE = "outputs.txt";
 
     private BuildCommand() {
+    }
+
+    /**
+     * Removes what the command wrote: what it keeps for the project, and of {@code dist} the files a build wrote
+     * there. Another script of the project may write to {@code dist} as well, and what it wrote is left.
+     *
+     * @param project the project
+     * @throws IOException if a file cannot be removed
+     */
+    static void clean(Project project) throws IOException {
+        Path dist = project.directory().resolve("dist").toAbsolutePath().normalize();
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        if (Files.isRegularFile(outputs)) {
+            for (String line : Files.readAllLines(outputs, StandardCharsets.UTF_8)) {
+                Path file = project.directory().toAbsolutePath().normalize().resolve(line).normalize();
+                if (!line.isBlank() && file.startsWith(dist) && !file.equals(dist) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.delete(file);
+                }
+            }
+        }
+        JvmCommand.deleteRecursively(project.state());
+        if (Files.isDirectory(dist, LinkOption.NOFOLLOW_LINKS)) {
+            try (Stream<Path> left = Files.list(dist)) {
+                if (left.findAny().isEmpty()) {
+                    Files.delete(dist);
+                }
+            }
+        }
+    }
+
+    /**
+     * Notes a file the command writes outside what it keeps for the project, which {@code clean} removes.
+     *
+     * @param project the project
+     * @param file    the file
+     * @throws IOException if the note cannot be written
+     */
+    static void recordOutput(Project project, Path file) throws IOException {
+        String line = project.directory().toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize()).toString().replace(File.separatorChar, '/');
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        List<String> recorded = Files.isRegularFile(outputs) ? Files.readAllLines(outputs, StandardCharsets.UTF_8) : List.of();
+        if (!recorded.contains(line)) {
+            Files.createDirectories(outputs.getParent());
+            Files.writeString(outputs, line + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
     }
 
     static int build(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) throws IOException, InterruptedException {
@@ -78,6 +128,7 @@ final class BuildCommand {
             return nativeExecutable(project, libraries, options, jvm);
         }
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
+        recordOutput(project, jar);
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
@@ -249,6 +300,7 @@ final class BuildCommand {
         String name = project.jarName();
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
+        recordOutput(project, executable);
         List<Path> runtime = DependencySync.classpath(project, libraries, "runtime");
         List<Path> classpath = new ArrayList<>(applicationRoots(project, runtime));
         classpath.addAll(runtime);
