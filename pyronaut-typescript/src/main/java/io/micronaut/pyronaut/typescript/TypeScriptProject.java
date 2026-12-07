@@ -41,7 +41,7 @@ final class TypeScriptProject {
      * it, into a jar that has what it runs with.
      *
      * <p>The file has the settings the command reads and no other: what the shared model has for a build of images
-     * or of a native executable, for the toolchain, for validation, for the modes of the tests and of development
+     * or of a native executable, for the toolchain but the Java version a project needs, for validation, for the modes of the tests and of development
      * is left out until the command does something with it, and is refused where a file gives it. Test resources
      * are off unless a project turns them on: the command then starts their server for development mode and for
      * the tests, which have their client, and the jar it builds has not. The JDK is not one a project names the
@@ -58,7 +58,10 @@ final class TypeScriptProject {
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_TEST_RESOURCES, "test-resources")
         .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
         .accepts(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, "fat-jar")
-        .without("tool.pyronaut.toolchain", "tool.pyronaut.validation", "tool.pyronaut.build",
+        // of the toolchain, the Java version the project needs at least, which the command honours; not the download
+        .without("tool.pyronaut.toolchain.distribution", "tool.pyronaut.toolchain.type", "tool.pyronaut.toolchain.aot-cache",
+            "tool.pyronaut.toolchain.version", "tool.pyronaut.toolchain.release-tag", "tool.pyronaut.toolchain.download-url")
+        .without("tool.pyronaut.validation", "tool.pyronaut.build",
             "tool.pyronaut.test", "tool.pyronaut.run", "tool.pyronaut.dev", "tool.pyronaut.sources.java", "tool.pyronaut.sources.java-test",
             // the settings of test resources that the command does not read: it starts a server of its own for the
             // project, with the JDK of the project, and keeps its log with its settings

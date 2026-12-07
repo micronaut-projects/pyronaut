@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -105,6 +106,17 @@ class ProjectTest {
     }
 
     @Test
+    void aProjectNamesTheJavaVersionItNeedsAtLeast() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 99 } } }");
+        assertEquals(99, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        // and never one older than Micronaut needs
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 17 } } }");
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": {} }");
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+    }
+
+    @Test
     void aProjectWithoutTheFieldOrWithoutThePackageSaysSo() throws IOException {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("No package.json"));
         Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\" }");
@@ -125,7 +137,7 @@ class ProjectTest {
             assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
         // and a setting the command does nothing with is not one a project may think it has set
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"downloadUrl\": \"https://example.com/jdk.tar.gz\" } } }");
-        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Unknown setting 'micronaut.toolchain': a project that is described in package.json does not have it",
+        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Unknown setting 'micronaut.toolchain.downloadUrl': a project that is described in package.json does not have it",
             assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
     }
 
