@@ -13,7 +13,7 @@
     "directory": "pyronaut-typescript/src/npm/platform"
   },
   "os": ["@OS@"],@LIBC@
-  "cpu": ["@CPU@"],
+  "cpu": [@CPUS@],
   "preferUnplugged": true,
   "files": ["bin", "lib", "README.md", "LICENSE"]
 }

@@ -45,11 +45,64 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       ref: ${{ needs.version.outputs.tag }}
 
-  publish:
+  # A project the released command creates installs from what is published: the Core and the platform it names are
+  # resolved into an empty local Maven repository, with no snapshot repository, as on a machine that never built one.
+  verify:
     needs: [version, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.6'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/npm-dist
+      - name: Create a project and install it with an empty Maven repository
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REGISTRY: http://127.0.0.1:4873
+        run: |
+          set -euo pipefail
+          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 127.0.0.1 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          REG_PID=$!
+          trap 'kill "${REG_PID}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null && break
+            sleep 1
+          done
+          mkdir -p "${RUNNER_TEMP}/created"
+          cd "${RUNNER_TEMP}/created"
+          npm_config_registry="${REGISTRY}" npx --yes "create-micronaut@${VERSION}" verified-app --minimal
+          cd verified-app
+          # the packages of the command from the local registry, everything else from npm
+          npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" --ignore-scripts
+          PYRONAUT_SONATYPE_SNAPSHOTS=false npx micronaut sync --local-repository "${RUNNER_TEMP}/empty-m2"
+
+  publish:
+    needs: [version, packages, verify]
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     environment: npm
+    # one release at a time: the tag a release takes is decided and published before another release reads it
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -93,7 +146,16 @@ jobs:
             echo "dist-tag=next" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          current_latest="$(npm view "@micronaut-projects/cli" dist-tags.latest 2>/dev/null || true)"
+          # only a package npm says it does not have is one with no latest: any other failure of the lookup stops the release
+          if current_latest="$(npm view "@micronaut-projects/cli" dist-tags.latest 2> "${RUNNER_TEMP}/view.err")"; then
+            :
+          elif grep -q "E404" "${RUNNER_TEMP}/view.err"; then
+            current_latest=""
+          else
+            cat "${RUNNER_TEMP}/view.err"
+            echo "::error::Could not read the latest version of @micronaut-projects/cli: the dist-tag is not decided"
+            exit 1
+          fi
           if [[ -z "${current_latest}" ]] || node -e '
             const [ver, cur] = process.argv.slice(1);
             const parts = (v) => v.split("-")[0].split(".").map((n) => Number(n) || 0);
@@ -135,8 +197,8 @@ jobs:
           publish "create-micronaut" "create-micronaut-${VERSION}.tgz"
 
   attach-release:
-    needs: [version, packages, publish]
-    if: always() && needs.version.result == 'success' && needs.packages.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    needs: [version, packages, verify, publish]
+    if: always() && needs.version.result == 'success' && needs.packages.result == 'success' && needs.verify.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-24.04
     permissions:
       actions: read

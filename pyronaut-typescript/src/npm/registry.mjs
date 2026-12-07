@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { compareSemver } from "./semver.mjs";
 
 const [directory, portArg, host = "localhost"] = process.argv.slice(2);
 if (!directory || !portArg) {
@@ -13,30 +14,6 @@ if (!directory || !portArg) {
 }
 const port = Number(portArg);
 const bindHost = process.env.REGISTRY_HOST || "127.0.0.1";
-
-function compareSemver(a, b) {
-    const parse = (v) => {
-        const [core, pre] = v.split("-", 2);
-        return { nums: core.split(".").map((n) => Number(n) || 0), pre: pre ?? "" };
-    };
-    const left = parse(a);
-    const right = parse(b);
-    for (let i = 0; i < 3; i++) {
-        if (left.nums[i] !== right.nums[i]) {
-            return left.nums[i] - right.nums[i];
-        }
-    }
-    if (left.pre === right.pre) {
-        return 0;
-    }
-    if (!left.pre) {
-        return 1;
-    }
-    if (!right.pre) {
-        return -1;
-    }
-    return left.pre.localeCompare(right.pre);
-}
 
 const packages = new Map();
 const archives = new Map();

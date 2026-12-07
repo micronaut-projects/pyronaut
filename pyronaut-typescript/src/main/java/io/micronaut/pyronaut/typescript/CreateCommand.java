@@ -174,7 +174,8 @@ final class CreateCommand {
         boolean minimal = request.features().contains(MINIMAL);
         String packageName = toNpmPackageName(request.name());
         String appName = toApplicationName(request.name());
-        String cliVersion = ownVersion().orElse("0.0.2-spike");
+        // the package of the command this is, at its version: the one npm publishes
+        String cliVersion = ownVersion().orElse(CommandVersions.COMMAND);
         String coreVersion = CommandVersions.CORE;
         String platformVersion = CommandVersions.PLATFORM;
 
@@ -206,11 +207,11 @@ final class CreateCommand {
                 """;
             String devDependencies = minimal
                 ? """
-                    "@micronaut/cli": "%s",
+                    "@micronaut-projects/cli": "%s",
                     "typescript": "7.1.0-beta"
                 """.formatted(escapeJson(cliVersion))
                 : """
-                    "@micronaut/cli": "%s",
+                    "@micronaut-projects/cli": "%s",
                     "typescript": "7.1.0-beta",
                     "vitest": "5.1.0"
                 """.formatted(escapeJson(cliVersion));

@@ -176,6 +176,7 @@ val npmPlatformPackage = tasks.register<Sync>("npmPlatformPackage") {
     description = "Assembles the npm package of the native command for the platform of -Pnpm.platform."
     val platformProvider = npmPlatform
     val hostOsProvider = hostOs
+    val hostArchProvider = hostArch
     inputs.property("version", npmVersion)
     inputs.property("platform", platformProvider)
     doFirst {
@@ -188,15 +189,25 @@ val npmPlatformPackage = tasks.register<Sync>("npmPlatformPackage") {
         if (targetOs != currentOs) {
             throw GradleException("Cannot build native npm package for $platform ($targetOs) on host OS $currentOs")
         }
+        // native-image builds for the machine it runs on: a package labelled for another CPU would hold this one's command
+        val targetCpu = platform.substringAfter('-')
+        val currentCpu = hostArchProvider.get()
+        if (targetCpu != currentCpu) {
+            throw GradleException("Cannot build native npm package for $platform ($targetCpu) on a $currentCpu host: native-image does not cross-compile")
+        }
     }
     val platform = platformProvider.get()
     val described = npmPlatforms[platform]
         ?: throw GradleException("No npm package of the command is made for $platform: it is one of ${npmPlatforms.keys}")
     val (os, cpu) = platform.split('-')
     val libcToken = if (os == "linux") "\n  \"libc\": [\"glibc\"]," else ""
+    // Windows on arm64 runs the x64 command, which npm installs there only where the package names that CPU too
+    val cpus = if (platform == "win32-x64") listOf("x64", "arm64") else listOf(cpu)
+    val cpuToken = cpus.joinToString(", ") { "\"$it\"" }
     from(licenseFile)
     from("src/npm/platform") {
-        filesMatching("package.json") {
+        // the README names the platform too
+        filesMatching(listOf("package.json", "README.md")) {
             filter<ReplaceTokens>(
                 "tokens" to mapOf(
                     "VERSION" to npmVersion.get(),
@@ -204,7 +215,7 @@ val npmPlatformPackage = tasks.register<Sync>("npmPlatformPackage") {
                     "DESCRIPTION" to described,
                     "OS" to os,
                     "LIBC" to libcToken,
-                    "CPU" to cpu,
+                    "CPUS" to cpuToken,
                 )
             )
         }
@@ -268,9 +279,34 @@ val npmArchives = listOf(
     npmArchive("Create", npmCreatePackage, npmVersion.map { "create-micronaut-$it.tgz" }),
     npmArchive("Platform", npmPlatformPackage, npmVersion.zip(npmPlatform) { version, platform -> "micronaut-projects-cli-$platform-$version.tgz" }),
 )
+// A project created by a released command names the Core of that command, which its `prepare` script resolves with no
+// snapshot repository: a release of the command names a released Core.
+val npmReleaseCheck = tasks.register("npmReleaseCheck") {
+    group = "npm"
+    description = "Fails where a release version of the npm packages would name a snapshot of Micronaut Core."
+    val version = npmVersion
+    val core = providers.gradleProperty("pyronaut.micronaut.core.version")
+    val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
+    inputs.property("version", version)
+    doLast {
+        val released = !version.get().contains('-')
+        val snapshots = listOf(core.get(), platform.get()).filter { it.endsWith("-SNAPSHOT") }
+        if (released && snapshots.isNotEmpty()) {
+            throw GradleException("The npm packages ${version.get()} are a release, and would create projects that name $snapshots, " +
+                "which npm install cannot resolve: build them with a released Micronaut Core and platform")
+        }
+    }
+}
+
+// before the executable is built, which takes minutes
+tasks.named("nativeCompile") {
+    mustRunAfter(npmReleaseCheck)
+}
+
 tasks.register("npmPack") {
     group = "npm"
     description = "Packs the npm packages of the command into build/npm-dist."
+    dependsOn(npmReleaseCheck)
     dependsOn(cleanNpmDist)
     dependsOn(npmArchives)
 }

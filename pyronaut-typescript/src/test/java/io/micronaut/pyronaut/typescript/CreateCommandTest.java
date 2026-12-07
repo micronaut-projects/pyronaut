@@ -105,6 +105,10 @@ class CreateCommandTest {
         assertTrue(Files.isRegularFile(fullDir.resolve("resources/application.json")));
         assertTrue(Files.isRegularFile(fullDir.resolve("resources/logback.xml")));
         assertTrue(Files.isRegularFile(fullDir.resolve("tsconfig.json")));
+        // the command is the package npm publishes, at the version of this command
+        String fullManifest = Files.readString(fullDir.resolve("package.json"));
+        assertTrue(fullManifest.contains("\"@micronaut-projects/cli\": \"" + CommandVersions.COMMAND + "\""), fullManifest);
+        assertFalse(fullManifest.contains("\"@micronaut/cli\""), fullManifest);
 
         Path minimalDir = tempDir.resolve("try-min");
         CreateCommand.createOfflineStarter(minimalDir, CreateCommand.Request.parse(List.of("try-min", "--minimal")));
@@ -113,6 +117,7 @@ class CreateCommandTest {
         assertTrue(Files.isRegularFile(minimalDir.resolve("src/main.ts")));
         assertFalse(Files.exists(minimalDir.resolve("src/hello/hello.ts")));
         assertFalse(Files.exists(minimalDir.resolve("test")));
+        assertTrue(Files.readString(minimalDir.resolve("package.json")).contains("\"@micronaut-projects/cli\": \"" + CommandVersions.COMMAND + "\""));
         String minimalMain = Files.readString(minimalDir.resolve("src/main.ts"));
         assertTrue(minimalMain.contains("@Controller"));
     }
