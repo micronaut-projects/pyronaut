@@ -93,10 +93,28 @@ class ProjectTest {
     }
 
     @Test
+    void blankOrNullSourceDirectoriesAreTheDefaultOnes() throws IOException {
+        Path root = directory.toAbsolutePath().normalize();
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"typescript\": \"\", \"typescriptTest\": \" \" } } }");
+        Project blank = Project.load(directory);
+        assertEquals(root.resolve("src"), blank.sources());
+        assertEquals(root.resolve("test"), blank.tests());
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"typescript\": null, \"typescriptTest\": null } } }");
+        Project none = Project.load(directory);
+        assertEquals(root.resolve("src"), none.sources());
+        assertEquals(root.resolve("test"), none.tests());
+    }
+
+    @Test
     void aProjectWithoutTheFieldOrWithoutThePackageSaysSo() throws IOException {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("No package.json"));
         Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\" }");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("\"micronaut\""));
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"micronaut\": null }");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("\"micronaut\""));
+        // a key with a dot is not a section and a setting in it, which nothing would read
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources.typescript\": \"app\" } }");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("Unknown setting 'micronaut.sources.typescript'"));
         Files.writeString(directory.resolve("package.json"), "{ \"name\": ");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("Not JSON"));
         // what the model refuses is said of the file, by the name the setting has in it

@@ -491,6 +491,26 @@ class PyprojectReaderTest {
     }
 
     @Test
+    void readsTheProcessorModeAndTestEngineInAnyCase() throws IOException {
+        Path file = tempDir.resolve("pyproject.toml");
+        Files.writeString(file, """
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.processor]
+            mode = "NATIVE"
+
+            [tool.pyronaut.test]
+            engine = "JUNIT"
+            mode = "Native"
+            """);
+
+        ProjectModel model = reader.readFile(file);
+        assertEquals("native", PythonSettings.of(model).processor().mode());
+        assertEquals(PythonSettings.TestEngine.JUNIT, PythonSettings.of(model).testEngine());
+    }
+
+    @Test
     void parseIncrementalProcessorCompilationWhenConfigured() throws IOException {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, """
