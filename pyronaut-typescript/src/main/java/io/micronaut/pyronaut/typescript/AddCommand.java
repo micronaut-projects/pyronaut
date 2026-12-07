@@ -17,8 +17,10 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -131,7 +133,7 @@ final class AddCommand {
             return 8;
         }
         String name = safeProjectLaunchName(project.name());
-        Path work = Files.createTempDirectory("micronaut-add");
+        Path work = privateTempDirectory("micronaut-add");
         boolean preserveConflictWork = false;
         try {
             List<String> wanted = new ArrayList<>(current);
@@ -442,5 +444,14 @@ final class AddCommand {
      * @param left what could not be added
      */
     record Result(List<String> done, List<String> left) {
+    }
+
+    // A directory of the temporary directory that only the user can read and write. Where files have no POSIX
+    // permissions, as on Windows, the temporary directory is the user's own.
+    static Path privateTempDirectory(String prefix) throws IOException {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return Files.createTempDirectory(prefix, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        }
+        return Files.createTempDirectory(prefix); // NOSONAR the temporary directory of a Windows user is the user's
     }
 }

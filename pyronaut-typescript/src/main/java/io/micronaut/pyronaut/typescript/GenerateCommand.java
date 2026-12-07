@@ -57,7 +57,7 @@ final class GenerateCommand {
           --dry-run             Says what would be written, and writes nothing
           --project-dir <dir>   The project, the working directory by default
         """;
-    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9]*(?:-[a-z0-9]+)*");
+    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9]*+(?:-[a-z0-9]++)*+");
     private static final String HTTP_CLIENT = "io.micronaut:micronaut-http-client";
 
     private GenerateCommand() {
