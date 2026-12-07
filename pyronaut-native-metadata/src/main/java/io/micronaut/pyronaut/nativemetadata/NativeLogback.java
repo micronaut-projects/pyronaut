@@ -43,7 +43,8 @@ public final class NativeLogback {
     /** The name of the file of the configuration, in a directory {@code native-image} is given. */
     public static final String FILE_NAME = "reflect-config.json";
 
-    private static final Pattern FQCN = Pattern.compile("[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+");
+    // possessive: a name is split at its dots alone, and nothing is given back to try another split
+    private static final Pattern FQCN = Pattern.compile("[A-Za-z_$][\\w$]*+(?:\\.[A-Za-z_$][\\w$]*+)++");
     private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
     private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
