@@ -1,10 +1,17 @@
 package io.micronaut.pyronaut.processor;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CompilerDaemonTest {
 
@@ -71,5 +78,25 @@ class CompilerDaemonTest {
                 "process"
             )
         );
+    }
+    @Test
+    void aDaemonStopsOnlyWhenAskedWithItsOwnToken(@TempDir Path directory) throws Exception {
+        CompletableFuture<Integer> server = CompletableFuture.supplyAsync(() -> CompilerDaemon.runServer(directory));
+        CompilerDaemon.Endpoint endpoint = null;
+        for (int i = 0; i < 200 && endpoint == null; i++) {
+            endpoint = CompilerDaemon.readEndpoint(directory);
+            if (endpoint == null) {
+                Thread.sleep(25);
+            }
+        }
+        assertNotNull(endpoint, "the daemon wrote its endpoint");
+        // a file that names the port with another token, as a forged or stale one would, stops nothing
+        CompilerDaemon.Endpoint forged = new CompilerDaemon.Endpoint(endpoint.port(), "not-the-token", ProcessHandle.current().pid(), "other");
+        assertFalse(CompilerDaemon.requestShutdown(forged));
+        Thread.sleep(200);
+        assertFalse(server.isDone());
+
+        assertTrue(CompilerDaemon.requestShutdown(endpoint));
+        assertEquals(0, server.get(10, TimeUnit.SECONDS));
     }
 }
