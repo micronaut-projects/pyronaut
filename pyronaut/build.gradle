@@ -1,3 +1,4 @@
+import io.micronaut.pyronaut.gradle.IncludedSourcesJar
 import io.micronaut.pyronaut.gradle.PyenvVersions
 import io.micronaut.pyronaut.gradle.PyronautGraalVmDevBuilds
 import io.micronaut.pyronaut.gradle.PyronautTestHome
@@ -242,6 +243,12 @@ if (micronautCoreCheckout != null) {
             exclude("**/_remote.repositories")
         }
         into(new File(PyronautTestHome.mavenRepository(rootProject), "io/micronaut"))
+        // the editor stubs read their documentation from the sources jars
+        doLast {
+            fileTree(destinationDir) { include("micronaut-*/${micronautCoreVersion.get()}/*-sources.jar") }.each {
+                IncludedSourcesJar.normalize(it)
+            }
+        }
     }
     // the root project registers the task after it applies the plugins that configure this project
     rootProject.tasks.configureEach { task ->
