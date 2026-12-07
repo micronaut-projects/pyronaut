@@ -435,29 +435,51 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
-    void sharedServerStillUsesAccessTokenAndDoesNotDeleteSharedSettingsOnStop() throws Exception {
+    void sharedServerStillUsesAccessTokenAndKeepsTheSharedDirectoryOnStop() throws Exception {
         Path project = prepareProject("""
             [tool.pyronaut.testResources]
             sharedServer = true
             sharedServerNamespace = "shared-test-ns"
             explicitPort = 18099
             """);
-        Path sharedDir = io.micronaut.testresources.buildtools.ServerUtils.getDefaultSharedSettingsPath("shared-test-ns");
-        Files.createDirectories(sharedDir);
-        Path propertiesFile = sharedDir.resolve("test-resources.properties");
-        Files.writeString(propertiesFile, "server.uri=http\\://localhost\\:18099\n", StandardCharsets.UTF_8);
+        // the settings of the namespace, in a directory of this test and not under the home of whoever runs it
+        Path sharedDir = Files.createDirectories(tempDir.resolve("home/.micronaut/test-resources-shared-test-ns"));
+        java.util.function.Function<String, Path> sharedSettings = namespace -> sharedDir;
 
         RecordingServerManager manager = new RecordingServerManager();
-        int startExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(), manager))
+        int startExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(), manager, System::getenv, sharedSettings))
             .execute("start", "--project-dir", project.toString());
         assertEquals(0, startExit);
+        assertEquals(sharedDir, manager.lastStartRequest.settingsDir());
         assertTrue(manager.lastStartRequest.accessToken() != null && !manager.lastStartRequest.accessToken().isBlank());
 
-        int stopExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(), manager))
-            .execute("stop", "--project-dir", project.toString());
-        assertEquals(0, stopExit);
-        assertTrue(Files.exists(propertiesFile), "Shared server settings must not be deleted on stop");
-        Files.deleteIfExists(propertiesFile);
+        // the real stop: the build tools ask the server to stop and delete its settings; the shared directory stays
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        List<String> stopped = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/stop", exchange -> {
+            stopped.add(exchange.getRequestHeaders().getFirst("Access-Token"));
+            exchange.sendResponseHeaders(200, 1);
+            exchange.getResponseBody().write(0);
+            exchange.close();
+        });
+        server.start();
+        try {
+            io.micronaut.testresources.buildtools.ServerUtils.writeServerSettings(sharedDir,
+                new io.micronaut.testresources.buildtools.ServerSettings(server.getAddress().getPort(), "shared-token", null, null));
+            Path otherProjectFile = Files.writeString(sharedDir.resolve("notes.txt"), "of another project");
+
+            int stopExit = new CommandLine(new PyronautTestResourcesServerMain(PythonProject.reader(),
+                new PyronautTestResourcesServerMain.DefaultServerManager(), System::getenv, sharedSettings))
+                .execute("stop", "--project-dir", project.toString());
+
+            assertEquals(0, stopExit);
+            assertEquals(List.of("shared-token"), stopped);
+            assertFalse(Files.exists(sharedDir.resolve("test-resources.properties")), "the settings of a stopped server are gone");
+            assertTrue(Files.isDirectory(sharedDir));
+            assertTrue(Files.exists(otherProjectFile));
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -467,22 +489,31 @@ class PyronautTestResourcesServerMainTest {
         try {
             server.createContext("/requirements/entries", exchange -> {
                 String token = exchange.getRequestHeaders().getFirst("Access-Token");
+                boolean json = "application/json".equals(exchange.getRequestHeaders().getFirst("Accept"));
                 byte[] body;
                 int code;
-                if ("expected-token".equals(token)) {
+                if ("expected-token".equals(token) || "binary-token".equals(token)) {
                     code = 200;
-                    body = "[\"containers\"]".getBytes(StandardCharsets.UTF_8);
+                    if ("binary-token".equals(token) || !json) {
+                        // what a 4.3.1 server answers in its own format
+                        exchange.getResponseHeaders().add("Content-Type", "application/x-test-resources+binary");
+                        body = new byte[] {0, 1, 2};
+                    } else {
+                        exchange.getResponseHeaders().add("Content-Type", "application/json");
+                        body = "[\"containers\"]".getBytes(StandardCharsets.UTF_8);
+                    }
                 } else {
                     code = 401;
                     body = new byte[0];
                 }
-                exchange.sendResponseHeaders(code, body.length);
+                exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
                 exchange.getResponseBody().write(body);
                 exchange.close();
             });
             server.start();
             int port = server.getAddress().getPort();
             assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "expected-token"));
+            assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "binary-token"));
             assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "wrong-token"));
         } finally {
             server.stop(0);

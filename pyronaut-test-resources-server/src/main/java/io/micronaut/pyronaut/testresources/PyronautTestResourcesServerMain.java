@@ -68,6 +68,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private final ProjectModelReader modelReader;
     private final ServerManager serverManager;
     private final Function<String, String> envReader;
+    private final Function<String, Path> sharedSettings;
 
     public PyronautTestResourcesServerMain() {
         this(PythonProject.reader(), new DefaultServerManager(), System::getenv);
@@ -80,9 +81,17 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     PyronautTestResourcesServerMain(ProjectModelReader modelReader,
                                     ServerManager serverManager,
                                     Function<String, String> envReader) {
+        this(modelReader, serverManager, envReader, ServerUtils::getDefaultSharedSettingsPath);
+    }
+
+    PyronautTestResourcesServerMain(ProjectModelReader modelReader,
+                                    ServerManager serverManager,
+                                    Function<String, String> envReader,
+                                    Function<String, Path> sharedSettings) {
         this.modelReader = modelReader;
         this.serverManager = serverManager;
         this.envReader = envReader;
+        this.sharedSettings = sharedSettings;
     }
 
     public static void main(String[] args) {
@@ -203,6 +212,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             }
         }
         Files.deleteIfExists(sessionFile);
+        // The build tools delete the settings of the server they stopped. The directory of a shared server is one
+        // every project of its namespace finds it by, and is left; that of a project's own server goes with it.
         if (!shared) {
             deleteServerSettings(settingsDir);
         }
@@ -286,10 +297,10 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return false;
     }
 
-    private static Path resolveSettingsDir(Path root, ProjectModel.TestResources config) {
+    private Path resolveSettingsDir(Path root, ProjectModel.TestResources config) {
         boolean shared = config.sharedServer() != null && config.sharedServer();
         if (shared) {
-            return ServerUtils.getDefaultSharedSettingsPath(config.sharedServerNamespace());
+            return sharedSettings.apply(config.sharedServerNamespace());
         }
         return root.resolve(".micronaut/test-resources").normalize();
     }
@@ -527,6 +538,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder()
                     .uri(java.net.URI.create("http://localhost:" + port + "/requirements/entries"))
                     .timeout(java.time.Duration.ofSeconds(1))
+                    // as the build tools probe a server: it answers JSON when asked for it, and its own binary format otherwise
+                    .header("Accept", "application/json")
                     .GET();
                 if (accessToken != null && !accessToken.isBlank()) {
                     request.header("Access-Token", accessToken);
@@ -537,7 +550,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     return false;
                 }
                 String body = response.body();
-                return body != null && body.trim().startsWith("[");
+                String type = response.headers().firstValue("Content-Type").orElse("");
+                return type.contains("application/x-test-resources") || body != null && body.trim().startsWith("[");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return false;
