@@ -417,12 +417,14 @@ final class CompilerDaemon {
         Properties properties = new Properties();
         try (var input = Files.newInputStream(metadata)) {
             properties.load(input);
-            return new Endpoint(
-                Integer.parseInt(properties.getProperty("port")),
-                properties.getProperty("token"),
-                Long.parseLong(properties.getProperty("pid")),
-                properties.getProperty("launchId")
-            );
+            int port = Integer.parseInt(properties.getProperty("port"));
+            String token = properties.getProperty("token");
+            String launchId = properties.getProperty("launchId");
+            // a record no daemon could have written is stale, and is replaced by the daemon started next
+            if (port < 1 || port > 65_535 || token == null || token.isBlank() || launchId == null) {
+                return null;
+            }
+            return new Endpoint(port, token, Long.parseLong(properties.getProperty("pid")), launchId);
         } catch (Exception e) {
             return null;
         }
