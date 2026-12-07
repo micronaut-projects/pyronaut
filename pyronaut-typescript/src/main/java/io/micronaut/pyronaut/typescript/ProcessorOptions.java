@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
@@ -33,7 +34,8 @@ import java.util.TreeMap;
  * before any file.
  *
  * <p>Only a value that is true or false is passed on. A secret is no such value, and an option is on a command
- * line.</p>
+ * line. So is only a key that javac takes as the key of an option, each of its parts a Java identifier: a key such as
+ * {@code micronaut.security.basic-auth.enabled} is none, and is left to the application, which reads it itself.</p>
  */
 final class ProcessorOptions {
 
@@ -49,14 +51,17 @@ final class ProcessorOptions {
      * @throws IOException if the configuration cannot be read
      */
     static List<String> of(List<Path> resourceRoots) throws IOException {
-        Map<String, Boolean> merged = new TreeMap<>();
-        for (Path root : resourceRoots) {
-            Path file = root.resolve(FILE);
-            if (Files.isRegularFile(file)) {
-                collectOptions(Files.readString(file, StandardCharsets.UTF_8)).forEach(merged::putIfAbsent);
-            }
-        }
-        return toArguments(merged);
+        return read(resourceRoots, false).orElseThrow();
+    }
+
+    /**
+     * @param resourceRoots the directories of the resources of a project
+     * @return the options, or nothing where a configuration is no JSON: a file that somebody is in the middle of
+     *     editing says nothing of them yet
+     * @throws IOException if the configuration cannot be read
+     */
+    static Optional<List<String>> whereReadable(List<Path> resourceRoots) throws IOException {
+        return read(resourceRoots, true);
     }
 
     /**
@@ -64,16 +69,34 @@ final class ProcessorOptions {
      * @return the options, each as {@code -Akey=value}, in the order of their keys
      */
     static List<String> of(String configuration) {
-        return toArguments(collectOptions(configuration));
+        Map<String, Boolean> options = collectOptions(configuration);
+        return options == null ? List.of() : toArguments(options);
     }
 
+    private static Optional<List<String>> read(List<Path> resourceRoots, boolean strict) throws IOException {
+        Map<String, Boolean> merged = new TreeMap<>();
+        for (Path root : resourceRoots) {
+            Path file = root.resolve(FILE);
+            if (Files.isRegularFile(file)) {
+                Map<String, Boolean> options = collectOptions(Files.readString(file, StandardCharsets.UTF_8));
+                if (options != null) {
+                    options.forEach(merged::putIfAbsent);
+                } else if (strict) {
+                    return Optional.empty();
+                }
+            }
+        }
+        return Optional.of(toArguments(merged));
+    }
+
+    // null where the configuration is no JSON
     private static Map<String, Boolean> collectOptions(String configuration) {
         Object parsed;
         try {
             parsed = Json.parse(configuration);
         } catch (RuntimeException e) {
             // a file that is no JSON is reported where the application reads it
-            return Map.of();
+            return null;
         }
         Map<String, Boolean> switches = new TreeMap<>();
         collect("", parsed, switches);
@@ -88,8 +111,7 @@ final class ProcessorOptions {
 
     private static void collect(String key, Object value, Map<String, Boolean> switches) {
         if (value instanceof Boolean on) {
-            if (key.startsWith(PREFIX + ".")) {
-                validateOptionKey(key);
+            if (key.startsWith(PREFIX + ".") && isOptionKey(key)) {
                 switches.put(key, on);
             }
         } else if (value instanceof Map<?, ?> object) {
@@ -101,12 +123,17 @@ final class ProcessorOptions {
         }
     }
 
-    private static void validateOptionKey(String key) {
-        for (int i = 0; i < key.length(); i++) {
-            char c = key.charAt(i);
-            if (c < 0x20 || c == 0x7F || c == '=') {
-                throw new IllegalArgumentException("Invalid annotation processor option key: '" + key + "'");
+    /**
+     * @param key the key of an option
+     * @return whether javac takes it as the key of an option of the processors: Java identifiers joined by dots
+     */
+    static boolean isOptionKey(String key) {
+        for (String part : key.split("\\.", -1)) {
+            if (part.isEmpty() || !Character.isJavaIdentifierStart(part.codePointAt(0))
+                || !part.codePoints().skip(1).allMatch(Character::isJavaIdentifierPart)) {
+                return false;
             }
         }
+        return true;
     }
 }

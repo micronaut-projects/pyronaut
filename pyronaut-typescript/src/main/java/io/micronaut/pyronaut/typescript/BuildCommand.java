@@ -23,6 +23,7 @@ import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -286,35 +287,8 @@ final class BuildCommand {
 
     private static Path imageResources(Project project, List<Path> classpath, List<Path> libraryJars) throws IOException {
         Set<String> resources = new TreeSet<>(jarResourceNames(libraryJars));
-        Map<String, Path> named = new LinkedHashMap<>();
-        Deque<String> configurations = new ArrayDeque<>();
-        Set<String> logged = new TreeSet<>();
-        for (Path entry : classpath) {
-            if (!Files.isDirectory(entry)) {
-                continue;
-            }
-            try (Stream<Path> files = Files.walk(entry)) {
-                for (Path file : files.filter(Files::isRegularFile).toList()) {
-                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
-                    if (isImageResource(name)) {
-                        resources.add(name);
-                        named.putIfAbsent(name, file);
-                        if (NativeLogback.isConfiguration(name)) {
-                            configurations.add(name);
-                        }
-                    }
-                }
-            }
-        }
-        Set<String> read = new HashSet<>();
-        while (!configurations.isEmpty()) {
-            Path file = named.get(configurations.poll());
-            if (file != null && read.add(file.toString())) {
-                String configuration = Files.readString(file);
-                logged.addAll(NativeLogback.classes(configuration));
-                configurations.addAll(NativeLogback.includes(configuration));
-            }
-        }
+        resources.addAll(resourceFiles(classpath).keySet());
+        Set<String> logged = loggedClasses(classpath, project.directory());
         Path directory = project.state().resolve("native").resolve("resources");
         JvmCommand.write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
         if (logged.isEmpty()) {
@@ -323,6 +297,88 @@ final class BuildCommand {
             JvmCommand.write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
         }
         return directory;
+    }
+
+    // The resources of the directories of the class path by name, the first of a name winning as it does at run time
+    private static Map<String, Path> resourceFiles(List<Path> classpath) throws IOException {
+        Map<String, Path> named = new LinkedHashMap<>();
+        for (Path entry : classpath) {
+            if (!Files.isDirectory(entry)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(entry)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
+                    if (isImageResource(name)) {
+                        named.putIfAbsent(name, file);
+                    }
+                }
+            }
+        }
+        return named;
+    }
+
+    /**
+     * The classes the configurations of Logback among the resources name, and those of what they include, by
+     * whatever name, as Logback finds it: a resource on the whole class path, its jars as well, and a file relative to
+     * the directory the application runs in, which is the project's.
+     *
+     * @param classpath the class path of the image
+     * @param directory the directory of the project
+     * @return the names of the classes
+     * @throws IOException if a configuration cannot be read
+     */
+    static Set<String> loggedClasses(List<Path> classpath, Path directory) throws IOException {
+        Map<String, Path> named = resourceFiles(classpath);
+        Deque<NativeLogback.Include> configurations = new ArrayDeque<>();
+        for (String name : named.keySet()) {
+            if (NativeLogback.isConfiguration(name)) {
+                configurations.add(new NativeLogback.Include(false, name));
+            }
+        }
+        Set<String> logged = new TreeSet<>();
+        Set<NativeLogback.Include> read = new HashSet<>();
+        while (!configurations.isEmpty()) {
+            NativeLogback.Include include = configurations.poll();
+            if (!read.add(include)) {
+                continue;
+            }
+            byte[] configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            if (configuration != null) {
+                NativeLogback.Configuration names = NativeLogback.read(configuration);
+                logged.addAll(names.classes());
+                configurations.addAll(names.includes());
+            }
+        }
+        return logged;
+    }
+
+    // A file a configuration of Logback includes, where it is one
+    private static byte[] includedFile(Path directory, String path) throws IOException {
+        Path file = directory.resolve(path).normalize();
+        return file.startsWith(directory.normalize()) && Files.isRegularFile(file) ? Files.readAllBytes(file) : null;
+    }
+
+    // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
+    private static byte[] resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+        for (Path entry : classpath) {
+            if (Files.isDirectory(entry)) {
+                Path file = named.get(name);
+                if (file != null && file.startsWith(entry)) {
+                    return Files.readAllBytes(file);
+                }
+            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+                try (ZipFile zip = new ZipFile(entry.toFile())) {
+                    ZipEntry found = zip.getEntry(name);
+                    if (found != null && !found.isDirectory()) {
+                        try (InputStream in = zip.getInputStream(found)) {
+                            return in.readAllBytes();
+                        }
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**
