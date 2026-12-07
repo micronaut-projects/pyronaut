@@ -120,6 +120,7 @@ public final class MicronautMain {
     private static final String CHILD_THREAD = "micronaut-child";
     private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
     private static final String VITEST = "vitest";
+    private static final String TSCONFIG = "tsconfig.json";
     // the configuration the compile tool writes for an editor beside the declarations of a compilation
     private static final String EDITOR_CONFIGURATION = "tsconfig.editor.json";
     private static final String ARTIFACT = "artifact";
@@ -609,7 +610,7 @@ public final class MicronautMain {
     // What an editor reads: a tsconfig.json that extends the one the compile tool writes beside its declarations.
     // A project that has its own is left alone.
     private void writeEditorConfiguration() throws IOException {
-        Path file = project.directory().resolve("tsconfig.json");
+        Path file = project.directory().resolve(TSCONFIG);
         Path generated = project.work("main").resolve(EDITOR_CONFIGURATION);
         String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
@@ -621,7 +622,7 @@ public final class MicronautMain {
         // The tests have declarations of their own, of what they have beside the application: an editor takes the
         // tsconfig.json nearest to a file, so their directory has one. It names the sources of the application
         // themselves, where the compilation of the tests has their declarations as they were when it ran.
-        Path tests = project.tests().resolve("tsconfig.json");
+        Path tests = project.tests().resolve(TSCONFIG);
         Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
         if (Files.isDirectory(project.tests()) && !Files.exists(tests) && Files.isRegularFile(testing)) {
             Files.writeString(tests, testConfiguration(project.tests(), project.sources(), testing));
@@ -666,7 +667,9 @@ public final class MicronautMain {
         return path.startsWith(".") ? path : "./" + path;
     }
 
-    private int build() throws IOException, InterruptedException {
+    // What a build and a run start from: the project in step with its file, its sources compiled, the modules of
+    // its npm packages written and its front end bundled
+    private int compiledWithFrontEnd() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
             status = compile("main", project.sources(), classpath(RUNTIME), true);
@@ -674,10 +677,11 @@ public final class MicronautMain {
         if (status == 0) {
             status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
-        if (status != 0) {
-            return status;
-        }
-        status = frontEnd(true, false, false);
+        return status == 0 ? frontEnd(true, false, false) : status;
+    }
+
+    private int build() throws IOException, InterruptedException {
+        int status = compiledWithFrontEnd();
         if (status != 0) {
             return status;
         }
@@ -1176,37 +1180,62 @@ public final class MicronautMain {
             throw new IllegalArgumentException("The front end of the project, " + project.directory().relativize(web) + ", is not there");
         }
         long started = System.nanoTime();
-        boolean writesClient = classpath(BUILD).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
-        if (!compiled && writesClient && FrontEnd.clientStale(project, libraries())) {
-            int status = compile("main", project.sources(), classpath(RUNTIME), true);
-            if (status != 0 && !lenient) {
-                return status;
-            }
+        // each step goes on from one that failed in development mode, and the first that failed ends the others
+        int status = compiled ? 0 : clientCompiled();
+        if (status == 0 || lenient) {
+            status = frontEndChecked(web);
         }
-        if (Files.isRegularFile(web.resolve("tsconfig.json"))) {
-            int status = execute(List.of(project.tsc().toString(), "-p", web.toString()));
-            if (status != 0) {
-                System.err.println(LOG_PREFIX + "The front end does not compile");
-                if (!lenient) {
-                    return status;
-                }
-            }
+        if (status == 0 || lenient) {
+            status = bundled(web, development, lenient);
         }
-        for (boolean server : List.of(true, false)) {
-            Path entry = FrontEnd.entry(web, server ? "server" : "client");
-            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
-            if (entry == null) {
-                // the bundle of an entry that was taken away is no part of the application any more
-                Files.deleteIfExists(output);
-            } else {
-                int status = execute(FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
-                if (status != 0 && !lenient) {
-                    return status;
-                }
-            }
+        if (status != 0 && !lenient) {
+            return status;
         }
         timed("front end", started);
         return 0;
+    }
+
+    // The sources compiled where the client of the front end, which the build writes from them, is older than one of
+    // them or than one of the libraries the project works on
+    private int clientCompiled() throws IOException, InterruptedException {
+        boolean writesClient = classpath(BUILD).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
+        if (writesClient && FrontEnd.clientStale(project, libraries())) {
+            return compile("main", project.sources(), classpath(RUNTIME), true);
+        }
+        return 0;
+    }
+
+    // The pages checked by the compiler of the project, where the front end has a configuration of it
+    private int frontEndChecked(Path web) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(web.resolve(TSCONFIG))) {
+            return 0;
+        }
+        int status = execute(List.of(project.tsc().toString(), "-p", web.toString()));
+        if (status != 0) {
+            System.err.println(LOG_PREFIX + "The front end does not compile");
+        }
+        return status;
+    }
+
+    // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
+    // taken away is no part of the application any more.
+    private int bundled(Path web, boolean development, boolean lenient) throws IOException, InterruptedException {
+        int failed = 0;
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            int status = 0;
+            if (entry == null) {
+                Files.deleteIfExists(output);
+            } else {
+                status = execute(FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
+            }
+            if (status != 0 && !lenient) {
+                return status;
+            }
+            failed = failed == 0 ? status : failed;
+        }
+        return failed;
     }
 
     // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
@@ -1347,17 +1376,7 @@ public final class MicronautMain {
     }
 
     private int runApplication() throws IOException, InterruptedException {
-        int status = sync(false);
-        if (status == 0) {
-            status = compile("main", project.sources(), classpath(RUNTIME), true);
-        }
-        if (status == 0) {
-            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
-        }
-        if (status != 0) {
-            return status;
-        }
-        status = frontEnd(true, false, false);
+        int status = compiledWithFrontEnd();
         if (status != 0) {
             return status;
         }

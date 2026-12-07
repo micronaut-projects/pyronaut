@@ -244,6 +244,25 @@ class ProjectTest {
     }
 
     @Test
+    void theExecutablesOfEsbuildAndOfTheCompilerAreThoseOfThePackageOfThisMachine() throws IOException {
+        // the names npm gives the platforms in the names of their packages
+        assertEquals("darwin", Project.platformOf("Mac OS X"));
+        assertEquals("win32", Project.platformOf("Windows 11"));
+        assertEquals("linux", Project.platformOf("Linux"));
+        assertEquals("arm64", Project.cpuOf("aarch64"));
+        assertEquals("arm64", Project.cpuOf("arm64"));
+        assertEquals("x64", Project.cpuOf("amd64"));
+
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" } } }");
+        String platform = Project.platformOf(System.getProperty("os.name", ""));
+        Path installed = directory.resolve("node_modules/@esbuild/" + platform + "-" + Project.cpuOf(System.getProperty("os.arch", "")));
+        Path esbuild = platform.equals("win32") ? installed.resolve("esbuild.exe") : installed.resolve("bin/esbuild");
+        Files.createDirectories(esbuild.getParent());
+        Files.writeString(esbuild, "");
+        assertEquals(esbuild.toAbsolutePath().normalize(), Project.load(directory).esbuild().toAbsolutePath().normalize());
+    }
+
+    @Test
     void theTestsAreInADirectoryOfTheirOwnWhichTheCompilerOfTheApplicationIsTold() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescriptTest\": \"spec\" } } }");
         // the compiler is the one of the package of the platform, whichever the test runs on
