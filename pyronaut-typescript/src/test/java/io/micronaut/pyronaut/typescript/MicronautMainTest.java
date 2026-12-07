@@ -42,6 +42,32 @@ class MicronautMainTest {
     Path directory;
 
     @Test
+    void aJarWrittenAgainWhereItWasChangesTheStateOfTheJars() throws IOException {
+        Path jar = directory.resolve("repository/io/micronaut/micronaut-typescript-compile/1.0.0-SNAPSHOT/compile.jar");
+        Files.createDirectories(jar.getParent());
+        Files.write(jar, new byte[] {1, 2, 3});
+        Path classpath = Files.writeString(directory.resolve("build.classpath"), jar + "\n");
+        String before = MicronautMain.jarsState(classpath);
+
+        Files.write(jar, new byte[] {1, 2, 3, 4});
+        Files.setLastModifiedTime(jar, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
+
+        assertNotEquals(before, MicronautMain.jarsState(classpath));
+        assertEquals(MicronautMain.jarsState(classpath), MicronautMain.jarsState(classpath));
+    }
+
+    @Test
+    void aTestFileThatIsAddedChangesTheStateOfTheSources() throws IOException {
+        Path tests = Files.createDirectories(directory.resolve("watched/test"));
+        Files.writeString(tests.resolve("first.test.ts"), "import { expect } from 'vitest';\n");
+        long before = MicronautMain.sourcesState(java.util.Set.of(tests));
+
+        Files.writeString(tests.resolve("second.test.ts"), "import dayjs from 'dayjs';\n");
+
+        assertNotEquals(before, MicronautMain.sourcesState(java.util.Set.of(tests)));
+    }
+
+    @Test
     void whatAResolutionChangedInTheLockIsTold() {
         Map<InstallScope, List<Path>> none = Map.of();
         assertEquals(Optional.empty(), MicronautMain.lockChanged(new ProjectDependencies.Resolved(none, List.of(), List.of(), List.of()), true));

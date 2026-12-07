@@ -58,9 +58,18 @@ final class DirectSourceInstaller {
     private final PythonEditorSupport pythonEditorSupport;
 
     DirectSourceInstaller() {
+        this(new MavenClasspathResolver());
+    }
+
+    /**
+     * Creates an installer that resolves with the given resolver, and so with the dependency lock of the invocation.
+     *
+     * @param resolver the resolver of the invocation
+     */
+    DirectSourceInstaller(MavenClasspathResolver resolver) {
         this(
             new DirectSourceDiscovery(),
-            new DirectSourceDependencyResolver(),
+            new DirectSourceDependencyResolver(resolver),
             new JavaEditorSupport(),
             new PythonEditorSupport()
         );
