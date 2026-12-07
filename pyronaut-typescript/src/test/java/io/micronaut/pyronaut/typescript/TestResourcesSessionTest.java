@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import com.sun.net.httpserver.HttpServer;
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -67,6 +68,34 @@ class TestResourcesSessionTest {
             assertFalse(asked.contains("/stop"), asked.toString());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void theServerASessionLaunchedIsEndedWhereTheSettingsCannotBeReadAndTheSettingsStay(@TempDir Path dir) throws Exception {
+        // settings the library cannot read: nothing tells whose server they name, so they are left as they are
+        Path settings = Files.createDirectories(dir.resolve("settings"));
+        Path written = Files.writeString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME), "server.uri=http://local host:bad\n");
+        Path sleeper = Files.writeString(dir.resolve("Sleeper.java"), """
+            class Sleeper {
+                public static void main(String[] args) throws Exception {
+                    Thread.sleep(120_000);
+                }
+            }
+            """);
+        Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), sleeper.toString())
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .start();
+        try {
+            TestResourcesSession session = new TestResourcesSession(settings, new ServerSettings(1, "token", null, null), true, process);
+
+            session.stop();
+
+            assertFalse(process.isAlive());
+            assertTrue(Files.exists(written));
+        } finally {
+            process.destroyForcibly();
         }
     }
 
