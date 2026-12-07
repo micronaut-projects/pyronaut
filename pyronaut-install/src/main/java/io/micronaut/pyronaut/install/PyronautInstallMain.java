@@ -535,8 +535,8 @@ public final class PyronautInstallMain implements Callable<Integer> {
 
     // Waits for the resolutions of the scopes for every platform, which only record the lock: a failure is added to
     // the first one
-    private static RuntimeException awaitEveryPlatform(List<Future<MavenClasspathResolver.ResolvedScopeDetails>> elsewhere,
-                                                       RuntimeException firstFailure) {
+    static RuntimeException awaitEveryPlatform(List<Future<MavenClasspathResolver.ResolvedScopeDetails>> elsewhere,
+                                               RuntimeException firstFailure) {
         RuntimeException failure = firstFailure;
         for (Future<MavenClasspathResolver.ResolvedScopeDetails> extra : elsewhere) {
             try {
