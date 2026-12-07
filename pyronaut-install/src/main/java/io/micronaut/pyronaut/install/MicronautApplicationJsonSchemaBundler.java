@@ -495,39 +495,28 @@ final class MicronautApplicationJsonSchemaBundler {
         return created;
     }
 
-    @SuppressWarnings("unchecked")
     private static void mergeSchema(Map<String, Object> target, Map<String, Object> source) {
         for (Map.Entry<String, Object> entry : source.entrySet()) {
-            String key = entry.getKey();
-            Object sourceValue = entry.getValue();
-            Object targetValue = target.get(key);
-            if (targetValue == null) {
-                target.put(key, deepCopyValue(sourceValue));
-                continue;
-            }
-            if (PROPERTIES.equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            mergeKeyword(target, entry.getKey(), entry.getValue());
+        }
+    }
+
+    // Merges a keyword of a schema into a schema of the same value: a keyword it has not is copied, the properties
+    // of both are merged by name, two schemas otherwise are merged, and two lists are joined. A value it has already
+    // stays.
+    @SuppressWarnings("unchecked")
+    private static void mergeKeyword(Map<String, Object> target, String key, Object sourceValue) {
+        Object targetValue = target.get(key);
+        if (targetValue == null) {
+            target.put(key, deepCopyValue(sourceValue));
+        } else if (targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            if (PROPERTIES.equals(key)) {
                 mergeProperties((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if ("additionalProperties".equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            } else {
                 mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
             }
-            if ("items".equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
-                mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if (targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
-                mergeSchema((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
-                continue;
-            }
-            if (targetValue instanceof List<?> targetList && sourceValue instanceof List<?> sourceList) {
-                target.put(key, mergeLists(targetList, sourceList));
-                continue;
-            }
-            if (Objects.equals(targetValue, sourceValue)) {
-                continue;
-            }
+        } else if (targetValue instanceof List<?> targetList && sourceValue instanceof List<?> sourceList) {
+            target.put(key, mergeLists(targetList, sourceList));
         }
     }
 
