@@ -227,6 +227,12 @@ final class NodeModules {
             if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
                 throw e;
             }
+            // the command processor reads its command line for itself, and a path is passed to it as it is written
+            // only where it has nothing the processor gives a meaning to
+            if (!isPlainWindowsPath(link.toString()) || !isPlainWindowsPath(target.toString())) {
+                throw new IOException("A directory junction is made only for paths of letters, digits, spaces and \\ / : . _ - @ + ~: "
+                    + link + " to " + target, e);
+            }
             Process process = new ProcessBuilder(windowsCommandProcessor(), "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true)
                 .start();
@@ -239,6 +245,24 @@ final class NodeModules {
                 throw new IOException("Interrupted creating Windows directory junction from " + link + " to " + target, interrupted);
             }
         }
+    }
+
+    /**
+     * @param path a path
+     * @return whether the command processor of Windows reads it as it is written: it has no character that the
+     *     processor expands, quotes, redirects or runs another command by
+     */
+    static boolean isPlainWindowsPath(String path) {
+        if (path.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (!Character.isLetterOrDigit(c) && "\\/:._- @+~".indexOf(c) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void removeUnless(Path link, Path wanted) throws IOException {

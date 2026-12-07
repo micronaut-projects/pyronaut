@@ -35,7 +35,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Handles {@code build} ({@code fat-jar}, {@code library}, {@code docker-jvm}, {@code native}) and {@code run}
@@ -253,7 +256,7 @@ final class BuildCommand {
             String coordinates = DependencySync.coordinates(options, entry);
             return coordinates == null ? null : coordinates.substring(0, coordinates.lastIndexOf(':'));
         }));
-        more.addAll(metadata.configuration(List.of(imageResources(project, classpath))));
+        more.addAll(metadata.configuration(List.of(imageResources(project, classpath, libraryJars(libraries)))));
         jvm.timed("reachability metadata of " + metadata.modules().size() + " libraries selected", started);
         more.addAll(CliOptions.splitShellArgs(System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS")));
         Path argsFile = project.state().resolve("native-image.args");
@@ -281,8 +284,8 @@ final class BuildCommand {
         return bin.resolve("native-image");
     }
 
-    private static Path imageResources(Project project, List<Path> classpath) throws IOException {
-        Set<String> resources = new TreeSet<>();
+    private static Path imageResources(Project project, List<Path> classpath, List<Path> libraryJars) throws IOException {
+        Set<String> resources = new TreeSet<>(jarResourceNames(libraryJars));
         Map<String, Path> named = new LinkedHashMap<>();
         Deque<String> configurations = new ArrayDeque<>();
         Set<String> logged = new TreeSet<>();
@@ -293,7 +296,7 @@ final class BuildCommand {
             try (Stream<Path> files = Files.walk(entry)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
-                    if (!name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/")) {
+                    if (isImageResource(name)) {
                         resources.add(name);
                         named.putIfAbsent(name, file);
                         if (NativeLogback.isConfiguration(name)) {
@@ -320,6 +323,38 @@ final class BuildCommand {
             JvmCommand.write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged));
         }
         return directory;
+    }
+
+    /**
+     * @param libraryJars the jars of the libraries installed from npm, which are among the libraries of the project
+     *                    as the directories of those that are linked are
+     * @return the names of the resources in those jars
+     * @throws IOException if a jar cannot be read
+     */
+    static Set<String> jarResourceNames(List<Path> libraryJars) throws IOException {
+        Set<String> resources = new TreeSet<>();
+        for (Path jar : libraryJars) {
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                zip.stream().filter(entry -> !entry.isDirectory()).map(ZipEntry::getName)
+                    .filter(name -> isImageResource(name) && !name.equals(JarFile.MANIFEST_NAME)).forEach(resources::add);
+            }
+        }
+        return resources;
+    }
+
+    private static boolean isImageResource(String name) {
+        return !name.endsWith(".class") && !name.startsWith("META-INF/native-image/") && !name.startsWith("META-INF/micronaut/");
+    }
+
+    // The jars of the libraries that were installed from npm, as they were published
+    private static List<Path> libraryJars(Libraries libraries) {
+        List<Path> jars = new ArrayList<>();
+        for (Libraries.Library library : libraries.all()) {
+            if (library.jar() != null && Files.isRegularFile(library.jar())) {
+                jars.add(library.jar());
+            }
+        }
+        return jars;
     }
 
     private static String listing(List<Path> roots) throws IOException {

@@ -289,4 +289,32 @@ class MicronautMainTest {
         Files.writeString(directory.resolve("test/view.test.tsx"), "");
         assertEquals(List.of("*service*", "view_test"), MicronautMain.testPatterns(project, List.of("*service*", "test/view.test.tsx")));
     }
+    @Test
+    void aPackageALibraryHasInstalledForItselfIsReadFromItsNodeModules() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules/zod"));
+        Path library = directory.resolve("library");
+        Files.createDirectories(library.resolve("node_modules/dayjs"));
+        Path other = directory.resolve("other");
+        Files.createDirectories(other.resolve("node_modules/zod"));
+
+        assertEquals(List.of(own.getParent(), library.resolve("node_modules")),
+            NpmModuleBuilder.npmRoots(own.getParent(), Map.of(library, List.of("zod", "dayjs"))));
+        // a library whose packages npm put beside the application's adds nothing
+        assertEquals(List.of(own.getParent()), NpmModuleBuilder.npmRoots(own.getParent(), Map.of(other, List.of("zod"))));
+    }
+
+    @Test
+    void theResourcesOfALibraryInstalledFromNpmAreInTheImage() throws IOException {
+        Path jar = directory.resolve("node_modules/@acme/kit/dist/kit-1.0.0.jar");
+        Files.createDirectories(jar.getParent());
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            for (String name : List.of("META-INF/MANIFEST.MF", "acme/Kit.class", "acme/messages.properties", "META-INF/native-image/acme/reflect-config.json")) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                zip.write(1);
+                zip.closeEntry();
+            }
+        }
+
+        assertEquals(java.util.Set.of("acme/messages.properties"), BuildCommand.jarResourceNames(List.of(jar)));
+    }
 }

@@ -41,7 +41,7 @@ class PackagingTest {
             # Written by micronaut build. The application is the jar beside this file: what it runs with is in it.
             FROM container-registry.oracle.com/graalvm/jdk:25
             WORKDIR /app
-            COPY shop-1.0.0.jar /app/application.jar
+            COPY --chown=65532:65532 shop-1.0.0.jar /app/application.jar
             EXPOSE 8080
             USER 65532
             ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow", "-Xmx384m", "-Dgreeting=say \\"hi\\"", "-jar", "/app/application.jar"]
@@ -112,6 +112,11 @@ class PackagingTest {
         assertEquals(List.of("shop.orderLines.order_lines_controller_test", "smoke_test", "shop.*", "shop.orderLines.*", "*", "*orders*", "*Test", "shop.other_test"),
             MicronautMain.testPatterns(project, List.of("test/shop/orderLines/order-lines.controller.test.ts", "smoke.test.ts", "test/shop", "shop/orderLines", "test", "orders", "*Test",
                 "shop.other_test")));
+        // a pattern is not looked for among the files, where on Windows it is no path: a directory of the name is not it
+        if (java.io.File.separatorChar == '/') {
+            Files.createDirectories(project.tests().resolve("*Test"));
+        }
+        assertEquals(List.of("*Test", "order?Test", "*a\u0000b*"), MicronautMain.testPatterns(project, List.of("*Test", "order?Test", "a\u0000b")));
         // a file that is not there is a pattern, which runs nothing and says so
         assertEquals(List.of("test/gone.test.ts"), MicronautMain.testPatterns(project, List.of("test/gone.test.ts")));
     }
