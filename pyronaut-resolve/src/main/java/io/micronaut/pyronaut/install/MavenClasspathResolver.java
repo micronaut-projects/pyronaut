@@ -451,9 +451,7 @@ final class MavenClasspathResolver {
             planArtifacts(progressListener, collected);
 
             DependencyRequest dependencyRequest = new DependencyRequest(
-                collected.getRoot(),
-                DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
-            );
+                collected.getRoot(), DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME));
 
             DependencyResult result = repositorySystem.resolveDependencies(session, dependencyRequest);
             if (forceUpdates && !offline && evictResolvedArtifacts(localRepositoryPath, result)) {
@@ -509,16 +507,13 @@ final class MavenClasspathResolver {
         if (featureCoordinates.isEmpty()) {
             return result;
         }
-        // Optional panels are only useful when the application uses
-        // the library they inspect, which is known only once the
-        // application graph has been resolved.
+        // Optional panels are only useful when the application uses the library they inspect,
+        // which is known only once the application graph has been resolved.
         featureCoordinates.forEach(coordinate -> collectRequest.addDependency(dependencyOf.apply(coordinate)));
         CollectResult collected = repositorySystem.collectDependencies(session, collectRequest);
         planArtifacts(progressListener, collected);
         DependencyRequest dependencyRequest = new DependencyRequest(
-            collected.getRoot(),
-            DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
-        );
+            collected.getRoot(), DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME));
         return repositorySystem.resolveDependencies(session, dependencyRequest);
     }
 
@@ -1270,11 +1265,7 @@ final class MavenClasspathResolver {
         }
     }
 
-    /**
-     * Adds a default module unless the project excludes it globally, so that an
-     * exclusion keeps the module off the classpath rather than only removing it
-     * as a transitive dependency.
-     */
+    // Adds a default module unless the project excludes it globally: an exclusion keeps it off the classpath
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              ProjectModel.Dependencies dependencies,
                                              String module,
@@ -1352,25 +1343,16 @@ final class MavenClasspathResolver {
             addConfiguredBoms(configured.boms(), repositories, session, visitedBoms, managed);
         }
         if (testResourcesVersion != null) {
-            addManagedDependenciesFromBom(
-                new DefaultArtifact(TEST_RESOURCES_GROUP, "micronaut-test-resources-bom", "", "pom", testResourcesVersion),
-                repositories, session, visitedBoms, managed
-            );
+            addManagedDependenciesFromBom(bom(TEST_RESOURCES_GROUP, "micronaut-test-resources-bom", testResourcesVersion),
+                repositories, session, visitedBoms, managed);
         }
         if (coreVersion != null) {
-            addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut", "micronaut-core-bom", "", "pom", coreVersion),
-                repositories,
-                session,
-                visitedBoms,
-                managed
-            );
+            addManagedDependenciesFromBom(bom("io.micronaut", "micronaut-core-bom", coreVersion),
+                repositories, session, visitedBoms, managed);
         }
         if (platformVersion != null) {
-            addManagedDependenciesFromBom(
-                new DefaultArtifact("io.micronaut.platform", "micronaut-platform", "", "pom", platformVersion),
-                repositories, session, visitedBoms, managed
-            );
+            addManagedDependenciesFromBom(bom("io.micronaut.platform", "micronaut-platform", platformVersion),
+                repositories, session, visitedBoms, managed);
         }
         if (requiresPyronautManagedDependencies(model)) {
             addPyronautManagedDependencies(model, repositories, session, visitedBoms, managed);
@@ -1387,17 +1369,11 @@ final class MavenClasspathResolver {
         String toolVersion = normalizedVersion(pyronautVersionProvider.get());
         if (toolVersion == null) {
             throw new ProjectModelException(
-                "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable"
-            );
+                "Versionless Pyronaut dependencies require the running Pyronaut tool version, but it is unavailable");
         }
         try {
-            addManagedDependenciesFromBom(
-                new DefaultArtifact(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, "", "pom", toolVersion),
-                repositories,
-                session,
-                visitedBoms,
-                managed
-            );
+            addManagedDependenciesFromBom(bom(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, toolVersion),
+                repositories, session, visitedBoms, managed);
         } catch (ProjectModelException ignored) {
             // Every Pyronaut module is published with the tool version. The
             // BOM is useful for custom management, but a source checkout or
@@ -1449,11 +1425,12 @@ final class MavenClasspathResolver {
                                    Map<String, Dependency> managed) {
         for (String bom : boms) {
             String[] parts = splitCoordinate(bom, 3, "BOM");
-            addManagedDependenciesFromBom(
-                new DefaultArtifact(parts[0], parts[1], "", "pom", parts[2]),
-                repositories, session, visitedBoms, managed
-            );
+            addManagedDependenciesFromBom(bom(parts[0], parts[1], parts[2]), repositories, session, visitedBoms, managed);
         }
+    }
+
+    private static Artifact bom(String groupId, String artifactId, String version) {
+        return new DefaultArtifact(groupId, artifactId, "", "pom", version);
     }
 
     private void addManagedDependenciesFromBom(Artifact bomArtifact,
