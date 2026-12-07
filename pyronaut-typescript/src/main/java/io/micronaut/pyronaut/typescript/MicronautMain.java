@@ -83,6 +83,10 @@ public final class MicronautMain {
     private static final String ERROR_PREFIX = "micronaut: ";
     private static final String TRACE_ENV = "MICRONAUT_TRACE";
     private static final String LOG_PREFIX = "[micronaut] ";
+    private static final String CHILD_THREAD = "micronaut-child";
+    private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
+    private static final String VITEST = "vitest";
+    private static final String ARTIFACT = "artifact";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -279,7 +283,7 @@ public final class MicronautMain {
         if (!Files.isDirectory(project.tests())) {
             return true;
         }
-        if (!Files.isDirectory(project.nodeModules().resolve("vitest"))) {
+        if (!Files.isDirectory(project.nodeModules().resolve(VITEST))) {
             // The tests are written against Vitest, whose declarations they are checked with. Without the package
             // every test file would fail to compile, with errors that say nothing of the cause.
             System.err.println(LOG_PREFIX + "The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of " + Project.FILE_NAME + ".");
@@ -349,14 +353,14 @@ public final class MicronautMain {
             return Optional.empty();
         }
         if (!locked) {
-            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), "artifact"));
+            return Optional.of(LOCK_FILE + " written: " + counted(dependencies.added().size(), ARTIFACT));
         }
         List<String> changes = new ArrayList<>();
         if (!dependencies.added().isEmpty()) {
-            changes.add(counted(dependencies.added().size(), "artifact") + " added");
+            changes.add(counted(dependencies.added().size(), ARTIFACT) + " added");
         }
         if (!dependencies.removed().isEmpty()) {
-            changes.add(counted(dependencies.removed().size(), "artifact") + " removed");
+            changes.add(counted(dependencies.removed().size(), ARTIFACT) + " removed");
         }
         if (!dependencies.republished().isEmpty()) {
             changes.add(counted(dependencies.republished().size(), "snapshot") + " published again");
@@ -374,7 +378,7 @@ public final class MicronautMain {
      */
     static String installed() {
         List<Path> files = new ArrayList<>();
-        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+        if (System.getProperty(NATIVE_IMAGE_CODE) != null) {
             ProcessHandle.current().info().command().map(Path::of).ifPresent(files::add);
         } else {
             for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
@@ -564,7 +568,7 @@ public final class MicronautMain {
     // reports the test runs to an editor, among the jars this command is installed with: beside a native executable, or on the class path of the JVM that runs it
     private static Path launchLibrary() throws IOException {
         Path libraries = null;
-        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+        if (System.getProperty(NATIVE_IMAGE_CODE) != null) {
             libraries = packagerLibraries();
         } else {
             for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
@@ -583,7 +587,7 @@ public final class MicronautMain {
 
     // Where the jars of the packager are, where this command is a native executable: lib beside its bin
     private static Path packagerLibraries() {
-        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+        if (System.getProperty(NATIVE_IMAGE_CODE) == null) {
             return null;
         }
         Path executable = ProcessHandle.current().info().command().map(Path::of).orElse(null);
@@ -646,10 +650,10 @@ public final class MicronautMain {
         // what the application needs, and the development dependencies a test imports
         List<String> needed = project.testPackages();
         Set<String> packages = new LinkedHashSet<>(needed);
-        if (Files.isDirectory(project.nodeModules().resolve("vitest"))) {
-            packages.add("vitest");
+        if (Files.isDirectory(project.nodeModules().resolve(VITEST))) {
+            packages.add(VITEST);
         }
-        status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals("vitest")).toList());
+        status = npmModules("test", List.copyOf(packages), needed.stream().filter(name -> !name.equals(VITEST)).toList());
         if (status != 0) {
             return status;
         }
@@ -993,8 +997,7 @@ public final class MicronautMain {
         // the project can change.
         Set<String> heard = project.installedFor(told);
         Process process = process(command).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
-        Thread ending = new Thread(process::destroy, "micronaut-child");
-        Runtime.getRuntime().addShutdownHook(ending);
+        Thread ending = endingWithCommand(process);
         int status;
         try (BufferedReader said = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
@@ -1005,11 +1008,7 @@ public final class MicronautMain {
             }
             status = process.waitFor();
         } finally {
-            try {
-                Runtime.getRuntime().removeShutdownHook(ending);
-            } catch (IllegalStateException e) {
-                // the JVM is shutting down, and the hook runs
-            }
+            forget(ending);
         }
         if (status == 0) {
             if (Files.exists(output)) {
@@ -1221,39 +1220,14 @@ public final class MicronautMain {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         while (true) {
             long written = Files.getLastModifiedTime(projectFile).toMillis();
-            if (System.getenv(TRACE_ENV) != null) {
-                System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
-            }
+            trace(command);
             Process process = process(command).inheritIO().start();
-            Thread ending = new Thread(process::destroy, "micronaut-child");
-            Runtime.getRuntime().addShutdownHook(ending);
-            boolean changed = false;
+            Thread ending = endingWithCommand(process);
+            boolean changed;
             try {
-                while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    if (whileRunning != null && whileRunning.run()) {
-                        changed = true;
-                        System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
-                        process.destroy();
-                        process.waitFor();
-                        break;
-                    }
-                    long now = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : written;
-                    if (now != written) {
-                        written = now;
-                        if (restartFor()) {
-                            changed = true;
-                            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
-                            process.destroy();
-                            process.waitFor();
-                        }
-                    }
-                }
+                changed = endedToRestart(process, projectFile, written, whileRunning);
             } finally {
-                try {
-                    Runtime.getRuntime().removeShutdownHook(ending);
-                } catch (IllegalStateException e) {
-                    // the JVM is shutting down, and the hook runs
-                }
+                forget(ending);
             }
             if (changed) {
                 return RESTART;
@@ -1262,6 +1236,35 @@ public final class MicronautMain {
                 return process.exitValue();
             }
         }
+    }
+
+    // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages, or
+    // the project file says other dependencies or settings
+    private boolean endedToRestart(Process process, Path projectFile, long written, Step whileRunning)
+        throws IOException, InterruptedException {
+        long seen = written;
+        while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            if (whileRunning != null && whileRunning.run()) {
+                System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+                stop(process);
+                return true;
+            }
+            long now = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : seen;
+            if (now != seen) {
+                seen = now;
+                if (restartFor()) {
+                    System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                    stop(process);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void stop(Process process) throws InterruptedException {
+        process.destroy();
+        process.waitFor();
     }
 
     // Whether the project file, which was written, is one to start again for: one that says other dependencies or
@@ -1277,21 +1280,35 @@ public final class MicronautMain {
     }
 
     private int execute(List<String> command) throws IOException, InterruptedException {
-        if (System.getenv(TRACE_ENV) != null) {
-            System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
-        }
+        trace(command);
         Process process = process(command).inheritIO().start();
-        // the child ends with the command: a signal that ends one ends the other
-        Thread ending = new Thread(process::destroy, "micronaut-child");
-        Runtime.getRuntime().addShutdownHook(ending);
+        Thread ending = endingWithCommand(process);
         try {
             return process.waitFor();
         } finally {
-            try {
-                Runtime.getRuntime().removeShutdownHook(ending);
-            } catch (IllegalStateException e) {
-                // the JVM is shutting down, and the hook runs
-            }
+            forget(ending);
+        }
+    }
+
+    // A command line that is run is shown where MICRONAUT_TRACE is set
+    private static void trace(List<String> command) {
+        if (System.getenv(TRACE_ENV) != null) {
+            System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
+        }
+    }
+
+    // The child ends with the command: a signal that ends one ends the other
+    private static Thread endingWithCommand(Process process) {
+        Thread ending = new Thread(process::destroy, CHILD_THREAD);
+        Runtime.getRuntime().addShutdownHook(ending);
+        return ending;
+    }
+
+    private static void forget(Thread ending) {
+        try {
+            Runtime.getRuntime().removeShutdownHook(ending);
+        } catch (IllegalStateException e) {
+            // the JVM is shutting down, and the hook runs
         }
     }
 
