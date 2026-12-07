@@ -112,7 +112,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directory of the configuration and other resources of the application, where the project has one
      */
     Path resources() {
-        return directory.resolve(model.settings().sources().resources());
+        return directory.resolve(text(model.settings().sources().resources(), "resources"));
+    }
+
+    /**
+     * @return the directory of the resources of the tests, which the tests find before those of the application
+     */
+    Path testResources() {
+        return directory.resolve(text(model.settings().sources().testResources(), "test-resources"));
     }
 
     /**

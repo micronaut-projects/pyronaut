@@ -20,6 +20,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -100,6 +103,37 @@ class ProjectTest {
         Project none = Project.load(directory);
         assertEquals(root.resolve("src"), none.sources());
         assertEquals(root.resolve("test"), none.tests());
+    }
+
+    @Test
+    void blankResourceDirectoriesAreTheDefaultOnesAndNotTheProject() throws IOException {
+        Path root = directory.toAbsolutePath().normalize();
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"\", \"testResources\": \" \" } } }");
+        Project blank = Project.load(directory);
+        assertEquals(root.resolve("resources"), blank.resources());
+        assertEquals(root.resolve("test-resources"), blank.testResources());
+    }
+
+    @Test
+    void theTestsFindTheirOwnResourcesBeforeThoseOfTheApplication() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"testResources\": \"fixtures\" } } }");
+        Files.writeString(Files.createDirectories(directory.resolve("resources")).resolve("application.properties"), "from=main");
+        Path fixtures = Files.createDirectories(directory.resolve("fixtures"));
+        Files.writeString(fixtures.resolve("application.properties"), "from=tests");
+        Files.writeString(fixtures.resolve("only-in-tests.txt"), "found");
+        Project project = Project.load(directory);
+
+        List<Path> tests = MicronautMain.resourceRoots(project, "test");
+        assertEquals(List.of(project.testResources(), project.resources()), tests);
+        assertEquals(List.of(project.resources()), MicronautMain.resourceRoots(project, "runtime"));
+        URL[] urls = new URL[tests.size()];
+        for (int i = 0; i < urls.length; i++) {
+            urls[i] = tests.get(i).toUri().toURL();
+        }
+        try (URLClassLoader loader = new URLClassLoader(urls, null)) {
+            assertEquals("found", new String(loader.getResourceAsStream("only-in-tests.txt").readAllBytes(), StandardCharsets.UTF_8));
+            assertEquals("from=tests", new String(loader.getResourceAsStream("application.properties").readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
     @Test

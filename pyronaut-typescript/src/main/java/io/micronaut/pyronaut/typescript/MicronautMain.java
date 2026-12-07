@@ -445,17 +445,33 @@ public final class MicronautMain {
     // What the launcher is told of the project in either mode
     private DevLaunchManifest manifest(Path directory, String scope) throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        List<Path> resources = resourceRoots(project, scope);
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        if (Files.isDirectory(project.resources())) {
-            reloadable.add(project.resources());
-        }
+        reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", classpath(scope))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions()))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
-            .roots("resources.config", List.of(project.resources()));
+            .roots("resources.config", resources);
+    }
+
+    /**
+     * @param project the project
+     * @param scope   {@code test} for the tests, or what the application runs with
+     * @return the directories of resources the launch has, in the order they are found in: of the tests, the test
+     *     resources come before those of the application
+     */
+    static List<Path> resourceRoots(Project project, String scope) {
+        List<Path> roots = new ArrayList<>();
+        if ("test".equals(scope) && Files.isDirectory(project.testResources())) {
+            roots.add(project.testResources());
+        }
+        if (Files.isDirectory(project.resources())) {
+            roots.add(project.resources());
+        }
+        return roots;
     }
 
     // The arguments of the compile tool that development mode passes on: the compiler and the npm packages
