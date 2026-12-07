@@ -421,6 +421,48 @@ class MicronautMainTest {
     }
 
     @Test
+    void aConfigurationOfLogbackIsTheFirstOfItsNameOnTheClassPathAndWhatIsNoneIsPassedBy(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        // a directory without the configuration, a file that is no jar, and a jar with a directory of its name
+        Path empty = Files.createDirectories(directory.resolve("empty"));
+        Path notes = Files.writeString(directory.resolve("notes.txt"), "no jar");
+        Path folders = directory.resolve("folders.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(folders))) {
+            zip.putNextEntry(new ZipEntry("logback.xml/"));
+        }
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <include file="logging/missing.xml"/>
+                <include file="logging"/>
+                <include resource="logging/missing.xml"/>
+                <appender name="A" class="com.example.First"/>
+            </configuration>
+            """);
+        Files.createDirectories(project.resolve("logging"));
+        // a later one of the same name is not read
+        Path later = Files.createDirectories(directory.resolve("later"));
+        Files.writeString(later.resolve("logback.xml"), "<configuration><appender name=\"B\" class=\"com.example.Later\"/></configuration>");
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(empty, notes, folders, resources, later), project);
+
+        assertEquals(Set.of("com.example.First"), logged.classes());
+        assertEquals(Set.of("logback.xml"), logged.resources());
+        assertEquals(new MicronautMain.Logged(Set.of(), Set.of()), MicronautMain.logged(List.of(empty), project));
+    }
+
+    @Test
+    void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefusedInADirectoryAsWell(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"large.xml\"/></configuration>");
+        Files.write(project.resolve("large.xml"), new byte[2 * 1024 * 1024]);
+
+        IOException refused = assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources), project));
+        assertTrue(refused.getMessage().contains("large.xml"), refused.getMessage());
+    }
+
+    @Test
     void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefused(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));

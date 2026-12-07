@@ -108,6 +108,10 @@ public final class MicronautMain {
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
     // what counts the lines an engine runs
     private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
+    private static final String COVERAGE = "coverage";
+    // the names a test file of the project ends with
+    private static final String TEST_SUFFIX = ".test.ts";
+    private static final String SPEC_SUFFIX = ".spec.ts";
     private static final String BUILD = "build";
     private static final String RUNTIME = "runtime";
     private static final String ERROR_PREFIX = "micronaut: ";
@@ -966,12 +970,12 @@ public final class MicronautMain {
             if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
                 throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
             }
-            byte[] configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
-            if (configuration != null) {
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            if (configuration.isPresent()) {
                 if (!include.file()) {
                     resources.add(include.path());
                 }
-                NativeLogback.Configuration names = NativeLogback.read(configuration);
+                NativeLogback.Configuration names = NativeLogback.read(configuration.get());
                 logged.addAll(names.classes());
                 configurations.addAll(names.includes());
             }
@@ -981,18 +985,18 @@ public final class MicronautMain {
 
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
     // no link of the project leads out of it
-    private static byte[] includedFile(Path directory, String path) throws IOException {
+    private static Optional<byte[]> includedFile(Path directory, String path) throws IOException {
         Path root = directory.toRealPath();
         Path file = root.resolve(path).normalize();
         if (!file.startsWith(root) || !Files.isRegularFile(file)) {
-            return null;
+            return Optional.empty();
         }
         Path real = file.toRealPath();
         if (!real.startsWith(root)) {
-            return null;
+            return Optional.empty();
         }
         try (InputStream in = Files.newInputStream(real)) {
-            return configuration(in, path);
+            return Optional.of(configuration(in, path));
         }
     }
 
@@ -1007,30 +1011,46 @@ public final class MicronautMain {
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
-    private static byte[] resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+    private static Optional<byte[]> resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
         for (Path entry : classpath) {
+            Optional<byte[]> found = Optional.empty();
             if (Files.isDirectory(entry)) {
-                Path file = named.get(name);
-                if (file != null && file.startsWith(entry)) {
-                    try (InputStream in = Files.newInputStream(file)) {
-                        return configuration(in, name);
-                    }
-                }
+                found = directoryResource(entry, named.get(name), name);
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                try (ZipFile zip = new ZipFile(entry.toFile())) {
-                    ZipEntry found = zip.getEntry(name);
-                    if (found != null && !found.isDirectory()) {
-                        if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
-                            throw new IOException("The configuration of Logback " + name + " in " + entry.getFileName() + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
-                        }
-                        try (InputStream in = zip.getInputStream(found)) {
-                            return configuration(in, name + " in " + entry.getFileName());
-                        }
-                    }
-                }
+                found = jarResource(entry, name);
+            }
+            if (found.isPresent()) {
+                return found;
             }
         }
-        return null;
+        return Optional.empty();
+    }
+
+    // The resource of a directory of the class path, where the file of its name is in it
+    private static Optional<byte[]> directoryResource(Path directory, Path file, String name) throws IOException {
+        if (file == null || !file.startsWith(directory)) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            return Optional.of(configuration(in, name));
+        }
+    }
+
+    // The resource of a jar of the class path, where it has an entry of its name
+    private static Optional<byte[]> jarResource(Path jar, String name) throws IOException {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry found = zip.getEntry(name);
+            if (found == null || found.isDirectory()) {
+                return Optional.empty();
+            }
+            String described = name + " in " + jar.getFileName();
+            if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
+                throw new IOException("The configuration of Logback " + described + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+            }
+            try (InputStream in = zip.getInputStream(found)) {
+                return Optional.of(configuration(in, described));
+            }
+        }
     }
 
     private static boolean isImageResource(String name) {
@@ -1406,6 +1426,45 @@ public final class MicronautMain {
         // Of what was asked for, a file or a directory of the front end is a test of a page, which runs on Node.js,
         // and the rest is the application's. Without a selection both run.
         List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = pagesOf(selected);
+        int pageTests = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages) : 0;
+        if (!pages.isEmpty() && selected.isEmpty()) {
+            return pageTests;
+        }
+        Path directory = project.state().resolve("test");
+        Path reports = project.state().resolve("reports").resolve("tests");
+        Configured configured = configured();
+        Path manifest = testManifest(directory, reports, configured, selected);
+        List<Path> classpath = new ArrayList<>();
+        if (Files.isDirectory(project.npmModules("test"))) {
+            classpath.add(project.npmModules("test"));
+        }
+        classpath.addAll(withBuildScope(classpath("test"), classpath(BUILD)));
+        if (options.coverage()) {
+            classpath.addAll(graalTool(classpath, COVERAGE, COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
+        }
+        // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
+        // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
+        Path sources = directory.resolve("test-sources.properties");
+        writeTestSources(sources);
+        List<String> properties = new ArrayList<>(List.of(
+            "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
+            "-Dpyronaut.dev.test.project-dir=" + project.directory(),
+            "-Dpyronaut.dev.test.sources=" + sources));
+        if (options.testName() != null) {
+            // The tests of a file exist once the file runs, so a test is selected by its name by what runs the file:
+            // a regular expression that is looked for in the names of its suites and its own, as vitest -t takes
+            properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
+        }
+        properties.addAll(testResources());
+        Step watching = options.watch() ? testsWatcher(sources, needed) : null;
+        int ended = runTests(directory, classpath, properties, manifest, watching, configured);
+        // the tests of the pages failed and those of the application did not: the command failed
+        return ended == 0 ? pageTests : ended;
+    }
+
+    // Takes the files and the directories of the front end out of what was asked for, and returns them
+    private List<String> pagesOf(List<String> selected) {
         List<String> pages = new ArrayList<>();
         Path web = project.web();
         if (web != null) {
@@ -1419,16 +1478,13 @@ public final class MicronautMain {
                 return false;
             });
         }
-        int pageTests = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages) : 0;
-        if (!pages.isEmpty() && selected.isEmpty()) {
-            return pageTests;
-        }
-        Path directory = project.state().resolve("test");
-        Path reports = project.state().resolve("reports").resolve("tests");
-        // The application is compiled against what it runs with, as development mode and a build compile it and
-        // into the output development mode has: a source of it that imports what only the tests have does not
-        // compile here either. The tests are compiled against what they have beside.
-        Configured configured = configured();
+        return pages;
+    }
+
+    // What the launcher is told of the tests. The application is compiled against what it runs with, as development
+    // mode and a build compile it and into the output development mode has: a source of it that imports what only
+    // the tests have does not compile here either. The tests are compiled against what they have beside.
+    private Path testManifest(Path directory, Path reports, Configured configured, List<String> selected) throws IOException {
         DevLaunchManifest described = manifest(directory, RUNTIME, configured);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
@@ -1451,65 +1507,46 @@ public final class MicronautMain {
         if (!patterns.isEmpty()) {
             described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
-        Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
-        List<Path> classpath = new ArrayList<>();
-        if (Files.isDirectory(project.npmModules("test"))) {
-            classpath.add(project.npmModules("test"));
-        }
-        classpath.addAll(withBuildScope(classpath("test"), classpath(BUILD)));
-        if (options.coverage()) {
-            classpath.addAll(graalTool(classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
-        }
-        // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
-        // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
-        Path sources = directory.resolve("test-sources.properties");
-        writeTestSources(sources);
-        List<String> properties = new ArrayList<>(List.of(
-            "-Dpyronaut.dev.test.events=" + reports.resolve("events.ndjson"),
-            "-Dpyronaut.dev.test.project-dir=" + project.directory(),
-            "-Dpyronaut.dev.test.sources=" + sources));
-        if (options.testName() != null) {
-            // The tests of a file exist once the file runs, so a test is selected by its name by what runs the file:
-            // a regular expression that is looked for in the names of its suites and its own, as vitest -t takes
-            properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
-        }
-        properties.addAll(testResources());
-        // a test file that is added while the tests are watched is one the listener is told the source of as well
-        // and a test that imports an installed package no test imported before has its modules read: the launcher
-        // starts again, as for a changed project file
-        Step watching = null;
-        if (options.watch()) {
-            Set<String> started = Set.copyOf(needed);
-            // the first poll reads the imports again: a test edited while the modules were read is one it sees
-            long[] seen = {Long.MIN_VALUE};
-            watching = () -> {
-                writeTestSources(sources);
-                long state = sourcesState();
-                if (state == seen[0]) {
-                    return false;
-                }
-                seen[0] = state;
-                return !Set.copyOf(project.testPackages()).equals(started);
-            };
+        return described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
+    }
+
+    // A test file that is added while the tests are watched is one the listener is told the source of as well, and a
+    // test that imports an installed package no test imported before has its modules read: the launcher starts
+    // again, as for a changed project file
+    private Step testsWatcher(Path sources, List<String> needed) {
+        Set<String> started = Set.copyOf(needed);
+        // the first poll reads the imports again: a test edited while the modules were read is one it sees
+        long[] seen = {Long.MIN_VALUE};
+        return () -> {
+            writeTestSources(sources);
+            long state = sourcesState();
+            if (state == seen[0]) {
+                return false;
+            }
+            seen[0] = state;
+            return !Set.copyOf(project.testPackages()).equals(started);
+        };
+    }
+
+    // Runs the launcher in its test mode, and with --coverage adds up what the tests ran once they ended
+    private int runTests(Path directory, List<Path> classpath, List<String> properties, Path manifest, Step watching, Configured configured)
+        throws IOException, InterruptedException {
+        if (!options.coverage()) {
+            return develop(directory, launcher(classpath, properties, manifest), watching, configured);
         }
         // each application of the run, one for each test file, writes the lines it ran into this directory: one of
         // this run's own, which another run of the tests at the same time neither removes nor adds to. It is made
         // last, so that whatever fails after it is within what removes it.
-        Path counted = options.coverage() ? Files.createTempDirectory(Files.createDirectories(project.state().resolve("coverage")), "run-") : null;
+        Path counted = Files.createTempDirectory(Files.createDirectories(project.state().resolve(COVERAGE)), "run-");
         try {
-            if (counted != null) {
-                properties.add("-Dmicronaut.typescript.coverage=" + counted);
-            }
+            properties.add("-Dmicronaut.typescript.coverage=" + counted);
             int ended = develop(directory, launcher(classpath, properties, manifest), watching, configured);
-            if (counted != null && ended != RESTART && ended != RELAUNCH) {
-                coverage(counted);
+            if (ended != RESTART && ended != RELAUNCH) {
+                System.out.print(coverage(counted, project.sources(), project.directory()));
             }
-            // the tests of the pages failed and those of the application did not: the command failed
-            return ended == 0 ? pageTests : ended;
+            return ended;
         } finally {
-            if (counted != null) {
-                deleteRecursively(counted);
-            }
+            deleteRecursively(counted);
         }
     }
 
@@ -1608,33 +1645,45 @@ public final class MicronautMain {
         return null;
     }
 
-    // Adds up what the applications of the run wrote of the lines they ran, for the sources of the application: a
-    // report in the format editors and services read, and a table for whoever ran the tests
-    private void coverage(Path counted) throws IOException {
-        Path sources = project.sources().toAbsolutePath().normalize();
-        Coverage coverage = Coverage.read(counted).of(sources, project.directory().toAbsolutePath().normalize());
-        Path report = project.directory().resolve("coverage").resolve("lcov.info");
+    /**
+     * Adds up what the applications of a run wrote of the lines they ran, for the sources of the application: a
+     * report in the format editors and services read, {@code coverage/lcov.info}, and a table for whoever ran the
+     * tests.
+     *
+     * @param counted          the directory the applications wrote what they ran into
+     * @param sources          the directory of the sources of the application
+     * @param projectDirectory the directory of the project
+     * @return what is said to whoever ran the tests
+     * @throws IOException if a report cannot be read or written
+     */
+    static String coverage(Path counted, Path sources, Path projectDirectory) throws IOException {
+        Path normalizedSources = sources.toAbsolutePath().normalize();
+        Path normalizedProject = projectDirectory.toAbsolutePath().normalize();
+        Coverage coverage = Coverage.read(counted).of(normalizedSources, normalizedProject);
+        Path report = projectDirectory.resolve(COVERAGE).resolve("lcov.info");
         if (coverage.isEmpty()) {
             // the report of an earlier run is not this run's
             Files.deleteIfExists(report);
-            System.out.println(LOG_PREFIX + "No line of a source of the application was run by a test: no coverage is written");
-            return;
+            return LOG_PREFIX + "No line of a source of the application was run by a test: no coverage is written" + System.lineSeparator();
         }
         String lcov = coverage.lcov();
         write(report, lcov);
         List<String> unloaded = new ArrayList<>();
-        try (Stream<Path> files = Files.walk(sources)) {
+        try (Stream<Path> files = Files.walk(normalizedSources)) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String path = project.directory().toAbsolutePath().normalize().relativize(file).toString().replace(File.separatorChar, '/');
-                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !path.endsWith(".test.ts") && !path.endsWith(".spec.ts") && !lcov.contains("SF:" + path + "\n")) {
+                String path = normalizedProject.relativize(file).toString().replace(File.separatorChar, '/');
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !isTestFile(path) && !lcov.contains("SF:" + path + "\n")) {
                     unloaded.add(path);
                 }
             }
         }
-        System.out.println();
-        System.out.println("Lines of the TypeScript sources that the tests ran");
-        System.out.print(coverage.table(unloaded));
-        System.out.println("Written to " + project.directory().relativize(report));
+        return System.lineSeparator() + "Lines of the TypeScript sources that the tests ran" + System.lineSeparator()
+            + coverage.table(unloaded) + "Written to " + projectDirectory.relativize(report) + System.lineSeparator();
+    }
+
+    // Whether a file is one of the tests by its name
+    private static boolean isTestFile(String name) {
+        return name.endsWith(TEST_SUFFIX) || name.endsWith(SPEC_SUFFIX);
     }
 
     // What the launcher is told of the project in either mode, with the options of the processors as they were read
@@ -1708,7 +1757,7 @@ public final class MicronautMain {
         try (Stream<Path> files = Files.walk(project.tests())) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                 String name = file.getFileName().toString();
-                if (name.endsWith(".test.ts") || name.endsWith(".spec.ts")) {
+                if (isTestFile(name)) {
                     lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
                 }
             }
@@ -1759,7 +1808,7 @@ public final class MicronautMain {
             String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
             return directory.isEmpty() ? "*" : directory + ".*";
         }
-        if (found != null && (named.endsWith(".test.ts") || named.endsWith(".spec.ts"))) {
+        if (found != null && isTestFile(named)) {
             return testClass(project.tests(), found);
         }
         return named.contains(".") ? named : "*" + named + "*";

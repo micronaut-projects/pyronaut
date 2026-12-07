@@ -214,6 +214,53 @@ class AddCommandRunTest {
             err.toString());
     }
 
+    @Test
+    void theTestsAreAddedByThemselvesAndToAMinimalProjectAlone() throws IOException, InterruptedException {
+        assertEquals(2, AddCommand.run(List.of(AddCommand.TESTS, "validation", "--project-dir", project.toString())));
+        assertTrue(err.toString().contains("`tests` is added by itself, and the features after it: validation"), err.toString());
+
+        assertEquals(0, AddCommand.run(List.of(AddCommand.TESTS, "--project-dir", project.toString())));
+        assertEquals("the project has its tests already: only one that was created with --minimal has none", out.toString().strip());
+    }
+
+    @Test
+    void withoutLaunchTheTestsOfAMinimalProjectWithOtherFeaturesAreNotAdded() throws IOException, InterruptedException {
+        assumeTrue(System.getenv(CreateCommand.LAUNCH) == null, "the environment names Micronaut Launch");
+        // what the command writes by itself is the tests of a project with nothing but --minimal
+        Files.writeString(project.resolve(AddCommand.FEATURES_FILE), "sourceLanguage: typescript\nfeatures: [netty-server, " + CreateCommand.MINIMAL + "]\n");
+
+        assertEquals(8, AddCommand.run(List.of(AddCommand.TESTS, "--project-dir", project.toString())));
+        assertTrue(err.toString().contains("Name the mn command of a build that does with " + CreateCommand.LAUNCH), err.toString());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void theTestsOfAMinimalProjectAreWhatLaunchWritesForTheSameFeatures() throws IOException, InterruptedException {
+        Path before = template("before", PACKAGE_JSON, "features: [netty-server, " + CreateCommand.MINIMAL + "]");
+        Path after = template("after", PACKAGE_JSON.replace("\"version\": \"1.0.0\",", "\"version\": \"1.0.0\",\n  \"scripts\": { \"test\": \"micronaut test\" },"),
+            "features: [netty-server]");
+        // an example that a project which is not minimal has: it is not added with the tests
+        Files.writeString(after.resolve("README.md"), "# shop\n");
+        Files.writeString(project.resolve(AddCommand.FEATURES_FILE), "sourceLanguage: typescript\nfeatures: [netty-server, " + CreateCommand.MINIMAL + "]\n");
+        Path script = directory.resolve("mn-tests");
+        Files.writeString(script, """
+            #!/bin/sh
+            name="$2"
+            case "$*" in
+              *%s*) source='%s' ;;
+              *) source='%s' ;;
+            esac
+            cp -R "$source" "./$name"
+            """.formatted(CreateCommand.MINIMAL, before, after));
+        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"));
+
+        assertEquals(0, AddCommand.addTests(script.toString(), project, "shop", List.of("netty-server", CreateCommand.MINIMAL), false));
+
+        assertTrue(Files.readString(project.resolve(Project.FILE_NAME)).contains("\"test\": \"micronaut test\""));
+        assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
+        assertFalse(Files.exists(project.resolve("README.md")));
+    }
+
     // A project as Launch would write it, by the name of its directory
     private Path template(String name, String packageJson, String features) throws IOException {
         Path template = Files.createDirectories(directory.resolve("templates").resolve(name));
