@@ -583,7 +583,7 @@ final class ExternalBuildResolver {
             dependencies.removeChild(dependency);
         }
         Map<String, Element> existing = new LinkedHashMap<>();
-        for (String coordinate : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
+        for (String coordinate : InstallScope.testResourcesServerDefaults(testResourcesVersion)) {
             String[] parts = coordinate.split(":");
             String version = "io.micronaut.testresources".equals(parts[0]) ? testResourcesVersion : null;
             addMavenDependency(
@@ -597,8 +597,8 @@ final class ExternalBuildResolver {
             );
         }
         for (MavenDependency dependency : inferred) {
-            if (InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE.equals(dependency.getGroup() + ":" + dependency.getArtifact())) {
-                // the thin server of the defaults takes its place
+            if (InstallScope.isTestResourcesServerModule(dependency.getGroup() + ":" + dependency.getArtifact())) {
+                // the server of the defaults, the one of the version, takes its place
                 continue;
             }
             addMavenDependency(
@@ -762,10 +762,18 @@ final class ExternalBuildResolver {
         String defaults = InstallScope.TEST_RESOURCES_SERVER.defaultDependencies().stream()
             .map(value -> "'" + value + "'")
             .collect(java.util.stream.Collectors.joining(", "));
+        // The plugin puts the fat server on the configuration. From the version with a thin server on, the thin one
+        // takes its place, and the fat one is excluded; before it, the fat one stays.
         return "if (c != null) { "
             + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && (it.name == 'micronaut-test-resources-server' || it.name == 'micronaut-test-resources-server-thin') }; "
             + "def trVersion = trDependency?.version; "
+            + "def trParts = (trVersion ?: '').tokenize('.-'); "
+            + "def trThin = !(trParts.size() > 0 && trParts[0].isInteger() && ((trParts[0] as int) < 4 "
+            + "|| ((trParts[0] as int) == 4 && trParts.size() > 1 && trParts[1].isInteger() && (trParts[1] as int) < 2))); "
+            + "if (trThin) { c.dependencies.removeIf { it.group == 'io.micronaut.testresources' && it.name == 'micronaut-test-resources-server' }; "
+            + "c.exclude(group: 'io.micronaut.testresources', module: 'micronaut-test-resources-server') }; "
             + "[" + defaults + "].each { notation -> "
+            + "if (notation == '" + InstallScope.TEST_RESOURCES_SERVER_MODULE + "' && !trThin) { notation = '" + InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE + "' }; "
             + "if (notation.startsWith('io.micronaut.testresources:') && trVersion) { notation = notation + ':' + trVersion }; "
             + "p.dependencies.add(c.name, notation) }; "
             + "c.exclude(group: 'org.openjdk.nashorn', module: 'nashorn-core') };";

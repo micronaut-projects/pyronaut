@@ -194,10 +194,36 @@ class ExternalBuildResolverTest {
         assertFalse(generated.contains("application-only"));
         assertTrue(generated.contains("micronaut-http-server"));
         assertTrue(generated.contains("micronaut-test-resources-jdbc-mysql"));
-        assertTrue(generated.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"));
-        assertFalse(generated.contains("<artifactId>micronaut-test-resources-server</artifactId>"));
+        // 4.1.0 publishes no thin server
+        assertTrue(generated.contains("<artifactId>micronaut-test-resources-server</artifactId>"));
+        assertFalse(generated.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"));
         assertTrue(generated.contains("4.1.0"));
         assertTrue(generated.contains("nashorn-core"));
+    }
+
+    @Test
+    void preparesTheThinServerFromTheVersionThatPublishesIt() throws Exception {
+        var root = Files.createTempDirectory("pyronaut-maven-test-resources-thin-server");
+        var effectivePom = root.resolve("effective-pom.xml");
+        Files.writeString(effectivePom, """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+              <dependencies>
+                <dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId><version>9.0.0</version></dependency>
+                <dependency><groupId>io.micronaut.data</groupId><artifactId>micronaut-data-jdbc</artifactId><version>4.0.0</version></dependency>
+                <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId><version>4.3.1</version></dependency>
+              </dependencies>
+            </project>
+            """);
+
+        ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+
+        String generated = Files.readString(effectivePom);
+        assertTrue(generated.contains("micronaut-test-resources-jdbc-mysql"));
+        assertTrue(generated.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"));
+        // the fat server bundles a Micronaut core of its own
+        assertFalse(generated.contains("<artifactId>micronaut-test-resources-server</artifactId>"));
     }
 
     /**

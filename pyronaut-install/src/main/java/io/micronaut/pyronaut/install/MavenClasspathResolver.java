@@ -121,8 +121,7 @@ final class MavenClasspathResolver {
     private static final String SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        "io.micronaut.testresources:micronaut-test-resources-client",
-        InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE
+        "io.micronaut.testresources:micronaut-test-resources-client"
     );
     private static final Set<String> MICRONAUT_CACHE_IMPLEMENTATION_MODULES = Set.of(
         MICRONAUT_CACHE_CAFFEINE_MODULE,
@@ -752,7 +751,7 @@ final class MavenClasspathResolver {
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
         if (includeDefaultDependencies) {
-            for (String defaultDependency : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
+            for (String defaultDependency : InstallScope.testResourcesServerDefaults(version)) {
                 if (defaultDependency.startsWith("io.micronaut.testresources:") && version != null) {
                     resolvedCoordinates.add(defaultDependency + ":" + version);
                 } else {
@@ -776,7 +775,12 @@ final class MavenClasspathResolver {
             }
         }
 
+        // the build tools name the fat server: the server of the version takes its place
+        String serverModule = InstallScope.testResourcesServerModule(version);
         coordinates.stream()
+            .map(dependency -> InstallScope.isTestResourcesServerModule(moduleKey(dependency))
+                ? new MavenDependency(TEST_RESOURCES_GROUP, serverModule.substring(serverModule.indexOf(':') + 1), dependency.getVersion())
+                : dependency)
             .filter(this::isDependencyAllowedOnServerClasspath)
             .map(MavenClasspathResolver::coordinate)
             .forEach(resolvedCoordinates::add);
