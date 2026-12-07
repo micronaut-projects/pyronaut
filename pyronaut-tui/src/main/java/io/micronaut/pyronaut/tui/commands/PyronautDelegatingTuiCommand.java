@@ -55,6 +55,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private static final int PRECONDITION_FAILED = 8;
     private static final String EVENTS_REPORT = "events.ndjson";
     private static final String TUI_LOG = "pyronaut-tui.log";
+    private static final String PROJECT_DIR_OPTION = "--project-dir";
+    private static final String DELEGATE_PREFIX = "[tui-delegate] ";
     private static final Pattern SERVER_URI = Pattern.compile("Server Running:\\s*(\\S+)");
     private static final String TEST_RESOURCES_IMAGE_PULL_MARKER = "Pulling docker image:";
     private static final String TEST_RESOURCES_CONTAINER_CREATE_MARKER = "Creating container for image:";
@@ -219,6 +221,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 StandardOpenOption.APPEND
             );
         } catch (IOException ignored) {
+            // the log file is a copy of what the panel shows: the panel goes on without it
         }
     }
 
@@ -272,7 +275,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 project,
                 "validate-config",
                 validateExecutable,
-                List.of("--project-dir", project.toString(), "--scenario", "dev"),
+                List.of(PROJECT_DIR_OPTION, project.toString(), "--scenario", "dev"),
                 nativeDevExecutable,
                 nativeCommands
             ),
@@ -289,7 +292,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 project,
                 "process",
                 processExecutable,
-                List.of("--project-dir", project.toString(), "--pass", "main"),
+                List.of(PROJECT_DIR_OPTION, project.toString(), "--pass", "main"),
                 nativeDevExecutable,
                 nativeCommands
             ),
@@ -305,7 +308,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         try {
             TuiCommandBuilder.ManagedCommand runCommand = buildManagedCommand(project, ManagedCommandTarget.RUN);
             if (traceDelegation) {
-                controller.addActivityOutput("[tui-delegate] " + String.join(" ", runCommand.command()));
+                controller.addActivityOutput(DELEGATE_PREFIX + String.join(" ", runCommand.command()));
             }
             long generation = executionGeneration.incrementAndGet();
             Process process = startProcess(project, runCommand.command());
@@ -338,7 +341,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 project,
                 "validate-config",
                 validateExecutable,
-                List.of("--project-dir", project.toString(), "--scenario", "test"),
+                List.of(PROJECT_DIR_OPTION, project.toString(), "--scenario", "test"),
                 nativeDevExecutable,
                 nativeCommands
             ),
@@ -356,7 +359,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 project,
                 "process",
                 processExecutable,
-                List.of("--project-dir", project.toString(), "--pass", "test"),
+                List.of(PROJECT_DIR_OPTION, project.toString(), "--pass", "test"),
                 nativeDevExecutable,
                 nativeCommands
             ),
@@ -396,7 +399,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private int runForeground(Path project, List<String> command, boolean parseServerUri) {
         if (traceDelegation) {
-            controller.addActivityOutput("[tui-delegate] " + String.join(" ", command));
+            controller.addActivityOutput(DELEGATE_PREFIX + String.join(" ", command));
         }
         try {
             long generation = executionGeneration.incrementAndGet();
@@ -429,7 +432,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             List<String> command = buildDirectSourceCommand(Mode.RUN, null);
             controller.stopCompiling();
             if (traceDelegation) {
-                controller.addActivityOutput("[tui-delegate] " + String.join(" ", command));
+                controller.addActivityOutput(DELEGATE_PREFIX + String.join(" ", command));
             }
             long generation = executionGeneration.incrementAndGet();
             Process process = startProcess(project, command);
@@ -486,7 +489,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private int runForegroundWithIncrementalEvents(Path project, List<String> command, Path eventsFile) {
         if (traceDelegation) {
-            controller.addActivityOutput("[tui-delegate] " + String.join(" ", command));
+            controller.addActivityOutput(DELEGATE_PREFIX + String.join(" ", command));
         }
         try (TuiIncrementalEventStream stream = new TuiIncrementalEventStream(eventsFile, shuttingDown, controller)) {
             clearStaleTestReports(eventsFile);

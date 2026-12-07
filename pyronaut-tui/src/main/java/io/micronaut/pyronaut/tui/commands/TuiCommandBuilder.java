@@ -54,6 +54,8 @@ final class TuiCommandBuilder {
     private static final String MICRONAUT_ENVIRONMENTS_PROPERTY = "micronaut.environments";
     private static final String MICRONAUT_ENVIRONMENTS_ENV = "MICRONAUT_ENVIRONMENTS";
     private static final String DEVELOPMENT_ENVIRONMENT = "dev";
+    private static final String PROJECT_DIR_OPTION = "--project-dir";
+    private static final String RUNTIME_SCOPE = "runtime";
     private static final List<String> DELEGATE_JVM_FLAGS = List.of(
         "--sun-misc-unsafe-memory-access=allow",
         "--enable-native-access=ALL-UNNAMED"
@@ -100,6 +102,12 @@ final class TuiCommandBuilder {
         if (mode == Mode.TEST) {
             command.add("test");
         }
+        command.addAll(directArgsWithReports(mode, reports, directArgs));
+        return command;
+    }
+
+    // Tests are told where to write their reports, before any arguments the -- separator hands to the test runner
+    private static List<String> directArgsWithReports(Mode mode, Path reports, List<String> directArgs) {
         List<String> args = new ArrayList<>(directArgs);
         if (mode == Mode.TEST && reports != null) {
             int separator = args.indexOf("--");
@@ -110,8 +118,7 @@ final class TuiCommandBuilder {
                 args.addAll(separator, reportArgs);
             }
         }
-        command.addAll(args);
-        return command;
+        return args;
     }
 
     static List<String> buildForegroundCommand(Path project,
@@ -140,7 +147,7 @@ final class TuiCommandBuilder {
                                                 Optional<TuiTestResourcesMonitor.Connection> connection) throws IOException {
         if (nativeDevExecutable != null && nativeCommands.contains("run")) {
             return new ManagedCommand(
-                buildNativeDevCommand(project, "run", List.of("--project-dir", project.toString()), connection, nativeDevExecutable),
+                buildNativeDevCommand(project, "run", List.of(PROJECT_DIR_OPTION, project.toString()), connection, nativeDevExecutable),
                 null
             );
         }
@@ -154,7 +161,7 @@ final class TuiCommandBuilder {
                 javaHome,
                 RUN_MAIN_CLASS,
                 readRuntimeClasspathEntries(project, runExecutable),
-                List.of("--project-dir", project.toString()),
+                List.of(PROJECT_DIR_OPTION, project.toString()),
                 jvmArgs,
                 connection
             ),
@@ -169,19 +176,19 @@ final class TuiCommandBuilder {
                                                 String javaHome,
                                                 Optional<TuiTestResourcesMonitor.Connection> connection) throws IOException {
         if (nativeDevExecutable != null && nativeCommands.contains("test")) {
-            return buildNativeDevCommand(project, "test", List.of("--project-dir", project.toString()), connection, nativeDevExecutable);
+            return buildNativeDevCommand(project, "test", List.of(PROJECT_DIR_OPTION, project.toString()), connection, nativeDevExecutable);
         }
         if (isJavaLauncherDistribution(testExecutable)) {
             return buildJavaDelegateCommand(
                 javaHome,
                 TEST_MAIN_CLASS,
                 readTestClasspathEntries(project, testExecutable),
-                List.of("--project-dir", project.toString()),
+                List.of(PROJECT_DIR_OPTION, project.toString()),
                 List.of(),
                 connection
             );
         }
-        return List.of(testExecutable.toString(), "--project-dir", project.toString());
+        return List.of(testExecutable.toString(), PROJECT_DIR_OPTION, project.toString());
     }
 
     static ControlPanelSettings controlPanelSettings(Path project,
@@ -310,7 +317,7 @@ final class TuiCommandBuilder {
 
     private static List<String> readRuntimeClasspathEntries(Path project, Path executable) throws IOException {
         LinkedHashSet<String> entries = new LinkedHashSet<>();
-        entries.addAll(readManifestEntries(resolveRunRuntimeManifest(project), "runtime"));
+        entries.addAll(readManifestEntries(resolveRunRuntimeManifest(project), RUNTIME_SCOPE));
         Path classesDir = project.resolve(CLASSES_DIR).toAbsolutePath().normalize();
         if (!Files.isDirectory(classesDir)) {
             throw new IllegalStateException("Missing processed classes directory: " + classesDir + ". Run pyronaut process first.");
@@ -326,7 +333,7 @@ final class TuiCommandBuilder {
         try {
             LinkedHashSet<String> entries = new LinkedHashSet<>();
             if ("run".equals(commandName)) {
-                entries.addAll(readManifestEntries(resolveRunRuntimeManifest(project), "runtime"));
+                entries.addAll(readManifestEntries(resolveRunRuntimeManifest(project), RUNTIME_SCOPE));
                 Path classesDir = project.resolve(CLASSES_DIR).toAbsolutePath().normalize();
                 if (!Files.isDirectory(classesDir)) {
                     throw new IllegalStateException("Missing processed classes directory: " + classesDir + ". Run pyronaut process first.");
@@ -336,7 +343,7 @@ final class TuiCommandBuilder {
                 entries.addAll(readManifestEntries(project.resolve(TEST_DEPENDENCIES), "test"));
                 Path runtimeManifest = project.resolve(RUNTIME_DEPENDENCIES);
                 if (Files.exists(runtimeManifest)) {
-                    entries.addAll(readManifestEntries(runtimeManifest, "runtime"));
+                    entries.addAll(readManifestEntries(runtimeManifest, RUNTIME_SCOPE));
                 }
                 Path buildManifest = project.resolve(BUILD_DEPENDENCIES);
                 if (Files.exists(buildManifest)) {
@@ -491,7 +498,7 @@ final class TuiCommandBuilder {
         entries.addAll(readManifestEntries(project.resolve(TEST_DEPENDENCIES), "test"));
         Path runtimeManifest = project.resolve(RUNTIME_DEPENDENCIES);
         if (Files.exists(runtimeManifest)) {
-            entries.addAll(readManifestEntries(runtimeManifest, "runtime"));
+            entries.addAll(readManifestEntries(runtimeManifest, RUNTIME_SCOPE));
         }
         Path buildManifest = project.resolve(BUILD_DEPENDENCIES);
         if (Files.exists(buildManifest)) {
