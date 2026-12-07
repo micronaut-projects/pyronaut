@@ -35,6 +35,8 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReachabilityMetadataTest {
@@ -134,6 +136,83 @@ class ReachabilityMetadataTest {
         String escapedEnd = NativeResources.configuration(List.of("a\\b\\Ec.txt"));
         assertTrue(escapedEnd.contains("a/b/\\\\E\\\\\\\\E\\\\Qc.txt") || escapedEnd.contains("\\\\Q"), escapedEnd);
         assertFalse(escapedEnd.contains("\"pattern\": \"\\\\Qa/b/\\Ec.txt\\\\E\""), escapedEnd);
+    }
+
+    @Test
+    void aNameWithControlCharactersIsWrittenAsJson() {
+        String configuration = NativeResources.configuration(List.of("a\b\f\n\r\t\u0001.txt"));
+        assertTrue(configuration.contains("a\\b\\f\\n\\r\\t\\u0001.txt"), configuration);
+        assertTrue(NativeResources.configuration(List.of("one", "two")).contains("},\n      {"));
+    }
+
+    @Test
+    void anEntryWhosePathLeadsOutOfTheDirectoryIsNotExtracted() {
+        Path root = directory.resolve("root");
+        assertEquals(root.resolve("schemas/a.json"), ReachabilityMetadata.target(root, "schemas\\a.json"));
+        for (String name : List.of("", "/etc/passwd", "a/../../b", "..")) {
+            assertNull(ReachabilityMetadata.target(root, name), name);
+        }
+    }
+
+    @Test
+    void aRepositoryIsFoundBelowTheDirectoryItWasExtractedTo() throws IOException {
+        Path deep = Files.createDirectories(directory.resolve("deep/one/two/repository/schemas"));
+        assertEquals(deep.getParent(), ReachabilityMetadata.repositoryRoot(directory.resolve("deep")));
+        Path top = Files.createDirectories(directory.resolve("top/repository/schemas"));
+        assertEquals(top.getParent(), ReachabilityMetadata.repositoryRoot(directory.resolve("top")));
+        Path none = Files.createDirectories(directory.resolve("none/repository"));
+        assertThrows(IllegalStateException.class, () -> ReachabilityMetadata.repositoryRoot(none.getParent()));
+    }
+
+    @Test
+    void aReleaseOfNetty42HasTheMetadataOfTheLineWhereTheRepositoryHasIt() throws IOException {
+        Path extracted = extracted();
+        Path repository = extracted.resolve("repository").toAbsolutePath().normalize();
+        // a release of another line, and a module that the line names no metadata for, have what is latest
+        ReachabilityMetadata.Selection selection = ReachabilityMetadata.select(extracted, List.of("io.netty:netty-common:5.0.0.Alpha2", "io.netty:netty-buffer:4.2.20.Final"));
+        assertEquals(List.of("io.netty/netty-buffer/4.1.80.Final", "io.netty/netty-common/5.0.0.Alpha2"),
+            selection.directories().stream().map(path -> repository.relativize(path).toString().replace('\\', '/')).sorted().toList());
+        // the metadata the line names and the repository does not have: what is latest
+        deleteTree(repository.resolve("io.netty/netty-common/4.1.115.Final"));
+        ReachabilityMetadata.Selection without = ReachabilityMetadata.select(extracted, List.of("io.netty:netty-common:4.2.20.Final"));
+        assertEquals(List.of("io.netty/netty-common/5.0.0.Alpha2"),
+            without.directories().stream().map(path -> repository.relativize(path).toString().replace('\\', '/')).toList());
+    }
+
+    @Test
+    void anArchiveOfTooManyEntriesIsNotExtractedAndWhatWasThereStays() throws IOException {
+        Path extracted = Files.createDirectories(directory.resolve("metadata"));
+        Files.writeString(extracted.resolve("kept.json"), "[]");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            // entries that are not extracted count as well: none of them is written
+            for (int i = 0; i <= 50_000; i++) {
+                zip.putNextEntry(new ZipEntry("../" + i));
+                zip.closeEntry();
+            }
+        }
+
+        IOException failure = assertThrows(IOException.class, () -> ReachabilityMetadata.extract(new ByteArrayInputStream(bytes.toByteArray()), extracted));
+        assertTrue(failure.getMessage().contains("maximum entry count of 50000"), failure.getMessage());
+        assertTrue(Files.isRegularFile(extracted.resolve("kept.json")));
+        try (var left = Files.list(directory)) {
+            assertEquals(List.of(extracted), left.toList());
+        }
+    }
+
+    @Test
+    void aJarThatCannotBeReadHasNoConfigurationToLeaveOut() throws IOException {
+        Path broken = Files.writeString(directory.resolve("broken.jar"), "not a jar");
+        Path classes = Files.createDirectories(directory.resolve("classes.jar"));
+        assertEquals(List.of(), ReachabilityMetadata.exclusions(Set.of("a:b"), List.of(broken, classes, directory.resolve("gone.jar")), entry -> "a:b"));
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        try (var walked = Files.walk(root)) {
+            for (Path path : walked.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
     }
 
     // a repository as an archive of it has it: below a directory, which is found by the schemas it has

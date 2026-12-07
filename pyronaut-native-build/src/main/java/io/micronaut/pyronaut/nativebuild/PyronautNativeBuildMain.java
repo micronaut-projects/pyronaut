@@ -79,6 +79,9 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     private static final int SUCCESS = 0;
     private static final int PRECONDITION_FAILED = 8;
     private static final int INTERNAL_ERROR = 10;
+    private static final String GROUP_ID = "groupId";
+    private static final String ARTIFACT_ID = "artifactId";
+    private static final String VERSION = "version";
 
     private static final String APPLICATION_MAIN_CLASS = PyronautRunMain.class.getName();
     private static final String DEFAULT_OUTPUT = "__pyronaut__/native/application";
@@ -746,7 +749,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         return new MetadataOptions(enabled, metadata.version(), metadata.repositoryUrl(), excluded);
     }
 
-    private static URI metadataSource(MetadataOptions options) {
+    static URI metadataSource(MetadataOptions options) {
         if (options.repositoryUrl != null && !options.repositoryUrl.isBlank()) {
             try {
                 URI uri = URI.create(options.repositoryUrl.trim());
@@ -836,14 +839,14 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                     .parse(pom.toFile());
                 Element project = document.getDocumentElement();
                 Element parent = childElement(project, "parent");
-                String group = childText(project, "groupId");
+                String group = childText(project, GROUP_ID);
                 if (group == null && parent != null) {
-                    group = childText(parent, "groupId");
+                    group = childText(parent, GROUP_ID);
                 }
-                String artifactId = childText(project, "artifactId");
-                String version = childText(project, "version");
+                String artifactId = childText(project, ARTIFACT_ID);
+                String version = childText(project, VERSION);
                 if (version == null && parent != null) {
-                    version = childText(parent, "version");
+                    version = childText(parent, VERSION);
                 }
                 if (group != null && artifactId != null && version != null) {
                     return group + ":" + artifactId + ":" + version;
@@ -892,9 +895,9 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                     try (InputStream in = zip.getInputStream(entry)) {
                         props.load(in);
                     }
-                    String group = props.getProperty("groupId");
-                    String artifactId = props.getProperty("artifactId");
-                    String version = props.getProperty("version");
+                    String group = props.getProperty(GROUP_ID);
+                    String artifactId = props.getProperty(ARTIFACT_ID);
+                    String version = props.getProperty(VERSION);
                     if (group != null && !group.isBlank()
                         && artifactId != null && !artifactId.isBlank()
                         && version != null && !version.isBlank()) {
@@ -1189,7 +1192,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
     }
 
-    private static final class BoundedInputStream extends FilterInputStream {
+    static final class BoundedInputStream extends FilterInputStream {
         private final long maxBytes;
         private final URI source;
         private long totalRead;

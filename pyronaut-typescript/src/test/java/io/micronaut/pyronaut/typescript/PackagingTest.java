@@ -120,4 +120,59 @@ class PackagingTest {
         // a file that is not there is a pattern, which runs nothing and says so
         assertEquals(List.of("test/gone.test.ts"), MicronautMain.testPatterns(project, List.of("test/gone.test.ts")));
     }
+
+    @Test
+    void theProgramThatBuildsAnImageIsTheOneNamedOrTheFirstOnThePath(@TempDir Path directory) throws IOException {
+        assertEquals("nerdctl", Packaging.containerTool("  nerdctl ", "/usr/bin", false));
+        assertNull(Packaging.containerTool(null, null, false));
+        assertNull(Packaging.containerTool(" ", directory.toString(), false));
+
+        Path first = Files.createDirectories(directory.resolve("first"));
+        Path second = Files.createDirectories(directory.resolve("second dir"));
+        Path podman = Files.writeString(first.resolve("podman"), "");
+        Path docker = Files.writeString(second.resolve("docker"), "");
+        String path = String.join(File.pathSeparator, "", "  ", first.toString(), "\"" + second + "\"");
+        if (File.separatorChar == '/') {
+            // a file that cannot be executed is no program, but where Windows finds one by its extension
+            assertNull(Packaging.containerTool(null, path, false));
+            assertTrue(podman.toFile().setExecutable(true) && docker.toFile().setExecutable(true));
+        }
+        // docker before podman, wherever on the path each is
+        assertEquals(docker.toString(), Packaging.containerTool(null, path, false));
+        Files.delete(docker);
+        assertEquals(podman.toString(), Packaging.containerTool(null, path, false));
+
+        Path windows = Files.writeString(second.resolve("podman.cmd"), "");
+        assertEquals(windows.toString(), Packaging.containerTool(null, second.toString(), true));
+    }
+
+    @Test
+    void aNameOrAVersionTooLongForAnImageIsCut() {
+        String name = "a".repeat(127) + "-" + "b".repeat(10);
+        assertEquals("a".repeat(127) + ":" + "1".repeat(128), Packaging.imageName(name, "1".repeat(200)));
+        assertEquals("app:latest", Packaging.imageName("@acme/---", "..."));
+    }
+
+    @Test
+    void aDockerfileIsWrittenForAJarBesideItAndNothingElse() {
+        assertEquals("Invalid Dockerfile jar filename: ../app.jar",
+            assertThrows(IllegalArgumentException.class, () -> Packaging.dockerfile(TypeScriptProject.BASE_IMAGE, "../app.jar", List.of())).getMessage());
+        assertEquals("Dockerfile jar must not be blank",
+            assertThrows(IllegalArgumentException.class, () -> Packaging.dockerfile(TypeScriptProject.BASE_IMAGE, " ", List.of())).getMessage());
+        assertEquals("Dockerfile jvmOption contains invalid control character",
+            assertThrows(IllegalArgumentException.class, () -> Packaging.dockerfile(TypeScriptProject.BASE_IMAGE, "app.jar", List.of("-Da=\u007f"))).getMessage());
+    }
+
+    @Test
+    void theArgumentsOfAnExecutableAreWrittenToAFileThatNativeImageReads(@TempDir Path directory) throws IOException {
+        Path argsFile = directory.resolve("native/args.txt");
+        List<String> command = Packaging.nativeImage(Path.of("/graalvm/bin/native-image"), List.of(Path.of("/app/my classes")), "app.Main", Path.of("/app/shop"),
+            List.of("", "-H:Name=it's", "-Dpath=C:\\x", "#hash", "-Dplain"), argsFile);
+        assertEquals(List.of("/graalvm/bin/native-image", "@" + argsFile.toAbsolutePath().normalize()), command);
+        List<String> lines = Files.readAllLines(argsFile);
+        assertEquals(Packaging.JVM_FLAGS.get(0), lines.get(0));
+        assertEquals(List.of("\"\"", "\"-H:Name=it's\"", "\"-Dpath=C:\\\\x\"", "\"#hash\"", "-Dplain", "-cp"), lines.subList(1, 7));
+        assertEquals("\"" + Path.of("/app/my classes") + "\"", lines.get(7));
+        assertEquals("app.Main", lines.get(lines.size() - 1));
+    }
 }
