@@ -162,7 +162,8 @@ final class LibraryJar {
     private static void directory(String name, JarOutputStream written) throws IOException {
         JarEntry entry = new JarEntry(name);
         entry.setLastModifiedTime(WRITTEN);
-        written.putNextEntry(entry);
+        // a directory has no content to write
+        written.putNextEntry(entry); // NOSONAR
         written.closeEntry();
     }
 }
