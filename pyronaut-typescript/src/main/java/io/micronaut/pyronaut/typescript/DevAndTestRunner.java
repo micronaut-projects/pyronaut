@@ -167,10 +167,6 @@ final class DevAndTestRunner {
         }
         properties.addAll(testResources.properties(project, libraries, jvm));
         List<String> command = launcher(project, options, jvm, classpath, properties, manifest);
-        if (frontEndResult.mainCompiled()) {
-            // Dev launcher compares timestamps; runtimeClasspath already primed compilation above.
-            command.add("-Dpyronaut.typescript.main-compiled=true");
-        }
         // a test file that is added while the tests are watched is one the listener is told the source of as well,
         // and a test that imports an installed package no test imported before has its modules read: the launcher
         // starts again, as for a changed project file
@@ -217,7 +213,8 @@ final class DevAndTestRunner {
                 // Wildcards such as *foo* or a?b are invalid paths on Windows; treat as pattern below.
             }
             if (found != null && Files.isDirectory(found)) {
-                String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
+                // named as the tests in it are: test/my-feature holds my_feature.*
+                String directory = TestSources.testPackage(project.tests(), found);
                 patterns.add(directory.isEmpty() ? "*" : directory + ".*");
             } else if (found != null && TEST_EXTENSION.matcher(named).matches()) {
                 patterns.add(TestSources.testClass(project.tests(), found));

@@ -122,6 +122,22 @@ final class TestSources {
         return type.toString();
     }
 
+    /**
+     * @param tests     the directory of the tests
+     * @param directory a directory among them
+     * @return the package its tests are in, by the segments {@link #testClass} names them with; empty for the tests
+     */
+    static String testPackage(Path tests, Path directory) {
+        List<String> names = new ArrayList<>();
+        for (Path segment : tests.relativize(directory)) {
+            String name = segment.toString();
+            if (!name.isEmpty()) {
+                names.add(sanitizeSegment(name));
+            }
+        }
+        return String.join(".", names);
+    }
+
     private static String sanitizeSegment(String segment) {
         StringBuilder sanitized = new StringBuilder(segment.length());
         for (int i = 0; i < segment.length(); i++) {

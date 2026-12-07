@@ -21,9 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -127,8 +125,7 @@ final class FrontEndRunner {
         }
         long started = System.nanoTime();
         ManagedProcess application = null;
-        Map<String, String> environment = new LinkedHashMap<>();
-        JvmCommand.applyDotEnv(environment, project.directory());
+        String applicationUrl = null;
         if (FrontEnd.needsApplication(web, discoveredTests, files)) {
             int port;
             try (ServerSocket free = new ServerSocket(0)) {
@@ -138,7 +135,7 @@ final class FrontEndRunner {
             if (application == null) {
                 return 1;
             }
-            environment.put(FrontEnd.APPLICATION_URL, "http://localhost:" + port);
+            applicationUrl = "http://localhost:" + port;
             jvm.timed("application for the tests of the pages", started);
         }
         try {
@@ -147,7 +144,11 @@ final class FrontEndRunner {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
             ProcessBuilder tests = jvm.process(project, command).inheritIO();
-            tests.environment().putAll(environment);
+            // as for the application: what the environment has wins over .env, and the URL is the application's
+            JvmCommand.applyDotEnv(tests.environment(), project.directory());
+            if (applicationUrl != null) {
+                tests.environment().put(FrontEnd.APPLICATION_URL, applicationUrl);
+            }
             ManagedProcess process;
             try {
                 process = ManagedProcess.start(tests, "micronaut-page-tests");

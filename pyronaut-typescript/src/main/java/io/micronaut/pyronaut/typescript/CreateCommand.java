@@ -51,6 +51,7 @@ final class CreateCommand {
           --features, -f <features>   The features, separated by commas
           --minimal                   One source file with a route, and no tests: for trying it
           --list-features             Lists the features there are
+          --project-dir <dir>         The directory the project is created in
         """;
     private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
@@ -91,7 +92,7 @@ final class CreateCommand {
             }
             return 0;
         }
-        Path directory = Path.of(request.name()).toAbsolutePath().normalize();
+        Path directory = request.directory();
         if (Files.exists(directory)) {
             System.err.println("micronaut: " + directory + " is there already");
             return 2;
@@ -123,9 +124,9 @@ final class CreateCommand {
         if (request.listFeatures()) {
             command.add("--list-features");
             command.addAll(TYPESCRIPT);
-            return runSubprocess(command);
+            return runSubprocess(command, request.parent());
         }
-        Path directory = Path.of(request.name()).toAbsolutePath().normalize();
+        Path directory = request.directory();
         if (Files.exists(directory)) {
             System.err.println("micronaut: " + directory + " is there already");
             return 2;
@@ -136,7 +137,7 @@ final class CreateCommand {
             command.add("--features");
             command.add(String.join(",", request.features()));
         }
-        int status = runSubprocess(command);
+        int status = runSubprocess(command, request.parent());
         if (status != 0) {
             return status;
         }
@@ -156,8 +157,10 @@ final class CreateCommand {
         return 0;
     }
 
-    private static int runSubprocess(List<String> command) throws IOException, InterruptedException {
-        Process process = new ProcessBuilder(command).inheritIO().start();
+    private static int runSubprocess(List<String> command, Path parent) throws IOException, InterruptedException {
+        // Launch writes the project in the directory it runs in
+        Files.createDirectories(parent);
+        Process process = new ProcessBuilder(command).directory(parent.toAbsolutePath().toFile()).inheritIO().start();
         if (!process.waitFor(LAUNCH_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
             process.destroyForcibly();
             process.waitFor(5, TimeUnit.SECONDS);
@@ -740,14 +743,23 @@ final class CreateCommand {
      * What was asked for.
      *
      * @param name         the name of the project, which is the name of its directory
+     * @param parent       the directory the project is created in: --project-dir, or the working directory
      * @param features     the features
      * @param listFeatures whether the features are to be listed, and no project created
      * @param help         whether the usage is asked for
      */
-    record Request(String name, List<String> features, boolean listFeatures, boolean help) {
+    record Request(String name, Path parent, List<String> features, boolean listFeatures, boolean help) {
+
+        /**
+         * @return the directory of the project
+         */
+        Path directory() {
+            return parent.resolve(name).toAbsolutePath().normalize();
+        }
 
         static Request parse(List<String> args) {
             String name = null;
+            Path parent = Path.of("");
             List<String> features = new ArrayList<>();
             boolean list = false;
             boolean help = false;
@@ -764,6 +776,12 @@ final class CreateCommand {
                                 features.add(feature.strip());
                             }
                         }
+                    }
+                    case "--project-dir" -> {
+                        if (i + 1 >= args.size()) {
+                            throw new IllegalArgumentException(argument + " takes the directory the project is created in");
+                        }
+                        parent = Path.of(args.get(++i));
                     }
                     case "--minimal" -> minimal = true;
                     case "--list-features" -> list = true;
@@ -785,7 +803,7 @@ final class CreateCommand {
             if (name != null && (!name.matches("[A-Za-z0-9][A-Za-z0-9._-]*") || name.contains(".."))) {
                 throw new IllegalArgumentException("A project is named with letters, digits, dots, dashes and underscores: " + name);
             }
-            return new Request(name, List.copyOf(features), list, help);
+            return new Request(name, parent, List.copyOf(features), list, help);
         }
     }
 }
