@@ -15,6 +15,10 @@
  */
 package io.micronaut.pyronaut.install;
 
+import com.networknt.schema.InputFormat;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.pyronaut.resolve.DependencyLock;
 import io.micronaut.pyronaut.resolve.InstallScope;
@@ -24,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -117,13 +122,60 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
         Map<String, Object> parsed = JsonMapper.createDefault().readValue(Files.readString(output), Map.class);
         Map<String, Object> demo = (Map<String, Object>) ((Map<String, Object>) parsed.get("properties")).get("demo");
         Map<String, Object> properties = (Map<String, Object>) demo.get("properties");
-        // both minimums hold, as they do beside the reference, and what describes the value stays on it
+        // both minimums hold, as they do beside the reference: the siblings stay and the definition is applied under allOf
         Map<String, Object> port = (Map<String, Object>) properties.get("port");
         assertEquals("The port", port.get("description"));
-        assertEquals(List.of(Map.of("type", "integer", "minimum", 5), Map.of("minimum", 1)), port.get("allOf"));
-        assertFalse(port.containsKey("minimum"));
+        assertEquals(1, port.get("minimum"));
+        assertEquals(List.of(Map.of("type", "integer", "minimum", 5)), port.get("allOf"));
         // a sibling that constrains something else is added to the definition
         assertEquals(Map.of("type", "integer", "minimum", 5, "maximum", 9), properties.get("other"));
+    }
+
+    @Test
+    void aBundledSchemaAcceptsWhatTheSchemasItWasBundledFromAccept() throws Exception {
+        Path classesDir = Files.createDirectories(tempDir.resolve("classes"));
+        Path schemaEntry = Files.createDirectories(classesDir.resolve("META-INF/micronaut-configuration-schemas"))
+            .resolve("demo.json");
+        String source = """
+            {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "x-micronaut": {"prefix": "demo"},
+              "$defs": {
+                "Named": {"type": "object", "properties": {"x": {}}, "minProperties": 1},
+                "Closed": {"type": "object", "additionalProperties": false},
+                "Port": {"type": "integer", "minimum": 5}
+              },
+              "type": "object",
+              "properties": {
+                "named": {"$ref": "#/$defs/Named", "minProperties": 0, "unevaluatedProperties": false},
+                "closed": {"$ref": "#/$defs/Closed", "properties": {"y": {}}},
+                "port": {"$ref": "#/$defs/Port", "minimum": 1},
+                "other": {"$ref": "#/$defs/Port", "maximum": 9}
+              }
+            }
+            """;
+        Files.writeString(schemaEntry, source, StandardCharsets.UTF_8);
+        Path output = tempDir.resolve("out/micronaut-application.schema.json");
+        new MicronautApplicationJsonSchemaBundler().write(List.of(classesDir.toString()), output);
+
+        SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+        Schema sourceSchema = registry.getSchema(source);
+        Schema bundledSchema = registry.getSchema(Files.readString(output));
+        Map<String, Boolean> accepted = new LinkedHashMap<>();
+        accepted.put("{\"named\": {\"x\": 1}}", true);
+        accepted.put("{\"named\": {\"y\": 1}}", false);
+        accepted.put("{\"named\": {}}", false);
+        accepted.put("{\"closed\": {}}", true);
+        accepted.put("{\"closed\": {\"y\": 1}}", false);
+        accepted.put("{\"port\": 7}", true);
+        accepted.put("{\"port\": 3}", false);
+        accepted.put("{\"other\": 7}", true);
+        accepted.put("{\"other\": 10}", false);
+        accepted.forEach((value, expected) -> {
+            assertEquals(expected, sourceSchema.validate(value, InputFormat.JSON).isEmpty(), "source: " + value);
+            assertEquals(expected, bundledSchema.validate("{\"demo\": " + value + "}", InputFormat.JSON).isEmpty(),
+                "bundled: " + value);
+        });
     }
 
     @Test

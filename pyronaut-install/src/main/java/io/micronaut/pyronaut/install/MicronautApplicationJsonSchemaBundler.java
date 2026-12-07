@@ -59,6 +59,10 @@ final class MicronautApplicationJsonSchemaBundler {
     // what only describes a value: what a reference says of these is said of the value where it is referred to
     private static final Set<String> ANNOTATIONS = Set.of(
         "title", "description", "markdownDescription", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment");
+    // keywords whose meaning depends on the keywords beside them, as additionalProperties on properties
+    private static final Set<String> ADJACENT = Set.of(
+        "properties", "patternProperties", "additionalProperties", "unevaluatedProperties", "prefixItems", "items",
+        "additionalItems", "unevaluatedItems", "contains", "minContains", "maxContains", "if", "then", "else");
 
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
@@ -371,9 +375,11 @@ final class MicronautApplicationJsonSchemaBundler {
         return value;
     }
 
-    // The definition a reference was replaced with, and what the reference says beside it. A sibling that says what
-    // the definition does not is added to it; where one constrains what the definition constrains as well, the two
-    // are kept apart under allOf, so that both hold as they do beside a reference.
+    // The definition a reference was replaced with, and what the reference says beside it. A sibling is added to the
+    // definition where that changes nothing a value is checked by: it describes the value, or it constrains what the
+    // definition does not and neither reads what the keywords beside it evaluated. Otherwise the siblings stay where
+    // the reference was and the definition is applied there under allOf, as the reference applied it: both hold, and
+    // what the definition evaluated is evaluated for the keywords beside it, as unevaluatedProperties needs.
     private static Map<String, Object> withSiblings(Map<String, Object> target,
                                                     Map<?, ?> reference,
                                                     Definitions definitions,
@@ -382,14 +388,18 @@ final class MicronautApplicationJsonSchemaBundler {
         putSiblings(siblings, reference, definitions, activeRefs);
         boolean overlapping = siblings.entrySet().stream().anyMatch(sibling -> !ANNOTATIONS.contains(sibling.getKey())
             && target.containsKey(sibling.getKey()) && !Objects.equals(target.get(sibling.getKey()), sibling.getValue()));
-        if (!overlapping) {
+        boolean adjacent = siblings.keySet().stream().anyMatch(ADJACENT::contains) && target.keySet().stream().anyMatch(ADJACENT::contains);
+        if (!overlapping && !adjacent) {
             target.putAll(siblings);
             return target;
         }
-        Map<String, Object> combined = new LinkedHashMap<>();
-        Map<String, Object> constraints = new LinkedHashMap<>();
-        siblings.forEach((key, value) -> (ANNOTATIONS.contains(key) ? combined : constraints).put(key, value));
-        combined.put("allOf", List.of(target, constraints));
+        Map<String, Object> combined = new LinkedHashMap<>(siblings);
+        List<Object> all = new ArrayList<>();
+        all.add(target);
+        if (siblings.get("allOf") instanceof List<?> more) {
+            all.addAll(more);
+        }
+        combined.put("allOf", all);
         return combined;
     }
 
