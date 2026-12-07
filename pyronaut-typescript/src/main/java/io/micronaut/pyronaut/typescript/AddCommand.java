@@ -137,7 +137,7 @@ final class AddCommand {
     }
 
     // Has Launch write the project without the features and with them, and adds to the project what the second has
-    private static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
+    static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
         Path work = privateTempDirectory("micronaut-add");
         boolean preserveConflictWork = false;
         try {

@@ -749,7 +749,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         return new MetadataOptions(enabled, metadata.version(), metadata.repositoryUrl(), excluded);
     }
 
-    private static URI metadataSource(MetadataOptions options) {
+    static URI metadataSource(MetadataOptions options) {
         if (options.repositoryUrl != null && !options.repositoryUrl.isBlank()) {
             try {
                 URI uri = URI.create(options.repositoryUrl.trim());
@@ -1192,7 +1192,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
     }
 
-    private static final class BoundedInputStream extends FilterInputStream {
+    static final class BoundedInputStream extends FilterInputStream {
         private final long maxBytes;
         private final URI source;
         private long totalRead;
