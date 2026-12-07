@@ -33,13 +33,25 @@ public enum InstallScope {
             "io.micronaut:micronaut-http-server",
             "io.micronaut.testresources:micronaut-test-resources-core",
             "io.micronaut.testresources:micronaut-test-resources-control-panel",
-            "io.micronaut.testresources:micronaut-test-resources-server",
+            InstallScope.TEST_RESOURCES_SERVER_MODULE,
             "io.micronaut.serde:micronaut-serde-jackson",
             "ch.qos.logback:logback-classic",
             "org.slf4j:jul-to-slf4j",
             "io.micronaut:micronaut-http-server-netty"
         )
     );
+
+    /**
+     * The test-resources server put on the server classpath: the thin jar, whose Micronaut modules are ordinary
+     * dependencies, so that they line up with the rest of the classpath.
+     */
+    public static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server-thin";
+
+    /**
+     * The fat test-resources server jar. It bundles a Micronaut core of its own, which shadows the core the rest of
+     * the server classpath was compiled against, so it is never put on that classpath.
+     */
+    public static final String BUNDLED_TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
 
     private final String cliValue;
     private final String manifestFile;

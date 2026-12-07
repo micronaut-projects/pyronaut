@@ -841,6 +841,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
         writeArtifact(repository, "com.example", "test-dep", "1.0.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "2.9.0");
@@ -868,7 +869,9 @@ class PyronautInstallMainTest {
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("test-dep")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client")));
-        assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-server")));
+        assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-server-thin-2.9.0.jar")));
+        // the fat server bundles a Micronaut core of its own
+        assertTrue(serverEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-server-2.9.0.jar")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-core")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-control-panel")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-testcontainers")));
@@ -879,7 +882,7 @@ class PyronautInstallMainTest {
         Path repository = tempDir.resolve("repo-test-resources-server-manifest");
         writeArtifact(repository, "com.mysql", "mysql-connector-j", "8.3.0");
         writeArtifact(repository, "io.micronaut.data", "micronaut-data-jdbc", "4.0.0");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-jdbc-mysql", "2.9.0");
@@ -956,7 +959,7 @@ class PyronautInstallMainTest {
             "6.1.3",
             List.of(new DependencyCoordinate("com.oracle.database.jdbc", "ojdbc11", "23.26.3.0.0"))
         );
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-jdbc-oracle-free", "2.9.0");
         writeTestResourcesServerDefaultsBom(repository);
@@ -1001,7 +1004,7 @@ class PyronautInstallMainTest {
     @Test
     void disabledTestResourcesInferenceDoesNotResolveApplicationDependencies() throws Exception {
         Path repository = tempDir.resolve("repo-test-resources-inference-disabled");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-jdbc-oracle-free", "2.9.0");
         writeTestResourcesServerDefaultsBom(repository);
@@ -1798,7 +1801,7 @@ class PyronautInstallMainTest {
                 new ManagedDependency("org.junit.platform", "junit-platform-launcher", "1.12.2"),
                 new ManagedDependency("org.junit.jupiter", "junit-jupiter-engine", "5.12.2"),
                 new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0"),
-                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0")
+                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0")
             ))
         );
 
@@ -1808,7 +1811,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "org.junit.platform", "junit-platform-launcher", "1.12.2");
         writeArtifact(repository, "org.junit.jupiter", "junit-jupiter-engine", "5.12.2");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "2.9.0");
         writeTestResourcesServerDefaultArtifacts(repository, "5.0.0");
@@ -2126,7 +2129,7 @@ class PyronautInstallMainTest {
             withTestResourcesServerDefaults("5.0.0", List.of(
                 new ManagedDependency("io.opentelemetry", "opentelemetry-bom", "1.54.1"),
                 new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0"),
-                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0")
+                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0")
             ))
         );
 
@@ -2134,7 +2137,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "io.micronaut", "micronaut-inject-python", "5.0.0");
         writeArtifact(repository, "io.opentelemetry", "opentelemetry-exporter-otlp", "1.54.1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "2.9.0");
         writeTestResourcesServerDefaultArtifacts(repository, "5.0.0");
@@ -2279,7 +2282,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "org.junit.platform", "junit-platform-launcher", "1.12.2");
         writeArtifact(repository, "org.junit.jupiter", "junit-jupiter-engine", "5.12.2");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "2.9.0");
 
@@ -2343,7 +2346,7 @@ class PyronautInstallMainTest {
                 new ManagedDependency("io.micronaut", "micronaut-context-python", "5.0.0-RC2"),
                 new ManagedDependency("io.micronaut.test", "micronaut-test-junit5", "5.0.0-RC1"),
                 new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-client", "4.0.0-RC1"),
-                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server", "4.0.0-RC1"),
+                new ManagedDependency("io.micronaut.testresources", "micronaut-test-resources-server-thin", "4.0.0-RC1"),
                 new ManagedDependency("io.micronaut.toml", "micronaut-toml", "3.0.0-RC1"),
                 new ManagedDependency("org.junit.platform", "junit-platform-launcher", "1.12.2"),
                 new ManagedDependency("org.junit.jupiter", "junit-jupiter-engine", "5.12.2")
@@ -2356,7 +2359,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "io.micronaut.test", "micronaut-test-junit5", "5.0.0-RC1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "4.0.0-RC1");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.0.0-RC1");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "4.0.0-RC1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "4.0.0-RC1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "4.0.0-RC1");
         writeArtifact(repository, "io.micronaut.toml", "micronaut-toml", "3.0.0-RC1");
@@ -2434,7 +2437,7 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "io.micronaut", "micronaut-inject-python", "5.0.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "4.0.0-M1");
-        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.0.0-M1");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "4.0.0-M1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "4.0.0-M1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-control-panel", "4.0.0-M1");
         writeTestResourcesServerDefaultArtifacts(repository, "5.0.0");
@@ -4789,7 +4792,7 @@ class PyronautInstallMainTest {
     private static void writeArtifact(Path repository, String groupId, String artifactId, String version, byte[] jarBytes) throws IOException {
         writeArtifactRaw(repository, groupId, artifactId, version, jarBytes);
         if ("io.micronaut.testresources".equals(groupId)
-            && "micronaut-test-resources-server".equals(artifactId)) {
+            && "micronaut-test-resources-server-thin".equals(artifactId)) {
             writeArtifactRaw(repository, groupId, "micronaut-test-resources-core", version, new byte[]{0});
             writeArtifactRaw(repository, groupId, "micronaut-test-resources-control-panel", version, new byte[]{0});
         }

@@ -597,6 +597,10 @@ final class ExternalBuildResolver {
             );
         }
         for (MavenDependency dependency : inferred) {
+            if (InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE.equals(dependency.getGroup() + ":" + dependency.getArtifact())) {
+                // the thin server of the defaults takes its place
+                continue;
+            }
             addMavenDependency(
                 document,
                 dependencies,
@@ -640,6 +644,7 @@ final class ExternalBuildResolver {
             if ("io.micronaut.testresources".equals(childText(dependency, "groupId"))) {
                 String artifact = childText(dependency, "artifactId");
                 if ("micronaut-test-resources-server".equals(artifact)
+                    || "micronaut-test-resources-server-thin".equals(artifact)
                     || "micronaut-test-resources-client".equals(artifact)) {
                     String version = childText(dependency, "version");
                     if (version != null && !version.isBlank()) {
@@ -758,7 +763,7 @@ final class ExternalBuildResolver {
             .map(value -> "'" + value + "'")
             .collect(java.util.stream.Collectors.joining(", "));
         return "if (c != null) { "
-            + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && it.name == 'micronaut-test-resources-server' }; "
+            + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && (it.name == 'micronaut-test-resources-server' || it.name == 'micronaut-test-resources-server-thin') }; "
             + "def trVersion = trDependency?.version; "
             + "[" + defaults + "].each { notation -> "
             + "if (notation.startsWith('io.micronaut.testresources:') && trVersion) { notation = notation + ':' + trVersion }; "

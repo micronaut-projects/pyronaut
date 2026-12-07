@@ -39,7 +39,7 @@ class InstallScopeTest {
                 "io.micronaut:micronaut-http-server",
                 "io.micronaut.testresources:micronaut-test-resources-core",
                 "io.micronaut.testresources:micronaut-test-resources-control-panel",
-                "io.micronaut.testresources:micronaut-test-resources-server",
+                "io.micronaut.testresources:micronaut-test-resources-server-thin",
                 "io.micronaut.serde:micronaut-serde-jackson",
                 "ch.qos.logback:logback-classic",
                 "org.slf4j:jul-to-slf4j",

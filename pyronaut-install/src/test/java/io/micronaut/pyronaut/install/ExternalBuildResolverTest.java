@@ -194,7 +194,8 @@ class ExternalBuildResolverTest {
         assertFalse(generated.contains("application-only"));
         assertTrue(generated.contains("micronaut-http-server"));
         assertTrue(generated.contains("micronaut-test-resources-jdbc-mysql"));
-        assertTrue(generated.contains("micronaut-test-resources-server"));
+        assertTrue(generated.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"));
+        assertFalse(generated.contains("<artifactId>micronaut-test-resources-server</artifactId>"));
         assertTrue(generated.contains("4.1.0"));
         assertTrue(generated.contains("nashorn-core"));
     }

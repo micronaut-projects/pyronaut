@@ -94,7 +94,6 @@ import java.util.stream.Collectors;
 final class MavenClasspathResolver {
     private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
-    private static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
     private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
     private static final String POM_EXTENSION = "pom";
@@ -122,7 +121,8 @@ final class MavenClasspathResolver {
     private static final String SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        "io.micronaut.testresources:micronaut-test-resources-client"
+        "io.micronaut.testresources:micronaut-test-resources-client",
+        InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE
     );
     private static final Set<String> MICRONAUT_CACHE_IMPLEMENTATION_MODULES = Set.of(
         MICRONAUT_CACHE_CAFFEINE_MODULE,
@@ -1158,9 +1158,11 @@ final class MavenClasspathResolver {
         if (configured != null) {
             return configured;
         }
-        String managedServer = normalizedVersion(managedVersions.get(TEST_RESOURCES_SERVER_MODULE));
-        if (managedServer != null) {
-            return managedServer;
+        for (String server : List.of(InstallScope.TEST_RESOURCES_SERVER_MODULE, InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE)) {
+            String managedServer = normalizedVersion(managedVersions.get(server));
+            if (managedServer != null) {
+                return managedServer;
+            }
         }
         String managedClient = normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
         if (managedClient != null) {
