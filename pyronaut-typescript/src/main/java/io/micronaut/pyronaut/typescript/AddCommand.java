@@ -148,7 +148,9 @@ final class AddCommand {
             }
         }
         String launch = System.getenv(CreateCommand.LAUNCH);
-        if (launch == null || launch.isBlank()) {
+        // a project the command created with --minimal by itself is given the tests the command writes by itself
+        boolean offline = (launch == null || launch.isBlank()) && tests && current.equals(List.of(CreateCommand.MINIMAL));
+        if (!offline && (launch == null || launch.isBlank())) {
             System.err.println("micronaut: a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
                 + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
             return 8;
@@ -165,9 +167,16 @@ final class AddCommand {
                 wanted.remove(CreateCommand.MINIMAL);
                 named = List.of(TESTS);
             }
-            int status = launch(launch, work.resolve("before"), name, current, List.of());
-            if (status == 0) {
-                status = launch(launch, work.resolve("after"), name, wanted, named);
+            int status;
+            if (offline) {
+                CreateCommand.createOfflineStarter(work.resolve("before").resolve(name), CreateCommand.Request.parse(List.of(name, "--minimal")));
+                CreateCommand.createOfflineStarter(work.resolve("after").resolve(name), CreateCommand.Request.parse(List.of(name)));
+                status = 0;
+            } else {
+                status = launch(launch, work.resolve("before"), name, current, List.of());
+                if (status == 0) {
+                    status = launch(launch, work.resolve("after"), name, wanted, named);
+                }
             }
             if (status != 0) {
                 return status;

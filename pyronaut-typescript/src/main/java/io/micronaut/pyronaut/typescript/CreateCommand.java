@@ -251,6 +251,9 @@ final class CreateCommand {
                 testDependenciesBlock
             );
             Files.writeString(directory.resolve(Project.FILE_NAME), packageJson, StandardCharsets.UTF_8);
+            // the features the project was created with, as Launch lists them: `micronaut add tests` reads them
+            Files.writeString(directory.resolve(AddCommand.FEATURES_FILE), "sourceLanguage: typescript\nfeatures: [" + (minimal ? MINIMAL : "") + "]\n",
+                StandardCharsets.UTF_8);
 
             Files.writeString(directory.resolve("tsconfig.json"), """
                 {
