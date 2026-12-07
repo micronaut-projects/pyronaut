@@ -1,0 +1,90 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.toolchain.JavaToolchain;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * What the command reads before it resolves, runs or removes anything.
+ */
+class MicronautMainSyncTest {
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void updateAndLockedAreRejectedTogetherBeforeAnythingIsTouched() {
+        assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[]{"sync", "--update", "--locked"}));
+        assertTrue(MicronautMain.Options.parse(new String[]{"sync", "--update"}).update());
+    }
+
+    @Test
+    void aClassPathIsResolvedAgainWhereAnArtifactItListsIsGone() throws IOException {
+        Path jar = Files.writeString(directory.resolve("a.jar"), "");
+        Path classpath = Files.writeString(directory.resolve("runtime.classpath"), jar + "\n");
+        String before = MicronautMain.artifacts(List.of(classpath));
+        // as after the local Maven repository was pruned
+        Files.delete(jar);
+        assertFalse(before.equals(MicronautMain.artifacts(List.of(classpath))));
+    }
+
+    @Test
+    void theJavaVersionIsTheOneTheProjectNamesAndNeverOneOlderThanMicronautNeeds() {
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(null));
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(toolchain(null)));
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(toolchain(21)));
+        assertEquals(JavaToolchain.JAVA_VERSION + 1, MicronautMain.requiredJavaVersion(toolchain(JavaToolchain.JAVA_VERSION + 1)));
+    }
+
+    @Test
+    void cleanRemovesWhatABuildWroteToDistAndLeavesTheRest(@TempDir Path project) throws IOException {
+        Files.writeString(project.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Project loaded = Project.load(project);
+        Path dist = Files.createDirectories(project.resolve("dist"));
+        Path jar = Files.writeString(dist.resolve("shop-1.0.0.jar"), "jar");
+        MicronautMain.recordOutput(loaded, jar);
+        MicronautMain.recordOutput(loaded, jar);
+        Path other = Files.writeString(dist.resolve("bundle.js"), "written by another script");
+
+        MicronautMain.clean(loaded);
+        assertFalse(Files.exists(jar));
+        assertTrue(Files.isRegularFile(other));
+        assertFalse(Files.exists(loaded.state()));
+
+        Files.delete(other);
+        Files.writeString(jar, "jar");
+        MicronautMain.recordOutput(loaded, jar);
+        MicronautMain.clean(loaded);
+        assertFalse(Files.exists(dist), "a dist that only the build wrote to is removed");
+    }
+
+    private static ProjectModel.Toolchain toolchain(Integer javaVersion) {
+        return new ProjectModel.Toolchain(null, null, null, javaVersion, null, null);
+    }
+}
