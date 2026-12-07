@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.Reader;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,11 +34,13 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -101,10 +104,9 @@ class MicronautMainBuildTest {
         // stand in for it, and development mode on nothing it can start with
         Path empty = Files.createDirectories(directory.resolve("empty"));
         Path testClasses = Path.of(TypeScriptApplication.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        List<String> testClasspath = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
-            .filter(entry -> !entry.isBlank() && Files.exists(Path.of(entry)))
-            .toList();
-        writeClasspath("build", testClasspath);
+        // the tools that stand in for the compiler and npm use only the JDK: the absolute directory of these test
+        // classes is all they need, whatever class loader or working directory the tests run with
+        writeClasspath("build", List.of(testClasses.toString()));
         writeClasspath("runtime", List.of(testClasses.toString()));
         writeClasspath("development-runtime", List.of(empty.toString()));
         writeClasspath("test", List.of(empty.toString()));
@@ -196,14 +198,24 @@ class MicronautMainBuildTest {
         assertNotEquals(0, command("dev"));
         assertTrue(Files.isRegularFile(project.resolve(".micronaut/dev/dev.properties")));
 
+        // a run of the tests runs them once, and one that watches them runs them until it is stopped
         assertNotEquals(0, command("test"));
+        assertEquals("true", testProperties().getProperty("micronaut.dev.test.once"));
         assertNotEquals(0, command("test", "--watch"));
-        assertTrue(Files.isRegularFile(project.resolve(".micronaut/test/test.properties")));
+        assertNull(testProperties().getProperty("micronaut.dev.test.once"));
         assertEquals(List.of("api.orders_v2_spec=test/api/orders-v2.spec.ts", "books_test=test/books.test.ts"),
             Files.readAllLines(project.resolve(".micronaut/test/test-sources.properties")));
         // the tests have Vitest among their npm packages, and hear nothing of its modules
         assertEquals(List.of("zod", "vitest"), Files.readAllLines(project.resolve(".micronaut/npm/test/packages.txt")));
         assertFalse(err().contains("warning: vitest"), this::err);
+    }
+
+    private Properties testProperties() throws IOException {
+        Properties properties = new Properties();
+        try (Reader reader = Files.newBufferedReader(project.resolve(".micronaut/test/test.properties"))) {
+            properties.load(reader);
+        }
+        return properties;
     }
 
     private int command(String... arguments) {
