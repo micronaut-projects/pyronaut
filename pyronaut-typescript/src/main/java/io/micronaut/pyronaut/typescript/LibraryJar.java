@@ -164,6 +164,6 @@ final class LibraryJar {
         entry.setLastModifiedTime(WRITTEN);
         // a directory has no content to write
         written.putNextEntry(entry); // NOSONAR
-        written.closeEntry();
+        written.closeEntry(); // NOSONAR
     }
 }
