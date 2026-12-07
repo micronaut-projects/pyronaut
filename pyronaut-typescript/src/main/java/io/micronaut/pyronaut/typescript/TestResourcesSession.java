@@ -165,31 +165,39 @@ final class TestResourcesSession {
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock ignored = channel.lock()) {
-            // under the lock a server is started with: the settings may be those of a server another command started
-            // after this one's ended, which is that command's to stop
-            Optional<ServerSettings> written;
-            try {
-                written = ServerUtils.readServerSettings(directory);
-            } catch (RuntimeException e) {
-                // settings that cannot be read tell nothing of whose they are: they stay, and only the process this
-                // session launched is ended
-                terminateProcess(process);
-                return;
-            }
-            if (written.isPresent() && !isThisServer(written.get())) {
-                terminateProcess(process);
-                return;
-            }
-            try {
-                ServerUtils.stopServer(directory);
-            } catch (IOException | RuntimeException e) {
-                // a server that is gone already has stopped
-            }
-            terminateProcess(process);
-            deleteArtifacts(directory);
+            stopUnderLock();
         } catch (IOException e) {
             // without the lock nothing tells whose the settings are: only the process this session launched is ended
             terminateProcess(process);
+        }
+    }
+
+    // Under the lock a server is started with: the settings may be those of a server another command started after
+    // this one's ended, which is that command's to stop
+    private void stopUnderLock() {
+        Optional<ServerSettings> written;
+        try {
+            written = ServerUtils.readServerSettings(directory);
+        } catch (RuntimeException e) {
+            // settings that cannot be read tell nothing of whose they are: they stay, and only the process this
+            // session launched is ended
+            terminateProcess(process);
+            return;
+        }
+        if (written.isPresent() && !isThisServer(written.get())) {
+            terminateProcess(process);
+            return;
+        }
+        stopServer(directory);
+        terminateProcess(process);
+        deleteArtifacts(directory);
+    }
+
+    private static void stopServer(Path directory) {
+        try {
+            ServerUtils.stopServer(directory);
+        } catch (IOException | RuntimeException e) {
+            // a server that is gone already has stopped
         }
     }
 
@@ -211,9 +219,7 @@ final class TestResourcesSession {
             lines.add(ENABLE_NATIVE_ACCESS);
         }
         Map<String, String> properties = new LinkedHashMap<>(parameters.getSystemProperties());
-        if (configured.serverSystemProperties() != null) {
-            properties.putAll(configured.serverSystemProperties());
-        }
+        properties.putAll(configured.serverSystemProperties());
         properties.forEach((name, value) -> lines.add(value == null ? "-D" + name : "-D" + name + "=" + value));
         String joinedClasspath = String.join(
             java.io.File.pathSeparator,
@@ -344,9 +350,7 @@ final class TestResourcesSession {
             command.add(parameters.getMainClass());
             command.addAll(parameters.getArguments());
             ProcessBuilder builder = new ProcessBuilder(command);
-            if (configured.serverEnvironment() != null) {
-                builder.environment().putAll(configured.serverEnvironment());
-            }
+            builder.environment().putAll(configured.serverEnvironment());
             builder.redirectErrorStream(true);
             builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
             process = builder.start();

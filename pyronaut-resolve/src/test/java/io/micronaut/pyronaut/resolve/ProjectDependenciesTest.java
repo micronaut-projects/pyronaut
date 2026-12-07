@@ -304,6 +304,41 @@ class ProjectDependenciesTest {
         }
     }
 
+    @Test
+    void resolvesTheSourcesOfTheScopesThatAskForThem() throws Exception {
+        Path remoteRepo = Files.createDirectories(tempDir.resolve("remote-repo"));
+        writeJarArtifact(remoteRepo, "com.example", "documented", "1.0", "");
+        Files.writeString(remoteRepo.resolve("com/example/documented/1.0/documented-1.0-sources.jar"), "sources", StandardCharsets.UTF_8);
+        ProjectModel model = new ProjectModel(
+            new ProjectModel.Project("demo", "1.0.0", List.of()),
+            null,
+            new ProjectModel.Settings(
+                null, null, List.of(remoteRepo.toUri().toString()), null,
+                new ProjectModel.Dependencies(List.of("com.example:documented:1.0"), List.of(), List.of(), List.of()),
+                null, null, null, null, null, null, null, null, false, null
+            )
+        );
+
+        ProjectDependencies.Resolved resolved = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(java.util.Set.of(InstallScope.RUNTIME))
+            .resolve(new ProjectDependencies.Request(model, Files.createDirectories(tempDir.resolve("project")), tempDir.resolve("local-repo"), false,
+                List.of(InstallScope.RUNTIME, InstallScope.BUILD), "micronaut.lock", ProjectDependencies.Lock.UPDATE,
+                "Micronaut", "micronaut sync", "micronaut sync --update"));
+
+        List<Path> sources = resolved.sources().get(InstallScope.RUNTIME);
+        assertTrue(sources.stream().anyMatch(p -> p.endsWith("documented-1.0-sources.jar")), sources::toString);
+        // a scope that does not ask has none, nor has a resolution of nothing but class paths
+        assertFalse(resolved.sources().containsKey(InstallScope.BUILD));
+        assertTrue(new ProjectDependencies.Resolved(resolved.classpaths(), List.of(), List.of(), List.of()).sources().isEmpty());
+    }
+
+    @Test
+    void aLanguageThatSaysNothingOfTheClientOfTestResourcesHasItAtRunTime() {
+        GuestLanguage language = new GuestLanguage("other", List.of(), List.of(), List.of(), List.of());
+
+        assertTrue(language.testResourcesClientAtRuntime());
+        assertFalse(GuestLanguage.TYPESCRIPT.testResourcesClientAtRuntime());
+    }
+
     private static void writeJarArtifact(Path repository, String group, String artifact, String version, String body) throws IOException {
         Path dir = repository.resolve(group.replace('.', '/')).resolve(artifact).resolve(version);
         Files.createDirectories(dir);
