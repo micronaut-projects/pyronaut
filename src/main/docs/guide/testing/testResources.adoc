@@ -17,6 +17,31 @@ The CLI propagates test resources client settings to delegated JVM processes.
 
 For direct-source execution without a `pyproject.toml`, Pyronaut resolves the server and client only when runtime dependencies and inline runtime `@AppConfig` declarations identify a missing property supported by an inferred provider. This applies to direct `dev` and `test` only.
 
+== TypeScript projects
+
+A TypeScript project enables test resources in the `micronaut` field of its `package.json`:
+
+[source,json]
+----
+{
+  "micronaut": {
+    "platform": "5.3.0",
+    "dependencies": {
+      "runtime": ["io.micronaut.sql:micronaut-jdbc-hikari", "org.postgresql:postgresql"]
+    },
+    "testResources": {
+      "enabled": true
+    }
+  }
+}
+----
+
+`micronaut sync` then resolves the server, and `micronaut dev` and `micronaut test` start it
+before the application and stop it when they end. `micronaut run` and `micronaut build` do not start it. A server that
+another `micronaut dev` or `micronaut test` of the same project started is used and left running. The settings and the
+log of the server are kept in `.micronaut/test-resources`. Set `PYRONAUT_TEST_RESOURCES_DISABLED=true` to turn the
+server off for one run.
+
 == Lifecycle
 
 Default behavior:
