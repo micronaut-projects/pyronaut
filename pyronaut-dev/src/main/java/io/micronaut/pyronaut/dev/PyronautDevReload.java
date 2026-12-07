@@ -117,17 +117,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             additional = withDirectory(additional, DevReloadFiles.resolve(root, resource));
         }
         List<Path> runtime = tiers.runtime();
-        ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
-        ClassLoader context = Thread.currentThread().getContextClassLoader();
-        if (context != null && context.getParent() != null) {
-            // the parent the run command gave the project's loader
-            launcherLoader = context.getParent();
-        }
-        URL[] urls = new URL[runtime.size()];
-        for (int i = 0; i < urls.length; i++) {
-            urls[i] = runtime.get(i).toUri().toURL();
-        }
-        this.parent = new URLClassLoader("pyronaut-dev-runtime", urls, launcherLoader);
+        this.parent = runtimeLoader(runtime);
         this.launcher = launcher;
 
         Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
@@ -167,18 +157,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         try {
             DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
             ClassLoader devParent = this.parent;
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try {
-                    devRuntime.close();
-                } finally {
-                    if (devParent instanceof URLClassLoader urlClassLoader) {
-                        try {
-                            urlClassLoader.close();
-                        } catch (IOException ignored) {
-                        }
-                    }
-                }
-            }, "pyronaut-dev-shutdown"));
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> close(devRuntime, devParent), "pyronaut-dev-shutdown"));
         } catch (RuntimeException | Error e) {
             if (parent instanceof URLClassLoader urlClassLoader) {
                 urlClassLoader.close();
@@ -186,6 +165,36 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             throw e;
         } finally {
             launching.setContextClassLoader(previous);
+        }
+    }
+
+    // The loader of the development runtime, whose parent is the one the run command gave the project's loader
+    private static URLClassLoader runtimeLoader(List<Path> runtime) throws IOException {
+        ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
+        ClassLoader context = Thread.currentThread().getContextClassLoader();
+        if (context != null && context.getParent() != null) {
+            // the parent the run command gave the project's loader
+            launcherLoader = context.getParent();
+        }
+        URL[] urls = new URL[runtime.size()];
+        for (int i = 0; i < urls.length; i++) {
+            urls[i] = runtime.get(i).toUri().toURL();
+        }
+        return new URLClassLoader("pyronaut-dev-runtime", urls, launcherLoader);
+    }
+
+    // Closes the development runtime, then the loader of its classes, as the JVM shuts down
+    private static void close(DevRuntime devRuntime, ClassLoader devParent) {
+        try {
+            devRuntime.close();
+        } finally {
+            if (devParent instanceof URLClassLoader urlClassLoader) {
+                try {
+                    urlClassLoader.close();
+                } catch (IOException ignored) {
+                    // the JVM is exiting: the jars the loader holds open are closed with it
+                }
+            }
         }
     }
 
