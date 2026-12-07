@@ -19,11 +19,14 @@ import com.sun.net.httpserver.HttpServer;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
+import io.micronaut.testresources.server.TestResourcesService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +36,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -164,5 +168,167 @@ class TestResourcesSessionTest {
         if (Files.getFileStore(dir).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class)) {
             assertEquals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(argsFile));
         }
+    }
+
+    @Test
+    void aSessionLaunchesTheServerTellsTheApplicationWhereItListensAndStopsIt(@TempDir Path dir) throws Exception {
+        Path settings = dir.resolve("settings");
+        ProjectModel.TestResources configured = configured(null, Map.of("fake.greeting", "hello"), Map.of("FAKE_SERVER_ENV", "of the project"));
+
+        TestResourcesSession session = TestResourcesSession.start(settings, configured, List.of(serverClasses()), java());
+        try {
+            assertTrue(session.started());
+            int port = TestResourcesSession.running(settings).orElseThrow().getPort();
+            assertEquals("http://localhost:" + port, session.uri());
+            List<String> properties = session.properties();
+            assertEquals("-Dmicronaut.test.resources.server.uri=http://localhost:" + port, properties.get(0));
+            assertTrue(properties.stream().anyMatch(property -> property.startsWith("-Dmicronaut.test.resources.server.access.token=")), properties::toString);
+            assertTrue(properties.contains("-Dmicronaut.test.resources.server.client.read.timeout=90"), properties::toString);
+            // the server runs with the settings of the project, and its output is kept
+            assertTrue(Files.readString(settings.resolve("server.args")).contains("-Dfake.greeting=hello"));
+            assertTrue(Files.readString(settings.resolve("server.log")).contains("environment of the project"));
+        } finally {
+            session.stop();
+        }
+
+        assertTrue(TestResourcesSession.running(settings).isEmpty());
+        assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+        assertFalse(Files.exists(settings.resolve("server.port")));
+        assertFalse(Files.exists(settings.resolve("server.args")));
+    }
+
+    @Test
+    void aServerOnThePortOfTheProjectIsWaitedForThere(@TempDir Path dir) throws Exception {
+        int port;
+        try (ServerSocket free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        Path settings = dir.resolve("settings");
+
+        TestResourcesSession session = TestResourcesSession.start(settings, configured(port, Map.of(), Map.of()), List.of(serverClasses()), java());
+        try {
+            assertTrue(session.started());
+            assertEquals("http://localhost:" + port, session.uri());
+            assertTrue(ServerUtils.isServerStarted(port));
+        } finally {
+            session.stop();
+        }
+        assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+    }
+
+    @Test
+    void aServerThatEndsAsItStartsFailsTheSessionAndLeavesNoSettings(@TempDir Path dir) throws Exception {
+        // a class path without the server: the JVM ends as it starts
+        Path empty = Files.createDirectories(dir.resolve("empty"));
+        Path settings = dir.resolve("settings");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> TestResourcesSession.start(settings, configured(null, Map.of(), Map.of()), List.of(empty), java()));
+
+        assertTrue(failure.getMessage().contains("The server of test resources did not start"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("ended as it started"), failure.getMessage());
+        assertFalse(Files.exists(settings.resolve("server.args")));
+    }
+
+    @Test
+    void aServerWhosePortCannotBeReadIsEndedAsTheSessionFails(@TempDir Path dir) throws Exception {
+        Path settings = dir.resolve("settings");
+        ProjectModel.TestResources configured = configured(null, Map.of("fake.port-file-content", "no port"), Map.of());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> TestResourcesSession.start(settings, configured, List.of(serverClasses()), java()));
+
+        assertTrue(failure.getMessage().contains("Its output is in " + settings.resolve("server.log")), failure.getMessage());
+        assertFalse(Files.exists(settings.resolve("server.port")));
+        assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+    }
+
+    @Test
+    void aSessionWithoutTheClassPathOfTheServerAsksForASync(@TempDir Path dir) {
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> TestResourcesSession.start(dir, configured(null, Map.of(), Map.of()), List.of(), java()));
+
+        assertTrue(failure.getMessage().contains("micronaut sync"), failure.getMessage());
+    }
+
+    @Test
+    void theSettingsOfAServerAnotherCommandStartedAreLeftToIt(@TempDir Path dir) throws Exception {
+        Path settings = Files.createDirectories(dir.resolve("settings"));
+        ServerUtils.writeServerSettings(settings, new ServerSettings(2, "theirs", null, null));
+        TestResourcesSession session = new TestResourcesSession(settings, new ServerSettings(1, "mine", null, null), true, null);
+
+        session.stop();
+
+        assertEquals(2, ServerUtils.readServerSettings(settings).orElseThrow().getPort());
+    }
+
+    @Test
+    void aSessionThatAttachedStopsNothing(@TempDir Path dir) throws Exception {
+        Path settings = Files.createDirectories(dir.resolve("settings"));
+        ServerUtils.writeServerSettings(settings, new ServerSettings(1, "mine", null, null));
+        TestResourcesSession session = new TestResourcesSession(settings, new ServerSettings(1, "mine", null, null), false, null);
+
+        session.stop();
+
+        assertTrue(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+        assertEquals(List.of("-Dmicronaut.test.resources.server.uri=http://localhost:1", "-Dmicronaut.test.resources.server.access.token=mine"),
+            session.properties());
+    }
+
+    @Test
+    void theArgfileQuotesWhatTheLauncherWouldSplitAndKeepsTheNativeAccessItIsGiven(@TempDir Path dir) throws Exception {
+        ServerUtils.ProcessParameters parameters = new ServerUtils.ProcessParameters() {
+            @Override
+            public String getMainClass() {
+                return "io.micronaut.testresources.server.TestResourcesService";
+            }
+
+            @Override
+            public Map<String, String> getSystemProperties() {
+                Map<String, String> properties = new java.util.LinkedHashMap<>();
+                properties.put("com.sun.management.jmxremote", null);
+                return properties;
+            }
+
+            @Override
+            public List<File> getClasspath() {
+                return List.of();
+            }
+
+            @Override
+            public List<String> getArguments() {
+                return List.of();
+            }
+
+            @Override
+            public List<String> getJvmArguments() {
+                return List.of("--enable-native-access=ALL-UNNAMED", "");
+            }
+        };
+
+        List<String> lines = TestResourcesSession.buildArgfileLines(parameters, configured(null, Map.of("quoted", "a \"b\" \\c"), Map.of()));
+
+        assertEquals(1, lines.stream().filter(line -> line.startsWith("--enable-native-access")).count(), lines::toString);
+        assertTrue(lines.contains("-Dcom.sun.management.jmxremote"), lines::toString);
+        Path argsFile = dir.resolve("server.args");
+        Files.writeString(argsFile, "left by another run");
+        TestResourcesSession.writeArgfile(argsFile, lines);
+        List<String> written = Files.readAllLines(argsFile);
+        assertTrue(written.contains("\"\""), written::toString);
+        assertTrue(written.contains("\"-Dquoted=a \\\"b\\\" \\\\c\""), written::toString);
+    }
+
+    private static ProjectModel.TestResources configured(Integer port, Map<String, String> properties, Map<String, String> environment) {
+        return new ProjectModel.TestResources(
+            true, true, null, port, false, List.of(), 90, null, null, null, 5, properties, environment, null, null, null, List.of());
+    }
+
+    // the classes of these tests, among which the server that stands in for that of test resources
+    private static Path serverClasses() throws URISyntaxException {
+        return Path.of(TestResourcesService.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+    }
+
+    private static Path java() {
+        return Path.of(System.getProperty("java.home"), "bin", "java");
     }
 }

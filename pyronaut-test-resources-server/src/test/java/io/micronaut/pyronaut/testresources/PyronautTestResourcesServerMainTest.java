@@ -511,6 +511,57 @@ class PyronautTestResourcesServerMainTest {
             int port = server.getAddress().getPort();
             assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "expected-token"));
             assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "wrong-token"));
+            assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, null));
+
+            // the status of a server is that of the one its settings name, which answers with their token
+            Path settingsDir = tempDir.resolve("identity-settings");
+            PyronautTestResourcesServerMain.DefaultServerManager manager = new PyronautTestResourcesServerMain.DefaultServerManager();
+            io.micronaut.testresources.buildtools.ServerUtils.writeServerSettings(settingsDir,
+                new io.micronaut.testresources.buildtools.ServerSettings(port, "expected-token", null, null));
+            PyronautTestResourcesServerMain.ServerStatus status = manager.status(settingsDir);
+            assertTrue(status.running());
+            assertEquals("http://localhost:" + port, status.uri());
+            io.micronaut.testresources.buildtools.ServerUtils.writeServerSettings(settingsDir,
+                new io.micronaut.testresources.buildtools.ServerSettings(port, "wrong-token", null, null));
+            assertFalse(manager.status(settingsDir).running());
+            assertEquals("", manager.status(settingsDir).uri());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aServerThatAnswersAsNoTestResourcesServerDoesIsNotOne() throws Exception {
+        assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(0, "token"));
+        int closed;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            closed = socket.getLocalPort();
+        }
+        assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(closed, "token"));
+
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            // a JSON array is what a server of an older version answers with
+            server.createContext("/requirements/entries", exchange -> {
+                byte[] body = " [\"datasources.default.url\"]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.createContext("/", exchange -> {
+                byte[] body = "<html></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "text/html");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            int port = server.getAddress().getPort();
+            assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, " "));
+            server.removeContext("/requirements/entries");
+            assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "token"));
         } finally {
             server.stop(0);
         }
