@@ -583,7 +583,7 @@ public final class MicronautMain {
         // The application is compiled against what it runs with, as development mode and a build compile it and
         // into the output development mode has: a source of it that imports what only the tests have does not
         // compile here either. The tests are compiled against what they have beside.
-        DevLaunchManifest described = manifest(directory, "runtime");
+        DevLaunchManifest described = manifest(directory, RUNTIME);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", classpath("test"))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
@@ -967,7 +967,7 @@ public final class MicronautMain {
                 installed.append(project.nodeModules().relativize(file)).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
             }
         }
-        return installed.append(jarsState(project.classpathFile("build"))).toString();
+        return installed.append(jarsState(project.classpathFile(BUILD))).toString();
     }
 
     /**
