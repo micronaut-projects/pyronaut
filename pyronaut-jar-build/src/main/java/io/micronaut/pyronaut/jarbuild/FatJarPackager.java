@@ -27,7 +27,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -140,8 +139,9 @@ public final class FatJarPackager {
                 writeMicronautServiceIndex(zip, written, roots);
                 archiveEntries = written.size();
             }
-            // a temporary file is readable by its owner alone: the jar is read by whoever runs it, a container's user too
-            readableByAll(temporary);
+            // a temporary file is readable by its owner alone: the jar has what any file written there has, as the
+            // umask of the build gives it
+            permissionsOfANewFile(temporary);
             move(temporary, output);
         } finally {
             Files.deleteIfExists(temporary);
@@ -485,10 +485,23 @@ public final class FatJarPackager {
         return entry;
     }
 
-    static void readableByAll(Path file) throws IOException {
+    /**
+     * Gives a file the permissions that a file created in its directory gets, which the umask of the process decides.
+     *
+     * @param file the file
+     * @throws IOException if the permissions cannot be read or set
+     */
+    static void permissionsOfANewFile(Path file) throws IOException {
         PosixFileAttributeView posix = Files.getFileAttributeView(file, PosixFileAttributeView.class);
-        if (posix != null) {
-            posix.setPermissions(PosixFilePermissions.fromString("rw-r--r--"));
+        if (posix == null) {
+            return;
+        }
+        Path probe = file.resolveSibling(file.getFileName() + ".mode");
+        Files.createFile(probe);
+        try {
+            posix.setPermissions(Files.getPosixFilePermissions(probe));
+        } finally {
+            Files.deleteIfExists(probe);
         }
     }
 
