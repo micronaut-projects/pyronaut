@@ -66,7 +66,7 @@ final class Packaging {
         return "# Written by micronaut build. The application is the jar beside this file: what it runs with is in it.\n"
             + "FROM " + safeBase + "\n"
             + "WORKDIR /app\n"
-            + "COPY " + safeJar + " /app/application.jar\n"
+            + "COPY --chown=65532:65532 " + safeJar + " /app/application.jar\n"
             // the port the server listens on where the configuration names none
             + "EXPOSE 8080\n"
             + "USER 65532\n"

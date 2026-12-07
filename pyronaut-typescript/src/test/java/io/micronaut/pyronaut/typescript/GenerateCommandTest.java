@@ -116,7 +116,7 @@ class GenerateCommandTest {
         assertEquals(List.of("orders/orders.controller.test.ts"), List.copyOf(resource.tests().keySet()));
         String kept = resource.sources().get("orders/orders.ts");
         assertTrue(kept.contains("@Singleton\n@OneObject\nexport class OrderStore {"), kept);
-        assertTrue(kept.contains("const order = { id: ++this.last, name: draft.name };"), kept);
+        assertTrue(kept.contains("const entry = { id: ++this.last, name: draft.name };"), kept);
         String controller = resource.sources().get("orders/orders.controller.ts");
         assertTrue(controller.contains("import { type Order, type OrderDraft, OrderStore } from \"./orders\";"), controller);
         assertTrue(controller.contains("constructor(private readonly orders: OrderStore) {"), controller);
@@ -124,6 +124,22 @@ class GenerateCommandTest {
         assertEquals(List.of("the project has no Micronaut Data for JDBC, so the orders are kept in memory"), resource.notes());
         resource.sources().values().forEach(text -> assertFalse(text.contains("{{"), text));
         resource.tests().values().forEach(text -> assertFalse(text.contains("{{"), text));
+    }
+
+    @Test
+    void theNamesOfAResourceDoNotTakeTheNamesOfTheLocalsOfItsCode() {
+        // a resource of drafts, or of ids, has a singular that is the name of a parameter of the store
+        for (String name : List.of("drafts", "ids", "entries", "createds")) {
+            GenerateCommand.Generated resource = GenerateCommand.generate("resource", name, PLAIN);
+            String store = resource.sources().values().iterator().next();
+            assertEquals(2, store.split("const entry = ", -1).length - 1, store);
+            for (String declared : List.of("draft", "id", "created")) {
+                assertFalse(store.contains("const " + declared + " "), store);
+            }
+            String test = resource.tests().values().iterator().next();
+            assertEquals(1, test.split("const created = ", -1).length - 1, test);
+            assertFalse(test.contains("const added = await added"), test);
+        }
     }
 
     @Test
@@ -202,7 +218,7 @@ class GenerateCommandTest {
     @Test
     void escapesReservedIdentifiersAndSupportsBigIntegerMigrations(@TempDir Path dir) throws IOException {
         GenerateCommand.Generated generated = GenerateCommand.generate("resource", "defaults", PLAIN);
-        assertTrue(generated.sources().get("defaults/defaults.ts").contains("const defaultValue ="),
+        assertTrue(generated.sources().get("defaults/defaults.ts").contains("const entry ="),
             generated.sources().get("defaults/defaults.ts"));
         assertEquals("Status", GenerateCommand.Names.singular("Statuses"));
         assertEquals("Person", GenerateCommand.Names.singular("People"));
@@ -210,5 +226,11 @@ class GenerateCommandTest {
         Path migrations = Files.createDirectories(dir.resolve("migrations"));
         Files.writeString(migrations.resolve("V99999999999999999999__big.sql"), "");
         assertEquals(new java.math.BigInteger("100000000000000000000"), FlywayMigrations.nextVersion(migrations));
+
+        Path parted = Files.createDirectories(dir.resolve("parted"));
+        Files.writeString(parted.resolve("V3__customers.sql"), "");
+        Files.writeString(parted.resolve("V4_2__orders.sql"), "");
+        Files.writeString(Files.createDirectories(parted.resolve("later")).resolve("V4.10.1__lines.sql"), "");
+        assertEquals(java.math.BigInteger.valueOf(5), FlywayMigrations.nextVersion(parted));
     }
 }

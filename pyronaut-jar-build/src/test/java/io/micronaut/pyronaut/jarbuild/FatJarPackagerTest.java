@@ -26,6 +26,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -648,5 +650,19 @@ class FatJarPackagerTest {
     }
 
     private record Source(String path, String contents) {
+    }
+
+    @Test
+    void theJarIsReadableByWhoeverRunsIt() throws Exception {
+        Path file = Files.createTempFile("application", ".jar");
+        try {
+            FatJarPackager.readableByAll(file);
+            if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+                assertEquals("rw-r--r--",
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 }

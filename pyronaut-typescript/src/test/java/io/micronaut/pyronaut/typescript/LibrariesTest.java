@@ -296,4 +296,17 @@ class LibrariesTest {
         assertTrue(merged.dependencies().exclusions().contains("commons-logging:commons-logging"));
         assertEquals(List.of("org.slf4j:slf4j-api"), merged.dependencies().artifactExclusions().get("io.micronaut:micronaut-http"));
     }
+
+    @Test
+    void aClassifiedJarIsAnotherArtifactThanTheJarOfItsModule() {
+        List<String> runtime = new ArrayList<>(List.of("io.netty:netty-transport-native-epoll:4.2.0"));
+        Libraries.addIfModuleAbsent(runtime, "io.netty:netty-transport-native-epoll:jar:linux-x86_64:4.2.0");
+        Libraries.addIfModuleAbsent(runtime, "io.netty:netty-transport-native-epoll:4.1.0");
+        Libraries.addIfModuleAbsent(runtime, "io.netty:netty-transport-native-epoll:jar:linux-x86_64:4.1.0");
+        Libraries.addIfModuleAbsent(runtime, "io.netty:netty-transport-native-epoll:pom:4.2.0");
+        assertEquals(List.of("io.netty:netty-transport-native-epoll:4.2.0",
+            "io.netty:netty-transport-native-epoll:jar:linux-x86_64:4.2.0",
+            "io.netty:netty-transport-native-epoll:pom:4.2.0"), runtime);
+        assertEquals(Libraries.identity("a:b"), Libraries.identity("a:b:jar:1"));
+    }
 }

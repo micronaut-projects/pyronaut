@@ -186,14 +186,13 @@ class AddCommandTest {
             Json.parse(Files.readString(project.resolve("resources/application.json"))));
         assertEquals("CREATE TABLE one (id INT);\n", Files.readString(project.resolve("resources/db/V1__schema.sql")));
         assertEquals("# The shop\n\nOurs.\n\n## Validation\n", Files.readString(project.resolve("README.md")));
-        assertEquals("sourceLanguage: typescript\nfeatures: [netty-server, validation]\ndefaultPackage: shop\n", Files.readString(project.resolve("micronaut-cli.yml")));
+        assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\ndefaultPackage: shop\n", Files.readString(project.resolve("micronaut-cli.yml")));
         assertEquals("node_modules/\ndist/\n", Files.readString(project.resolve(".gitignore")));
         assertEquals("export const ours = 1;\n", Files.readString(project.resolve("src/checks.ts")));
 
         assertEquals(List.of(
             ".gitignore: {}brought up to what Launch writes",
             "README.md: {}added to",
-            "micronaut-cli.yml: the features {}listed",
             "package.json: devDependencies.zod {}added",
             "package.json: io.micronaut.validation:micronaut-validation {}added to micronaut.dependencies.runtime",
             "package.json: io.micronaut.validation:micronaut-validation-processor {}added to micronaut.dependencies.build",
@@ -234,5 +233,40 @@ class AddCommandTest {
         assertEquals(List.of("z", "a"),
             ((Map<?, ?>) ((Map<?, ?>) ((Map<?, ?>) Json.parse(Files.readString(project.resolve("package.json"))))
                 .get("micronaut")).get("dependencies")).get("runtime"));
+    }
+
+    @Test
+    void theFeaturesAreNotListedWhileAFileOfThemIsLeft(@TempDir Path dir) throws IOException {
+        Path project = Files.createDirectories(dir.resolve("project"));
+        Path before = Files.createDirectories(dir.resolve("before"));
+        Path after = Files.createDirectories(dir.resolve("after"));
+        // the list of features is as Launch wrote it, so it would be brought up to date with the other files
+        Files.writeString(before.resolve(AddCommand.FEATURES_FILE), "features: [a]\n");
+        Files.writeString(project.resolve(AddCommand.FEATURES_FILE), "features: [a]\n");
+        Files.writeString(after.resolve(AddCommand.FEATURES_FILE), "features: [a, b]\n");
+        Files.writeString(before.resolve("config.txt"), "one\n");
+        Files.writeString(project.resolve("config.txt"), "changed by the project\n");
+        Files.writeString(after.resolve("config.txt"), "two\n");
+
+        AddCommand.Result result = AddCommand.merge(project, before, after, false);
+
+        assertFalse(result.left().isEmpty());
+        assertEquals("features: [a]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
+        assertTrue(result.done().stream().noneMatch(line -> line.startsWith(AddCommand.FEATURES_FILE)));
+    }
+
+    @Test
+    void aFileIsNotWrittenThroughALinkOutOfTheProject(@TempDir Path dir) throws IOException {
+        Path project = Files.createDirectories(dir.resolve("project"));
+        Path outside = Files.createDirectories(dir.resolve("outside"));
+        Path before = Files.createDirectories(dir.resolve("before"));
+        Path after = Files.createDirectories(dir.resolve("after/src"));
+        Files.createSymbolicLink(project.resolve("src"), outside);
+        Files.writeString(after.resolve("added.ts"), "export const added = 1;\n");
+
+        AddCommand.Result result = AddCommand.merge(project, before, after.getParent(), false);
+
+        assertFalse(result.left().isEmpty());
+        assertFalse(Files.exists(outside.resolve("added.ts")));
     }
 }

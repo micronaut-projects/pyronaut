@@ -28,16 +28,23 @@ import java.util.stream.Stream;
  */
 final class FlywayMigrations {
 
-    private static final Pattern MIGRATION = Pattern.compile("V(\\d+)__.*\\.sql");
+    // A version of Flyway has parts, separated by dots or underscores: V4_2 and V4.2 come after V4 and before V5
+    private static final Pattern MIGRATION = Pattern.compile("V(\\d+)(?:[._]\\d+)*__.*\\.sql");
 
     private FlywayMigrations() {
     }
 
+    /**
+     * @param migrations the directory of the migrations
+     * @return a whole version after that of every migration there: one more than the first part of the highest
+     * @throws IOException if the directory cannot be read
+     */
     static BigInteger nextVersion(Path migrations) throws IOException {
         BigInteger highest = BigInteger.ZERO;
         if (Files.isDirectory(migrations)) {
-            try (Stream<Path> files = Files.list(migrations)) {
-                for (Path file : files.toList()) {
+            // Flyway reads the migrations of the directories within the location too
+            try (Stream<Path> files = Files.walk(migrations)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
                     Matcher numbered = MIGRATION.matcher(file.getFileName().toString());
                     if (numbered.matches()) {
                         BigInteger version = new BigInteger(numbered.group(1));
