@@ -270,6 +270,7 @@ class LibrariesTest {
               "dependencies": { "lib-b": "1.0.0" },
               "micronaut": {
                 "packaging": { "format": "library" },
+                "repositories": ["maven-repo", "mavenCentral"],
                 "dependencies": { "runtime": [] }
               }
             }
@@ -292,6 +293,11 @@ class LibrariesTest {
         assertEquals(List.of("lib-b", "lib-a"), libs.all().stream().map(Libraries.Library::name).toList());
         var merged = libs.merged(loaded.model()).settings();
         assertTrue(merged.repositories().contains("https://repo.example.com"));
+        // a repository beside the library is found from the application's directory as well
+        assertTrue(merged.repositories().contains(libA.resolve("maven-repo").toString()), merged.repositories().toString());
+        assertTrue(merged.repositories().contains("mavenCentral"));
+        assertEquals(ws.resolve("lib-a/maven-repo").toString(), Libraries.declaredFrom(app, "../lib-a/maven-repo"));
+        assertEquals("file:repo", Libraries.declaredFrom(app, "file:repo"));
         assertTrue(merged.dependencies().boms().contains("com.example:lib-bom:1.0.0"));
         assertTrue(merged.dependencies().exclusions().contains("commons-logging:commons-logging"));
         assertEquals(List.of("org.slf4j:slf4j-api"), merged.dependencies().artifactExclusions().get("io.micronaut:micronaut-http"));

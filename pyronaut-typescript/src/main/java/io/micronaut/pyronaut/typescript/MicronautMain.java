@@ -55,6 +55,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -466,6 +467,19 @@ public final class MicronautMain {
      * @param text what it holds
      * @throws IOException if it cannot be written
      */
+    /**
+     * Writes a file whole where it does not hold the text already, and leaves it with the time it has otherwise.
+     *
+     * @param file the file
+     * @param text what it holds
+     * @throws IOException if it cannot be read or written
+     */
+    static void writeIfChanged(Path file, String text) throws IOException {
+        if (!Files.isRegularFile(file) || !Files.readString(file).equals(text)) {
+            write(file, text);
+        }
+    }
+
     static void write(Path file, String text) throws IOException {
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
@@ -709,12 +723,25 @@ public final class MicronautMain {
         return text.toString();
     }
 
+    /**
+     * @param project the project
+     * @param jar     the jar of the application
+     * @return the Dockerfile beside the jar that runs it, noted as what the build writes, which clean removes
+     * @throws IOException if it cannot be written
+     */
+    static Path dockerfile(Project project, Path jar) throws IOException {
+        TypeScriptProject.Settings settings = project.typescript();
+        Path dockerfile = jar.resolveSibling("Dockerfile");
+        writeIfChanged(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        recordOutput(project, dockerfile);
+        return dockerfile;
+    }
+
     // A container image of the jar: a Dockerfile beside it, and the image that docker or podman builds from the two
     private int containerImage(Path jar) throws IOException, InterruptedException {
         long started = System.nanoTime();
         TypeScriptProject.Settings settings = project.typescript();
-        Path dockerfile = jar.resolveSibling("Dockerfile");
-        write(dockerfile, Packaging.dockerfile(settings.baseImage(), jar.getFileName().toString(), settings.jvmOptions()));
+        Path dockerfile = dockerfile(project, jar);
         System.out.println(project.directory().relativize(dockerfile));
         String tool = Packaging.containerTool();
         if (tool == null) {
@@ -906,12 +933,22 @@ public final class MicronautMain {
     private List<Path> resourceRoots() throws IOException {
         List<Path> roots = new ArrayList<>(project.resourceRoots());
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
-        Path defaults = project.state().resolve("defaults");
         if (!configured && Files.isRegularFile(project.classpathFile("runtime")) && classpath("runtime").stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
-            write(defaults.resolve("logback.xml"), Packaging.logback());
-            roots.add(defaults);
+            roots.add(defaultLogging(project));
         }
         return roots;
+    }
+
+    /**
+     * @param project the project
+     * @return the directory of the command's configuration of Logback, written where it is not there as it is: a
+     *     build that writes it again changes the time the jar is told to be written again by
+     * @throws IOException if it cannot be written
+     */
+    static Path defaultLogging(Project project) throws IOException {
+        Path defaults = project.state().resolve("defaults");
+        writeIfChanged(defaults.resolve("logback.xml"), Packaging.logback());
+        return defaults;
     }
 
     // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
@@ -1414,33 +1451,40 @@ public final class MicronautMain {
             Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
             // and what the libraries depend on, which the application runs with as it runs with them, wherever npm
             // installed it: beside the application's packages, or in a library's own node_modules
-            Path root = npmRoot(kind, libraries);
+            List<Path> roots = npmRoots(project.nodeModules(), declaredNpmDependencies(libraries));
+            Path root = npmRoot(kind, roots);
             libraries.npmDependencies().stream().filter(name -> Files.isDirectory(root.resolve(name))).forEach(wanted::add);
             List<String> packages = List.copyOf(wanted);
             if (packages.isEmpty() || !Files.isDirectory(root)) {
                 deleteRecursively(output);
                 return 0;
             }
-            return npmModules(kind, root, packages, told, output, stamp, started);
+            // what npm wrote where it installed: a joined node_modules has links to packages and none of that
+            List<Path> installations = new ArrayList<>(NodeModules.installations(project.directory()));
+            roots.stream().skip(1).filter(installation -> !installations.contains(installation)).forEach(installations::add);
+            return npmModules(kind, root, installations, packages, told, output, stamp, started);
         }
     }
 
-    /**
-     * @param kind      what the modules are for
-     * @param libraries the libraries of the project
-     * @return the node_modules the modules are read from: the project's, joined, where a library has a package that
-     *     npm installed for it alone and not beside the project's, with the library's own, as Node.js would find
-     *     the package from the library
-     */
-    private Path npmRoot(String kind, Libraries libraries) throws IOException {
-        Path own = project.nodeModules();
+    // The directory of each library, with the npm packages it depends on
+    private static Map<Path, List<String>> declaredNpmDependencies(Libraries libraries) {
         Map<Path, List<String>> declared = new LinkedHashMap<>();
         for (Libraries.Library library : libraries.all()) {
             declared.put(library.project().directory(), library.project().npmDependencies());
         }
-        List<Path> roots = npmRoots(own, declared);
+        return declared;
+    }
+
+    /**
+     * @param kind  what the modules are for
+     * @param roots the node_modules to read packages from, the project's first
+     * @return the node_modules the modules are read from: the project's, joined, where a library has a package that
+     *     npm installed for it alone and not beside the project's, with the library's own, as Node.js would find
+     *     the package from the library
+     */
+    private Path npmRoot(String kind, List<Path> roots) throws IOException {
         if (roots.size() == 1) {
-            return own;
+            return roots.get(0);
         }
         Path joined = project.state().resolve("npm").resolve(kind + "-node_modules");
         NodeModules.join(joined, roots);
@@ -1488,9 +1532,9 @@ public final class MicronautMain {
         }
     }
 
-    private int npmModules(String kind, Path root, List<String> packages, List<String> told, Path output, Path stamp, long started)
+    private int npmModules(String kind, Path root, List<Path> installations, List<String> packages, List<String> told, Path output, Path stamp, long started)
         throws IOException, InterruptedException {
-        String inputs = digest(installedPackages(root, packages));
+        String inputs = digest(installedPackages(root, packages, installations) + jarsState(project.classpathFile("build")));
         // a package that is a link is one that is worked on beside the project: nothing here tells what changed in it
         boolean linked = packages.stream().anyMatch(name -> worked(root.resolve(name)));
         if (!linked && Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
@@ -1565,16 +1609,71 @@ public final class MicronautMain {
      * @param libraries the directory of each library, with the npm packages it depends on
      * @return the node_modules to read packages from: the project's, and that of each library that has a package
      *     there which the project's has not
+     * @throws IllegalStateException where the project and a library have versions of a package that are not
+     *     compatible: the application runs with one copy of each package, and one of them would be given the other's
      */
     static List<Path> npmRoots(Path own, Map<Path, List<String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         libraries.forEach((directory, packages) -> {
             Path installed = directory.resolve("node_modules");
+            for (String name : packages) {
+                checkCompatible(name, own.resolve(name), installed.resolve(name));
+            }
             if (packages.stream().anyMatch(name -> !Files.isDirectory(own.resolve(name)) && Files.isDirectory(installed.resolve(name)))) {
                 roots.add(installed);
             }
         });
         return roots;
+    }
+
+    // A package the application has and a library has a copy of its own of: the two are one copy at run time, which
+    // is the application's, and that is what the library gets only where npm would call the versions compatible
+    private static void checkCompatible(String name, Path application, Path library) {
+        if (!Files.isDirectory(application) || !Files.isDirectory(library)) {
+            return;
+        }
+        try {
+            if (Files.isSameFile(application, library)) {
+                return;
+            }
+        } catch (IOException e) {
+            // read below as two copies
+        }
+        String ours = packageVersion(application);
+        String theirs = packageVersion(library);
+        if (!Objects.equals(compatibility(ours), compatibility(theirs))) {
+            throw new IllegalStateException("The npm package " + name + " is installed twice, in versions that are not compatible: " + ours + " in "
+                + application + " for the application, and " + theirs + " in " + library + " for a library of it. The application runs with one"
+                + " copy of each package: install a version that both accept");
+        }
+    }
+
+    private static String packageVersion(Path directory) {
+        try {
+            return Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described
+                && described.get("version") instanceof String version ? version : null;
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * @param version a version of an npm package
+     * @return what a version compatible with it shares with it, as a caret range of npm reads it: the major version,
+     *     the minor below 1.0.0, and the whole version below 0.1.0
+     */
+    static String compatibility(String version) {
+        if (version == null) {
+            return null;
+        }
+        String[] parts = version.split("[.+-]", 4);
+        if (parts.length < 3) {
+            return version;
+        }
+        if (!parts[0].equals("0")) {
+            return parts[0];
+        }
+        return parts[1].equals("0") ? version : "0." + parts[1];
     }
 
     // A package that is a link to a directory in no node_modules: one that npm linked, as it is worked on
@@ -1590,21 +1689,31 @@ public final class MicronautMain {
         }
     }
 
-    private String installedPackages(Path root, List<String> packages) throws IOException {
+    /**
+     * @param root          the node_modules the packages are read from, which may be one the command joined
+     * @param packages      the packages named
+     * @param installations the node_modules npm installed in, which root is or links to
+     * @return what tells one installation of the packages from another
+     * @throws IOException if a file cannot be read
+     */
+    static String installedPackages(Path root, List<String> packages, List<Path> installations) throws IOException {
         StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
         List<Path> files = new ArrayList<>();
         for (String name : packages) {
             files.add(root.resolve(name).resolve("package.json"));
         }
-        for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
-            files.add(root.resolve(written));
+        // what npm, Yarn and pnpm write each time they install, a package the named ones depend on included
+        for (Path installation : installations) {
+            for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
+                files.add(installation.resolve(written));
+            }
         }
         for (Path file : files) {
             if (Files.isRegularFile(file)) {
-                installed.append(root.relativize(file)).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+                installed.append(file).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
             }
         }
-        return installed.append(jarsState(project.classpathFile("build"))).toString();
+        return installed.toString();
     }
 
     /**

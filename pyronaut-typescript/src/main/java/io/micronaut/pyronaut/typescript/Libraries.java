@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -212,7 +213,8 @@ final class Libraries {
         for (Library library : libraries) {
             ProjectModel.Settings libSettings = library.project().model().settings();
             if (libSettings.repositories() != null) {
-                repositories.addAll(libSettings.repositories());
+                // a repository the library names by a path is one beside the library, wherever the application is
+                libSettings.repositories().forEach(repository -> repositories.add(declaredFrom(library.project().directory(), repository)));
             }
             ProjectModel.Dependencies libDeps = libSettings.dependencies();
             for (String artifact : libDeps.runtime()) {
@@ -242,6 +244,22 @@ final class Libraries {
             settings.packaging(), dependencies, settings.run(), settings.controlPanel(), settings.build(),
             settings.test(), settings.sources(), settings.toolchain(), settings.validation(),
             settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+    }
+
+    /**
+     * @param directory  the directory of the project that names the repository
+     * @param repository a repository as a project names it
+     * @return the repository as the project means it from any other directory: a relative path is resolved against
+     *     the project's directory, and anything else is as it is
+     */
+    static String declaredFrom(Path directory, String repository) {
+        String value = repository == null ? "" : repository.trim();
+        String lower = value.toLowerCase(Locale.ROOT);
+        if (value.isEmpty() || value.contains("://") || lower.startsWith("file:") || lower.equals("mavencentral") || lower.equals("mavenlocal")) {
+            return repository;
+        }
+        Path path = Path.of(value);
+        return path.isAbsolute() ? repository : directory.resolve(path).toAbsolutePath().normalize().toString();
     }
 
     // An artifact the target has not got already, whatever its version: the project's own version comes first, and a
