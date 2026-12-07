@@ -344,8 +344,17 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the arguments
      */
     List<String> compilerOptions(boolean application) {
+        return compilerOptions(application, application ? processorOptions() : List.of());
+    }
+
+    /**
+     * @param application      whether the sources are the application's, not those of its tests
+     * @param processorOptions the options of the processors, as the configuration was read for this compile
+     * @return the arguments
+     */
+    List<String> compilerOptions(boolean application, List<String> processorOptions) {
         List<String> arguments = new ArrayList<>(List.of("--tsc", tsc().toString()));
-        arguments.addAll(sourceOptions(application));
+        arguments.addAll(sourceOptions(application, processorOptions));
         return arguments;
     }
 
@@ -355,18 +364,33 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      *     compiler
      */
     List<String> sourceOptions(boolean application) {
+        return sourceOptions(application, application ? processorOptions() : List.of());
+    }
+
+    // what the configuration switches on for the processors, as it is now
+    private List<String> processorOptions() {
+        try {
+            return ProcessorOptions.of(resourceRoots());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * @param application      whether the sources are the application's, not those of its tests
+     * @param processorOptions the options of the processors, as the configuration was read for this compile
+     * @return the arguments of the compile tool that say what the sources are compiled with and as, beside the
+     *     compiler
+     */
+    List<String> sourceOptions(boolean application, List<String> processorOptions) {
         List<String> arguments = new ArrayList<>();
         if (Files.isDirectory(nodeModules())) {
             arguments.addAll(List.of("--node-modules", nodeModules().toString()));
         }
         if (application) {
             arguments.addAll(List.of("--tests-in", tests.toString()));
-            try {
-                // what the configuration switches on, for a processor that reads it as the application is built
-                arguments.addAll(ProcessorOptions.of(resourceRoots()));
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            // what the configuration switches on, for a processor that reads it as the application is built
+            arguments.addAll(processorOptions);
         }
         if (application && library()) {
             // what depends on the library imports its sources by the name of the package
