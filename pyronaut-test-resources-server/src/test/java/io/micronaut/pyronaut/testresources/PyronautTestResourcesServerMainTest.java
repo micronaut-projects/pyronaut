@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PyronautTestResourcesServerMainTest {
+    private static final String TEST_RESOURCES_TYPE = "application/x-test-resources+binary";
 
     @TempDir
     Path tempDir;
@@ -489,22 +490,18 @@ class PyronautTestResourcesServerMainTest {
         try {
             server.createContext("/requirements/entries", exchange -> {
                 String token = exchange.getRequestHeaders().getFirst("Access-Token");
-                boolean json = "application/json".equals(exchange.getRequestHeaders().getFirst("Accept"));
-                byte[] body;
+                String accept = exchange.getRequestHeaders().getFirst("Accept");
+                byte[] body = new byte[0];
                 int code;
-                if ("expected-token".equals(token) || "binary-token".equals(token)) {
+                if (accept != null && !accept.contains("*/*") && !accept.contains(TEST_RESOURCES_TYPE)) {
+                    // as the controller of 4.3.1 does: it produces its own type alone and refuses a request for another
+                    code = 406;
+                } else if ("expected-token".equals(token)) {
                     code = 200;
-                    if ("binary-token".equals(token) || !json) {
-                        // what a 4.3.1 server answers in its own format
-                        exchange.getResponseHeaders().add("Content-Type", "application/x-test-resources+binary");
-                        body = new byte[] {0, 1, 2};
-                    } else {
-                        exchange.getResponseHeaders().add("Content-Type", "application/json");
-                        body = "[\"containers\"]".getBytes(StandardCharsets.UTF_8);
-                    }
+                    exchange.getResponseHeaders().add("Content-Type", TEST_RESOURCES_TYPE);
+                    body = new byte[] {0, 1, 2};
                 } else {
                     code = 401;
-                    body = new byte[0];
                 }
                 exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
                 exchange.getResponseBody().write(body);
@@ -513,7 +510,6 @@ class PyronautTestResourcesServerMainTest {
             server.start();
             int port = server.getAddress().getPort();
             assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "expected-token"));
-            assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "binary-token"));
             assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "wrong-token"));
         } finally {
             server.stop(0);

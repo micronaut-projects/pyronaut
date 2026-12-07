@@ -51,6 +51,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
 
     private static final String TEST_RESOURCES_PROPERTIES = ".micronaut/test-resources/test-resources.properties";
     private static final String TEST_RESOURCES_LOGS_DIR = ".micronaut/test-resources/logs";
+    private static final String UNKNOWN = "UNKNOWN";
     private static final Pattern ANSI_ESCAPE_PATTERN = Pattern.compile("\\u001B\\[[;?0-9]*[ -/]*[@-~]");
     private static final long POLL_MILLIS = 2000;
     private static final long MAX_BACKOFF_MILLIS = 8000;
@@ -104,62 +105,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
                 controller.setTestResourcesUnavailable("waiting for active test resources session");
                 return false;
             }
-            Connection session = connection.get();
-            String serverUri = session.serverUri();
-            String token = session.token();
-
-            HttpResponse<String> health = fetchInsights(serverUri, "/api/test-resources/health", token);
-            if (health.statusCode() == 401 || health.statusCode() == 403) {
-                logger.accept("[test-resources] insights auth failed with status " + health.statusCode()
-                    + "; using basic connection summary");
-                return showBasicSnapshot(session, null, controller);
-            }
-            if (health.statusCode() != 200) {
-                if (refreshControlPanelSnapshot(serverUri, token,
-                    "health endpoint failed with status " + health.statusCode(), controller)) {
-                    return true;
-                }
-                return showBasicSnapshot(session, "health endpoint failed with status " + health.statusCode(), controller);
-            }
-
-            HttpResponse<String> containers = fetchInsights(serverUri, "/api/test-resources/containers", token);
-            HttpResponse<String> propertiesResponse = fetchInsights(serverUri, "/api/test-resources/properties", token);
-            HttpResponse<String> errors = fetchInsights(serverUri, "/api/test-resources/errors", token);
-            if (containers.statusCode() != 200 || propertiesResponse.statusCode() != 200 || errors.statusCode() != 200) {
-                String reason = "insights endpoints failed (containers=" + containers.statusCode()
-                    + ", properties=" + propertiesResponse.statusCode()
-                    + ", errors=" + errors.statusCode() + ")";
-                if (refreshControlPanelSnapshot(serverUri, token, reason, controller)) {
-                    return true;
-                }
-                return showBasicSnapshot(session, reason, controller);
-            }
-
-            String healthStatus = TuiJsonCodec.jsonString(health.body(), "status");
-            String healthUri = TuiJsonCodec.jsonString(health.body(), "uri");
-            long healthPort = TuiJsonCodec.jsonLong(health.body(), "port");
-            String healthMessage = (healthStatus == null ? "UNKNOWN" : healthStatus)
-                + (healthUri == null ? "" : " @ " + healthUri)
-                + (healthPort >= 0 ? " (port " + healthPort + ")" : "");
-
-            ControlPanelProbe controlPanel = fetchControlPanelProbe(serverUri, token);
-            List<String> containerRows = TuiJsonCodec.summarizeArrayPayload(containers.body(), "containers");
-            List<String> propertyRows = TuiJsonCodec.summarizeArrayPayload(propertiesResponse.body(), "properties");
-            List<String> errorRows = TuiJsonCodec.summarizeArrayPayload(errors.body(), "errors");
-            if (controlPanel.snapshot() != null) {
-                if (containerRows.isEmpty()) {
-                    containerRows = controlPanel.snapshot().containers();
-                }
-                if (propertyRows.isEmpty()) {
-                    propertyRows = controlPanel.snapshot().properties();
-                }
-                if (errorRows.isEmpty()) {
-                    errorRows = controlPanel.snapshot().errors();
-                }
-            }
-
-            controller.setTestResourcesRunning(healthMessage, containerRows, propertyRows, errorRows);
-            return true;
+            return refreshFromInsights(connection.get(), controller, logger);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 // what asked for the refresh is told it was interrupted, and the panel still shows what is known
@@ -172,6 +118,66 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             controller.setTestResourcesError("insights refresh failed: " + e.getMessage());
             return false;
         }
+    }
+
+    // Shows what the insights endpoints of the server say, or what its control panel says where they fail
+    private boolean refreshFromInsights(Connection session,
+                                        UiController controller,
+                                        Consumer<String> logger) throws IOException, InterruptedException {
+        String serverUri = session.serverUri();
+        String token = session.token();
+
+        HttpResponse<String> health = fetchInsights(serverUri, "/api/test-resources/health", token);
+        if (health.statusCode() == 401 || health.statusCode() == 403) {
+            logger.accept("[test-resources] insights auth failed with status " + health.statusCode()
+                + "; using basic connection summary");
+            return showBasicSnapshot(session, null, controller);
+        }
+        if (health.statusCode() != 200) {
+            if (refreshControlPanelSnapshot(serverUri, token,
+                "health endpoint failed with status " + health.statusCode(), controller)) {
+                return true;
+            }
+            return showBasicSnapshot(session, "health endpoint failed with status " + health.statusCode(), controller);
+        }
+
+        HttpResponse<String> containers = fetchInsights(serverUri, "/api/test-resources/containers", token);
+        HttpResponse<String> propertiesResponse = fetchInsights(serverUri, "/api/test-resources/properties", token);
+        HttpResponse<String> errors = fetchInsights(serverUri, "/api/test-resources/errors", token);
+        if (containers.statusCode() != 200 || propertiesResponse.statusCode() != 200 || errors.statusCode() != 200) {
+            String reason = "insights endpoints failed (containers=" + containers.statusCode()
+                + ", properties=" + propertiesResponse.statusCode()
+                + ", errors=" + errors.statusCode() + ")";
+            if (refreshControlPanelSnapshot(serverUri, token, reason, controller)) {
+                return true;
+            }
+            return showBasicSnapshot(session, reason, controller);
+        }
+
+        String healthMessage = healthMessage(health.body());
+        ControlPanelProbe controlPanel = fetchControlPanelProbe(serverUri, token);
+        List<String> containerRows = TuiJsonCodec.summarizeArrayPayload(containers.body(), "containers");
+        List<String> propertyRows = TuiJsonCodec.summarizeArrayPayload(propertiesResponse.body(), "properties");
+        List<String> errorRows = TuiJsonCodec.summarizeArrayPayload(errors.body(), "errors");
+        ControlPanelSnapshot snapshot = controlPanel.snapshot();
+        if (snapshot != null) {
+            // the control panel fills in what the insights endpoints leave empty
+            containerRows = containerRows.isEmpty() ? snapshot.containers() : containerRows;
+            propertyRows = propertyRows.isEmpty() ? snapshot.properties() : propertyRows;
+            errorRows = errorRows.isEmpty() ? snapshot.errors() : errorRows;
+        }
+
+        controller.setTestResourcesRunning(healthMessage, containerRows, propertyRows, errorRows);
+        return true;
+    }
+
+    private static String healthMessage(String healthBody) {
+        String healthStatus = TuiJsonCodec.jsonString(healthBody, "status");
+        String healthUri = TuiJsonCodec.jsonString(healthBody, "uri");
+        long healthPort = TuiJsonCodec.jsonLong(healthBody, "port");
+        return (healthStatus == null ? UNKNOWN : healthStatus)
+            + (healthUri == null ? "" : " @ " + healthUri)
+            + (healthPort >= 0 ? " (port " + healthPort + ")" : "");
     }
 
     boolean refreshControlPanelSnapshot(String serverUri,
@@ -251,7 +257,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             logger.accept("[endpoints] health endpoint returned status " + response.statusCode());
             return;
         }
-        String status = TuiJsonCodec.firstNonBlank(TuiJsonCodec.jsonString(response.body(), "status"), "UNKNOWN");
+        String status = TuiJsonCodec.firstNonBlank(TuiJsonCodec.jsonString(response.body(), "status"), UNKNOWN);
         controller.setManagementHealth(healthLinkUri == null ? healthUri : healthLinkUri, status);
     }
 
@@ -265,7 +271,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             return new ControlPanelProbe(null, false, "docker=" + docker.statusCode() + ", panel=" + panels.statusCode());
         }
 
-        String dockerStatus = TuiJsonCodec.firstNonBlank(TuiJsonCodec.jsonString(docker.body(), "dockerStatus"), "UNKNOWN");
+        String dockerStatus = TuiJsonCodec.firstNonBlank(TuiJsonCodec.jsonString(docker.body(), "dockerStatus"), UNKNOWN);
         long running = TuiJsonCodec.jsonLong(docker.body(), "runningContainers");
         List<String> starting = TuiJsonCodec.summarizeArrayPayload(docker.body(), "startingContainers");
         List<String> pulling = TuiJsonCodec.summarizeArrayPayload(docker.body(), "pullingContainers");

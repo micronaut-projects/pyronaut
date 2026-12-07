@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Loads proxy settings from environment variables, Pyronaut settings, or Maven settings.
@@ -112,8 +113,13 @@ public final class ProxyConfigurationLoader {
     }
 
     private Optional<ProxyConfiguration> loadFromPyronautSettings() {
+        JsonNode table = readPyronautProxyTable();
+        return table == null ? Optional.empty() : proxyFromPyronautTable(table);
+    }
+
+    private JsonNode readPyronautProxyTable() {
         if (!Files.isRegularFile(pyronautSettingsPath)) {
-            return Optional.empty();
+            return null;
         }
         String contents;
         try {
@@ -133,12 +139,13 @@ public final class ProxyConfigurationLoader {
             throw new ProjectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: expected a table");
         }
         JsonNode table = parseResult.get("proxy");
-        if (table == null) {
-            return Optional.empty();
-        }
-        if (!table.isObject()) {
+        if (table != null && !table.isObject()) {
             throw new ProjectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: 'proxy' must be a table");
         }
+        return table;
+    }
+
+    private Optional<ProxyConfiguration> proxyFromPyronautTable(JsonNode table) {
         String url = trimToNull(stringValue(table, "url"));
         String nonProxyHosts = trimToNull(stringValue(table, "nonProxyHosts"));
         if (nonProxyHosts == null) {
@@ -149,44 +156,24 @@ public final class ProxyConfigurationLoader {
             ? null
             : parseProxyUrl(url, nonProxyHosts, SOURCE_PYRONAUT);
 
-        String host = trimToNull(stringValue(table, "host"));
-        if (host == null && parsed != null) {
-            host = parsed.host();
-        }
+        String host = orFromUrl(trimToNull(stringValue(table, "host")), parsed, ProxyConfiguration::host);
         if (host == null) {
             return Optional.empty();
         }
 
-        String protocol = trimToNull(stringValue(table, "protocol"));
-        if (protocol == null && parsed != null) {
-            protocol = parsed.protocol();
-        }
+        String protocol = orFromUrl(trimToNull(stringValue(table, "protocol")), parsed, ProxyConfiguration::protocol);
         if (protocol == null) {
             protocol = "http";
         }
 
-        Integer port = toValidatedPort(longValue(table, "port"));
-        if (port == null && parsed != null) {
-            port = parsed.port();
-        }
+        Integer port = orFromUrl(toValidatedPort(longValue(table, "port")), parsed, ProxyConfiguration::port);
         if (port == null) {
             port = defaultPort(protocol);
         }
 
-        String username = trimToNull(stringValue(table, "username"));
-        if (username == null && parsed != null) {
-            username = parsed.username();
-        }
-
-        String password = trimToNull(stringValue(table, "password"));
-        if (password == null && parsed != null) {
-            password = parsed.password();
-        }
-
-        String effectiveNonProxyHosts = nonProxyHosts;
-        if (effectiveNonProxyHosts == null && parsed != null) {
-            effectiveNonProxyHosts = parsed.nonProxyHosts();
-        }
+        String username = orFromUrl(trimToNull(stringValue(table, "username")), parsed, ProxyConfiguration::username);
+        String password = orFromUrl(trimToNull(stringValue(table, "password")), parsed, ProxyConfiguration::password);
+        String effectiveNonProxyHosts = orFromUrl(nonProxyHosts, parsed, ProxyConfiguration::nonProxyHosts);
 
         return Optional.of(new ProxyConfiguration(
             SOURCE_PYRONAUT,
@@ -197,6 +184,13 @@ public final class ProxyConfigurationLoader {
             password,
             normalizeNonProxyHosts(effectiveNonProxyHosts)
         ));
+    }
+
+    /**
+     * The value of a setting of the table, or the same part of the proxy URL when the table leaves the setting out.
+     */
+    private static <T> T orFromUrl(T value, ProxyConfiguration parsed, Function<ProxyConfiguration, T> fromUrl) {
+        return value == null && parsed != null ? fromUrl.apply(parsed) : value;
     }
 
     private Optional<ProxyConfiguration> loadFromMavenSettings() {

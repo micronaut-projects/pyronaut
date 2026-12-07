@@ -251,7 +251,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directories of resources of the application that exist: its own, and those the project adds
      */
     List<Path> resourceRoots() {
-        return roots(model.settings().sources().resources(), model.settings().sources().additionalResources());
+        return roots(resources(), model.settings().sources().additionalResources());
     }
 
     /**
@@ -267,20 +267,19 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directories of resources of the tests that exist
      */
     List<Path> testResourceRoots() {
-        return roots(model.settings().sources().testResources(), model.settings().sources().additionalTestResources());
+        return roots(testResourcesDirectory(), model.settings().sources().additionalTestResources());
     }
 
-    private List<Path> roots(String first, List<String> others) {
+    // a blank directory of the project is its default one, as resources() and testResourcesDirectory() read it
+    private List<Path> roots(Path first, List<String> others) {
         List<Path> roots = new ArrayList<>();
-        List<String> named = new ArrayList<>();
-        if (first != null && !first.isBlank()) {
-            named.add(first);
-        }
+        List<Path> named = new ArrayList<>();
+        named.add(first);
         if (others != null) {
-            named.addAll(others);
+            others.forEach(name -> named.add(directory.resolve(name)));
         }
-        for (String name : named) {
-            Path root = directory.resolve(name).normalize();
+        for (Path name : named) {
+            Path root = name.normalize();
             if (Files.isDirectory(root) && !roots.contains(root)) {
                 roots.add(root);
             }
@@ -408,7 +407,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      * @return the directory of the configuration and other resources of the application, where the project has one
      */
     Path resources() {
-        return directory.resolve(model.settings().sources().resources());
+        return directory.resolve(text(model.settings().sources().resources(), "resources"));
+    }
+
+    /**
+     * @return the directory of the resources of the tests, which the tests find before those of the application
+     */
+    Path testResourcesDirectory() {
+        return directory.resolve(text(model.settings().sources().testResources(), "test-resources"));
     }
 
     /**
@@ -502,7 +508,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             return Path.of(configured);
         }
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String platform = platformOf(os);
         String arch = System.getProperty("os.arch", "");
         String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
         Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpu).resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
@@ -510,5 +516,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalStateException("The TypeScript compiler is not installed: " + executable + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
         }
         return executable;
+    }
+
+    // The name of the operating system in the names of the packages of the TypeScript compiler
+    private static String platformOf(String os) {
+        if (os.contains("mac")) {
+            return "darwin";
+        }
+        return os.contains("win") ? "win32" : "linux";
     }
 }
