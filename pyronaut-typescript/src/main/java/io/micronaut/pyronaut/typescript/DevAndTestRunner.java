@@ -171,7 +171,8 @@ final class DevAndTestRunner {
         if (options.watch()) {
             Set<String> started = Set.copyOf(needed);
             Set<Path> roots = new LinkedHashSet<>(List.of(project.sources(), project.tests()));
-            long[] seen = {sourcesState(roots)};
+            // the first poll reads the imports again: a test edited while the modules were read is one it sees
+            long[] seen = {Long.MIN_VALUE};
             watching = () -> {
                 TestSources.write(sources, project);
                 long state = sourcesState(roots);
