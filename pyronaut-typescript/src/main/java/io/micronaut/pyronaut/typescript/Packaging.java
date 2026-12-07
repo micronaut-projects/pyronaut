@@ -134,7 +134,7 @@ final class Packaging {
             .replaceAll("\\.{2,}", "-")
             .replaceAll("_{3,}", "-")
             .replaceAll("-{2,}", "-")
-            .replaceAll("^[._-]+|[._-]+$", "");
+            .replaceAll("(?:^[._-]+)|(?:[._-]+$)", "");
         if (plain.isEmpty()) {
             plain = "app";
         } else if (plain.length() > 128) {

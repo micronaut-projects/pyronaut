@@ -201,7 +201,7 @@ final class NodeModules {
             if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
                 throw e;
             }
-            Process process = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J", link.toString(), target.toString())
+            Process process = new ProcessBuilder(windowsCommandProcessor(), "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true)
                 .start();
             try {
@@ -238,5 +238,17 @@ final class NodeModules {
         try (Stream<Path> entries = Files.list(directory)) {
             return entries.sorted().toList();
         }
+    }
+
+    // The command processor of Windows where Windows installs it, before one that the PATH may name elsewhere
+    private static String windowsCommandProcessor() {
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            Path installed = Path.of(systemRoot, "System32", "cmd.exe");
+            if (Files.isExecutable(installed)) {
+                return installed.toString();
+            }
+        }
+        return "cmd.exe";
     }
 }
