@@ -69,6 +69,20 @@ public final class MicronautMain {
           --inspect[=<port>]         For run, dev and test: a debugger attaches to the JavaScript, at
                                      port 9229 unless another is named; --inspect-brk has the
                                      JavaScript wait for it
+
+        What the application runs with, and the image it is put in, are named in the "micronaut" field
+        of package.json:
+
+          "micronaut": {
+            "jvm": { "options": ["-Xmx384m"] },
+            "container": {
+              "baseImage": "container-registry.oracle.com/graalvm/jdk:25",
+              "image": "registry.example.com/shop:1.0.0"
+            }
+          }
+
+        micronaut build --format docker-jvm then writes dist/Dockerfile, which runs the jar with those
+        options on that image, and builds the image of that name with docker or podman.
         """;
 
     private MicronautMain() {

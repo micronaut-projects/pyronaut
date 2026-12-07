@@ -199,6 +199,11 @@ final class DevAndTestRunner {
     static List<String> testPatterns(Project project, List<String> selected) {
         List<String> patterns = new ArrayList<>();
         for (String named : selected) {
+            // a pattern is no file: on Windows, a name with a star or a question mark is no path at all
+            if (named.contains("*") || named.contains("?")) {
+                patterns.add(named);
+                continue;
+            }
             Path found = null;
             try {
                 Path given = Path.of(named);

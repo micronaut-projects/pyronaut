@@ -29,8 +29,10 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -49,30 +51,67 @@ final class NpmModuleBuilder {
 
     static int build(Project project, Libraries libraries, JvmCommand jvm, String kind, List<String> named, List<String> told)
         throws IOException, InterruptedException {
-        Set<String> libraryNames = libraries.names();
-        Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
-        Path nodeModules = project.nodeModules();
-        libraries.npmDependencies().stream().filter(name -> Files.isDirectory(nodeModules.resolve(name))).forEach(wanted::add);
-        List<String> packages = List.copyOf(wanted);
-        Path output = project.npmModules(kind);
-        if (packages.isEmpty() || !Files.isDirectory(nodeModules)) {
-            JvmCommand.deleteRecursively(output);
-            return 0;
-        }
         long started = System.nanoTime();
+        Path output = project.npmModules(kind);
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
         // Another command of the project, development mode beside a build, writes the same modules: one at a time
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.lock()) {
-            return build(project, libraries, jvm, packages, told, output, stamp, started);
+            // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
+            Set<String> libraryNames = libraries.names();
+            Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
+            // and what the libraries depend on, which the application runs with as it runs with them, wherever npm
+            // installed it: beside the application's packages, or in a library's own node_modules
+            Path root = npmRoot(project, kind, libraries);
+            libraries.npmDependencies().stream().filter(name -> Files.isDirectory(root.resolve(name))).forEach(wanted::add);
+            List<String> packages = List.copyOf(wanted);
+            if (packages.isEmpty() || !Files.isDirectory(root)) {
+                JvmCommand.deleteRecursively(output);
+                return 0;
+            }
+            return build(project, libraries, jvm, root, packages, told, output, stamp, started);
         }
     }
 
-    private static int build(Project project, Libraries libraries, JvmCommand jvm, List<String> packages, List<String> told,
+    // The node_modules the modules are read from: the project's, joined, where a library has a package that npm
+    // installed for it alone and not beside the project's, with the library's own, as Node.js would find the package
+    // from the library
+    private static Path npmRoot(Project project, String kind, Libraries libraries) throws IOException {
+        Path own = project.nodeModules();
+        Map<Path, List<String>> declared = new LinkedHashMap<>();
+        for (Libraries.Library library : libraries.all()) {
+            declared.put(library.project().directory(), library.project().npmDependencies());
+        }
+        List<Path> roots = npmRoots(own, declared);
+        if (roots.size() == 1) {
+            return own;
+        }
+        Path joined = project.state().resolve("npm").resolve(kind + "-node_modules");
+        NodeModules.join(joined, roots);
+        return joined;
+    }
+
+    /**
+     * @param own       the node_modules of the project
+     * @param libraries the directory of each library, with the npm packages it depends on
+     * @return the node_modules to read packages from: the project's, and that of each library that has a package
+     *     there which the project's has not
+     */
+    static List<Path> npmRoots(Path own, Map<Path, List<String>> libraries) {
+        List<Path> roots = new ArrayList<>(List.of(own));
+        libraries.forEach((directory, packages) -> {
+            Path installed = directory.resolve("node_modules");
+            if (packages.stream().anyMatch(name -> !Files.isDirectory(own.resolve(name)) && Files.isDirectory(installed.resolve(name)))) {
+                roots.add(installed);
+            }
+        });
+        return roots;
+    }
+
+    private static int build(Project project, Libraries libraries, JvmCommand jvm, Path nodeModules, List<String> packages, List<String> told,
                              Path output, Path stamp, long started) throws IOException, InterruptedException {
-        Path nodeModules = project.nodeModules();
-        String inputs = JvmCommand.digest(installedPackages(project, libraries, packages));
+        String inputs = JvmCommand.digest(installedPackages(project, nodeModules, packages));
         if (Files.isDirectory(output) && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)) {
             return 0;
         }
@@ -173,7 +212,10 @@ final class NpmModuleBuilder {
     }
 
     static String installedPackages(Project project, Libraries libraries, List<String> packages) throws IOException {
-        Path nodeModules = project.nodeModules();
+        return installedPackages(project, project.nodeModules(), packages);
+    }
+
+    static String installedPackages(Project project, Path nodeModules, List<String> packages) throws IOException {
         StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
         for (String name : packages) {
             Path pkgDir = nodeModules.resolve(name);

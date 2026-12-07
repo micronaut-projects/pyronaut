@@ -143,18 +143,18 @@ final class GenerateTemplates {
             }
 
             add(draft: {{Singular}}Draft): {{Singular}} {
-                const {{singular}} = { id: ++this.last, name: draft.name };
-                this.kept.set({{singular}}.id, {{singular}});
-                return {{singular}};
+                const entry = { id: ++this.last, name: draft.name };
+                this.kept.set(entry.id, entry);
+                return entry;
             }
 
             change(id: int, draft: {{Singular}}Draft): {{Singular}} | null {
                 if (!this.kept.has(id)) {
                     return null;
                 }
-                const {{singular}} = { id, name: draft.name };
-                this.kept.set(id, {{singular}});
-                return {{singular}};
+                const entry = { id, name: draft.name };
+                this.kept.set(id, entry);
+                return entry;
             }
 
             remove(id: int): boolean {
@@ -307,17 +307,17 @@ final class GenerateTemplates {
             it("are added, read, changed, listed and removed", async () => {
                 const added = await send("POST", "{{path}}", { name: "first" });
                 expect(added.status).toBe(201);
-                const {{singular}} = await added.json();
-                expect({{singular}}).toEqual({ id: {{singular}}.id, name: "first" });
+                const created = await added.json();
+                expect(created).toEqual({ id: created.id, name: "first" });
 
-                expect(await (await send("GET", "{{path}}/" + {{singular}}.id)).json()).toEqual({{singular}});
+                expect(await (await send("GET", "{{path}}/" + created.id)).json()).toEqual(created);
 
-                const changed = await send("PUT", "{{path}}/" + {{singular}}.id, { name: "second" });
-                expect(await changed.json()).toEqual({ id: {{singular}}.id, name: "second" });
-                expect(await (await send("GET", "{{path}}")).json()).toContainEqual({ id: {{singular}}.id, name: "second" });
+                const changed = await send("PUT", "{{path}}/" + created.id, { name: "second" });
+                expect(await changed.json()).toEqual({ id: created.id, name: "second" });
+                expect(await (await send("GET", "{{path}}")).json()).toContainEqual({ id: created.id, name: "second" });
 
-                expect((await send("DELETE", "{{path}}/" + {{singular}}.id)).status).toBe(204);
-                expect((await send("GET", "{{path}}/" + {{singular}}.id)).status).toBe(404);
+                expect((await send("DELETE", "{{path}}/" + created.id)).status).toBe(204);
+                expect((await send("GET", "{{path}}/" + created.id)).status).toBe(404);
             });
         });
         """;
