@@ -68,6 +68,10 @@ final class BomResolver {
             && (configured == null || configured.boms() == null || configured.boms().isEmpty())) {
             return List.of();
         }
+        if (platformVersion == null) {
+            // a model that names only the core version takes the platform of the same version
+            platformVersion = coreVersion;
+        }
         Map<String, Dependency> managed = new LinkedHashMap<>();
         LinkedHashSet<String> visitedBoms = new LinkedHashSet<>();
         if (configured != null && configured.boms() != null) {

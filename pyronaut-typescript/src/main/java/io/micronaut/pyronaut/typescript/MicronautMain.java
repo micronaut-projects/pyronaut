@@ -31,11 +31,14 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -663,7 +666,23 @@ public final class MicronautMain {
             "-Dpyronaut.dev.test.sources=" + sources));
         properties.addAll(testResources());
         // a test file that is added while the tests are watched is one the listener is told the source of as well
-        return develop(directory, launcher(classpath, properties, manifest), options.watch() ? () -> writeTestSources(sources) : null);
+        // and a test that imports an installed package no test imported before has its modules read: the launcher
+        // starts again, as for a changed project file
+        Step watching = null;
+        if (options.watch()) {
+            Set<String> started = Set.copyOf(needed);
+            long[] seen = {sourcesState()};
+            watching = () -> {
+                writeTestSources(sources);
+                long state = sourcesState();
+                if (state == seen[0]) {
+                    return false;
+                }
+                seen[0] = state;
+                return !Set.copyOf(project.testPackages()).equals(started);
+            };
+        }
+        return develop(directory, launcher(classpath, properties, manifest), watching);
     }
 
     // What the launcher is told of the project in either mode
@@ -809,6 +828,16 @@ public final class MicronautMain {
         }
         long started = System.nanoTime();
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
+        // Another command of the project, development mode beside a build, writes the same modules: one at a time
+        Files.createDirectories(stamp.getParent());
+        try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = channel.lock()) {
+            return npmModules(kind, packages, told, output, stamp, started);
+        }
+    }
+
+    private int npmModules(String kind, List<String> packages, List<String> told, Path output, Path stamp, long started)
+        throws IOException, InterruptedException {
         String inputs = digest(installedPackages(packages));
         // a package that is a link is one that is worked on beside the project: nothing here tells what changed in it
         boolean linked = packages.stream().anyMatch(name -> Files.isSymbolicLink(project.nodeModules().resolve(name)));
@@ -818,10 +847,17 @@ public final class MicronautMain {
         // Written beside what is there, and put in its place when it is whole. A run that fails leaves what was
         // there, and development mode that runs meanwhile has the directory on its class path for all but the
         // time of two renames.
-        Path staged = output.resolveSibling(output.getFileName() + ".new");
-        Path replaced = output.resolveSibling(output.getFileName() + ".old");
-        deleteRecursively(staged);
-        deleteRecursively(replaced);
+        Path staged = output.resolveSibling(output.getFileName() + ".new-" + ProcessHandle.current().pid());
+        Path replaced = output.resolveSibling(output.getFileName() + ".old-" + ProcessHandle.current().pid());
+        // what a command that ended before it was done left: none is at work, since this one holds the lock
+        if (Files.isDirectory(output.getParent())) {
+            try (Stream<Path> siblings = Files.list(output.getParent())) {
+                for (Path left : siblings.filter(sibling -> sibling.getFileName().toString().startsWith(output.getFileName() + ".new-")
+                    || sibling.getFileName().toString().startsWith(output.getFileName() + ".old-")).toList()) {
+                    deleteRecursively(left);
+                }
+            }
+        }
         List<String> command = java(classpath("build"));
         // a tool of the build has no logger either, and SLF4J is not to say so on every run
         command.add("-Dslf4j.internal.verbosity=ERROR");
@@ -895,7 +931,28 @@ public final class MicronautMain {
                 installed.append(project.nodeModules().relativize(file)).append(' ').append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis()).append('\n');
             }
         }
-        return installed.append(Files.readString(project.classpathFile("build"))).toString();
+        return installed.append(jarsState(project.classpathFile("build"))).toString();
+    }
+
+    /**
+     * @param classpathFile a class path, a jar a line
+     * @return the jars by what they are as well as where: a snapshot jar is written again where it was, and its size
+     *     and time tell one from the other
+     */
+    static String jarsState(Path classpathFile) throws IOException {
+        StringBuilder state = new StringBuilder();
+        for (String entry : Files.readAllLines(classpathFile)) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            Path jar = Path.of(entry.trim());
+            state.append(entry.trim());
+            if (Files.isRegularFile(jar)) {
+                state.append(' ').append(Files.size(jar)).append(' ').append(Files.getLastModifiedTime(jar).toMillis());
+            }
+            state.append('\n');
+        }
+        return state.toString();
     }
 
     // The directories of the application on its class path: its classes, its npm packages, its resources
@@ -1044,8 +1101,12 @@ public final class MicronautMain {
             boolean changed = false;
             try {
                 while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    if (whileRunning != null) {
-                        whileRunning.run();
+                    if (whileRunning != null && whileRunning.run()) {
+                        changed = true;
+                        System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
+                        process.destroy();
+                        process.waitFor();
+                        break;
                     }
                     long now = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : written;
                     if (now != written) {
@@ -1130,10 +1191,39 @@ public final class MicronautMain {
         }
     }
 
+    private long sourcesState() throws IOException {
+        return sourcesState(new LinkedHashSet<>(List.of(project.sources(), project.tests())));
+    }
+
+    /**
+     * @param roots directories of sources
+     * @return what changes when a source file is added, removed or written: their number and the time the last was
+     *     written
+     */
+    static long sourcesState(Set<Path> roots) throws IOException {
+        long count = 0;
+        long latest = 0;
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).toList()) {
+                    count++;
+                    latest = Math.max(latest, Files.getLastModifiedTime(file).toMillis());
+                }
+            }
+        }
+        return count * 31 + latest;
+    }
+
     // What is done every half second while the launcher runs
     @FunctionalInterface
     private interface Step {
-        void run() throws IOException;
+        /**
+         * @return whether the launcher is to start again
+         */
+        boolean run() throws IOException;
     }
 
     /**
