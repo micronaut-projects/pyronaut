@@ -32,6 +32,8 @@ import java.util.Map;
 public record ProjectModel(Project project,
                              BuildSystem buildSystem,
                              Settings settings) {
+    private static final String JVM_MODE = "jvm";
+    private static final String NATIVE_MODE = "native";
 
     /**
      * Project table.
@@ -140,13 +142,13 @@ public record ProjectModel(Project project,
      * Supported production packaging formats.
      */
     public enum PackagingFormat {
-        FAT_JAR("fat-jar", "jvm"),
-        WHEEL_JVM("wheel-jvm", "jvm"),
-        WHEEL_NATIVE("wheel-native", "native"),
-        WHEEL_CREMA("wheel-crema", "native"),
-        DOCKER_JVM("docker-jvm", "jvm"),
-        DOCKER_NATIVE("docker-native", "native"),
-        DOCKER_CREMA("docker-crema", "native");
+        FAT_JAR("fat-jar", JVM_MODE),
+        WHEEL_JVM("wheel-jvm", JVM_MODE),
+        WHEEL_NATIVE("wheel-native", NATIVE_MODE),
+        WHEEL_CREMA("wheel-crema", NATIVE_MODE),
+        DOCKER_JVM("docker-jvm", JVM_MODE),
+        DOCKER_NATIVE("docker-native", NATIVE_MODE),
+        DOCKER_CREMA("docker-crema", NATIVE_MODE);
 
         private final String value;
         private final String legacyMode;

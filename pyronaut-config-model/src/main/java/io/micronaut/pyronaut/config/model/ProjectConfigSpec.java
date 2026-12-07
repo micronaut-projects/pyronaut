@@ -24,6 +24,8 @@ import java.util.List;
  */
 @SuppressWarnings({"checkstyle:DeclarationOrder", "checkstyle:InnerTypeLast"})
 public final class ProjectConfigSpec {
+    private static final String RESTART = "restart";
+    private static final String PROCESS = "process";
 
     private ProjectConfigSpec() {
     }
@@ -203,8 +205,8 @@ public final class ProjectConfigSpec {
             + "the running JVM or native executable when it supports test mode. The native executable relaunches "
             + "when it reaches the generation limit. 'process' starts a fresh test process on every run, as do "
             + "external Maven or Gradle builds and launchers without test mode.",
-        "restart",
-        List.of("restart", "process")
+        RESTART,
+        List.of(RESTART, PROCESS)
     );
     public static final FieldSpec PYRONAUT_TEST_REPORT_PATH = string(
         "tool.pyronaut.test.report-path",
@@ -298,8 +300,8 @@ public final class ProjectConfigSpec {
             + "process and starts the application again in a new class loader, keeping the JVM, the dependencies "
             + "and the guest language runtime loaded; 'process' starts a new process for every change. The native "
             + "toolchain always starts a new process.",
-        "restart",
-        List.of("restart", "process")
+        RESTART,
+        List.of(RESTART, PROCESS)
     );
     public static final FieldSpec PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES = stringArray(
         "tool.pyronaut.sources.additional-test-resources",
