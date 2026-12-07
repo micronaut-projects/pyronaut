@@ -159,6 +159,30 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void syncWritesTheSchemaOfTheConfigurationAndNamesItInTheConfigurationInJson() throws IOException, URISyntaxException {
+        // a module of the runtime class path that describes what it is configured with
+        Path module = directory.resolve("module");
+        Path schemas = Files.createDirectories(module.resolve("META-INF/micronaut-configuration-schemas"));
+        Files.writeString(schemas.resolve("greeting.json"), """
+            {"x-micronaut": {"prefix": "greeting"}, "type": "object", "properties": {"word": {"type": "string"}}}
+            """);
+        Path testClasses = Path.of(TypeScriptApplication.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        writeClasspath("runtime", List.of(testClasses.toString(), module.toString()));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+
+        assertEquals(0, command("sync"), this::err);
+        Path schema = project.resolve(".micronaut/schemas/micronaut-application.schema.json");
+        assertTrue(Files.readString(schema).contains("\"greeting\""));
+        assertTrue(Files.readString(project.resolve("resources/application.json"))
+            .startsWith("{\n  \"$schema\": \"../.micronaut/schemas/micronaut-application.schema.json\""));
+        assertTrue(err().contains("[micronaut] " + Path.of("resources", "application.json") + " names the schema of its configuration now"), this::err);
+
+        // and named once
+        assertEquals(0, command("sync"), this::err);
+        assertFalse(err().contains("names the schema of its configuration now"), this::err);
+    }
+
+    @Test
     void buildWritesTheJarOfTheApplicationAndCleanRemovesIt() throws IOException {
         assertEquals(0, command("build", "--timings"), this::err);
 

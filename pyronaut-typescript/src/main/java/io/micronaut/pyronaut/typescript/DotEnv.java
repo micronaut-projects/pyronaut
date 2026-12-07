@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The {@code .env} file of a project: the environment variables the application is given where it is developed
@@ -36,6 +37,11 @@ import java.util.Map;
 final class DotEnv {
 
     static final String FILE_NAME = ".env";
+
+    private static final String EXPORT = "export";
+    private static final String BYTE_ORDER_MARK = "\uFEFF";
+    private static final String QUOTES = "\"'`";
+    private static final Pattern VARIABLE = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]*");
 
     private DotEnv() {
     }
@@ -59,44 +65,67 @@ final class DotEnv {
             return Map.of();
         }
         Map<String, String> variables = new LinkedHashMap<>();
-        String source = text.startsWith("\uFEFF") ? text.substring(1) : text;
+        String source = text.startsWith(BYTE_ORDER_MARK) ? text.substring(1) : text;
         int at = 0;
         while (at < source.length()) {
-            int end = source.indexOf('\n', at);
-            end = end < 0 ? source.length() : end;
-            String line = source.substring(at, end).strip();
-            int next = end + 1;
-            if (line.length() > "export".length() && line.startsWith("export") && Character.isWhitespace(line.charAt("export".length()))) {
-                line = line.substring("export".length()).stripLeading();
-            }
-            int equals = line.indexOf('=');
-            if (!line.isEmpty() && !line.startsWith("#") && equals > 0 && line.substring(0, equals).strip().matches("[A-Za-z_][A-Za-z0-9_.-]*")) {
-                String name = line.substring(0, equals).strip();
-                String value = line.substring(equals + 1).strip();
-                if (value.startsWith("\"") || value.startsWith("'") || value.startsWith("`")) {
-                    char quote = value.charAt(0);
-                    // the value starts after the quote, in the text and not in the line, since it may go on past the line
-                    int start = source.indexOf(quote, source.indexOf('=', at)) + 1;
-                    int close = closing(source, start, quote);
-                    if (close >= 0) {
-                        String quoted = source.substring(start, close).replace("\r\n", "\n");
-                        variables.put(name, quote == '"' ? unescaped(quoted) : quoted);
-                        int after = source.indexOf('\n', close);
-                        next = after < 0 ? source.length() : after + 1;
-                    } else {
-                        // a quote that is never closed is part of a value with no quotes
-                        variables.put(name, value);
-                    }
-                } else if (value.startsWith("#")) {
-                    variables.put(name, "");
-                } else {
-                    int comment = findInlineComment(value);
-                    variables.put(name, (comment < 0 ? value : value.substring(0, comment)).strip());
-                }
-            }
-            at = next;
+            at = readLine(source, at, variables);
         }
         return variables;
+    }
+
+    // Reads the variable of the line that starts at an offset, where it has one, and returns where the next line
+    // starts: past the lines a value in quotes goes on over
+    private static int readLine(String source, int at, Map<String, String> variables) {
+        int end = source.indexOf('\n', at);
+        int next = end < 0 ? source.length() : end + 1;
+        String line = withoutExport(source.substring(at, next).strip());
+        int equals = line.indexOf('=');
+        if (line.startsWith("#") || equals <= 0) {
+            return next;
+        }
+        String name = line.substring(0, equals).strip();
+        if (!VARIABLE.matcher(name).matches()) {
+            return next;
+        }
+        String value = line.substring(equals + 1).strip();
+        if (!value.isEmpty() && QUOTES.indexOf(value.charAt(0)) >= 0) {
+            return readQuoted(source, source.indexOf('=', at), name, value, variables, next);
+        }
+        variables.put(name, unquoted(value));
+        return next;
+    }
+
+    private static String withoutExport(String line) {
+        if (line.length() > EXPORT.length() && line.startsWith(EXPORT) && Character.isWhitespace(line.charAt(EXPORT.length()))) {
+            return line.substring(EXPORT.length()).stripLeading();
+        }
+        return line;
+    }
+
+    // Reads a value in quotes, which starts after the quote in the text and not in the line, since it may go on past
+    // the line, and returns where the line after it starts. A quote that is never closed is part of a value with no
+    // quotes, on its line.
+    private static int readQuoted(String source, int equals, String name, String value, Map<String, String> variables, int next) {
+        char quote = value.charAt(0);
+        int start = source.indexOf(quote, equals) + 1;
+        int close = closing(source, start, quote);
+        if (close < 0) {
+            variables.put(name, value);
+            return next;
+        }
+        String quoted = source.substring(start, close).replace("\r\n", "\n");
+        variables.put(name, quote == '"' ? unescaped(quoted) : quoted);
+        int after = source.indexOf('\n', close);
+        return after < 0 ? source.length() : after + 1;
+    }
+
+    // A value with no quotes ends at a '#' that follows a space, and a value that starts with one is empty
+    private static String unquoted(String value) {
+        if (value.startsWith("#")) {
+            return "";
+        }
+        int comment = findInlineComment(value);
+        return (comment < 0 ? value : value.substring(0, comment)).strip();
     }
 
     private static int findInlineComment(String value) {
@@ -109,26 +138,29 @@ final class DotEnv {
     }
 
     private static int closing(String text, int from, char quote) {
-        for (int i = from; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\\' && quote == '"') {
-                i++;
-            } else if (c == quote) {
-                return i;
+        int at = from;
+        while (at < text.length()) {
+            char c = text.charAt(at);
+            if (c == quote) {
+                return at;
             }
+            // in double quotes a backslash escapes the character after it, a quote among them
+            at += c == '\\' && quote == '"' ? 2 : 1;
         }
         return -1;
     }
 
     private static String unescaped(String quoted) {
         StringBuilder value = new StringBuilder(quoted.length());
-        for (int i = 0; i < quoted.length(); i++) {
-            char c = quoted.charAt(i);
-            if (c != '\\' || i + 1 == quoted.length()) {
+        int at = 0;
+        while (at < quoted.length()) {
+            char c = quoted.charAt(at);
+            if (c != '\\' || at + 1 == quoted.length()) {
                 value.append(c);
+                at++;
                 continue;
             }
-            char escaped = quoted.charAt(++i);
+            char escaped = quoted.charAt(at + 1);
             switch (escaped) {
                 case 'n' -> value.append('\n');
                 case 'r' -> value.append('\r');
@@ -136,6 +168,7 @@ final class DotEnv {
                 case '"', '\\' -> value.append(escaped);
                 default -> value.append('\\').append(escaped);
             }
+            at += 2;
         }
         return value.toString();
     }
