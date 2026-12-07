@@ -27,6 +27,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -59,7 +60,8 @@ final class DependencySync {
         }
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
         List<Path> lists = new ArrayList<>(scopes.stream().map(scope -> project.classpathFile(scope.cliValue())).toList());
-        Set<InstallScope> documented = Set.of(InstallScope.RUNTIME, InstallScope.TEST);
+        // in the order of the scopes, which the stamp is written in: an unchanged project keeps its stamp from run to run
+        Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
         documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
 
         String previousSnapshots = System.getProperty("pyronaut.sonatype.snapshots.enabled");
