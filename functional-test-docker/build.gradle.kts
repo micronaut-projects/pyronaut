@@ -633,6 +633,7 @@ fun copyMavenArtifact(
     pomFile: java.io.File,
     jarFile: java.io.File? = null,
     pomVersionReplacement: Pair<String, String>? = null,
+    sourcesFile: java.io.File? = null,
 ) {
     if (!pomFile.isFile) {
         throw GradleException("Missing generated POM for $groupId:$artifactId:$version: ${pomFile.absolutePath}")
@@ -654,6 +655,13 @@ fun copyMavenArtifact(
         it.copyTo(stagedJar, overwrite = true)
         writeSha1(stagedJar)
         writeFixtureRepositoryMarker(artifactDir, stagedJar.name)
+    }
+    // the documentation of the editor stubs is read from the sources
+    sourcesFile?.takeIf { it.isFile }?.let {
+        val stagedSources = artifactDir.resolve("$artifactId-$version-sources.jar")
+        it.copyTo(stagedSources, overwrite = true)
+        writeSha1(stagedSources)
+        writeFixtureRepositoryMarker(artifactDir, stagedSources.name)
     }
     writeFixtureSnapshotMetadata(groupId, artifactId, version, artifactDir)
 }
@@ -834,6 +842,11 @@ fun Project.stageIncludedMicronautCoreFixtureArtifacts() {
                 null
             },
             pomVersionReplacement = sourceVersion to targetVersion,
+            sourcesFile = if (artifact.hasJar) {
+                projectDir.resolve("build/libs/${artifact.artifactId}-$sourceVersion-sources.jar")
+            } else {
+                null
+            },
         )
     }
 }
@@ -1395,6 +1408,7 @@ val stageMicronautCoreFixtureArtifacts by tasks.registering {
             inputs.file(projectDir.resolve("build/publications/maven/pom-default.xml"))
             if (artifact.hasJar) {
                 taskDependencies.add(micronautCoreIncludedBuild.task(":${artifact.artifactId}:jar"))
+                taskDependencies.add(micronautCoreIncludedBuild.task(":${artifact.artifactId}:sourcesJar"))
                 inputs.dir(projectDir.resolve("build/libs"))
             }
         }
