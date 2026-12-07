@@ -279,7 +279,7 @@ command to run those files alone, and add `--name <pattern>` to run the tests wh
 
 [source,bash]
 ----
-micronaut test src/orders.test.ts
+micronaut test test/orders.test.ts
 micronaut test --name "creates an order"
 ----
 

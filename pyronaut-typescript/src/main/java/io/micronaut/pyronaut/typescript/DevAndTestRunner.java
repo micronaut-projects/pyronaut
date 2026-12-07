@@ -60,7 +60,8 @@ final class DevAndTestRunner {
         }
         FrontEndRunner.prepare(project, libraries, jvm, false, true, true);
         Path directory = project.state().resolve("dev");
-        Path manifest = manifest(project, libraries, directory, "runtime").write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        Configured configured = configured(project);
+        Path manifest = manifest(project, libraries, directory, "runtime", configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
@@ -70,7 +71,7 @@ final class DevAndTestRunner {
         List<ManagedProcess> bundlers = FrontEndRunner.watchBundlers(project, jvm);
         try {
             return develop(project, libraries, options, jvm, directory,
-                launcher(project, options, jvm, classpath, testResources.properties(project, libraries, jvm), manifest), null);
+                launcher(project, options, jvm, classpath, testResources.properties(project, libraries, jvm), manifest), null, configured);
         } finally {
             FrontEndRunner.stopBundlers(bundlers);
         }
@@ -125,7 +126,8 @@ final class DevAndTestRunner {
         List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, "runtime");
         List<Path> testClasspath = DependencySync.classpath(project, libraries, "test");
         List<Path> buildClasspath = DependencySync.classpath(project, libraries, "build");
-        DevLaunchManifest described = manifest(project, libraries, directory, "runtime");
+        Configured configured = configured(project);
+        DevLaunchManifest described = manifest(project, libraries, directory, "runtime", configured);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", DependencySync.withBuildScope(testClasspath, buildClasspath))
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
@@ -149,11 +151,7 @@ final class DevAndTestRunner {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(DependencySync.withBuildScope(testClasspath, buildClasspath));
-        Path counted = null;
         if (options.coverage()) {
-            // each application of the run, one for each test file, writes the lines it ran into this directory: one
-            // of this run's own, which another run of the tests at the same time neither removes nor adds to
-            counted = Files.createTempDirectory(Files.createDirectories(project.state().resolve("coverage")), "run-");
             classpath.addAll(DependencySync.graalTool(project, options, classpath, "coverage", COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
         }
         Path sources = directory.resolve("test-sources.properties");
@@ -165,11 +163,7 @@ final class DevAndTestRunner {
         if (options.testName() != null) {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
-        if (counted != null) {
-            properties.add("-Dmicronaut.typescript.coverage=" + counted);
-        }
         properties.addAll(testResources.properties(project, libraries, jvm));
-        List<String> command = launcher(project, options, jvm, classpath, properties, manifest);
         // a test file that is added while the tests are watched is one the listener is told the source of as well,
         // and a test that imports an installed package no test imported before has its modules read: the launcher
         // starts again, as for a changed project file
@@ -188,8 +182,16 @@ final class DevAndTestRunner {
                 return !Set.copyOf(project.testPackages()).equals(started);
             };
         }
+        // each application of the run, one for each test file, writes the lines it ran into this directory: one of
+        // this run's own, which another run of the tests at the same time neither removes nor adds to. It is made
+        // last, so that whatever fails after it is within what removes it.
+        Path counted = options.coverage() ? Files.createTempDirectory(Files.createDirectories(project.state().resolve("coverage")), "run-") : null;
         try {
-            int ended = develop(project, libraries, options, jvm, directory, command, watching);
+            if (counted != null) {
+                properties.add("-Dmicronaut.typescript.coverage=" + counted);
+            }
+            List<String> command = launcher(project, options, jvm, classpath, properties, manifest);
+            int ended = develop(project, libraries, options, jvm, directory, command, watching, configured);
             if (counted != null && ended != RESTART && ended != RELAUNCH) {
                 coverage(project, counted);
             }
@@ -234,17 +236,26 @@ final class DevAndTestRunner {
         return patterns;
     }
 
-    private static int develop(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path directory, List<String> command, Step whileRunning)
-        throws IOException, InterruptedException {
+    private static int develop(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, Path directory, List<String> command, Step whileRunning,
+                               Configured snapshot) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         Path envFile = project.directory().resolve(".env");
+        // what the sources are compiled with of the configuration, options of the processors in no reload: those the
+        // manifest was written with, for every start of the launcher, which compiles with them
+        String configured = snapshot.written();
+        List<String> processorOptions = snapshot.processorOptions();
         while (true) {
             long written = modifiedMillis(projectFile);
             long envWritten = modifiedMillis(envFile);
             String libraryFiles = libraries.written();
-            // what the sources were compiled with of the configuration: options of the processors, in no reload
-            String configured = configurationWritten(project);
-            List<String> processorOptions = ProcessorOptions.of(project.resourceRoots());
+            // an edit since the options were read switches others on before the launcher starts
+            if (!configurationWritten(project).equals(configured)) {
+                Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
+                if (optionsNow.isPresent() && !optionsNow.get().equals(processorOptions)) {
+                    System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again");
+                    return RELAUNCH;
+                }
+            }
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
@@ -326,6 +337,11 @@ final class DevAndTestRunner {
         }
     }
 
+    private static Configured configured(Project project) throws IOException {
+        String written = configurationWritten(project);
+        return new Configured(written, ProcessorOptions.of(project.resourceRoots()));
+    }
+
     // When the configuration files of the project were last written, to tell when to read them again
     private static String configurationWritten(Project project) {
         StringBuilder written = new StringBuilder();
@@ -378,12 +394,14 @@ final class DevAndTestRunner {
         System.out.println("Written to " + project.directory().relativize(report));
     }
 
-    private static DevLaunchManifest manifest(Project project, Libraries libraries, Path directory, String scope) throws IOException {
+    // What the launcher is told of the project in either mode, with the options of the processors as they were read
+    // once: those the output is kept for and the compiler is told of are the ones the launcher is watched against
+    private static DevLaunchManifest manifest(Project project, Libraries libraries, Path directory, String scope, Configured configured) throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
         // the compiler of the launcher keeps its state beside the output, and tells by it what changed of the sources
         Path classes = project.classes("dev");
         TypeScriptCompiler.forgetOutputOfOtherOptions(project, "dev",
-            List.of(classes, classes.resolveSibling("dev-typescript"), classes.resolveSibling("dev-typescript-work")));
+            List.of(classes, classes.resolveSibling("dev-typescript"), classes.resolveSibling("dev-typescript-work")), configured.processorOptions());
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
         List<Path> resources = new ArrayList<>(project.resourceRoots());
@@ -394,7 +412,7 @@ final class DevAndTestRunner {
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile",
                 DependencySync.withBuildScope(DependencySync.classpath(project, libraries, scope), DependencySync.classpath(project, libraries, "build")))
-            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true, configured.processorOptions())))
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
             .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());
@@ -476,4 +494,15 @@ final class DevAndTestRunner {
          */
         boolean run() throws IOException;
     }
+
+    /**
+     * What the configuration said the sources are compiled with when it was read for a launcher.
+     *
+     * @param written          when its files were written, which is taken before they are read: an edit after it is
+     *                         one the launcher is watched for
+     * @param processorOptions the options of the processors it switches on
+     */
+    record Configured(String written, List<String> processorOptions) {
+    }
+
 }
