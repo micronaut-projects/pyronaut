@@ -250,6 +250,19 @@ class ProjectTest {
     }
 
     @Test
+    void aStringEndsWithItsLineAndATemplateAndABlockCommentDoNot() {
+        // a string that is not closed ends at the end of its line, and a comment on the next line is one
+        assertEquals(Set.of("a"), Project.imports("const s = 'open\n// import \"c\"\nimport \"a\";"));
+        // a template runs over lines, and what it holds is no comment
+        assertEquals(Set.of("c", "a"), Project.imports("const t = `open\n// import \"c\"\n`; import \"a\";"));
+        // a block comment that is not closed takes the rest of the source, and one that is stands for a space
+        assertEquals(Set.of(), Project.imports("/* open\nimport \"a\";"));
+        assertEquals(Set.of("a"), Project.imports("import/* between */\"a\"; const half = 1 /"));
+        // an escaped quote does not end a string
+        assertEquals(Set.of("b"), Project.imports("const q = \"\\\"// still a string\"; import \"b\";"));
+    }
+
+    @Test
     void theNameOfTheJarIsAFileOfTheDirectoryItIsWrittenInto() throws IOException {
         for (String[] named : new String[][] {
             {"shop", "1.0.0", "shop-1.0.0.jar"},

@@ -166,29 +166,53 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         int at = 0;
         while (at < length) {
             char c = source.charAt(at);
-            char next = at + 1 < length ? source.charAt(at + 1) : 0;
+            int commentEnd = commentEnd(source, at);
             if (c == '"' || c == '\'' || c == '`') {
-                int end = at + 1;
-                while (end < length && source.charAt(end) != c && (c == '`' || source.charAt(end) != '\n')) {
-                    end += source.charAt(end) == '\\' ? 2 : 1;
-                }
-                end = Math.min(end + 1, length);
+                int end = quotedEnd(source, at);
                 text.append(source, at, end);
                 at = end;
-            } else if (c == '/' && next == '/') {
-                while (at < length && source.charAt(at) != '\n') {
-                    at++;
+            } else if (commentEnd >= 0) {
+                if (source.charAt(at + 1) == '*') {
+                    // a block comment may stand between two words
+                    text.append(' ');
                 }
-            } else if (c == '/' && next == '*') {
-                int end = source.indexOf("*/", at + 2);
-                at = end < 0 ? length : end + 2;
-                text.append(' ');
+                at = commentEnd;
             } else {
                 text.append(c);
                 at++;
             }
         }
         return text.toString();
+    }
+
+    // Where the comment that starts at the position ends: at the end of its line for a line comment, past its close
+    // for a block comment, or at the end of the source; -1 where no comment starts there
+    private static int commentEnd(String source, int at) {
+        if (source.charAt(at) != '/' || at + 1 >= source.length()) {
+            return -1;
+        }
+        char next = source.charAt(at + 1);
+        if (next == '/') {
+            int end = source.indexOf('\n', at);
+            return end < 0 ? source.length() : end;
+        }
+        if (next == '*') {
+            int end = source.indexOf("*/", at + 2);
+            return end < 0 ? source.length() : end + 2;
+        }
+        return -1;
+    }
+
+    // Where the string or template that starts at the quote ends: past its closing quote, at the end of its line for a
+    // string that is not closed, or at the end of the source
+    private static int quotedEnd(String source, int at) {
+        char quote = source.charAt(at);
+        int length = source.length();
+        int end = at + 1;
+        while (end < length && source.charAt(end) != quote && (quote == '`' || source.charAt(end) != '\n')) {
+            end += source.charAt(end) == '\\' ? 2 : 1;
+        }
+        return Math.min(end + 1, length);
     }
 
     /**
