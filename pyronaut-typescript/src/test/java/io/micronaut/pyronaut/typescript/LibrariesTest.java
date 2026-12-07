@@ -65,6 +65,28 @@ class LibrariesTest {
     }
 
     @Test
+    void aPackageIsALibraryOnlyWhereItsDescriptionSaysSo() throws IOException {
+        Path app = project(directory.resolve("app"), "app", null,
+            "\"plain\": \"1.0.0\", \"broken\": \"1.0.0\", \"undescribed\": \"1.0.0\", \"../outside\": \"1.0.0\", \"\": \"1.0.0\"", "");
+        Path modules = app.resolve("node_modules");
+        Files.createDirectories(modules.resolve("plain"));
+        Files.writeString(modules.resolve("plain/package.json"), "{ \"name\": \"plain\" }");
+        // what is no library may describe itself as it likes
+        Files.createDirectories(modules.resolve("broken"));
+        Files.writeString(modules.resolve("broken/package.json"), "{ \"name\": ");
+        Files.createDirectories(modules.resolve("undescribed"));
+        assertTrue(Libraries.of(Project.load(app)).isEmpty());
+
+        // what says it is one and cannot be read is no library to leave out
+        Files.writeString(modules.resolve("broken/package.json"), "{ \"name\": \"broken\", \"micronaut\": ");
+        assertThrows(IllegalArgumentException.class, () -> Libraries.of(Project.load(app)));
+
+        // nor is an application
+        project(modules.resolve("broken"), "broken", null, "", "");
+        assertTrue(assertThrows(IllegalStateException.class, () -> Libraries.of(Project.load(app))).getMessage().startsWith("broken, which app depends on, is an application"));
+    }
+
+    @Test
     void thePackagesOfAWorkspaceAreLinkedAgainWhereNpmInstalledSince() throws IOException {
         Path one = Files.createDirectories(directory.resolve("one/node_modules"));
         Path two = Files.createDirectories(directory.resolve("two/node_modules"));

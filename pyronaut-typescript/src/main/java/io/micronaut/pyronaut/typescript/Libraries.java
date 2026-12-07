@@ -46,6 +46,8 @@ import java.util.stream.Stream;
  */
 final class Libraries {
 
+    private static final String NODE_MODULES = "node_modules";
+
     private final List<Library> libraries;
 
     private Libraries(List<Library> libraries) {
@@ -65,28 +67,8 @@ final class Libraries {
 
     private static void find(Project project, Map<Path, Library> found, Set<Path> within) throws IOException {
         for (String name : project.npmDependencies()) {
-            if (!isSafePackageName(name)) {
-                continue;
-            }
-            Path installed = resolvePackage(project, name);
-            if (installed == null) {
-                continue;
-            }
-            Path description = installed.resolve(Project.FILE_NAME);
-            if (!Files.isRegularFile(description)) {
-                continue;
-            }
-            String content = Files.readString(description);
-            Object parsed;
-            try {
-                parsed = Json.parse(content);
-            } catch (IllegalArgumentException e) {
-                if (!content.contains("\"" + Project.FIELD + "\"")) {
-                    continue;
-                }
-                throw e;
-            }
-            if (!(parsed instanceof Map<?, ?> described) || !described.containsKey(Project.FIELD)) {
+            Path installed = isSafePackageName(name) ? resolvePackage(project, name) : null;
+            if (installed == null || !describesLibrary(installed)) {
                 continue;
             }
             Path real = installed.toRealPath();
@@ -96,24 +78,56 @@ final class Libraries {
             if (within.contains(real)) {
                 throw new IllegalStateException("The library " + name + " depends on itself, by way of " + project.name());
             }
-            Project library = Project.load(real);
-            if (!library.library()) {
-                throw new IllegalStateException(name + ", which " + project.name() + " depends on, is an application: a library says \"packaging\": { \"format\": \""
-                    + TypeScriptProject.LIBRARY.value() + "\" } in the \"" + Project.FIELD + "\" field of its " + Project.FILE_NAME);
-            }
+            Project library = loadLibrary(project, name, real);
             // a package that npm linked is a project that is worked on; one it copied is as it was published
             boolean worked = Stream.iterate(real, path -> path != null, Path::getParent)
-                .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals("node_modules"));
-            Path jar = real.resolve("dist").resolve(library.jarName());
-            if (!worked && !Files.isRegularFile(jar)) {
-                throw new IllegalStateException("The package " + name + " is a library of Micronaut and has no " + real.relativize(jar)
-                    + ": it is published with the jar that `micronaut build` writes");
-            }
+                .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals(NODE_MODULES));
+            Path jar = worked ? null : publishedJar(name, library, real);
             Set<Path> inner = new LinkedHashSet<>(within);
             inner.add(real);
             find(library, found, inner);
-            found.put(real, new Library(name, library, worked, worked ? null : jar));
+            found.put(real, new Library(name, library, worked, jar));
         }
+    }
+
+    // Whether the package installed in a directory has a "micronaut" field in its package.json
+    private static boolean describesLibrary(Path installed) throws IOException {
+        Path description = installed.resolve(Project.FILE_NAME);
+        if (!Files.isRegularFile(description)) {
+            return false;
+        }
+        String content = Files.readString(description);
+        Object parsed;
+        try {
+            parsed = Json.parse(content);
+        } catch (IllegalArgumentException e) {
+            // a package that is no library may describe itself as it likes
+            if (!content.contains("\"" + Project.FIELD + "\"")) {
+                return false;
+            }
+            throw e;
+        }
+        return parsed instanceof Map<?, ?> described && described.containsKey(Project.FIELD);
+    }
+
+    // The project of a library, which is to say it is packaged as one
+    private static Project loadLibrary(Project project, String name, Path real) throws IOException {
+        Project library = Project.load(real);
+        if (!library.library()) {
+            throw new IllegalStateException(name + ", which " + project.name() + " depends on, is an application: a library says \"packaging\": { \"format\": \""
+                + TypeScriptProject.LIBRARY.value() + "\" } in the \"" + Project.FIELD + "\" field of its " + Project.FILE_NAME);
+        }
+        return library;
+    }
+
+    // The jar a library that is not worked on was published with
+    private static Path publishedJar(String name, Project library, Path real) {
+        Path jar = real.resolve("dist").resolve(library.jarName());
+        if (!Files.isRegularFile(jar)) {
+            throw new IllegalStateException("The package " + name + " is a library of Micronaut and has no " + real.relativize(jar)
+                + ": it is published with the jar that `micronaut build` writes");
+        }
+        return jar;
     }
 
     private static boolean isSafePackageName(String name) {
@@ -131,7 +145,7 @@ final class Libraries {
             return direct;
         }
         for (Path dir = project.directory().toAbsolutePath().normalize(); dir != null; dir = dir.getParent()) {
-            Path modules = dir.resolve("node_modules");
+            Path modules = dir.resolve(NODE_MODULES);
             Path candidate = modules.resolve(name).normalize();
             if (candidate.startsWith(modules) && Files.isRegularFile(candidate.resolve(Project.FILE_NAME))) {
                 return candidate;
@@ -203,31 +217,21 @@ final class Libraries {
         ProjectModel.Settings settings = model.settings();
         ProjectModel.Dependencies own = settings.dependencies();
         List<String> runtime = new ArrayList<>(own.runtime());
-        List<String> boms = new ArrayList<>(own.boms() == null ? List.of() : own.boms());
-        Set<String> exclusions = new LinkedHashSet<>(own.exclusions() == null ? List.of() : own.exclusions());
+        List<String> boms = new ArrayList<>(orEmpty(own.boms()));
+        Set<String> exclusions = new LinkedHashSet<>(orEmpty(own.exclusions()));
         Map<String, Set<String>> artifactExclusions = new LinkedHashMap<>();
         if (own.artifactExclusions() != null) {
             own.artifactExclusions().forEach((k, v) -> artifactExclusions.put(k, new LinkedHashSet<>(v)));
         }
-        Set<String> repositories = new LinkedHashSet<>(settings.repositories() == null ? List.of() : settings.repositories());
+        Set<String> repositories = new LinkedHashSet<>(orEmpty(settings.repositories()));
         for (Library library : libraries) {
             ProjectModel.Settings libSettings = library.project().model().settings();
-            if (libSettings.repositories() != null) {
-                // a repository the library names by a path is one beside the library, wherever the application is
-                libSettings.repositories().forEach(repository -> repositories.add(declaredFrom(library.project().directory(), repository)));
-            }
+            // a repository the library names by a path is one beside the library, wherever the application is
+            orEmpty(libSettings.repositories()).forEach(repository -> repositories.add(declaredFrom(library.project().directory(), repository)));
             ProjectModel.Dependencies libDeps = libSettings.dependencies();
-            for (String artifact : libDeps.runtime()) {
-                addIfModuleAbsent(runtime, artifact);
-            }
-            if (libDeps.boms() != null) {
-                for (String bom : libDeps.boms()) {
-                    addIfModuleAbsent(boms, bom);
-                }
-            }
-            if (libDeps.exclusions() != null) {
-                exclusions.addAll(libDeps.exclusions());
-            }
+            libDeps.runtime().forEach(artifact -> addIfModuleAbsent(runtime, artifact));
+            orEmpty(libDeps.boms()).forEach(bom -> addIfModuleAbsent(boms, bom));
+            exclusions.addAll(orEmpty(libDeps.exclusions()));
             if (libDeps.artifactExclusions() != null) {
                 libDeps.artifactExclusions().forEach((k, v) ->
                     artifactExclusions.computeIfAbsent(k, ignored -> new LinkedHashSet<>()).addAll(v));
@@ -244,6 +248,10 @@ final class Libraries {
             settings.packaging(), dependencies, settings.run(), settings.controlPanel(), settings.build(),
             settings.test(), settings.sources(), settings.toolchain(), settings.validation(),
             settings.testResources(), settings.controlPanelConfigured(), settings.language()));
+    }
+
+    private static List<String> orEmpty(List<String> list) {
+        return list == null ? List.of() : list;
     }
 
     /**

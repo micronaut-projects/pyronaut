@@ -135,24 +135,8 @@ public final class MicronautMain {
                 case "sync" -> syncAndPackages(project, libraries, options, jvm);
                 case "build" -> BuildCommand.build(project, libraries, options, jvm);
                 case "run" -> BuildCommand.runApplication(project, libraries, options, jvm);
-                case "dev" -> {
-                    int ended = DevAndTestRunner.dev(project, libraries, options, jvm, testResources, false);
-                    while (ended == DevAndTestRunner.RESTART || ended == DevAndTestRunner.RELAUNCH) {
-                        Project reloaded = Project.load(options.projectDirectory());
-                        ended = DevAndTestRunner.dev(reloaded, Libraries.of(reloaded), options, jvm, testResources,
-                            ended == DevAndTestRunner.RESTART);
-                    }
-                    yield ended;
-                }
-                case "test" -> {
-                    int ended = DevAndTestRunner.test(project, libraries, options, jvm, testResources, false);
-                    while (ended == DevAndTestRunner.RESTART || ended == DevAndTestRunner.RELAUNCH) {
-                        Project reloaded = Project.load(options.projectDirectory());
-                        ended = DevAndTestRunner.test(reloaded, Libraries.of(reloaded), options, jvm, testResources,
-                            ended == DevAndTestRunner.RESTART);
-                    }
-                    yield ended;
-                }
+                case "dev" -> again(DevAndTestRunner.dev(project, libraries, options, jvm, testResources, false), options, jvm, testResources, true);
+                case "test" -> again(DevAndTestRunner.test(project, libraries, options, jvm, testResources, false), options, jvm, testResources, false);
                 case "clean" -> {
                     BuildCommand.clean(project);
                     yield 0;
@@ -179,6 +163,22 @@ public final class MicronautMain {
             Thread.currentThread().interrupt();
             return 130;
         }
+    }
+
+    // Development mode or the tests again, as long as they end so: the project file changed, and the project is read
+    // again, resolved again, and run in a process with the new class path. A library that changed is compiled
+    // already, and the process is all that is new.
+    private static int again(int ended, CliOptions options, JvmCommand jvm, TestResourcesManager testResources, boolean dev)
+        throws IOException, InterruptedException {
+        int status = ended;
+        while (status == DevAndTestRunner.RESTART || status == DevAndTestRunner.RELAUNCH) {
+            Project reloaded = Project.load(options.projectDirectory());
+            Libraries libraries = Libraries.of(reloaded);
+            boolean restarted = status == DevAndTestRunner.RESTART;
+            status = dev ? DevAndTestRunner.dev(reloaded, libraries, options, jvm, testResources, restarted)
+                : DevAndTestRunner.test(reloaded, libraries, options, jvm, testResources, restarted);
+        }
+        return status;
     }
 
     // There is no project yet, or nothing of it to resolve: the options of these commands are their own

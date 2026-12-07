@@ -172,27 +172,12 @@ final class NodeModules {
     // Links each package of the roots in the directory, the first root that has a package before the others, and
     // takes away what is linked there and is no package of them any more
     static void join(Path joined, List<Path> roots) throws IOException {
-        Map<String, Path> packages = new LinkedHashMap<>();
-        for (Path root : roots) {
-            for (Path entry : list(root)) {
-                String name = entry.getFileName().toString();
-                if (name.startsWith(".")) {
-                    continue;
-                }
-                if (name.startsWith("@")) {
-                    for (Path scoped : list(entry)) {
-                        packages.putIfAbsent(name + "/" + scoped.getFileName(), scoped);
-                    }
-                } else {
-                    packages.putIfAbsent(name, entry);
-                }
-            }
-        }
+        Map<String, Path> packages = packages(roots);
         Files.createDirectories(joined);
         // what is there and is not wanted: a link to another place, and the link of a package that is gone
         for (Path entry : list(joined)) {
             String name = entry.getFileName().toString();
-            if (name.startsWith("@") && !Files.isSymbolicLink(entry)) {
+            if (isScope(name) && !Files.isSymbolicLink(entry)) {
                 for (Path scoped : list(entry)) {
                     removeUnless(scoped, packages.get(name + "/" + scoped.getFileName()));
                 }
@@ -201,14 +186,41 @@ final class NodeModules {
             }
         }
         for (Map.Entry<String, Path> named : packages.entrySet()) {
-            Path link = joined.resolve(named.getKey());
-            if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS) && Files.exists(named.getValue())) {
-                Path target = resolveTargetRealPath(named.getValue());
-                if (target != null) {
-                    Files.createDirectories(link.getParent());
-                    createDirectoryLink(link, target);
+            link(joined.resolve(named.getKey()), named.getValue());
+        }
+    }
+
+    // The packages of the roots by their name, of the first root that has a package
+    private static Map<String, Path> packages(List<Path> roots) throws IOException {
+        Map<String, Path> packages = new LinkedHashMap<>();
+        for (Path root : roots) {
+            for (Path entry : list(root)) {
+                String name = entry.getFileName().toString();
+                if (isScope(name)) {
+                    for (Path scoped : list(entry)) {
+                        packages.putIfAbsent(name + "/" + scoped.getFileName(), scoped);
+                    }
+                } else if (!name.startsWith(".")) {
+                    packages.putIfAbsent(name, entry);
                 }
             }
+        }
+        return packages;
+    }
+
+    private static boolean isScope(String name) {
+        return name.startsWith("@");
+    }
+
+    // Links a package where nothing is linked yet
+    private static void link(Path link, Path linked) throws IOException {
+        if (Files.exists(link, LinkOption.NOFOLLOW_LINKS) || !Files.exists(linked)) {
+            return;
+        }
+        Path target = resolveTargetRealPath(linked);
+        if (target != null) {
+            Files.createDirectories(link.getParent());
+            createDirectoryLink(link, target);
         }
     }
 

@@ -58,6 +58,11 @@ final class AddCommand {
      */
     static final String TESTS = "tests";
 
+    private static final String PREFIX = "micronaut: ";
+    private static final String BEFORE = "before";
+    private static final String AFTER = "after";
+    private static final String LAUNCH_LOG = "launch.log";
+
     private static final String USAGE = """
         Usage: micronaut add <feature>[,<feature>...] [--dry-run]
 
@@ -83,114 +88,141 @@ final class AddCommand {
      * @return the exit status
      */
     static int run(List<String> args) throws IOException, InterruptedException {
-        List<String> features = new ArrayList<>();
-        boolean dryRun = false;
-        Path directory = Path.of("");
-        for (int i = 0; i < args.size(); i++) {
-            String argument = args.get(i);
-            if (argument.equals("-h") || argument.equals("--help")) {
-                System.out.print(USAGE);
-                return 0;
-            } else if (argument.equals("--dry-run")) {
-                dryRun = true;
-            } else if (argument.equals("--project-dir") && i + 1 < args.size()) {
-                directory = Path.of(args.get(++i));
-            } else if (argument.startsWith("-")) {
-                System.err.println("Unknown argument: " + argument);
-                System.err.print(USAGE);
-                return 2;
-            } else {
-                Arrays.stream(argument.split(",")).map(String::strip).filter(feature -> !feature.isEmpty()).forEach(features::add);
-            }
-        }
-        if (features.isEmpty()) {
-            System.err.println("No feature to add");
+        Arguments arguments;
+        try {
+            arguments = Arguments.parse(args);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
             System.err.print(USAGE);
             return 2;
         }
-        Path root = directory.toAbsolutePath().normalize();
+        if (arguments.help()) {
+            System.out.print(USAGE);
+            return 0;
+        }
+        Path root = arguments.directory().toAbsolutePath().normalize();
         Project project;
+        List<String> current;
         try {
             project = Project.load(root);
+            current = listedFeatures(root);
         } catch (IllegalArgumentException e) {
-            System.err.println("micronaut: " + e.getMessage());
+            System.err.println(PREFIX + e.getMessage());
             return 8;
         }
-        Path listed = root.resolve(FEATURES_FILE);
-        if (!Files.isRegularFile(listed)) {
-            System.err.println("micronaut: " + root + " has no " + FEATURES_FILE + ", which lists the features Micronaut Launch created a project with: a feature is added to such a project");
-            return 8;
-        }
-        String cli = Files.readString(listed, StandardCharsets.UTF_8);
-        List<String> current = features(cli);
-        if (current == null) {
-            System.err.println("micronaut: " + listed + " lists no features");
-            return 8;
-        }
-        boolean tests = features.remove(TESTS);
-        if (tests && !features.isEmpty()) {
-            System.err.println("micronaut: `" + TESTS + "` is added by itself, and the features after it: " + String.join(", ", features));
-            return 2;
-        }
-        if (tests && !current.contains(CreateCommand.MINIMAL)) {
-            System.out.println("the project has its tests already: only one that was created with --minimal has none");
-            return 0;
+        List<String> features = new ArrayList<>(arguments.features());
+        if (features.remove(TESTS)) {
+            return addTests(root, project, current, features, arguments.dryRun());
         }
         List<String> added = features.stream().filter(feature -> !current.contains(feature)).distinct().toList();
         features.stream().filter(current::contains).forEach(feature -> System.out.println("the project has " + feature + " already"));
-        if (added.isEmpty() && !tests) {
+        if (added.isEmpty()) {
             return 0;
         }
-        for (String feature : features) {
-            if (!feature.matches("[A-Za-z0-9][A-Za-z0-9._-]*") || feature.contains("..")) {
-                System.err.println("micronaut: invalid feature name: " + feature);
-                return 2;
-            }
+        String invalid = features.stream().filter(feature -> !isFeatureName(feature)).findFirst().orElse(null);
+        if (invalid != null) {
+            System.err.println(PREFIX + "invalid feature name: " + invalid);
+            return 2;
         }
         String launch = System.getenv(CreateCommand.LAUNCH);
-        // a project the command created with --minimal by itself is given the tests the command writes by itself
-        boolean offline = (launch == null || launch.isBlank()) && tests && current.equals(List.of(CreateCommand.MINIMAL));
-        if (!offline && (launch == null || launch.isBlank())) {
-            System.err.println("micronaut: a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
-                + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
-            return 8;
+        if (launch == null || launch.isBlank()) {
+            return noLaunch();
         }
-        String name = safeProjectLaunchName(project.name());
+        return add(launch, root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
+    }
+
+    // `micronaut add tests`: what Launch writes for the tests of a project with the same features
+    private static int addTests(Path root, Project project, List<String> current, List<String> features, boolean dryRun) throws IOException, InterruptedException {
+        if (!features.isEmpty()) {
+            System.err.println(PREFIX + "`" + TESTS + "` is added by itself, and the features after it: " + String.join(", ", features));
+            return 2;
+        }
+        if (!current.contains(CreateCommand.MINIMAL)) {
+            System.out.println("the project has its tests already: only one that was created with --minimal has none");
+            return 0;
+        }
+        String launch = System.getenv(CreateCommand.LAUNCH);
+        boolean withoutLaunch = launch == null || launch.isBlank();
+        // a project the command created with --minimal by itself is given the tests the command writes by itself
+        if (withoutLaunch && !current.equals(List.of(CreateCommand.MINIMAL))) {
+            return noLaunch();
+        }
+        return addTests(withoutLaunch ? null : launch, root, safeProjectLaunchName(project.name()), current, dryRun);
+    }
+
+    private static int noLaunch() {
+        System.err.println(PREFIX + "a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
+            + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
+        return 8;
+    }
+
+    // The features the project lists in its micronaut-cli.yml
+    private static List<String> listedFeatures(Path root) throws IOException {
+        Path listed = root.resolve(FEATURES_FILE);
+        if (!Files.isRegularFile(listed)) {
+            throw new IllegalArgumentException(root + " has no " + FEATURES_FILE + ", which lists the features Micronaut Launch created a project with: a feature is added to such a project");
+        }
+        List<String> current = features(Files.readString(listed, StandardCharsets.UTF_8));
+        if (current == null) {
+            throw new IllegalArgumentException(listed + " lists no features");
+        }
+        return current;
+    }
+
+    private static boolean isFeatureName(String feature) {
+        return feature.matches("[A-Za-z0-9][A-Za-z0-9._-]*") && !feature.contains("..");
+    }
+
+    // Has Launch write the project without the features and with them, and adds to the project what the second has
+    static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
+        List<String> wanted = new ArrayList<>(current);
+        wanted.addAll(added);
+        return add(root, name, added, dryRun, file -> true, work -> launchBoth(launch, work, name, current, wanted, added));
+    }
+
+    /**
+     * Gives a project that was created with no tests what Launch writes for the tests of a project with the same
+     * features, or where Launch is not named and the project was created with nothing but --minimal, the tests the
+     * command writes by itself.
+     *
+     * @param launch  the mn command of Launch, or null for none
+     * @param root    the project
+     * @param name    the name Launch writes the project by
+     * @param current the features the project lists
+     * @param dryRun  whether nothing is to be written
+     * @return the exit status
+     */
+    static int addTests(String launch, Path root, String name, List<String> current, boolean dryRun) throws IOException, InterruptedException {
+        // the project Launch writes with the same features and its tests is the one that is not minimal
+        List<String> wanted = new ArrayList<>(current);
+        wanted.remove(CreateCommand.MINIMAL);
+        List<String> named = List.of(TESTS);
+        // of a project that is not minimal the tests are what package.json says of them: its other sources are an
+        // example the project did not ask for, and the configuration of an editor is written by `micronaut sync`
+        Predicate<String> taken = file -> file.equals(Project.FILE_NAME) || file.equals(FEATURES_FILE);
+        if (launch == null) {
+            return add(root, name, named, dryRun, taken, work -> offlineStarters(work, name));
+        }
+        return add(root, name, named, dryRun, taken, work -> launchBoth(launch, work, name, current, wanted, named));
+    }
+
+    // Writes the two projects into a directory of their own, and adds to the project what the second has
+    private static int add(Path root, String name, List<String> named, boolean dryRun, Predicate<String> taken, Writer writer) throws IOException, InterruptedException {
         Path work = privateTempDirectory("micronaut-add");
         boolean preserveConflictWork = false;
         try {
-            List<String> wanted = new ArrayList<>(current);
-            wanted.addAll(added);
-            List<String> named = added;
-            if (tests) {
-                // the project Launch writes with the same features and its tests is the one that is not minimal
-                wanted.remove(CreateCommand.MINIMAL);
-                named = List.of(TESTS);
-            }
-            int status;
-            if (offline) {
-                CreateCommand.createOfflineStarter(work.resolve("before").resolve(name), CreateCommand.Request.parse(List.of(name, "--minimal")));
-                CreateCommand.createOfflineStarter(work.resolve("after").resolve(name), CreateCommand.Request.parse(List.of(name)));
-                status = 0;
-            } else {
-                status = launch(launch, work.resolve("before"), name, current, List.of());
-                if (status == 0) {
-                    status = launch(launch, work.resolve("after"), name, wanted, named);
-                }
-            }
+            int status = writer.write(work);
             if (status != 0) {
                 return status;
             }
-            // of a project that is not minimal the tests are what package.json says of them: its other sources are an
-            // example the project did not ask for, and the configuration of an editor is written by `micronaut sync`
-            Result result = merge(root, work.resolve("before").resolve(name), work.resolve("after").resolve(name), dryRun,
-                tests ? file -> file.equals(Project.FILE_NAME) || file.equals(FEATURES_FILE) : file -> true);
+            Path written = work.resolve(AFTER).resolve(name);
+            Result result = merge(root, work.resolve(BEFORE).resolve(name), written, dryRun, taken);
             String tense = dryRun ? "would be " : "";
             result.done().forEach(line -> System.out.println(line.replace("{}", tense)));
             result.left().forEach(line -> System.out.println("not added: " + line));
             if (!result.left().isEmpty() && !dryRun) {
                 preserveConflictWork = true;
-                System.out.println("What Launch writes with " + String.join(", ", named) + " is in " + work.resolve("after").resolve(name));
+                System.out.println("What Launch writes with " + String.join(", ", named) + " is in " + written);
             }
             if (!dryRun && !result.done().isEmpty()) {
                 System.out.println();
@@ -203,6 +235,20 @@ final class AddCommand {
                 deleteRecursively(work);
             }
         }
+    }
+
+    // Has Launch write the project with the features it has, and then with the ones added as well
+    private static int launchBoth(String launch, Path work, String name, List<String> current, List<String> wanted, List<String> added)
+        throws IOException, InterruptedException {
+        int status = launch(launch, work.resolve(BEFORE), name, current, List.of());
+        return status == 0 ? launch(launch, work.resolve(AFTER), name, wanted, added) : status;
+    }
+
+    // The project the command writes by itself with --minimal, and without it
+    private static int offlineStarters(Path work, String name) throws IOException {
+        CreateCommand.createOfflineStarter(work.resolve(BEFORE).resolve(name), CreateCommand.Request.parse(List.of(name, "--minimal")));
+        CreateCommand.createOfflineStarter(work.resolve(AFTER).resolve(name), CreateCommand.Request.parse(List.of(name)));
+        return 0;
     }
 
     private static String safeProjectLaunchName(String rawName) {
@@ -220,12 +266,12 @@ final class AddCommand {
             command.add("--features");
             command.add(String.join(",", features));
         }
-        Path output = directory.resolve("launch.log");
+        Path output = directory.resolve(LAUNCH_LOG);
         int status = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start().waitFor();
         if (status != 0 || !Files.isRegularFile(directory.resolve(name).resolve(Project.FILE_NAME))) {
             System.err.print(Files.readString(output));
-            System.err.println(added.isEmpty() ? "micronaut: Micronaut Launch wrote no project with the features the project lists in " + FEATURES_FILE + ": " + String.join(", ", features)
-                : "micronaut: Micronaut Launch wrote no project with " + String.join(", ", added) + " added");
+            System.err.println(PREFIX + (added.isEmpty() ? "Micronaut Launch wrote no project with the features the project lists in " + FEATURES_FILE + ": " + String.join(", ", features)
+                : "Micronaut Launch wrote no project with " + String.join(", ", added) + " added"));
             return status == 0 ? 1 : status;
         }
         return 0;
@@ -267,110 +313,17 @@ final class AddCommand {
      * @return what was added, and what could not be
      */
     static Result merge(Path project, Path before, Path after, boolean dryRun, Predicate<String> taken) throws IOException {
-        List<String> done = new ArrayList<>();
-        List<String> left = new ArrayList<>();
-        Map<Path, byte[]> stagedWrites = new LinkedHashMap<>();
         List<Path> files;
         try (Stream<Path> walked = Files.walk(after)) {
             // a link is not followed: what is written is what Launch wrote, in the project
             files = walked.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)).map(after::relativize)
                 .sorted(Comparator.comparing(Path::toString)).toList();
         }
+        FileMerge merge = new FileMerge(project, before, after, taken);
         for (Path file : files) {
-            String name = file.toString().replace('\\', '/');
-            if (name.equals("launch.log") || !taken.test(name)) {
-                continue;
-            }
-            Path target = project.resolve(file);
-            if (!writableInProject(project, target)) {
-                left.add(name + " is not a file of the project that can be written: a link is on its path");
-                continue;
-            }
-            byte[] wantedBytes = Files.readAllBytes(after.resolve(file));
-            byte[] wasBytes = Files.isRegularFile(before.resolve(file), LinkOption.NOFOLLOW_LINKS) ? Files.readAllBytes(before.resolve(file)) : null;
-            byte[] hasBytes = Files.isRegularFile(target) ? Files.readAllBytes(target) : null;
-
-            if (Arrays.equals(wantedBytes, wasBytes) || Arrays.equals(wantedBytes, hasBytes)) {
-                continue;
-            }
-            if (wasBytes == null) {
-                if (hasBytes == null) {
-                    stagedWrites.put(target, wantedBytes);
-                    done.add(name + ": {}created");
-                } else if (!Arrays.equals(hasBytes, wantedBytes)) {
-                    left.add(name + " is there already");
-                }
-                continue;
-            }
-            if (hasBytes == null) {
-                // a file the project has done away with: what Launch adds to it is not missed
-                continue;
-            }
-            if (Arrays.equals(hasBytes, wasBytes)) {
-                stagedWrites.put(target, wantedBytes);
-                done.add(name + ": {}brought up to what Launch writes");
-                continue;
-            }
-            if (!isUtf8Text(wantedBytes) || !isUtf8Text(wasBytes) || !isUtf8Text(hasBytes)) {
-                left.add(name + " differs from what Launch wrote, and what Launch writes for it changed");
-                continue;
-            }
-            String wanted = normalizeLineEndings(new String(wantedBytes, StandardCharsets.UTF_8));
-            String was = normalizeLineEndings(new String(wasBytes, StandardCharsets.UTF_8));
-            String has = normalizeLineEndings(new String(hasBytes, StandardCharsets.UTF_8));
-            if (wanted.equals(was) || wanted.equals(has)) {
-                continue;
-            }
-            String written = null;
-            if (name.endsWith(".json")) {
-                written = mergedJson(name, has, was, wanted, done, left);
-            } else if (name.equals(FEATURES_FILE)) {
-                Matcher listed = FEATURES.matcher(has);
-                List<String> features = features(wanted);
-                if (listed.find() && features != null && !features.equals(features(has))) {
-                    written = has.substring(0, listed.start()) + "features: [" + String.join(", ", features) + "]" + has.substring(listed.end());
-                    done.add(name + ": the features {}listed");
-                }
-            } else if (has.equals(was)) {
-                written = wanted;
-                done.add(name + ": {}brought up to what Launch writes");
-            } else if (wanted.startsWith(was)) {
-                // the file only grew: what it grew by is added, unless it was added before
-                String grown = wanted.substring(was.length());
-                if (!has.contains(grown.strip())) {
-                    written = (has.endsWith("\n") ? has : has + "\n") + grown;
-                    done.add(name + ": {}added to");
-                }
-            } else {
-                left.add(name + " differs from what Launch wrote, and what Launch writes for it changed");
-            }
-            if (written != null && !written.equals(has)) {
-                stagedWrites.put(target, written.getBytes(StandardCharsets.UTF_8));
-            }
+            merge.add(file);
         }
-        // The list of features is written last, and only once every other file is: a project the features are not
-        // all added to does not list them, and adding them again does what was left
-        Path cliTarget = project.resolve(FEATURES_FILE);
-        byte[] cliBytes = stagedWrites.remove(cliTarget);
-        if (cliBytes != null && !left.isEmpty()) {
-            done.removeIf(line -> line.startsWith(FEATURES_FILE + ":"));
-        }
-        if (!dryRun) {
-            for (Map.Entry<Path, byte[]> entry : stagedWrites.entrySet()) {
-                Path target = entry.getKey();
-                if (target.getParent() != null) {
-                    Files.createDirectories(target.getParent());
-                }
-                Files.write(target, entry.getValue());
-            }
-            if (cliBytes != null && left.isEmpty()) {
-                if (cliTarget.getParent() != null) {
-                    Files.createDirectories(cliTarget.getParent());
-                }
-                Files.write(cliTarget, cliBytes);
-            }
-        }
-        return new Result(List.copyOf(done), List.copyOf(left));
+        return merge.finish(dryRun);
     }
 
     /**
@@ -414,80 +367,6 @@ final class AddCommand {
         }
     }
 
-    // A file of JSON with what the second of two has and the first has not; null if the file is no JSON object
-    private static String mergedJson(String name, String has, String was, String wanted, List<String> done, List<String> left) {
-        Object target;
-        Object first;
-        Object second;
-        try {
-            target = Json.parse(has);
-            first = Json.parse(was);
-            second = Json.parse(wanted);
-        } catch (IllegalArgumentException e) {
-            left.add(name + " is not JSON");
-            return null;
-        }
-        if (!(target instanceof Map<?, ?> into) || !(first instanceof Map<?, ?> from) || !(second instanceof Map<?, ?> to)) {
-            left.add(name + " is no JSON object");
-            return null;
-        }
-        Map<String, Object> merged = copy(into);
-        int before = done.size();
-        merge(merged, from, to, "", name, done, left);
-        return done.size() == before ? null : Json.write(merged);
-    }
-
-    /**
-     * Adds to an object what a second object has and a first has not: a member that is new, an element of an array
-     * that is new, and a value that changed where the object still has the value of the first.
-     *
-     * @param into  the object that is added to
-     * @param first what was written before
-     * @param after what is written now
-     * @param path  where the objects are, with a dot after it or empty
-     * @param file  the name of the file, which a line of the result starts with
-     * @param done  receives what was added
-     * @param left  receives what could not be
-     */
-    static void merge(Map<String, Object> into, Map<?, ?> first, Map<?, ?> after, String path, String file, List<String> done, List<String> left) {
-        for (Map.Entry<?, ?> member : after.entrySet()) {
-            String key = String.valueOf(member.getKey());
-            Object wanted = member.getValue();
-            Object was = first.get(key);
-            Object has = into.get(key);
-            if (wanted == null || wanted.equals(was)) {
-                continue;
-            }
-            if (has == null) {
-                into.put(key, wanted instanceof Map<?, ?> object ? copy(object) : wanted instanceof List<?> array ? new ArrayList<>(array) : wanted);
-                done.add(file + ": " + path + key + " {}added");
-            } else if (wanted instanceof Map<?, ?> wantedObject && has instanceof Map<?, ?> hasObject) {
-                Map<String, Object> inner = copy(hasObject);
-                merge(inner, was instanceof Map<?, ?> wasObject ? wasObject : Map.of(), wantedObject, path + key + ".", file, done, left);
-                into.put(key, inner);
-            } else if (wanted instanceof List<?> wantedArray && has instanceof List<?> hasArray) {
-                List<Object> elements = new ArrayList<>(hasArray);
-                Set<Object> known = new LinkedHashSet<>(was instanceof List<?> wasArray ? wasArray : List.of());
-                boolean sorted = isSorted(elements);
-                for (Object element : wantedArray) {
-                    if (!known.contains(element) && !elements.contains(element)) {
-                        elements.add(element);
-                        done.add(file + ": " + element + " {}added to " + path + key);
-                    }
-                }
-                if (sorted) {
-                    elements.sort(Comparator.comparing(String::valueOf));
-                }
-                into.put(key, elements);
-            } else if (has.equals(was)) {
-                into.put(key, wanted);
-                done.add(file + ": " + path + key + " {}set to " + wanted);
-            } else if (!has.equals(wanted)) {
-                left.add(file + ": " + path + key + " is " + has + ", and Launch writes " + wanted);
-            }
-        }
-    }
-
     private static boolean isSorted(List<Object> elements) {
         if (elements.isEmpty()) {
             return false;
@@ -523,6 +402,12 @@ final class AddCommand {
         return Files.createTempDirectory(prefix); // NOSONAR the temporary directory of a Windows user is the user's
     }
 
+    // Writes the project of Launch before the features and the one after them into a directory
+    @FunctionalInterface
+    private interface Writer {
+        int write(Path work) throws IOException, InterruptedException;
+    }
+
     /**
      * What a merge did.
      *
@@ -530,5 +415,273 @@ final class AddCommand {
      * @param left what could not be added
      */
     record Result(List<String> done, List<String> left) {
+    }
+
+    /**
+     * What is asked for on the command line.
+     *
+     * @param features  the features to add
+     * @param dryRun    whether nothing is to be written
+     * @param directory the directory of the project
+     * @param help      whether the usage is asked for
+     */
+    private record Arguments(List<String> features, boolean dryRun, Path directory, boolean help) {
+
+        // throws IllegalArgumentException for an argument that is not known, and where no feature is named
+        static Arguments parse(List<String> args) {
+            List<String> features = new ArrayList<>();
+            boolean dryRun = false;
+            Path directory = Path.of("");
+            for (int i = 0; i < args.size(); i++) {
+                String argument = args.get(i);
+                if (argument.equals("-h") || argument.equals("--help")) {
+                    return new Arguments(List.of(), false, directory, true);
+                } else if (argument.equals("--dry-run")) {
+                    dryRun = true;
+                } else if (argument.equals("--project-dir") && i + 1 < args.size()) {
+                    directory = Path.of(args.get(++i));
+                } else if (argument.startsWith("-")) {
+                    throw new IllegalArgumentException("Unknown argument: " + argument);
+                } else {
+                    Arrays.stream(argument.split(",")).map(String::strip).filter(feature -> !feature.isEmpty()).forEach(features::add);
+                }
+            }
+            if (features.isEmpty()) {
+                throw new IllegalArgumentException("No feature to add");
+            }
+            return new Arguments(features, dryRun, directory, false);
+        }
+    }
+
+    /**
+     * The files of one project of Launch added to a project, a file at a time, and written once every file is.
+     */
+    private static final class FileMerge {
+
+        private static final String BROUGHT_UP = ": {}brought up to what Launch writes";
+        private static final String CHANGED = " differs from what Launch wrote, and what Launch writes for it changed";
+
+        private final Path project;
+        private final Path before;
+        private final Path after;
+        private final Predicate<String> taken;
+        private final List<String> done = new ArrayList<>();
+        private final List<String> left = new ArrayList<>();
+        private final Map<Path, byte[]> stagedWrites = new LinkedHashMap<>();
+
+        FileMerge(Path project, Path before, Path after, Predicate<String> taken) {
+            this.project = project;
+            this.before = before;
+            this.after = after;
+            this.taken = taken;
+        }
+
+        // Stages what the project is to have of a file of the second project of Launch, by its path in it
+        void add(Path file) throws IOException {
+            String name = file.toString().replace('\\', '/');
+            if (name.equals(LAUNCH_LOG) || !taken.test(name)) {
+                return;
+            }
+            Path target = project.resolve(file);
+            if (!writableInProject(project, target)) {
+                left.add(name + " is not a file of the project that can be written: a link is on its path");
+                return;
+            }
+            byte[] wantedBytes = Files.readAllBytes(after.resolve(file));
+            byte[] wasBytes = Files.isRegularFile(before.resolve(file), LinkOption.NOFOLLOW_LINKS) ? Files.readAllBytes(before.resolve(file)) : null;
+            byte[] hasBytes = Files.isRegularFile(target) ? Files.readAllBytes(target) : null;
+            if (Arrays.equals(wantedBytes, wasBytes) || Arrays.equals(wantedBytes, hasBytes)) {
+                return;
+            }
+            if (wasBytes == null) {
+                created(name, target, wantedBytes, hasBytes);
+                return;
+            }
+            if (hasBytes == null) {
+                // a file the project has done away with: what Launch adds to it is not missed
+                return;
+            }
+            if (Arrays.equals(hasBytes, wasBytes)) {
+                stagedWrites.put(target, wantedBytes);
+                done.add(name + BROUGHT_UP);
+            } else if (!isUtf8Text(wantedBytes) || !isUtf8Text(wasBytes) || !isUtf8Text(hasBytes)) {
+                left.add(name + CHANGED);
+            } else {
+                addText(name, target, text(wantedBytes), text(wasBytes), text(hasBytes));
+            }
+        }
+
+        // A file that is new: the project has one of its own where it has the file at all, as it differs
+        private void created(String name, Path target, byte[] wanted, byte[] has) {
+            if (has == null) {
+                stagedWrites.put(target, wanted);
+                done.add(name + ": {}created");
+            } else {
+                left.add(name + " is there already");
+            }
+        }
+
+        // Stages a file of text that the project changed and Launch changed as well, as far as it can be added to
+        private void addText(String name, Path target, String wanted, String was, String has) {
+            if (wanted.equals(was) || wanted.equals(has)) {
+                return;
+            }
+            String written = null;
+            if (name.endsWith(".json")) {
+                written = mergedJson(name, has, was, wanted);
+            } else if (name.equals(FEATURES_FILE)) {
+                written = listed(name, has, wanted);
+            } else if (has.equals(was)) {
+                written = wanted;
+                done.add(name + BROUGHT_UP);
+            } else if (wanted.startsWith(was)) {
+                written = grown(name, has, wanted.substring(was.length()));
+            } else {
+                left.add(name + CHANGED);
+            }
+            if (written != null && !written.equals(has)) {
+                stagedWrites.put(target, written.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        // The list of features of a micronaut-cli.yml written as Launch writes it, or null if it stays as it is
+        private String listed(String name, String has, String wanted) {
+            Matcher listed = FEATURES.matcher(has);
+            List<String> features = features(wanted);
+            if (listed.find() && features != null && !features.equals(features(has))) {
+                done.add(name + ": the features {}listed");
+                return has.substring(0, listed.start()) + "features: [" + String.join(", ", features) + "]" + has.substring(listed.end());
+            }
+            return null;
+        }
+
+        // The file only grew: what it grew by is added, unless it was added before
+        private String grown(String name, String has, String grown) {
+            if (has.contains(grown.strip())) {
+                return null;
+            }
+            done.add(name + ": {}added to");
+            return (has.endsWith("\n") ? has : has + "\n") + grown;
+        }
+
+        // A file of JSON with what the second of two has and the first has not; null if the file is no JSON object
+        private String mergedJson(String name, String has, String was, String wanted) {
+            Object target;
+            Object first;
+            Object second;
+            try {
+                target = Json.parse(has);
+                first = Json.parse(was);
+                second = Json.parse(wanted);
+            } catch (IllegalArgumentException e) {
+                left.add(name + " is not JSON");
+                return null;
+            }
+            if (!(target instanceof Map<?, ?> into) || !(first instanceof Map<?, ?> from) || !(second instanceof Map<?, ?> to)) {
+                left.add(name + " is no JSON object");
+                return null;
+            }
+            Map<String, Object> merged = copy(into);
+            int before = done.size();
+            new JsonMerge(name, done, left).merge(merged, from, to, "");
+            return done.size() == before ? null : Json.write(merged);
+        }
+
+        // Writes what was staged, the list of features last and only if every file was added
+        Result finish(boolean dryRun) throws IOException {
+            // The list of features is written last, and only once every other file is: a project the features are not
+            // all added to does not list them, and adding them again does what was left
+            Path cliTarget = project.resolve(FEATURES_FILE);
+            byte[] cliBytes = stagedWrites.remove(cliTarget);
+            if (cliBytes != null && !left.isEmpty()) {
+                done.removeIf(line -> line.startsWith(FEATURES_FILE + ":"));
+            }
+            if (!dryRun) {
+                for (Map.Entry<Path, byte[]> entry : stagedWrites.entrySet()) {
+                    write(entry.getKey(), entry.getValue());
+                }
+                if (cliBytes != null && left.isEmpty()) {
+                    write(cliTarget, cliBytes);
+                }
+            }
+            return new Result(List.copyOf(done), List.copyOf(left));
+        }
+
+        private static void write(Path target, byte[] bytes) throws IOException {
+            if (target.getParent() != null) {
+                Files.createDirectories(target.getParent());
+            }
+            Files.write(target, bytes);
+        }
+
+        private static String text(byte[] bytes) {
+            return normalizeLineEndings(new String(bytes, StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Adds to an object of JSON what a second has and a first has not: a member that is new, an element of an array
+     * that is new, and a value that changed where the object still has the value of the first.
+     *
+     * @param file the name of the file, which a line of the result starts with
+     * @param done receives what was added
+     * @param left receives what could not be
+     */
+    private record JsonMerge(String file, List<String> done, List<String> left) {
+
+        void merge(Map<String, Object> into, Map<?, ?> first, Map<?, ?> after, String path) {
+            for (Map.Entry<?, ?> member : after.entrySet()) {
+                String key = String.valueOf(member.getKey());
+                Object wanted = member.getValue();
+                Object was = first.get(key);
+                if (wanted != null && !wanted.equals(was)) {
+                    member(into, key, wanted, was, path);
+                }
+            }
+        }
+
+        // Adds a member whose value changed, or that is new
+        private void member(Map<String, Object> into, String key, Object wanted, Object was, String path) {
+            Object has = into.get(key);
+            if (has == null) {
+                into.put(key, copyOf(wanted));
+                done.add(file + ": " + path + key + " {}added");
+            } else if (wanted instanceof Map<?, ?> wantedObject && has instanceof Map<?, ?> hasObject) {
+                Map<String, Object> inner = copy(hasObject);
+                merge(inner, was instanceof Map<?, ?> wasObject ? wasObject : Map.of(), wantedObject, path + key + ".");
+                into.put(key, inner);
+            } else if (wanted instanceof List<?> wantedArray && has instanceof List<?> hasArray) {
+                into.put(key, elements(hasArray, was instanceof List<?> wasArray ? wasArray : List.of(), wantedArray, path + key));
+            } else if (has.equals(was)) {
+                into.put(key, wanted);
+                done.add(file + ": " + path + key + " {}set to " + wanted);
+            } else if (!has.equals(wanted)) {
+                left.add(file + ": " + path + key + " is " + has + ", and Launch writes " + wanted);
+            }
+        }
+
+        // The elements an array has, with those that are new, in order if the array was in order
+        private List<Object> elements(List<?> has, List<?> was, List<?> wanted, String path) {
+            List<Object> elements = new ArrayList<>(has);
+            Set<Object> known = new LinkedHashSet<>(was);
+            boolean sorted = isSorted(elements);
+            for (Object element : wanted) {
+                if (!known.contains(element) && !elements.contains(element)) {
+                    elements.add(element);
+                    done.add(file + ": " + element + " {}added to " + path);
+                }
+            }
+            if (sorted) {
+                elements.sort(Comparator.comparing(String::valueOf));
+            }
+            return elements;
+        }
+
+        private static Object copyOf(Object value) {
+            if (value instanceof Map<?, ?> object) {
+                return copy(object);
+            }
+            return value instanceof List<?> array ? new ArrayList<>(array) : value;
+        }
     }
 }
