@@ -89,6 +89,8 @@ public final class JavaToolchain {
     static final int MAX_ENTRIES = 200_000;
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
+    private static final String HTTPS = "https";
+    private static final String HTTP = "http";
     private static final String SKIP_CHECKSUM_ENV = "MICRONAUT_JDK_SKIP_CHECKSUM";
     private static final String MACOS = "macos";
     private static final String WINDOWS = "windows";
@@ -209,24 +211,46 @@ public final class JavaToolchain {
                 + ", and the project needs Java " + javaVersion + ": install one and name it with JAVA_HOME");
         }
         String url = customUrl ? downloadUrl : defaultDownload();
+        URI from = downloadUri(url);
+        String expectedSha256 = expectedSha256(sha256);
+        Jdk downloaded = downloadOnce(javaVersion, why, from, expectedSha256);
+        if (!downloaded.serves(javaVersion)) {
+            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+        }
+        return downloaded;
+    }
+
+    // The address a JDK is downloaded from, which is one over HTTPS, or one of the machine itself
+    private static URI downloadUri(String url) {
         URI from;
         try {
             from = URI.create(url);
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run", e);
         }
-        String scheme = from.getScheme();
-        if (!"https".equalsIgnoreCase(scheme) && !("http".equalsIgnoreCase(scheme) && isLoopbackHost(from.getHost()))) {
+        if (!allowedScheme(from)) {
             throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run");
         }
-        if (sha256 != null && !sha256.isBlank() && !SHA256_PATTERN.matcher(sha256.strip()).matches()) {
+        return from;
+    }
+
+    // The checksum that is named, in lower case, or null where none is
+    private static String expectedSha256(String sha256) {
+        if (sha256 == null || sha256.isBlank()) {
+            return null;
+        }
+        String stripped = sha256.strip();
+        if (!SHA256_PATTERN.matcher(stripped).matches()) {
             throw new IllegalStateException("Not a SHA-256 checksum for the JDK that is downloaded: " + sha256);
         }
+        return stripped.toLowerCase(Locale.ROOT);
+    }
+
+    // One download at a time: both within this JVM and across processes, a second command waits for the first and
+    // finds the JDK it installed
+    private Jdk downloadOnce(int javaVersion, String why, URI from, String expectedSha256) throws IOException {
         Path normalizedSdks = sdks.toAbsolutePath().normalize();
         Files.createDirectories(normalizedSdks);
-        Jdk downloaded;
-        // One download at a time: both within this JVM and across processes, a second command waits for
-        // the first and finds the JDK it installed
         Object jvmLock = DOWNLOAD_LOCKS.computeIfAbsent(normalizedSdks, ignored -> new Object());
         synchronized (jvmLock) {
             try (FileChannel channel = FileChannel.open(normalizedSdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -236,14 +260,9 @@ public final class JavaToolchain {
                     return installed.get();
                 }
                 messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
-                String expectedSha256 = sha256 == null || sha256.isBlank() ? null : sha256.strip().toLowerCase(Locale.ROOT);
-                downloaded = download(from, expectedSha256, javaVersion);
+                return download(from, expectedSha256, javaVersion);
             }
         }
-        if (!downloaded.serves(javaVersion)) {
-            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
-        }
-        return downloaded;
     }
 
     /**
@@ -314,35 +333,23 @@ public final class JavaToolchain {
             Path unpacked = Files.createDirectory(working.resolve("unpacked"));
             unpack(archive, unpacked, MAX_UNPACKED_BYTES, MAX_ENTRIES);
             Path top = topDirectory(unpacked, name);
-            Jdk unpackedJdk = Jdk.read(top);
-            if (unpackedJdk == null) {
-                throw new IOException(name + " does not hold a JDK");
-            }
-            if (!unpackedJdk.serves(javaVersion)) {
-                throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
-            }
+            checkUnpacked(Jdk.read(top), name, url, javaVersion);
             Path kept = normalizedSdks.resolve(top.getFileName().toString()).normalize();
             if (!kept.getParent().equals(normalizedSdks)) {
                 throw new IOException(name + " resolves outside " + normalizedSdks);
             }
-            Path previous = null;
-            if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
-                Jdk existing = Jdk.read(kept);
-                if (existing != null && existing.serves(javaVersion)) {
-                    messages.accept("Using existing " + existing.describe() + " in " + kept);
-                    return existing;
-                }
-                // set aside, and removed with the rest of the download only once the new one is in its place
-                previous = working.resolve("previous");
-                move(kept, previous);
+            Jdk existing = Files.exists(kept, LinkOption.NOFOLLOW_LINKS) ? Jdk.read(kept) : null;
+            if (existing != null && existing.serves(javaVersion)) {
+                messages.accept("Using existing " + existing.describe() + " in " + kept);
+                return existing;
             }
+            // set aside, and removed with the rest of the download only once the new one is in its place
+            Path previous = setAside(kept, working);
             Jdk jdk;
             try {
                 jdk = moveIntoPlace(top, kept, name);
             } catch (IOException | RuntimeException e) {
-                if (previous != null) {
-                    keepWorking = !putBack(previous, kept, working, e);
-                }
+                keepWorking = previous != null && !putBack(previous, kept, working, e);
                 throw e;
             }
             messages.accept("Installed " + jdk.describe() + " in " + kept);
@@ -352,6 +359,26 @@ public final class JavaToolchain {
                 deleteRecursively(working);
             }
         }
+    }
+
+    // What was unpacked is a JDK that serves the version
+    private static void checkUnpacked(Jdk unpackedJdk, String name, URI url, int javaVersion) throws IOException {
+        if (unpackedJdk == null) {
+            throw new IOException(name + " does not hold a JDK");
+        }
+        if (!unpackedJdk.serves(javaVersion)) {
+            throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+        }
+    }
+
+    // Moves a JDK that is kept under the name of the new one into the download, or null where there is none
+    private static Path setAside(Path kept, Path working) throws IOException {
+        if (!Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        Path previous = working.resolve("previous");
+        move(kept, previous);
+        return previous;
     }
 
     private String fetchCompanionSha256(HttpClient client, URI resolvedArchiveUri) throws IOException {
@@ -406,38 +433,15 @@ public final class JavaToolchain {
     // HTTP_PROXY by the scheme, unless NO_PROXY names the host. A proxy that asks for a password is not served.
     Optional<ProxySelector> proxy(URI url) {
         String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
-        String excluded = named("NO_PROXY");
-        if (excluded != null) {
-            int port = url.getPort() >= 0 ? url.getPort() : "https".equalsIgnoreCase(url.getScheme()) ? 443 : 80;
-            for (String pattern : excluded.split(",")) {
-                String suffix = pattern.strip().toLowerCase(Locale.ROOT);
-                if (suffix.equals("*")) {
-                    return Optional.empty();
-                }
-                // host:port excludes the host on that port only
-                Matcher withPort = HOST_PORT.matcher(suffix);
-                if (withPort.matches()) {
-                    Integer excludedPort = parsePort(withPort.group(2));
-                    if (excludedPort == null || excludedPort != port) {
-                        continue;
-                    }
-                    suffix = withPort.group(1);
-                }
-                if (suffix.equals("*")) {
-                    return Optional.empty();
-                }
-                suffix = suffix.startsWith("*") ? suffix.substring(1) : suffix;
-                if (!suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix))) {
-                    return Optional.empty();
-                }
-            }
+        if (excludedFromProxy(url, host)) {
+            return Optional.empty();
         }
-        String proxy = named("https".equalsIgnoreCase(url.getScheme()) ? "HTTPS_PROXY" : "HTTP_PROXY");
+        String proxy = named(HTTPS.equalsIgnoreCase(url.getScheme()) ? "HTTPS_PROXY" : "HTTP_PROXY");
         if (proxy == null) {
             return Optional.empty();
         }
         try {
-            URI address = URI.create(proxy.contains("://") ? proxy : "http://" + proxy);
+            URI address = URI.create(proxy.contains("://") ? proxy : HTTP + "://" + proxy);
             if (address.getHost() == null) {
                 return Optional.empty();
             }
@@ -446,6 +450,44 @@ public final class JavaToolchain {
             messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
             return Optional.empty();
         }
+    }
+
+    // Whether NO_PROXY names the host of the address
+    private boolean excludedFromProxy(URI url, String host) {
+        String excluded = named("NO_PROXY");
+        if (excluded == null) {
+            return false;
+        }
+        int port = url.getPort() >= 0 ? url.getPort() : defaultPort(url.getScheme());
+        for (String pattern : excluded.split(",")) {
+            if (excludes(pattern.strip().toLowerCase(Locale.ROOT), host, port)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int defaultPort(String scheme) {
+        return HTTPS.equalsIgnoreCase(scheme) ? 443 : 80;
+    }
+
+    // Whether an entry of NO_PROXY names the host on the port: *, a host, a domain, and either on a port only
+    private static boolean excludes(String entry, String host, int port) {
+        String suffix = entry;
+        // host:port excludes the host on that port only
+        Matcher withPort = HOST_PORT.matcher(suffix);
+        if (withPort.matches()) {
+            Integer excludedPort = parsePort(withPort.group(2));
+            if (excludedPort == null || excludedPort != port) {
+                return false;
+            }
+            suffix = withPort.group(1);
+        }
+        if (suffix.equals("*")) {
+            return true;
+        }
+        suffix = suffix.startsWith("*") ? suffix.substring(1) : suffix;
+        return !suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix));
     }
 
     private static Integer parsePort(String raw) {
@@ -674,14 +716,16 @@ public final class JavaToolchain {
     }
 
     static void validateDownloadUri(URI uri) throws IOException {
-        String scheme = uri.getScheme();
-        if ("https".equalsIgnoreCase(scheme)) {
-            return;
-        }
-        if ("http".equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost())) {
+        if (allowedScheme(uri)) {
             return;
         }
         throw new IOException("Refusing non-HTTPS JDK download URL: " + uri);
+    }
+
+    // HTTPS, or HTTP to the machine itself
+    private static boolean allowedScheme(URI uri) {
+        String scheme = uri.getScheme();
+        return HTTPS.equalsIgnoreCase(scheme) || (HTTP.equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost()));
     }
 
     private static boolean isLoopbackHost(String host) {
