@@ -53,6 +53,9 @@ final class Project {
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
+    // the names npm gives Windows and 64-bit ARM in the names of the packages of a platform
+    private static final String WINDOWS = "win32";
+    private static final String ARM64 = "arm64";
     // a name something is imported by: from "name", import "name", import("name") and require("name")
     private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
     // an import or an export of types, which loads nothing when the application runs
@@ -687,11 +690,9 @@ final class Project {
      * @return the executable of esbuild, of the package of the platform that the package esbuild installs
      */
     Path esbuild() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
-        String arch = System.getProperty("os.arch", "");
-        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
-        String binary = platform.equals("win32") ? "esbuild.exe" : "bin/esbuild";
+        String platform = platformOf(System.getProperty("os.name", ""));
+        String cpu = cpuOf(System.getProperty("os.arch", ""));
+        String binary = platform.equals(WINDOWS) ? "esbuild.exe" : "bin/esbuild";
         Path direct = nodeModules().resolve("@esbuild").resolve(platform + "-" + cpu).resolve(binary);
         if (Files.isRegularFile(direct)) {
             return direct;
@@ -720,11 +721,9 @@ final class Project {
         if (configured != null && !configured.isBlank()) {
             return Path.of(configured);
         }
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = platformOf(os);
-        String arch = System.getProperty("os.arch", "");
-        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
-        String binary = "lib/" + (platform.equals("win32") ? "tsc.exe" : "tsc");
+        String platform = platformOf(System.getProperty("os.name", ""));
+        String cpu = cpuOf(System.getProperty("os.arch", ""));
+        String binary = "lib/" + (platform.equals(WINDOWS) ? "tsc.exe" : "tsc");
         String relativePackage = "@typescript/typescript-" + platform + "-" + cpu;
         if (readOnly) {
             Path installed = NodeModules.resolvePackage(directory, relativePackage);
@@ -771,11 +770,24 @@ final class Project {
         return null;
     }
 
-    // The name of the operating system in the names of the packages of the TypeScript compiler
-    private static String platformOf(String os) {
+    /**
+     * @param osName the name of an operating system, as the system property {@code os.name} gives it
+     * @return its name in the names of the npm packages of a platform, as those of esbuild and of the TypeScript
+     *     compiler: {@code darwin}, {@code win32} or {@code linux}
+     */
+    static String platformOf(String osName) {
+        String os = osName.toLowerCase(Locale.ROOT);
         if (os.contains("mac")) {
             return "darwin";
         }
-        return os.contains("win") ? "win32" : "linux";
+        return os.contains("win") ? WINDOWS : "linux";
+    }
+
+    /**
+     * @param arch the architecture of a machine, as the system property {@code os.arch} gives it
+     * @return its name in the names of the npm packages of a platform: {@code arm64} or {@code x64}
+     */
+    static String cpuOf(String arch) {
+        return arch.equals("aarch64") || arch.equals(ARM64) ? ARM64 : "x64";
     }
 }

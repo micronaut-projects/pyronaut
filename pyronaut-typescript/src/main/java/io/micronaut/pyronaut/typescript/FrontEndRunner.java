@@ -42,40 +42,67 @@ final class FrontEndRunner {
             throw new IllegalArgumentException("The front end of the project, " + project.directory().relativize(web) + ", is not there");
         }
         long started = System.nanoTime();
-        boolean mainCompiled = compiled;
+        // each step goes on from one that failed in development mode, and the first that failed ends the others
+        Result client = compiled ? new Result(0, true) : clientCompiled(project, libraries, jvm);
+        int status = client.status();
+        if (status == 0 || lenient) {
+            status = checked(project, jvm, web);
+        }
+        if (status == 0 || lenient) {
+            status = bundled(project, jvm, web, development, lenient);
+        }
+        if (status != 0 && !lenient) {
+            return new Result(status, client.mainCompiled());
+        }
+        jvm.timed("front end", started);
+        return new Result(0, client.mainCompiled());
+    }
+
+    // The sources compiled where the client of the front end, which the build writes from them, is older than one of
+    // them or than one of the libraries the project works on
+    private static Result clientCompiled(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
         boolean writesClient = DependencySync.classpath(project, libraries, "build").stream()
             .anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
-        if (!mainCompiled && writesClient && FrontEnd.clientStale(project, libraries)) {
-            int status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(),
-                DependencySync.classpath(project, libraries, "runtime"), true);
-            if (status != 0 && !lenient) {
-                return new Result(status, false);
-            }
-            mainCompiled = status == 0;
+        if (!writesClient || !FrontEnd.clientStale(project, libraries)) {
+            return new Result(0, false);
         }
-        if (Files.isRegularFile(web.resolve("tsconfig.json"))) {
-            int status = jvm.execute(project, List.of(project.tsc().toString(), "-p", web.toString()));
-            if (status != 0) {
-                System.err.println("[micronaut] The front end does not compile");
-                if (!lenient) {
-                    return new Result(status, mainCompiled);
-                }
-            }
+        int status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(),
+            DependencySync.classpath(project, libraries, "runtime"), true);
+        return new Result(status, status == 0);
+    }
+
+    // The pages checked by the compiler of the project, where the front end has a configuration of it
+    private static int checked(Project project, JvmCommand jvm, Path web) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(web.resolve("tsconfig.json"))) {
+            return 0;
         }
+        int status = jvm.execute(project, List.of(project.tsc().toString(), "-p", web.toString()));
+        if (status != 0) {
+            System.err.println("[micronaut] The front end does not compile");
+        }
+        return status;
+    }
+
+    // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
+    // taken away is no part of the application any more.
+    private static int bundled(Project project, JvmCommand jvm, Path web, boolean development, boolean lenient)
+        throws IOException, InterruptedException {
+        int failed = 0;
         for (boolean server : List.of(true, false)) {
             Path entry = FrontEnd.entry(web, server ? "server" : "client");
             Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            int status = 0;
             if (entry == null) {
                 Files.deleteIfExists(output);
             } else {
-                int status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
-                if (status != 0 && !lenient) {
-                    return new Result(status, mainCompiled);
-                }
+                status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
             }
+            if (status != 0 && !lenient) {
+                return status;
+            }
+            failed = failed == 0 ? status : failed;
         }
-        jvm.timed("front end", started);
-        return new Result(0, mainCompiled);
+        return failed;
     }
 
     static List<ManagedProcess> watchBundlers(Project project, JvmCommand jvm) throws IOException {

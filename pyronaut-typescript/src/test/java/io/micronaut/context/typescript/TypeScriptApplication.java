@@ -16,15 +16,20 @@
 package io.micronaut.context.typescript;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 /**
  * Stands in for the application in the tests of the command: it notes the arguments it was started with in the
- * directory it runs in.
+ * directory it runs in. Started on a port, as for the tests of the pages, it notes its environments instead and
+ * listens on the port until it is ended, or fails where the environment variable {@value #FAIL} is set.
  */
 public final class TypeScriptApplication {
+
+    /** The environment variable that has the application fail as it starts on a port. */
+    public static final String FAIL = "SHOP_START_FAILS";
 
     private TypeScriptApplication() {
     }
@@ -34,6 +39,19 @@ public final class TypeScriptApplication {
      * @throws IOException if they cannot be noted
      */
     public static void main(String[] args) throws IOException {
-        Files.write(Path.of("ran.txt"), List.of(args));
+        String port = System.getProperty("micronaut.server.port");
+        if (port == null) {
+            Files.write(Path.of("ran.txt"), List.of(args));
+            return;
+        }
+        if (System.getenv(FAIL) != null) {
+            throw new IllegalStateException("The application does not start: " + FAIL + " is set");
+        }
+        Files.writeString(Path.of("listened.txt"), System.getProperty("micronaut.environments", ""));
+        try (ServerSocket server = new ServerSocket(Integer.parseInt(port))) {
+            while (!server.isClosed()) {
+                server.accept().close();
+            }
+        }
     }
 }
