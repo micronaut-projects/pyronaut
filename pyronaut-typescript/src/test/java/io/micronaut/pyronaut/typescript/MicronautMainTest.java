@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,7 +56,7 @@ class MicronautMainTest {
         String before = NpmModuleBuilder.jarsState(classpath);
 
         Files.write(jar, new byte[] {1, 2, 3, 4});
-        Files.setLastModifiedTime(jar, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
+        Files.setLastModifiedTime(jar, FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
 
         assertNotEquals(before, NpmModuleBuilder.jarsState(classpath));
         assertEquals(NpmModuleBuilder.jarsState(classpath), NpmModuleBuilder.jarsState(classpath));
@@ -336,6 +337,48 @@ class MicronautMainTest {
     }
 
     @Test
+    void aPackageTheApplicationAndALibraryHaveInVersionsThatAreNotCompatibleIsRefusedWithBoth() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        Files.createDirectories(own.resolve("zod"));
+        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        Path library = directory.resolve("library");
+        Files.createDirectories(library.resolve("node_modules/zod"));
+        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"3.24.2\" }");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> NpmModuleBuilder.npmRoots(own, Map.of(library, List.of("zod"))));
+        assertTrue(refused.getMessage().contains("4.1.0 in " + own.resolve("zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("3.24.2 in " + library.resolve("node_modules/zod")), refused.getMessage());
+
+        // a version npm would give the library in its place is the application's
+        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.0.2\" }");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, List.of("zod"))));
+        assertEquals("4", NpmModuleBuilder.compatibility("4.1.0-beta.1"));
+        assertEquals("0.3", NpmModuleBuilder.compatibility("0.3.9"));
+        assertEquals("0.0.4", NpmModuleBuilder.compatibility("0.0.4"));
+    }
+
+    @Test
+    void aPackageInstalledAgainOnlyForWhatANamedPackageDependsOnChangesWhatIsInstalled() throws IOException {
+        // a project of a workspace: its packages and those of the workspace, joined
+        Path workspace = directory.resolve("workspace/node_modules");
+        Path own = directory.resolve("workspace/app/node_modules");
+        Files.createDirectories(own.resolve("zod"));
+        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        Files.createDirectories(workspace.resolve("zod-core"));
+        Path lock = Files.writeString(workspace.resolve(".package-lock.json"), "{ \"zod-core\": \"1.0.0\" }");
+        Path joined = directory.resolve("joined");
+        NodeModules.join(joined, List.of(own, workspace));
+        List<Path> installations = List.of(own, workspace);
+        String before = NpmModuleBuilder.installedPackages(joined, installations, List.of("zod"));
+
+        // npm installed another version of what zod depends on, and nothing of zod itself
+        Files.writeString(lock, "{ \"zod-core\": \"1.0.1\" }");
+        Files.setLastModifiedTime(lock, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(lock).toMillis() + 2000));
+        assertNotEquals(before, NpmModuleBuilder.installedPackages(joined, installations, List.of("zod")));
+    }
+
+    @Test
     void theResourcesOfALibraryInstalledFromNpmAreInTheImage() throws IOException {
         Path jar = directory.resolve("node_modules/@acme/kit/dist/kit-1.0.0.jar");
         Files.createDirectories(jar.getParent());
@@ -468,6 +511,38 @@ class MicronautMainTest {
         }
 
         assertEquals(Set.of(), BuildCommand.logged(List.of(resources), project).classes());
+    }
+
+    @Test
+    void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // a fixture no configuration includes, larger than a configuration can be
+        Files.write(Files.createDirectories(resources.resolve("fixtures")).resolve("logback-export.xml"), new byte[2 * 1024 * 1024]);
+
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources), project);
+
+        assertEquals(Set.of("com.example.Appender"), logged.classes());
+        assertEquals(Set.of("logback.xml"), logged.resources());
+    }
+
+    @Test
+    void theConfigurationOfLogbackForTestsThatAJarAloneHasIsReadBesideTheProjectsOwn(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // the class path's only logback-test.xml, which Logback reads before logback.xml
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logback-test.xml"));
+            zip.write("<configuration><encoder class=\"com.example.LibraryEncoder\"/></configuration>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources, jar), project);
+
+        assertEquals(Set.of("com.example.Appender", "com.example.LibraryEncoder"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logback-test.xml"), logged.resources());
     }
 
     @Test

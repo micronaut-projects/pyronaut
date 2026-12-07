@@ -73,7 +73,7 @@ final class DependencySync {
         try {
             resolved = !options.update() && !options.locked() && !ProjectDependencies.verifies()
                 && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
-                && Files.readString(stamp).equals(JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists)));
+                && Files.readString(stamp).equals(resolutionStamp(project, libraries, options, lock, localRepository, lists));
             if (!resolved) {
                 ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
                     : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
@@ -90,7 +90,7 @@ final class DependencySync {
                     List<Path> sources = dependencies.sources().getOrDefault(scope, List.of());
                     JvmCommand.write(project.sourcesFile(scope.cliValue()), String.join("\n", sources.stream().map(Path::toString).toList()) + "\n");
                 }
-                JvmCommand.write(stamp, JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists)));
+                JvmCommand.write(stamp, resolutionStamp(project, libraries, options, lock, localRepository, lists));
             }
         } finally {
             if (setSnapshotsProperty) {
@@ -344,6 +344,21 @@ final class DependencySync {
             JvmCommand.write(resolved, String.join("\n", entries.stream().map(Path::toString).toList()) + "\n");
         }
         return entries;
+    }
+
+    /**
+     * @param project         the project
+     * @param libraries       the libraries of the project
+     * @param options         what the command was asked
+     * @param lock            the lock of the project, which may not be there
+     * @param localRepository the local Maven repository
+     * @param lists           the files that list what each scope resolved to
+     * @return the digest of what a resolution was made from and of the artifacts it listed, which the next run
+     *     compares to take what was resolved as it is
+     * @throws IOException if the lock or a list cannot be read
+     */
+    static String resolutionStamp(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository, List<Path> lists) throws IOException {
+        return JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists));
     }
 
     private static String inputs(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository) throws IOException {

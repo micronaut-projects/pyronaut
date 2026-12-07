@@ -63,36 +63,10 @@ public record GuestLanguage(String name,
      * TypeScript: the compile tool with its processors, the run time, the launcher of development mode, and what
      * runs the test files written against Vitest.
      */
-    public static final GuestLanguage TYPESCRIPT = new GuestLanguage(
-        "typescript",
-        List.of(
-            "io.micronaut:micronaut-inject-typescript",
-            "io.micronaut:micronaut-context-typescript",
-            // the compile tool talks to the TypeScript compiler in JSON, and takes whichever mapper it finds
-            "io.micronaut.serde:micronaut-serde-jackson"
-        ),
-        List.of(
-            "io.micronaut:micronaut-context-typescript"
-        ),
-        List.of(
-            "io.micronaut:micronaut-dev",
-            "io.micronaut:micronaut-inject-typescript",
-            "io.micronaut.serde:micronaut-serde-jackson"
-        ),
-        List.of(
-            "io.micronaut:micronaut-context-typescript-vitest",
-            // a test file is a test of JUnit that Micronaut Test starts the application for
-            "io.micronaut.test:micronaut-test-junit5",
-            // the tests run in the launcher of development mode, in its test mode, which compiles them itself
-            "io.micronaut:micronaut-dev",
-            // test mode writes a page of the results, which its LiveReload server serves while the tests are watched
-            "io.micronaut:micronaut-dev-test-report",
-            "io.micronaut:micronaut-dev-livereload",
-            "io.micronaut:micronaut-inject-typescript",
-            "io.micronaut.serde:micronaut-serde-jackson"
-        ),
-        false
-    );
+    public static final GuestLanguage TYPESCRIPT = typescript();
+
+    private static final String INJECT_TYPESCRIPT = "io.micronaut:micronaut-inject-typescript";
+    private static final String SERDE_JACKSON = "io.micronaut.serde:micronaut-serde-jackson";
 
     public GuestLanguage {
         buildModules = List.copyOf(buildModules);
@@ -117,5 +91,38 @@ public record GuestLanguage(String name,
                          List<String> developmentModules,
                          List<String> testModules) {
         this(name, buildModules, runtimeModules, developmentModules, testModules, true);
+    }
+
+    private static GuestLanguage typescript() {
+        return new GuestLanguage(
+            "typescript",
+            List.of(
+                INJECT_TYPESCRIPT,
+                "io.micronaut:micronaut-context-typescript",
+                // the compile tool talks to the TypeScript compiler in JSON, and takes whichever mapper it finds
+                SERDE_JACKSON
+            ),
+            List.of(
+                "io.micronaut:micronaut-context-typescript"
+            ),
+            List.of(
+                "io.micronaut:micronaut-dev",
+                INJECT_TYPESCRIPT,
+                SERDE_JACKSON
+            ),
+            List.of(
+                "io.micronaut:micronaut-context-typescript-vitest",
+                // a test file is a test of JUnit that Micronaut Test starts the application for
+                "io.micronaut.test:micronaut-test-junit5",
+                // the tests run in the launcher of development mode, in its test mode, which compiles them itself
+                "io.micronaut:micronaut-dev",
+                // test mode writes a page of the results, which its LiveReload server serves while the tests are watched
+                "io.micronaut:micronaut-dev-test-report",
+                "io.micronaut:micronaut-dev-livereload",
+                INJECT_TYPESCRIPT,
+                SERDE_JACKSON
+            ),
+            false
+        );
     }
 }

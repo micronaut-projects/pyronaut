@@ -148,35 +148,11 @@ final class Json {
         char c = text.charAt(at);
         if (c == '{') {
             at++;
-            Map<String, Object> object = new LinkedHashMap<>();
-            space();
-            if (peek('}')) {
-                return object;
-            }
-            do {
-                space();
-                String key = string();
-                space();
-                expect(':');
-                object.put(key, value(depth + 1));
-                space();
-            } while (peek(','));
-            expect('}');
-            return object;
+            return object(depth);
         }
         if (c == '[') {
             at++;
-            List<Object> array = new ArrayList<>();
-            space();
-            if (peek(']')) {
-                return array;
-            }
-            do {
-                array.add(value(depth + 1));
-                space();
-            } while (peek(','));
-            expect(']');
-            return array;
+            return array(depth);
         }
         if (c == '"') {
             return string();
@@ -193,6 +169,44 @@ final class Json {
             at += 4;
             return null;
         }
+        return number();
+    }
+
+    // An object, its opening brace read
+    private Map<String, Object> object(int depth) {
+        Map<String, Object> object = new LinkedHashMap<>();
+        space();
+        if (peek('}')) {
+            return object;
+        }
+        do {
+            space();
+            String key = string();
+            space();
+            expect(':');
+            object.put(key, value(depth + 1));
+            space();
+        } while (peek(','));
+        expect('}');
+        return object;
+    }
+
+    // An array, its opening bracket read
+    private List<Object> array(int depth) {
+        List<Object> array = new ArrayList<>();
+        space();
+        if (peek(']')) {
+            return array;
+        }
+        do {
+            array.add(value(depth + 1));
+            space();
+        } while (peek(','));
+        expect(']');
+        return array;
+    }
+
+    private Object number() {
         int start = at;
         while (at < text.length() && "+-0123456789.eE".indexOf(text.charAt(at)) >= 0) {
             at++;

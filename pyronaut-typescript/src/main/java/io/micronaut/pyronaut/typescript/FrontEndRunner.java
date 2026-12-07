@@ -190,7 +190,7 @@ final class FrontEndRunner {
         Path log = project.state().resolve("test").resolve("pages-application.log");
         Files.createDirectories(log.getParent());
         if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + String.join(" ", command));
+            System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
         }
         ProcessBuilder builder = jvm.process(project, command).redirectErrorStream(true).redirectOutput(log.toFile());
         JvmCommand.applyDotEnv(builder.environment(), project.directory());

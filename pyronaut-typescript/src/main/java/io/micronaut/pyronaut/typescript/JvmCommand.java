@@ -101,7 +101,7 @@ final class JvmCommand {
 
     int execute(Project project, List<String> command) throws IOException, InterruptedException {
         if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + String.join(" ", command));
+            System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
         }
         ManagedProcess child = ManagedProcess.start(process(project, command).inheritIO(), "micronaut-child");
         return child.waitFor();
@@ -202,6 +202,19 @@ final class JvmCommand {
 
     static String quoteArg(String arg) {
         return "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /**
+     * Writes a file whole where it does not hold the text already, and leaves it with the time it has otherwise.
+     *
+     * @param file the file
+     * @param text what it holds
+     * @throws IOException if it cannot be read or written
+     */
+    static void writeIfChanged(Path file, String text) throws IOException {
+        if (!Files.isRegularFile(file) || !Files.readString(file).equals(text)) {
+            write(file, text);
+        }
     }
 
     static void write(Path file, String text) throws IOException {

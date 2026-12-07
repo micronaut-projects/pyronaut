@@ -74,7 +74,10 @@ final class NpmModuleBuilder {
                 JvmCommand.deleteRecursively(output);
                 return 0;
             }
-            return build(project, libraries, jvm, root, roots, packages, told, output, stamp, started);
+            // what npm wrote where it installed: a joined node_modules has links to packages and none of that
+            List<Path> installations = new ArrayList<>(NodeModules.installations(project.directory()));
+            roots.stream().skip(1).filter(installation -> !installations.contains(installation)).forEach(installations::add);
+            return build(project, libraries, jvm, root, installations, packages, told, output, stamp, started);
         }
     }
 
@@ -145,16 +148,71 @@ final class NpmModuleBuilder {
      * @param libraries the directory of each library, with the npm packages it depends on
      * @return the node_modules to read packages from: the project's, and that of each library that has a package
      *     there which the project's has not
+     * @throws IllegalStateException where the project and a library have versions of a package that are not
+     *     compatible: the application runs with one copy of each package, and one of them would be given the other's
      */
     static List<Path> npmRoots(Path own, Map<Path, List<String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         libraries.forEach((directory, packages) -> {
             Path installed = directory.resolve("node_modules");
+            for (String name : packages) {
+                checkCompatible(name, own.resolve(name), installed.resolve(name));
+            }
             if (packages.stream().anyMatch(name -> !Files.isDirectory(own.resolve(name)) && Files.isDirectory(installed.resolve(name)))) {
                 roots.add(installed);
             }
         });
         return roots;
+    }
+
+    // A package the application has and a library has a copy of its own of: the two are one copy at run time, which
+    // is the application's, and that is what the library gets only where npm would call the versions compatible
+    private static void checkCompatible(String name, Path application, Path library) {
+        if (!Files.isDirectory(application) || !Files.isDirectory(library)) {
+            return;
+        }
+        try {
+            if (Files.isSameFile(application, library)) {
+                return;
+            }
+        } catch (IOException e) {
+            // read below as two copies
+        }
+        String ours = packageVersion(application);
+        String theirs = packageVersion(library);
+        if (!Objects.equals(compatibility(ours), compatibility(theirs))) {
+            throw new IllegalStateException("The npm package " + name + " is installed twice, in versions that are not compatible: " + ours + " in "
+                + application + " for the application, and " + theirs + " in " + library + " for a library of it. The application runs with one"
+                + " copy of each package: install a version that both accept");
+        }
+    }
+
+    private static String packageVersion(Path directory) {
+        try {
+            return Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described
+                && described.get("version") instanceof String version ? version : null;
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * @param version a version of an npm package
+     * @return what a version compatible with it shares with it, as a caret range of npm reads it: the major version,
+     *     the minor below 1.0.0, and the whole version below 0.1.0
+     */
+    static String compatibility(String version) {
+        if (version == null) {
+            return null;
+        }
+        String[] parts = version.split("[.+-]", 4);
+        if (parts.length < 3) {
+            return version;
+        }
+        if (!parts[0].equals("0")) {
+            return parts[0];
+        }
+        return parts[1].equals("0") ? version : "0." + parts[1];
     }
 
     private static int build(Project project, Libraries libraries, JvmCommand jvm, Path nodeModules, List<Path> roots, List<String> packages,
@@ -266,9 +324,20 @@ final class NpmModuleBuilder {
         return installedPackages(project, project.nodeModules(), List.of(project.nodeModules()), packages);
     }
 
-    // what the package manager wrote is read where it wrote it, in each node_modules it installed in: a joined
-    // node_modules has the packages and none of those files
     static String installedPackages(Project project, Path nodeModules, List<Path> roots, List<String> packages) throws IOException {
+        return installedPackages(nodeModules, roots, packages) + jarsState(project.classpathFile("build"));
+    }
+
+    /**
+     * @param nodeModules   the node_modules the packages are read from, which may be one the command joined
+     * @param installations the node_modules npm installed in, which nodeModules is or links to
+     * @param packages      the packages named
+     * @return what tells one installation of the packages from another: what the package manager wrote is read
+     *     where it wrote it, in each node_modules it installed in, since a joined node_modules has the packages and
+     *     none of those files
+     * @throws IOException if a file cannot be read
+     */
+    static String installedPackages(Path nodeModules, List<Path> installations, List<String> packages) throws IOException {
         StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
         for (String name : packages) {
             Path pkgDir = nodeModules.resolve(name);
@@ -288,7 +357,7 @@ final class NpmModuleBuilder {
                 }
             }
         }
-        for (Path root : roots) {
+        for (Path root : installations) {
             for (String written : List.of(".package-lock.json", ".yarn-integrity", ".modules.yaml")) {
                 Path marker = root.resolve(written);
                 if (Files.isRegularFile(marker)) {
@@ -298,7 +367,7 @@ final class NpmModuleBuilder {
                 }
             }
         }
-        return installed.append(jarsState(project.classpathFile("build"))).toString();
+        return installed.toString();
     }
 
     /**

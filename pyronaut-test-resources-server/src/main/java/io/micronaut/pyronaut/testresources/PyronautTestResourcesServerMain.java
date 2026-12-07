@@ -538,8 +538,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder()
                     .uri(java.net.URI.create("http://localhost:" + port + "/requirements/entries"))
                     .timeout(java.time.Duration.ofSeconds(1))
-                    // as the build tools probe a server: it answers JSON when asked for it, and its own binary format otherwise
-                    .header("Accept", "application/json")
+                    // the only type the controller of test resources produces: it refuses any other a request accepts
+                    .header("Accept", "application/x-test-resources+binary")
                     .GET();
                 if (accessToken != null && !accessToken.isBlank()) {
                     request.header("Access-Token", accessToken);
