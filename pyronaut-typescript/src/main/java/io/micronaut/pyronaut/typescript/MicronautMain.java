@@ -613,7 +613,6 @@ public final class MicronautMain {
             return nativeExecutable();
         }
         Path jar = project.directory().resolve("dist").resolve(project.jarName());
-        recordOutput(project, jar);
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
@@ -639,6 +638,7 @@ public final class MicronautMain {
             roots.addAll(resources);
             LibraryJar.write(jar, roots, project.name(), project.version());
             write(stamp, inputs);
+            recordOutput(project, jar);
             timed("jar written", started);
             System.out.println(project.directory().relativize(jar));
             return 0;
@@ -678,6 +678,8 @@ public final class MicronautMain {
                 .build());
         }
         write(stamp, inputs);
+        // noted once the jar is written: a build that failed before leaves a file of that name alone at clean
+        recordOutput(project, jar);
         timed("jar written", started);
         System.out.println(project.directory().relativize(jar));
         return format.equals("docker-jvm") ? containerImage(jar) : 0;
@@ -757,7 +759,6 @@ public final class MicronautMain {
         String name = project.jarName();
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
-        recordOutput(project, executable);
         List<Path> runtime = classpath("runtime");
         List<Path> classpath = new ArrayList<>(applicationRoots("main"));
         classpath.addAll(runtime);
@@ -782,6 +783,8 @@ public final class MicronautMain {
             Files.deleteIfExists(argsFile);
         }
         if (status == 0) {
+            // noted once it is built: a build that failed before leaves a file of that name alone at clean
+            recordOutput(project, executable);
             timed("executable built", started);
             System.out.println(project.directory().relativize(executable));
         }
@@ -1498,10 +1501,12 @@ public final class MicronautMain {
     static void clean(Project project) throws IOException {
         Path dist = project.directory().resolve("dist").toAbsolutePath().normalize();
         Path outputs = project.state().resolve(OUTPUTS_FILE);
-        if (Files.isRegularFile(outputs)) {
+        if (Files.isRegularFile(outputs) && Files.isDirectory(dist, LinkOption.NOFOLLOW_LINKS)) {
+            Path realDist = dist.toRealPath();
+            boolean inProject = realDist.startsWith(project.directory().toRealPath());
             for (String line : Files.readAllLines(outputs, StandardCharsets.UTF_8)) {
-                Path file = project.directory().toAbsolutePath().normalize().resolve(line).normalize();
-                if (!line.isBlank() && file.startsWith(dist) && !file.equals(dist) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                Path file = dist.getParent().resolve(line).normalize();
+                if (inProject && !line.isBlank() && isRecordedOutput(file, dist, realDist)) {
                     Files.delete(file);
                 }
             }
@@ -1514,6 +1519,16 @@ public final class MicronautMain {
                 }
             }
         }
+    }
+
+    // A file of dist itself, as the line names it and once the links of its directories are followed: dist is a
+    // directory of the project and not a link
+    private static boolean isRecordedOutput(Path file, Path dist, Path realDist) throws IOException {
+        if (!file.startsWith(dist) || file.equals(dist) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        Path parent = file.getParent();
+        return parent != null && parent.toRealPath().startsWith(realDist);
     }
 
     /**

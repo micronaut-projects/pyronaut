@@ -703,6 +703,7 @@ fun stagedMavenArtifactOutputFiles(
     artifactId: String,
     version: String,
     hasJar: Boolean = true,
+    withSources: Boolean = false,
 ): List<java.io.File> {
     val artifactDir = fixtureStagedRepoDir.asFile
         .resolve(groupId.replace('.', '/'))
@@ -714,6 +715,11 @@ fun stagedMavenArtifactOutputFiles(
         if (hasJar) {
             add(artifactDir.resolve("$artifactId-$version.jar"))
             add(artifactDir.resolve("$artifactId-$version.jar.sha1"))
+            // the sources of an included Core module, which the editor stubs read
+            if (withSources) {
+                add(artifactDir.resolve("$artifactId-$version-sources.jar"))
+                add(artifactDir.resolve("$artifactId-$version-sources.jar.sha1"))
+            }
         }
         add(artifactDir.resolve("_remote.repositories"))
     }
@@ -1504,7 +1510,7 @@ val stageMicronautCoreFixtureArtifacts by tasks.registering {
         val properties = readProperties(includedBuild.projectDir.resolve("gradle.properties"))
         val coreGroupId = properties.getProperty("projectGroupId")
         includedCoreArtifacts
-            .flatMap { artifact -> stagedMavenArtifactOutputFiles(coreGroupId, artifact.artifactId, functionalTestMicronautCoreVersion, artifact.hasJar) }
+            .flatMap { artifact -> stagedMavenArtifactOutputFiles(coreGroupId, artifact.artifactId, functionalTestMicronautCoreVersion, artifact.hasJar, withSources = artifact.hasJar) }
             .distinct()
     })
     doLast {
