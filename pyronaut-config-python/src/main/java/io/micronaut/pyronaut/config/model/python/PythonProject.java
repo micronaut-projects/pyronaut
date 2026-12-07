@@ -35,6 +35,9 @@ import java.util.Locale;
 @SuppressWarnings("checkstyle:DeclarationOrder")
 public final class PythonProject {
 
+    private static final String JVM_MODE = "jvm";
+    private static final String NATIVE_MODE = "native";
+
     public static final FieldSpec PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED = bool(
         "tool.pyronaut.build.python-bytecode.enabled",
         "Whether generated Python resources should include GraalPy bytecode caches.",
@@ -43,8 +46,8 @@ public final class PythonProject {
     public static final FieldSpec PYRONAUT_PROCESSOR_MODE = enumString(
         "tool.pyronaut.processor.mode",
         "Processor execution mode.",
-        "jvm",
-        List.of("jvm", "native")
+        JVM_MODE,
+        List.of(JVM_MODE, NATIVE_MODE)
     );
     public static final FieldSpec PYRONAUT_PROCESSOR_INCREMENTAL = bool(
         "tool.pyronaut.processor.incremental",
@@ -167,17 +170,17 @@ public final class PythonProject {
     /**
      * A wheel that runs on the JVM: what a Python project is packaged as where its file names no format.
      */
-    public static final ProjectModel.PackagingFormat WHEEL_JVM = new ProjectModel.PackagingFormat("wheel-jvm", "jvm");
+    public static final ProjectModel.PackagingFormat WHEEL_JVM = new ProjectModel.PackagingFormat("wheel-jvm", JVM_MODE);
 
     /**
      * A wheel with a native executable.
      */
-    public static final ProjectModel.PackagingFormat WHEEL_NATIVE = new ProjectModel.PackagingFormat("wheel-native", "native");
+    public static final ProjectModel.PackagingFormat WHEEL_NATIVE = new ProjectModel.PackagingFormat("wheel-native", NATIVE_MODE);
 
     /**
      * A wheel that runs on a reusable native runtime.
      */
-    public static final ProjectModel.PackagingFormat WHEEL_CREMA = new ProjectModel.PackagingFormat("wheel-crema", "native");
+    public static final ProjectModel.PackagingFormat WHEEL_CREMA = new ProjectModel.PackagingFormat("wheel-crema", NATIVE_MODE);
 
     /**
      * What the file of a Python project is called.
