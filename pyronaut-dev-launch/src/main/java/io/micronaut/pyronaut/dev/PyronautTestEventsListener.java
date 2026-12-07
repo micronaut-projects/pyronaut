@@ -214,8 +214,9 @@ public final class PyronautTestEventsListener implements TestReportListener {
      * engine gives it, or relative to the tests directory.
      */
     String testId(TestId test) {
-        String className = test.className() == null ? "" : test.className();
-        String uniqueId = test.uniqueId() == null ? "" : test.uniqueId();
+        // neither is null: a TestId is made with each
+        String className = test.className();
+        String uniqueId = test.uniqueId();
         if (className.endsWith(".py") && uniqueId.startsWith("[engine:pyronaut-pytest]")) {
             UniqueId.Segment segment = UniqueId.parse(uniqueId).getLastSegment();
             String value = segment.getValue();
