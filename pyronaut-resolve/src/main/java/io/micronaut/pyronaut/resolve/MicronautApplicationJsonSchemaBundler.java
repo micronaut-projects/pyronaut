@@ -57,13 +57,17 @@ public final class MicronautApplicationJsonSchemaBundler {
     private static final String ROOT_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
     // Changes whenever the bundled schema is written differently, so that a schema of an older format is written again
     private static final String FORMAT = "2";
+    private static final String PROPERTIES = "properties";
+    private static final String DEFS = "$defs";
+    private static final String TYPE = "type";
+    private static final String OBJECT = "object";
     private static final String LOCAL_REF_PREFIX = "#/$defs/";
     // what only describes a value: what a reference says of these is said of the value where it is referred to
     private static final Set<String> ANNOTATIONS = Set.of(
         "title", "description", "markdownDescription", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment");
     // keywords whose meaning depends on the keywords beside them, as additionalProperties on properties
     private static final Set<String> ADJACENT = Set.of(
-        "properties", "patternProperties", "additionalProperties", "unevaluatedProperties", "prefixItems", "items",
+        PROPERTIES, "patternProperties", "additionalProperties", "unevaluatedProperties", "prefixItems", "items",
         "additionalItems", "unevaluatedItems", "contains", "minContains", "maxContains", "if", "then", "else");
 
     private final JsonMapper jsonMapper;
@@ -99,6 +103,7 @@ public final class MicronautApplicationJsonSchemaBundler {
      * @throws IOException if writing fails
      */
     public SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
+        List<String> options = processorOptions == null ? List.of() : processorOptions;
         List<String> normalizedClasspath = runtimeClasspath.stream()
             .filter(entry -> entry != null && !entry.isBlank())
             .filter(entry -> entry.endsWith(".jar") || Files.isDirectory(Path.of(entry)))
@@ -110,47 +115,90 @@ public final class MicronautApplicationJsonSchemaBundler {
             .toList();
         String classpathHash = hashClasspath(mergeClasspath(normalizedClasspath, nativeProvidedJars));
         Path stateFile = schemaFile.resolveSibling(STATE_FILE_NAME);
-        String optionState = String.join("\n", new TreeSet<>(processorOptions == null ? List.of() : processorOptions));
+        String optionState = String.join("\n", new TreeSet<>(options));
         String presentState = "present:" + FORMAT + ":" + classpathHash + "\n" + optionState;
         String emptyState = "empty:" + FORMAT + ":" + classpathHash + "\n" + optionState;
-        if (Files.exists(stateFile)) {
-            // Compare trimmed values: with no processor options the state ends in a
-            // newline that the trimmed read would otherwise never match.
-            String existingState = Files.readString(stateFile, StandardCharsets.UTF_8).trim();
-            if (existingState.equals(presentState.trim()) && Files.exists(schemaFile)) {
-                return SchemaWriteResult.cached();
-            }
-            if (existingState.equals(emptyState.trim())) {
-                return SchemaWriteResult.none();
-            }
+        SchemaWriteResult unchanged = unchanged(stateFile, schemaFile, presentState, emptyState);
+        if (unchanged != null) {
+            return unchanged;
         }
 
+        Map<String, Object> root = emptyRoot();
+        int merged = mergeClasspathSchemas(root, normalizedClasspath)
+            + mergeNativeProvidedSchemas(root, nativeProvidedJars, normalizedClasspath);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> properties = (Map<String, Object>) root.get(PROPERTIES);
+        for (String option : new TreeSet<>(options)) {
+            addProcessorOptionSchema(properties, option);
+        }
+        if (merged == 0 && options.isEmpty()) {
+            Files.deleteIfExists(schemaFile);
+            writeAtomic(stateFile, emptyState);
+            return SchemaWriteResult.none();
+        }
+        if (((Map<?, ?>) root.get(DEFS)).isEmpty()) {
+            root.remove(DEFS);
+        }
+        writeAtomic(schemaFile, jsonMapper.writeValueAsString(root));
+        writeAtomic(stateFile, presentState);
+        return SchemaWriteResult.generated(merged);
+    }
+
+    // What the last write left, where it was of the same class path and options: the schema it wrote, or that there
+    // was none to write; null where the schema is to be written again
+    private static SchemaWriteResult unchanged(Path stateFile,
+                                               Path schemaFile,
+                                               String presentState,
+                                               String emptyState) throws IOException {
+        if (!Files.exists(stateFile)) {
+            return null;
+        }
+        // Compare trimmed values: with no processor options the state ends in a
+        // newline that the trimmed read would otherwise never match.
+        String existingState = Files.readString(stateFile, StandardCharsets.UTF_8).trim();
+        if (existingState.equals(presentState.trim()) && Files.exists(schemaFile)) {
+            return SchemaWriteResult.cached();
+        }
+        if (existingState.equals(emptyState.trim())) {
+            return SchemaWriteResult.none();
+        }
+        return null;
+    }
+
+    private static Map<String, Object> emptyRoot() {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("$schema", ROOT_SCHEMA);
         root.put("title", "Micronaut application configuration schema");
-        root.put("type", "object");
-        root.put("properties", new LinkedHashMap<String, Object>());
-        root.put("$defs", new LinkedHashMap<String, Object>());
+        root.put(TYPE, OBJECT);
+        root.put(PROPERTIES, new LinkedHashMap<String, Object>());
+        root.put(DEFS, new LinkedHashMap<String, Object>());
+        return root;
+    }
 
+    private int mergeClasspathSchemas(Map<String, Object> root, List<String> classpath) throws IOException {
         int merged = 0;
-        for (String entry : new TreeSet<>(normalizedClasspath)) {
+        for (String entry : new TreeSet<>(classpath)) {
             Path path = Path.of(entry);
             if (Files.isDirectory(path)) {
                 merged += mergeDirectorySchemas(root, path);
-                continue;
-            }
-            if (!Files.isRegularFile(path)) {
-                continue;
-            }
-            try {
-                merged += mergeJarSchemas(root, path);
-            } catch (ZipException ignored) {
-                // Not every test fixture jar is a real zip; ignore classpath entries that
-                // do not expose Micronaut schema resources.
+            } else if (Files.isRegularFile(path)) {
+                try {
+                    merged += mergeJarSchemas(root, path);
+                } catch (ZipException ignored) {
+                    // Not every test fixture jar is a real zip; ignore classpath entries that
+                    // do not expose Micronaut schema resources.
+                }
             }
         }
+        return merged;
+    }
+
+    private int mergeNativeProvidedSchemas(Map<String, Object> root,
+                                           List<Path> nativeProvidedJars,
+                                           List<String> classpath) throws IOException {
+        int merged = 0;
         for (Path jar : nativeProvidedJars) {
-            if (!normalizedClasspath.contains(jar.toString())) {
+            if (!classpath.contains(jar.toString())) {
                 try {
                     merged += mergeJarSchemas(root, jar);
                 } catch (ZipException ignored) {
@@ -158,22 +206,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                 }
             }
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> properties = (Map<String, Object>) root.get("properties");
-        for (String option : new TreeSet<>(processorOptions == null ? List.of() : processorOptions)) {
-            addProcessorOptionSchema(properties, option);
-        }
-        if (merged == 0 && (processorOptions == null || processorOptions.isEmpty())) {
-            Files.deleteIfExists(schemaFile);
-            writeAtomic(stateFile, emptyState);
-            return SchemaWriteResult.none();
-        }
-        if (((Map<?, ?>) root.get("$defs")).isEmpty()) {
-            root.remove("$defs");
-        }
-        writeAtomic(schemaFile, jsonMapper.writeValueAsString(root));
-        writeAtomic(stateFile, presentState);
-        return SchemaWriteResult.generated(merged);
+        return merged;
     }
 
     @SuppressWarnings("unchecked")
@@ -184,25 +217,25 @@ public final class MicronautApplicationJsonSchemaBundler {
             Object existing = properties.get(segments[index]);
             if (!(existing instanceof Map<?, ?> existingMap)) {
                 Map<String, Object> table = new LinkedHashMap<>();
-                table.put("type", "object");
-                table.put("properties", new LinkedHashMap<String, Object>());
+                table.put(TYPE, OBJECT);
+                table.put(PROPERTIES, new LinkedHashMap<String, Object>());
                 properties.put(segments[index], table);
                 existing = table;
             }
             Map<String, Object> existingSchema = new LinkedHashMap<>((Map<String, Object>) existing);
             properties.put(segments[index], existingSchema);
-            Object nested = existingSchema.get("properties");
+            Object nested = existingSchema.get(PROPERTIES);
             if (!(nested instanceof Map<?, ?>)) {
                 nested = new LinkedHashMap<String, Object>();
-                existingSchema.put("properties", nested);
+                existingSchema.put(PROPERTIES, nested);
             } else if (!(nested instanceof LinkedHashMap<?, ?>)) {
                 nested = new LinkedHashMap<>((Map<String, Object>) nested);
-                existingSchema.put("properties", nested);
+                existingSchema.put(PROPERTIES, nested);
             }
             properties = (Map<String, Object>) nested;
         }
         properties.putIfAbsent(segments[segments.length - 1], Map.of(
-            "type", List.of("string", "boolean", "integer", "number", "array", "object"),
+            TYPE, List.of("string", "boolean", "integer", "number", "array", OBJECT),
             "description", "Annotation processor option discovered by Pyronaut."
         ));
     }
@@ -251,7 +284,6 @@ public final class MicronautApplicationJsonSchemaBundler {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private int mergeDirectorySchemas(Map<String, Object> root, Path directory) throws IOException {
         Path schemaRoot = directory.resolve(SCHEMA_RESOURCE_PREFIX);
         if (!Files.isDirectory(schemaRoot)) {
@@ -265,18 +297,25 @@ public final class MicronautApplicationJsonSchemaBundler {
                 .toList();
             for (Path schemaFile : schemaFiles) {
                 try (InputStream inputStream = Files.newInputStream(schemaFile)) {
-                    Map<String, Object> schema = jsonMapper.readValue(inputStream, Map.class);
-                    String prefix = readPrefix(schema);
-                    if (prefix == null || prefix.isBlank()) {
-                        continue;
-                    }
-                    Map<String, Object> normalized = normalizeSchema(schema, (Map<String, Object>) root.get("$defs"), prefix);
-                    mergeIntoPath((Map<String, Object>) root.get("properties"), prefix, normalized);
-                    merged++;
+                    merged += mergeSchemaResource(root, inputStream);
                 }
             }
         }
         return merged;
+    }
+
+    // Merges one schema resource into the bundled schema, under its prefix: 1 where it was merged, and 0 for a
+    // schema that names no prefix
+    @SuppressWarnings("unchecked")
+    private int mergeSchemaResource(Map<String, Object> root, InputStream inputStream) throws IOException {
+        Map<String, Object> schema = jsonMapper.readValue(inputStream, Map.class);
+        String prefix = readPrefix(schema);
+        if (prefix == null || prefix.isBlank()) {
+            return 0;
+        }
+        Map<String, Object> normalized = normalizeSchema(schema, (Map<String, Object>) root.get(DEFS), prefix);
+        mergeIntoPath((Map<String, Object>) root.get(PROPERTIES), prefix, normalized);
+        return 1;
     }
 
     private static List<String> mergeClasspath(List<String> runtimeClasspath, List<Path> nativeProvidedJars) {
@@ -285,7 +324,6 @@ public final class MicronautApplicationJsonSchemaBundler {
         return List.copyOf(merged);
     }
 
-    @SuppressWarnings("unchecked")
     private int mergeJarSchemas(Map<String, Object> root, Path jarFile) throws IOException {
         int merged = 0;
         try (ZipFile zipFile = new ZipFile(jarFile.toFile())) {
@@ -300,14 +338,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                     continue;
                 }
                 try (InputStream inputStream = zipFile.getInputStream(entry)) {
-                    Map<String, Object> schema = jsonMapper.readValue(inputStream, Map.class);
-                    String prefix = readPrefix(schema);
-                    if (prefix == null || prefix.isBlank()) {
-                        continue;
-                    }
-                    Map<String, Object> normalized = normalizeSchema(schema, (Map<String, Object>) root.get("$defs"), prefix);
-                    mergeIntoPath((Map<String, Object>) root.get("properties"), prefix, normalized);
-                    merged++;
+                    merged += mergeSchemaResource(root, inputStream);
                 }
             }
         }
@@ -331,7 +362,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                                                        Map<String, Object> bundledDefs,
                                                        String prefix) {
         Map<String, Object> copy = deepCopyMap(schema);
-        Object defsObject = copy.remove("$defs");
+        Object defsObject = copy.remove(DEFS);
         Map<String, Object> defs = defsObject instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
         copy.remove("$schema");
         copy.remove("$id");
@@ -453,25 +484,25 @@ public final class MicronautApplicationJsonSchemaBundler {
         Object existing = properties.get(key);
         if (existing instanceof Map<?, ?> map) {
             Map<String, Object> schema = (Map<String, Object>) map;
-            schema.putIfAbsent("type", "object");
+            schema.putIfAbsent(TYPE, OBJECT);
             ensureProperties(schema);
             return schema;
         }
         Map<String, Object> created = new LinkedHashMap<>();
-        created.put("type", "object");
-        created.put("properties", new LinkedHashMap<String, Object>());
+        created.put(TYPE, OBJECT);
+        created.put(PROPERTIES, new LinkedHashMap<String, Object>());
         properties.put(key, created);
         return created;
     }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> ensureProperties(Map<String, Object> schema) {
-        Object properties = schema.get("properties");
+        Object properties = schema.get(PROPERTIES);
         if (properties instanceof Map<?, ?> map) {
             return (Map<String, Object>) map;
         }
         Map<String, Object> created = new LinkedHashMap<>();
-        schema.put("properties", created);
+        schema.put(PROPERTIES, created);
         return created;
     }
 
@@ -485,7 +516,7 @@ public final class MicronautApplicationJsonSchemaBundler {
                 target.put(key, deepCopyValue(sourceValue));
                 continue;
             }
-            if ("properties".equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
+            if (PROPERTIES.equals(key) && targetValue instanceof Map<?, ?> targetMap && sourceValue instanceof Map<?, ?> sourceMap) {
                 mergeProperties((Map<String, Object>) targetMap, (Map<String, Object>) sourceMap);
                 continue;
             }

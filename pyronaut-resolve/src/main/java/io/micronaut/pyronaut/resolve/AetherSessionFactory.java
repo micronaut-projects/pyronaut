@@ -66,6 +66,7 @@ import java.util.stream.Collectors;
 final class AetherSessionFactory {
     private static final String POM_EXTENSION = "pom";
     private static final String MAVEN_CENTRAL = "mavenCentral";
+    private static final String MAVEN_LOCAL = "mavenLocal";
     private static final String REPOSITORY_ID_PREFIX = "repo-";
     private static final String SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/";
 
@@ -232,7 +233,7 @@ final class AetherSessionFactory {
         boolean localConfigured = repositories.stream()
             .anyMatch(repository -> repository != null && "mavenlocal".equals(repository.trim().toLowerCase(Locale.ROOT)));
         if (!localConfigured) {
-            withSnapshots.add("mavenLocal");
+            withSnapshots.add(MAVEN_LOCAL);
         }
         withSnapshots.add(SONATYPE_SNAPSHOTS_REPOSITORY);
         return withSnapshots;
@@ -262,8 +263,8 @@ final class AetherSessionFactory {
                 String localPath = MavenClasspathResolver.resolveLocalMavenRepository().toUri().toString();
                 RepositoryPolicy localPolicy = new RepositoryPolicy(true, RepositoryPolicy.UPDATE_POLICY_NEVER, RepositoryPolicy.CHECKSUM_POLICY_IGNORE);
                 resolved.put(
-                    "mavenLocal",
-                    new RemoteRepository.Builder("mavenLocal", "default", localPath)
+                    MAVEN_LOCAL,
+                    new RemoteRepository.Builder(MAVEN_LOCAL, "default", localPath)
                         .setReleasePolicy(localPolicy)
                         .setSnapshotPolicy(localPolicy)
                         .build()
@@ -385,7 +386,7 @@ final class AetherSessionFactory {
     }
 
     private static boolean isMavenLocalArtifact(ArtifactResult artifactResult, Path artifactPath) {
-        if (artifactResult.getRepository() != null && "mavenLocal".equals(artifactResult.getRepository().getId())) {
+        if (artifactResult.getRepository() != null && MAVEN_LOCAL.equals(artifactResult.getRepository().getId())) {
             return true;
         }
         Path remoteRepositories = artifactPath.resolveSibling("_remote.repositories");
@@ -522,6 +523,7 @@ final class AetherSessionFactory {
 
         @Override
         public void transferInitiated(TransferEvent event) {
+            // a transfer is told of once it starts, with the size of what it moves
         }
 
         @Override
@@ -543,6 +545,7 @@ final class AetherSessionFactory {
 
         @Override
         public void transferCorrupted(TransferEvent event) {
+            // a corrupted transfer is retried or fails, and is told of then
         }
 
         @Override
@@ -554,6 +557,7 @@ final class AetherSessionFactory {
 
         @Override
         public void transferFailed(TransferEvent event) {
+            // a failed transfer fails the resolution, which says what could not be resolved
         }
     }
 }

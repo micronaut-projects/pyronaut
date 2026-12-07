@@ -40,12 +40,14 @@ import org.eclipse.aether.util.artifact.JavaScopes;
 import org.eclipse.aether.util.filter.DependencyFilterUtils;
 
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -437,15 +439,7 @@ public final class MavenClasspathResolver {
             if (progressListener != null) {
                 progressListener.reset();
             }
-            Map<String, String> managedVersions = new LinkedHashMap<>();
-            for (Dependency dependency : managedDependencies) {
-                Artifact artifact = dependency.getArtifact();
-                if (artifact == null || artifact.getVersion() == null || artifact.getVersion().isBlank()) {
-                    continue;
-                }
-                managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
-            }
-            managedVersions.putAll(configuration.versionOverrides());
+            Map<String, String> managedVersions = managedVersions(managedDependencies, configuration);
             List<String> scopeCoordinates = scope == InstallScope.TEST_RESOURCES_SERVER
                 ? testResourcesPlanner.resolveTestResourcesServerCoordinates(
                     model, repositories, managedDependencies, managedVersions,
@@ -459,27 +453,13 @@ public final class MavenClasspathResolver {
                 return new ResolvedScopeDetails(List.of(), null, List.of(), configuration.verification().verifiedArtifacts());
             }
 
-            CollectRequest collectRequest = new CollectRequest();
-            collectRequest.setRepositories(repositories);
-            managedDependencies.forEach(collectRequest::addManagedDependency);
-            for (String coordinate : coordinates) {
-                collectRequest.addDependency(
-                    ScopeCoordinatePlanner.toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
-            }
+            ScopeRequest request = new ScopeRequest(model, scope, session, new CollectRequest(), managedVersions,
+                configuration.versionOverrides(), progressListener);
+            request.collect().setRepositories(repositories);
+            managedDependencies.forEach(request.collect()::addManagedDependency);
+            request.addDependencies(coordinates);
 
-            CollectResult collected = repositorySystem.collectDependencies(session, collectRequest);
-            if (progressListener != null) {
-                collected = repositorySystem.collectDependencies(session, collectRequest);
-                progressListener.begin();
-                if (model.settings() != null && BomResolver.requiresPyronautManagedDependencies(model)) {
-                    String toolVersion = ScopeCoordinatePlanner.normalizedVersion(pyronautVersionProvider.get());
-                    if (toolVersion != null) {
-                        progressListener.artifactPlanned(BomResolver.PYRONAUT_GROUP + ":" + BomResolver.PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
-                    }
-                }
-                planArtifacts(collected.getRoot(), progressListener);
-            }
-
+            CollectResult collected = collectPlanned(request);
             DependencyRequest dependencyRequest = new DependencyRequest(
                 collected.getRoot(),
                 DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
@@ -489,25 +469,7 @@ public final class MavenClasspathResolver {
             if (forceUpdates && !offline && AetherSessionFactory.evictResolvedArtifacts(localRepositoryPath, result)) {
                 result = repositorySystem.resolveDependencies(session, dependencyRequest);
             }
-            List<String> featureCoordinates = scope == InstallScope.DEVELOPMENT_RUNTIME
-                && coordinates.contains(ControlPanelFeatureResolver.controlPanelUiCoordinate())
-                ? ControlPanelFeatureResolver.controlPanelFeatureCoordinates(model, result)
-                : List.of();
-            if (!featureCoordinates.isEmpty()) {
-                for (String coordinate : featureCoordinates) {
-                    collectRequest.addDependency(
-                        ScopeCoordinatePlanner.toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
-                }
-                collected = repositorySystem.collectDependencies(session, collectRequest);
-                if (progressListener != null) {
-                    planArtifacts(collected.getRoot(), progressListener);
-                }
-                dependencyRequest = new DependencyRequest(
-                    collected.getRoot(),
-                    DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
-                );
-                result = repositorySystem.resolveDependencies(session, dependencyRequest);
-            }
+            result = withControlPanelFeatures(request, coordinates, result);
             List<Path> classpath = result.getArtifactResults().stream()
                 .map(ArtifactResult::getArtifact)
                 .filter(Objects::nonNull)
@@ -534,14 +496,84 @@ public final class MavenClasspathResolver {
             return new ResolvedScopeDetails(classpath, result.getRoot(), resolvedEditorArtifacts,
                 configuration.verification().verifiedArtifacts());
         } catch (DependencyResolutionException | DependencyCollectionException e) {
-            String message = "Dependency resolution failed for scope '" + scope.cliValue() + "': " + e.getMessage()
-                + AetherSessionFactory.missingDescriptorDetails(e, localRepositoryPath, offline);
-            if (proxyConfiguration != null) {
-                message = message + " (proxy " + proxyConfiguration.summary() + ")";
-            }
-            message = message + activeLock.resolutionHint();
-            throw new ProjectModelException(message, e);
+            throw scopeResolutionFailure(e, scope, localRepositoryPath, offline, proxyConfiguration, activeLock);
         }
+    }
+
+    // The version of each module the BOMs manage, the first BOM that manages a module first, and those the
+    // settings of the user override
+    private static Map<String, String> managedVersions(List<Dependency> managedDependencies,
+                                                       MavenRepositoryConfiguration configuration) {
+        Map<String, String> managedVersions = new LinkedHashMap<>();
+        for (Dependency dependency : managedDependencies) {
+            Artifact artifact = dependency.getArtifact();
+            if (artifact != null && artifact.getVersion() != null && !artifact.getVersion().isBlank()) {
+                managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
+            }
+        }
+        managedVersions.putAll(configuration.versionOverrides());
+        return managedVersions;
+    }
+
+    // Collects the dependencies of a scope, and plans what the progress shows: the Pyronaut BOM, where versionless
+    // Pyronaut modules need it, and every artifact of the graph
+    private CollectResult collectPlanned(ScopeRequest request) throws DependencyCollectionException {
+        CollectResult collected = repositorySystem.collectDependencies(request.session(), request.collect());
+        DependencyProgressListener progressListener = request.progressListener();
+        if (progressListener == null) {
+            return collected;
+        }
+        collected = repositorySystem.collectDependencies(request.session(), request.collect());
+        progressListener.begin();
+        ProjectModel model = request.model();
+        String toolVersion = model.settings() != null && BomResolver.requiresPyronautManagedDependencies(model)
+            ? ScopeCoordinatePlanner.normalizedVersion(pyronautVersionProvider.get())
+            : null;
+        if (toolVersion != null) {
+            progressListener.artifactPlanned(BomResolver.PYRONAUT_GROUP + ":" + BomResolver.PYRONAUT_BOM_ARTIFACT + ":pom:" + toolVersion);
+        }
+        planArtifacts(collected.getRoot(), progressListener);
+        return collected;
+    }
+
+    // The development runtime of a project with the control panel resolves the modules of the panels its
+    // dependencies call for as well, once it is known what they are
+    private DependencyResult withControlPanelFeatures(ScopeRequest request,
+                                                      Set<String> coordinates,
+                                                      DependencyResult result) throws DependencyCollectionException,
+        DependencyResolutionException {
+        List<String> featureCoordinates = request.scope() == InstallScope.DEVELOPMENT_RUNTIME
+            && coordinates.contains(ControlPanelFeatureResolver.controlPanelUiCoordinate())
+            ? ControlPanelFeatureResolver.controlPanelFeatureCoordinates(request.model(), result)
+            : List.of();
+        if (featureCoordinates.isEmpty()) {
+            return result;
+        }
+        request.addDependencies(featureCoordinates);
+        CollectResult collected = repositorySystem.collectDependencies(request.session(), request.collect());
+        if (request.progressListener() != null) {
+            planArtifacts(collected.getRoot(), request.progressListener());
+        }
+        DependencyRequest dependencyRequest = new DependencyRequest(
+            collected.getRoot(),
+            DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME)
+        );
+        return repositorySystem.resolveDependencies(request.session(), dependencyRequest);
+    }
+
+    private static ProjectModelException scopeResolutionFailure(Exception e,
+                                                                InstallScope scope,
+                                                                Path localRepositoryPath,
+                                                                boolean offline,
+                                                                ProxyConfigurationLoader.ProxyConfiguration proxyConfiguration,
+                                                                DependencyLock activeLock) {
+        String message = "Dependency resolution failed for scope '" + scope.cliValue() + "': " + e.getMessage()
+            + AetherSessionFactory.missingDescriptorDetails(e, localRepositoryPath, offline);
+        if (proxyConfiguration != null) {
+            message = message + " (proxy " + proxyConfiguration.summary() + ")";
+        }
+        message = message + activeLock.resolutionHint();
+        return new ProjectModelException(message, e);
     }
 
     private static void planArtifacts(DependencyNode root, DependencyProgressListener progressListener) {
@@ -660,5 +692,32 @@ public final class MavenClasspathResolver {
      * @param sourceJar  path to the optional sources JAR, or {@code null}
      */
     public record ResolvedEditorArtifact(String groupId, String artifactId, String version, Path binaryJar, Path sourceJar) {
+    }
+
+    /**
+     * The request of the dependencies of a scope, and what a coordinate of the scope is turned into a dependency with.
+     *
+     * @param model            the project model
+     * @param scope            the scope
+     * @param session          the session the scope is resolved in
+     * @param collect          the request the dependencies are collected with
+     * @param managedVersions  the managed version of each module
+     * @param versionOverrides the versions the settings of the user override
+     * @param progressListener what shows the progress, or null
+     */
+    private record ScopeRequest(ProjectModel model,
+                                InstallScope scope,
+                                CloseableSession session,
+                                CollectRequest collect,
+                                Map<String, String> managedVersions,
+                                Map<String, String> versionOverrides,
+                                DependencyProgressListener progressListener) {
+
+        void addDependencies(Collection<String> coordinates) {
+            for (String coordinate : coordinates) {
+                collect.addDependency(
+                    ScopeCoordinatePlanner.toDependency(model, scope, coordinate, managedVersions, versionOverrides));
+            }
+        }
     }
 }
