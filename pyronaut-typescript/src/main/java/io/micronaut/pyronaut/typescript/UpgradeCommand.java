@@ -48,6 +48,9 @@ final class UpgradeCommand {
 
           --dry-run   Says what would change, and writes nothing
         """;
+    private static final String COMMAND = "micronaut upgrade: ";
+    private static final String PROJECT_DIR = "--project-dir";
+    private static final String PREFIX = "[micronaut] ";
 
     private UpgradeCommand() {
     }
@@ -67,20 +70,25 @@ final class UpgradeCommand {
                 return 0;
             } else if (argument.equals("--dry-run")) {
                 dryRun = true;
-            } else if (argument.equals("--project-dir")) {
-                if (i + 1 >= args.size()) {
-                    System.err.println("micronaut upgrade: missing value for --project-dir");
-                    System.err.print(USAGE);
-                    return 2;
-                }
-                directory = Path.of(args.get(++i));
+            } else if (!argument.equals(PROJECT_DIR)) {
+                return usageError("unknown argument " + argument);
+            } else if (i + 1 >= args.size()) {
+                return usageError("missing value for " + PROJECT_DIR);
             } else {
-                System.err.println("micronaut upgrade: unknown argument " + argument);
-                System.err.print(USAGE);
-                return 2;
+                directory = Path.of(args.get(++i));
             }
         }
-        Path file = directory.toAbsolutePath().normalize().resolve(Project.FILE_NAME);
+        return upgradeFile(directory.toAbsolutePath().normalize().resolve(Project.FILE_NAME), dryRun);
+    }
+
+    private static int usageError(String message) {
+        System.err.println(COMMAND + message);
+        System.err.print(USAGE);
+        return 2;
+    }
+
+    // Raises the versions the project file names, or says what it would raise
+    private static int upgradeFile(Path file, boolean dryRun) throws IOException {
         if (!Files.isRegularFile(file)) {
             System.err.println("micronaut: no " + Project.FILE_NAME + " in " + file.getParent());
             return 2;
@@ -90,26 +98,26 @@ final class UpgradeCommand {
         try {
             upgrade = upgrade(written, CommandVersions.CORE, CommandVersions.PLATFORM);
         } catch (IllegalArgumentException e) {
-            System.err.println("micronaut upgrade: " + file + ": " + e.getMessage());
+            System.err.println(COMMAND + file + ": " + e.getMessage());
             return 1;
         }
         if (upgrade.changes().isEmpty()) {
-            System.out.println("[micronaut] Nothing to upgrade: the project names no older Micronaut than this command has, Core "
+            System.out.println(PREFIX + "Nothing to upgrade: the project names no older Micronaut than this command has, Core "
                 + CommandVersions.CORE + " and platform " + CommandVersions.PLATFORM);
             return 0;
         }
-        upgrade.changes().forEach(change -> System.out.println("[micronaut] " + change));
+        upgrade.changes().forEach(change -> System.out.println(PREFIX + change));
         String unresolvable = unresolvable(written, CommandVersions.CORE, CommandVersions.PLATFORM, System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS"));
         if (unresolvable != null) {
-            System.err.println("micronaut upgrade: " + unresolvable);
+            System.err.println(COMMAND + unresolvable);
             return 1;
         }
         if (dryRun) {
-            System.out.println("[micronaut] Nothing was written: --dry-run");
+            System.out.println(PREFIX + "Nothing was written: --dry-run");
             return 0;
         }
         writeAtomic(file, upgrade.description());
-        System.out.println("[micronaut] " + Project.FILE_NAME + " written. Run `npm install` to resolve the Java dependencies again.");
+        System.out.println(PREFIX + Project.FILE_NAME + " written. Run `npm install` to resolve the Java dependencies again.");
         return 0;
     }
 
@@ -118,32 +126,50 @@ final class UpgradeCommand {
      * @return where the object of its field "micronaut" starts and ends, or null where it has none
      */
     static int[] micronautField(String json) {
+        int value = fieldValue(json, 0, json.length(), "micronaut");
+        if (value < 0 || value >= json.length() || json.charAt(value) != '{') {
+            return null;
+        }
+        int close = objectEnd(json, value);
+        return close < 0 ? null : new int[] {value, close + 1};
+    }
+
+    // Where the value of a field of the object that opens at from starts: a field of that object itself, never one
+    // of an object nested in it; -1 where it has none
+    private static int fieldValue(String json, int from, int to, String keyName) {
         int depth = 0;
-        for (int i = 0; i < json.length(); i++) {
+        for (int i = from; i < to; i++) {
             char c = json.charAt(i);
             if (c == '"') {
                 int end = stringEnd(json, i);
-                if (end < 0) {
-                    return null;
+                if (end < 0 || end >= to) {
+                    return -1;
                 }
-                if (depth == 1 && json.substring(i + 1, end).equals("micronaut")) {
-                    int at = skipWhitespace(json, end + 1);
-                    if (at < json.length() && json.charAt(at) == ':') {
-                        at = skipWhitespace(json, at + 1);
-                        if (at < json.length() && json.charAt(at) == '{') {
-                            int close = objectEnd(json, at);
-                            return close < 0 ? null : new int[] {at, close + 1};
-                        }
-                    }
+                int value = depth == 1 && json.substring(i + 1, end).equals(keyName) ? valueAfter(json, end, to) : -1;
+                if (value >= 0) {
+                    return value;
                 }
                 i = end;
-            } else if (c == '{' || c == '[') {
-                depth++;
-            } else if (c == '}' || c == ']') {
-                depth--;
+            } else {
+                depth += nesting(c);
             }
         }
-        return null;
+        return -1;
+    }
+
+    // Where the value starts of the key whose closing quote is at keyEnd, or -1 where no colon follows it: the
+    // string is a value then
+    private static int valueAfter(String json, int keyEnd, int to) {
+        int at = skipWhitespace(json, keyEnd + 1);
+        return at < to && json.charAt(at) == ':' ? skipWhitespace(json, at + 1) : -1;
+    }
+
+    // How much deeper a character goes into objects and arrays
+    private static int nesting(char c) {
+        if (c == '{' || c == '[') {
+            return 1;
+        }
+        return c == '}' || c == ']' ? -1 : 0;
     }
 
     // the index of the quote that ends the string that starts at the quote at start, or -1 if unterminated
@@ -221,37 +247,20 @@ final class UpgradeCommand {
         return description.substring(0, valueRange[0]) + version + description.substring(valueRange[1]);
     }
 
+    // Where the version a field of the object names starts and ends: the field is the version, or an object whose
+    // field "version" is
     private static int[] directPropertyVersionStringRange(String json, int objectStart, int objectEnd, String keyName) {
-        int depth = 0;
-        for (int i = objectStart; i < objectEnd; i++) {
-            char c = json.charAt(i);
-            if (c == '"') {
-                int end = stringEnd(json, i);
-                if (end < 0 || end >= objectEnd) {
-                    return null;
-                }
-                String key = json.substring(i + 1, end);
-                int at = skipWhitespace(json, end + 1);
-                if (depth == 1 && key.equals(keyName) && at < objectEnd && json.charAt(at) == ':') {
-                    int valueAt = skipWhitespace(json, at + 1);
-                    if (valueAt < objectEnd && json.charAt(valueAt) == '"') {
-                        int valEnd = stringEnd(json, valueAt);
-                        if (valEnd > valueAt && valEnd < objectEnd) {
-                            return new int[] {valueAt + 1, valEnd};
-                        }
-                    } else if (valueAt < objectEnd && json.charAt(valueAt) == '{') {
-                        int subEnd = objectEnd(json, valueAt);
-                        if (subEnd > valueAt && subEnd < objectEnd) {
-                            return directPropertyVersionStringRange(json, valueAt, subEnd + 1, "version");
-                        }
-                    }
-                }
-                i = end;
-            } else if (c == '{' || c == '[') {
-                depth++;
-            } else if (c == '}' || c == ']') {
-                depth--;
-            }
+        int valueAt = fieldValue(json, objectStart, objectEnd, keyName);
+        if (valueAt < 0 || valueAt >= objectEnd) {
+            return null;
+        }
+        if (json.charAt(valueAt) == '"') {
+            int valEnd = stringEnd(json, valueAt);
+            return valEnd > valueAt && valEnd < objectEnd ? new int[] {valueAt + 1, valEnd} : null;
+        }
+        if (json.charAt(valueAt) == '{') {
+            int subEnd = objectEnd(json, valueAt);
+            return subEnd > valueAt && subEnd < objectEnd ? directPropertyVersionStringRange(json, valueAt, subEnd + 1, "version") : null;
         }
         return null;
     }

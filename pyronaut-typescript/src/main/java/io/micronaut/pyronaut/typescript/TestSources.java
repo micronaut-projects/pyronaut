@@ -139,21 +139,17 @@ final class TestSources {
     }
 
     private static String sanitizeSegment(String segment) {
-        StringBuilder sanitized = new StringBuilder(segment.length());
-        for (int i = 0; i < segment.length(); i++) {
+        StringBuilder sanitized = new StringBuilder(segment.length() + 1);
+        int start = 0;
+        if (!segment.isEmpty() && !Character.isJavaIdentifierStart(segment.charAt(0))) {
+            // a name starts with what a Java name may start with: a digit is kept after an underscore, and anything
+            // else is the underscore
+            sanitized.append('_');
+            start = Character.isJavaIdentifierPart(segment.charAt(0)) ? 0 : 1;
+        }
+        for (int i = start; i < segment.length(); i++) {
             char c = segment.charAt(i);
-            if (i == 0) {
-                if (Character.isJavaIdentifierStart(c)) {
-                    sanitized.append(c);
-                } else {
-                    sanitized.append('_');
-                    if (Character.isJavaIdentifierPart(c)) {
-                        sanitized.append(c);
-                    }
-                }
-            } else {
-                sanitized.append(Character.isJavaIdentifierPart(c) ? c : '_');
-            }
+            sanitized.append(Character.isJavaIdentifierPart(c) ? c : '_');
         }
         String result = sanitized.toString();
         if (result.isEmpty() || SourceVersion.isKeyword(result) || RESTRICTED_IDENTIFIERS.contains(result)) {

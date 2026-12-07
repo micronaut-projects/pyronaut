@@ -114,7 +114,6 @@ final class DevAndTestRunner {
             return pageTests;
         }
         Path directory = project.state().resolve("test");
-        List<Path> runtimeClasspath = DependencySync.classpath(project, libraries, RUNTIME);
         List<Path> testClasspath = DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "test"),
             DependencySync.classpath(project, libraries, BUILD));
         Configured configured = configured(project);
@@ -206,7 +205,7 @@ final class DevAndTestRunner {
     // A test file that is added while the tests are watched is one the listener is told the source of as well, and a
     // test that imports an installed package no test imported before has its modules read: the launcher starts
     // again, as for a changed project file
-    private static Step testsWatcher(Project project, Path sources, List<String> needed) {
+    static Step testsWatcher(Project project, Path sources, List<String> needed) {
         Set<String> started = Set.copyOf(needed);
         Set<Path> roots = new LinkedHashSet<>(List.of(project.sources(), project.tests()));
         // the first poll reads the imports again: a test edited while the modules were read is one it sees
@@ -293,9 +292,7 @@ final class DevAndTestRunner {
         Watched watched = new Watched(project.directory().resolve(Project.FILE_NAME), project.directory().resolve(".env"),
             snapshot.written(), snapshot.processorOptions());
         while (true) {
-            watched.projectWritten = modifiedMillis(watched.projectFile);
-            watched.envWritten = modifiedMillis(watched.envFile);
-            watched.libraryFiles = libraries.written();
+            watched.started(libraries);
             // an edit since the options were read switches others on before the launcher starts
             if (!configurationWritten(project).equals(watched.configured) && optionsSwitched(project, watched.processorOptions)) {
                 System.err.println("[micronaut] The configuration switches other security settings, which the sources are compiled with: compiling them again");
@@ -349,7 +346,7 @@ final class DevAndTestRunner {
     // One look at what the launcher is started again for: the tests import other npm packages, a library of the
     // project changed and compiled, the configuration switches other options of the processors on, or the project
     // file or the .env file changed
-    private static Ended watchOnce(Watching watching, Watched watched, Step whileRunning) throws IOException, InterruptedException {
+    static Ended watchOnce(Watching watching, Watched watched, Step whileRunning) throws IOException, InterruptedException {
         if (whileRunning != null && whileRunning.run()) {
             System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
             return Ended.RESTART;
@@ -401,7 +398,7 @@ final class DevAndTestRunner {
         return true;
     }
 
-    private static Configured configured(Project project) throws IOException {
+    static Configured configured(Project project) throws IOException {
         String written = configurationWritten(project);
         return new Configured(written, ProcessorOptions.of(project.resourceRoots()));
     }
@@ -518,28 +515,32 @@ final class DevAndTestRunner {
     }
 
     private static Path launchLibrary() throws IOException {
-        Path libraries = null;
-        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
-            Path executable = ProcessHandle.current().info().command().map(Path::of).orElse(null);
-            Path home = executable == null || executable.getParent() == null ? null : executable.getParent().getParent();
-            libraries = home == null ? null : home.resolve("lib");
-            if (libraries == null || !Files.isDirectory(libraries)) {
-                throw new IllegalStateException("The jars that package an application are not installed beside the command: " + libraries);
-            }
-        } else {
-            for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator)) {
-                Path path = Path.of(entry);
-                if (path.getFileName() != null && path.getFileName().toString().startsWith(LAUNCH_JAR)) {
-                    return path.toAbsolutePath();
-                }
-            }
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+            return launchLibrary(System.getProperty("java.class.path", ""));
         }
-        if (libraries == null) {
-            return null;
+        Path executable = ProcessHandle.current().info().command().map(Path::of).orElse(null);
+        Path home = executable == null || executable.getParent() == null ? null : executable.getParent().getParent();
+        Path libraries = home == null ? null : home.resolve("lib");
+        if (libraries == null || !Files.isDirectory(libraries)) {
+            throw new IllegalStateException("The jars that package an application are not installed beside the command: " + libraries);
         }
         try (Stream<Path> files = Files.list(libraries)) {
             return files.filter(file -> file.getFileName().toString().startsWith(LAUNCH_JAR)).findFirst().orElse(null);
         }
+    }
+
+    /**
+     * @param classpath the class path of the command on the JVM
+     * @return the jar of the launcher of development mode on it, or null where it is not
+     */
+    static Path launchLibrary(String classpath) {
+        for (String entry : classpath.split(File.pathSeparator)) {
+            Path path = Path.of(entry);
+            if (path.getFileName() != null && path.getFileName().toString().startsWith(LAUNCH_JAR)) {
+                return path.toAbsolutePath();
+            }
+        }
+        return null;
     }
 
     /**
@@ -573,7 +574,7 @@ final class DevAndTestRunner {
 
     // What is done every half second while the launcher runs
     @FunctionalInterface
-    private interface Step {
+    interface Step {
         /**
          * @return whether the launcher is to start again
          */
@@ -593,7 +594,7 @@ final class DevAndTestRunner {
     // How the launcher of development mode ended, or that it runs on: by itself, to start again with what the
     // project file or the .env file says, to start again with a library that was compiled, or to compile the
     // sources again with other options
-    private enum Ended {
+    enum Ended {
         RUNNING,
         EXITED,
         RESTART,
@@ -609,13 +610,13 @@ final class DevAndTestRunner {
      * @param options   what the command was asked
      * @param jvm       what starts the JVM of the compile tool
      */
-    private record Watching(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) {
+    record Watching(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) {
     }
 
     // What development mode watches while the launcher runs: when the project file and the .env file were written,
     // the sources of the libraries, and the configuration with the options of the processors the sources were
     // compiled with
-    private static final class Watched {
+    static final class Watched {
         private final Path projectFile;
         private final Path envFile;
         private final List<String> processorOptions;
@@ -624,11 +625,18 @@ final class DevAndTestRunner {
         private String libraryFiles;
         private String configured;
 
-        private Watched(Path projectFile, Path envFile, String configured, List<String> processorOptions) {
+        Watched(Path projectFile, Path envFile, String configured, List<String> processorOptions) {
             this.projectFile = projectFile;
             this.envFile = envFile;
             this.configured = configured;
             this.processorOptions = processorOptions;
+        }
+
+        // What is watched as the launcher starts
+        void started(Libraries libraries) throws IOException {
+            projectWritten = modifiedMillis(projectFile);
+            envWritten = modifiedMillis(envFile);
+            libraryFiles = libraries.written();
         }
     }
 }

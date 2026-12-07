@@ -43,6 +43,8 @@ import java.util.Set;
  */
 final class JvmCommand {
 
+    // what each line the command says starts with
+    static final String LOG_PREFIX = "[micronaut] ";
     private static final Set<String> BLOCKED_DOT_ENV_VARS = Set.of(
         "JAVA_TOOL_OPTIONS",
         "_JAVA_OPTIONS",
@@ -87,7 +89,7 @@ final class JvmCommand {
 
     synchronized Jdk jdk() throws IOException {
         if (jdk == null) {
-            jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
+            jdk = JavaToolchain.ofThisMachine(line -> System.err.println(LOG_PREFIX + line))
                 .require(javaVersion, System.getenv("MICRONAUT_JDK_DOWNLOAD_URL"), System.getenv("MICRONAUT_JDK_DOWNLOAD_SHA256"), offline);
         }
         return jdk;
@@ -101,7 +103,7 @@ final class JvmCommand {
 
     int execute(Project project, List<String> command) throws IOException, InterruptedException {
         if (System.getenv("MICRONAUT_TRACE") != null) {
-            System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
+            System.err.println(LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
         }
         ManagedProcess child = ManagedProcess.start(process(project, command).inheritIO(), "micronaut-child");
         return child.waitFor();
@@ -167,7 +169,7 @@ final class JvmCommand {
             Path launch = project.directory().resolve(".vscode").resolve("launch.json");
             if (!Files.exists(launch)) {
                 write(launch, Packaging.launchConfiguration(options.inspect()));
-                System.err.println("[micronaut] " + project.directory().relativize(launch)
+                System.err.println(LOG_PREFIX + project.directory().relativize(launch)
                     + " written: VS Code attaches with Run and Debug, Attach to Micronaut");
             }
         }
@@ -185,7 +187,7 @@ final class JvmCommand {
     static void applyDotEnv(Map<String, String> environment, Path projectDirectory) throws IOException {
         DotEnv.read(projectDirectory).forEach((key, value) -> {
             if (isBlockedDotEnvKey(key)) {
-                System.err.println("[micronaut] Ignoring unsafe .env variable " + key);
+                System.err.println(LOG_PREFIX + "Ignoring unsafe .env variable " + key);
             } else {
                 environment.putIfAbsent(key, value);
             }
