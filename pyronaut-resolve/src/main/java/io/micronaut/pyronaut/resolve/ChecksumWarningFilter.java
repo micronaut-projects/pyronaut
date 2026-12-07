@@ -24,19 +24,24 @@ import java.util.Objects;
 
 /**
  * Filters noisy checksum warning stack traces from Maven Resolver while retaining the warning line itself.
+ *
+ * <p>{@code System.err} is the process's: resolutions that overlap share one filter, which is put in place by the
+ * first and taken away by the last, so that the stream there was before the first is the one left.</p>
  */
 public final class ChecksumWarningFilter implements AutoCloseable {
+    private static final Object LOCK = new Object();
+    private static int installed;
+    private static PrintStream sharedOriginalErr;
+    private static PrintStream sharedFilteredErr;
+
     private static final String CHECKSUM_WARNING_TOKEN =
         "WARN org.eclipse.aether.internal.impl.WarnChecksumPolicy - Could not validate integrity of download";
     private static final String CHECKSUM_EXCEPTION_TOKEN =
         "org.eclipse.aether.transfer.ChecksumFailureException:";
 
-    private final PrintStream originalErr;
-    private final PrintStream filteredErr;
+    private boolean closed;
 
-    private ChecksumWarningFilter(PrintStream originalErr) {
-        this.originalErr = originalErr;
-        this.filteredErr = new PrintStream(new FilteringOutputStream(originalErr), true, StandardCharsets.UTF_8);
+    private ChecksumWarningFilter() {
     }
 
     /**
@@ -45,15 +50,33 @@ public final class ChecksumWarningFilter implements AutoCloseable {
      * @return an {@link AutoCloseable} handle that restores {@link System#err} on close
      */
     public static ChecksumWarningFilter install() {
-        ChecksumWarningFilter filter = new ChecksumWarningFilter(System.err);
-        System.setErr(filter.filteredErr);
-        return filter;
+        synchronized (LOCK) {
+            if (installed++ == 0) {
+                sharedOriginalErr = System.err;
+                sharedFilteredErr = new PrintStream(new FilteringOutputStream(sharedOriginalErr), true, StandardCharsets.UTF_8);
+                System.setErr(sharedFilteredErr);
+            }
+            return new ChecksumWarningFilter();
+        }
     }
 
     @Override
     public void close() {
-        filteredErr.flush();
-        System.setErr(originalErr);
+        synchronized (LOCK) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (--installed == 0) {
+                sharedFilteredErr.flush();
+                // a stream another caller put in place since is left where it is
+                if (System.err == sharedFilteredErr) {
+                    System.setErr(sharedOriginalErr);
+                }
+                sharedOriginalErr = null;
+                sharedFilteredErr = null;
+            }
+        }
     }
 
     /**
