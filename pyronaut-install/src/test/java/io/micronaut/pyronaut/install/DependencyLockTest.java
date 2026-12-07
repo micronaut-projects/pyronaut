@@ -529,4 +529,32 @@ final class DependencyLockTest {
     private interface ExitCodeAction {
         int run() throws Exception;
     }
+    @Test
+    void overlappingResolutionsOfTwoProjectsEachRecordInTheirOwnLock() throws Exception {
+        Path repository = remoteRepository();
+        Path app = Files.move(project(repository, "\"com.example:app:1.0\""), tempDir.resolve("app"));
+        Path dep = Files.move(project(repository, "\"com.example:dep:2.0\""), tempDir.resolve("dep"));
+        ProjectDependencies dependencies = new ProjectDependencies(GuestLanguage.PYTHON);
+        for (int round = 0; round < 5; round++) {
+            try (java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+                java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+                List<java.util.concurrent.Future<?>> running = new java.util.ArrayList<>();
+                for (Path project : List.of(app, dep)) {
+                    running.add(pool.submit(() -> {
+                        start.await();
+                        return dependencies.resolve(new ProjectDependencies.Request(PythonProject.reader().readProjectDirectory(project), project,
+                            tempDir.resolve("local"), false, List.of(InstallScope.RUNTIME), DependencyLock.FILE_NAME, ProjectDependencies.Lock.RECORD));
+                    }));
+                }
+                start.countDown();
+                for (java.util.concurrent.Future<?> each : running) {
+                    each.get();
+                }
+            }
+            assertEquals(List.of("com/example/app/1.0/app-1.0.jar", "com/example/app/1.0/app-1.0.pom", "com/example/dep/2.0/dep-2.0.jar", "com/example/dep/2.0/dep-2.0.pom"),
+                DependencyLock.read(app.resolve(DependencyLock.FILE_NAME)).stream().map(DependencyLock.Entry::path).toList());
+            assertEquals(List.of("com/example/dep/2.0/dep-2.0.jar", "com/example/dep/2.0/dep-2.0.pom"),
+                DependencyLock.read(dep.resolve(DependencyLock.FILE_NAME)).stream().map(DependencyLock.Entry::path).toList());
+        }
+    }
 }

@@ -33,7 +33,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -59,6 +61,8 @@ import java.util.stream.Stream;
 public final class MicronautMain {
 
     private static final String LOCK_FILE = "micronaut.lock";
+    // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
+    private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
@@ -171,10 +175,9 @@ public final class MicronautMain {
     // repository. The class path of each scope is kept as a file with a path on each line.
     private int sync(boolean declarations) throws IOException, InterruptedException {
         long started = System.nanoTime();
+        // --update records the lock anew, and it replaces the one there only once every scope resolved: a
+        // resolution that fails, offline or against a repository that is wrong, leaves the last lock that worked
         Path lock = project.directory().resolve(LOCK_FILE);
-        if (options.update()) {
-            Files.deleteIfExists(lock);
-        }
         Path localRepository = localRepository();
         // The resolver adds the snapshot repository of Sonatype, and Maven's local repository as a repository, for a
         // snapshot of Micronaut Core. A project of this command resolves from the repositories it names and no
@@ -192,11 +195,14 @@ public final class MicronautMain {
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
         String inputs = digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
-        boolean resolved = !options.update() && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)
-            && scopes.stream().allMatch(scope -> Files.isRegularFile(project.classpathFile(scope.cliValue())));
+        // --locked checks every artifact against the lock each time, and so takes nothing resolved before: an
+        // artifact of the local repository may have changed since. A class path whose artifacts are not all there
+        // any more, as after the local repository was pruned, is resolved again, which downloads them.
+        boolean resolved = !options.update() && !options.locked() && Files.isRegularFile(stamp) && Files.readString(stamp).equals(inputs)
+            && scopes.stream().allMatch(scope -> isPresent(project.classpathFile(scope.cliValue())));
         if (!resolved) {
             ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                : Files.isRegularFile(lock) ? ProjectDependencies.Lock.VERIFY : ProjectDependencies.Lock.RECORD;
+                : options.update() || !Files.isRegularFile(lock) ? ProjectDependencies.Lock.RECORD : ProjectDependencies.Lock.VERIFY;
             Map<InstallScope, List<Path>> classpaths = new ProjectDependencies(GuestLanguage.TYPESCRIPT).resolve(
                 new ProjectDependencies.Request(project.model(), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode));
             Files.createDirectories(stamp.getParent());
@@ -215,6 +221,21 @@ public final class MicronautMain {
             return compiled;
         }
         return 0;
+    }
+
+    /**
+     * @param classpathFile a file of a class path, a path on each line
+     * @return whether it is there, and so is every entry it lists
+     */
+    static boolean isPresent(Path classpathFile) {
+        if (!Files.isRegularFile(classpathFile)) {
+            return false;
+        }
+        try {
+            return Files.readAllLines(classpathFile).stream().filter(line -> !line.isBlank()).allMatch(line -> Files.exists(Path.of(line)));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     // The local Maven repository: the option, or else what a script of package.json can be given without one, the
@@ -260,6 +281,7 @@ public final class MicronautMain {
         }
         long started = System.nanoTime();
         Path jar = project.directory().resolve("dist").resolve(project.name().replaceAll("[^A-Za-z0-9._-]", "-") + "-" + project.version() + ".jar");
+        recordOutput(project, jar);
         List<Path> resources = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
@@ -490,9 +512,53 @@ public final class MicronautMain {
     }
 
     private int clean() throws IOException {
-        deleteRecursively(project.state());
-        deleteRecursively(project.directory().resolve("dist"));
+        clean(project);
         return 0;
+    }
+
+    /**
+     * Removes what the command wrote: what it keeps for the project, and of {@code dist} the files a build wrote
+     * there. Another script of the project may write to {@code dist} as well, and what it wrote is left.
+     *
+     * @param project the project
+     * @throws IOException if a file cannot be removed
+     */
+    static void clean(Project project) throws IOException {
+        Path dist = project.directory().resolve("dist").toAbsolutePath().normalize();
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        if (Files.isRegularFile(outputs)) {
+            for (String line : Files.readAllLines(outputs, StandardCharsets.UTF_8)) {
+                Path file = project.directory().toAbsolutePath().normalize().resolve(line).normalize();
+                if (!line.isBlank() && file.startsWith(dist) && !file.equals(dist) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.delete(file);
+                }
+            }
+        }
+        deleteRecursively(project.state());
+        if (Files.isDirectory(dist, LinkOption.NOFOLLOW_LINKS)) {
+            try (Stream<Path> left = Files.list(dist)) {
+                if (left.findAny().isEmpty()) {
+                    Files.delete(dist);
+                }
+            }
+        }
+    }
+
+    /**
+     * Notes a file the command writes outside what it keeps for the project, which {@code clean} removes.
+     *
+     * @param project the project
+     * @param file    the file
+     * @throws IOException if the note cannot be written
+     */
+    static void recordOutput(Project project, Path file) throws IOException {
+        String line = project.directory().toAbsolutePath().normalize().relativize(file.toAbsolutePath().normalize()).toString().replace(File.separatorChar, '/');
+        Path outputs = project.state().resolve(OUTPUTS_FILE);
+        List<String> recorded = Files.isRegularFile(outputs) ? Files.readAllLines(outputs, StandardCharsets.UTF_8) : List.of();
+        if (!recorded.contains(line)) {
+            Files.createDirectories(outputs.getParent());
+            Files.writeString(outputs, line + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
     }
 
     // Runs the compile tool on a source directory, in a JVM that has the build scope as its class path
@@ -588,9 +654,19 @@ public final class MicronautMain {
         if (jdk == null) {
             ProjectModel.Toolchain named = project.model().settings().toolchain();
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println("[micronaut] " + line))
-                .require(JavaToolchain.JAVA_VERSION, named == null ? null : named.downloadUrl(), options.offline());
+                .require(requiredJavaVersion(named), named == null ? null : named.downloadUrl(), options.offline());
         }
         return jdk;
+    }
+
+    /**
+     * @param toolchain what the project says of its JDK, if anything
+     * @return the Java version the project runs with at least: the one it names, and never one older than
+     *     Micronaut needs
+     */
+    static int requiredJavaVersion(ProjectModel.Toolchain toolchain) {
+        Integer named = toolchain == null ? null : toolchain.javaVersion();
+        return named == null ? JavaToolchain.JAVA_VERSION : Math.max(JavaToolchain.JAVA_VERSION, named);
     }
 
     // A process of the project, which is told of the JDK as a tool it starts in turn would look for it
@@ -748,6 +824,9 @@ public final class MicronautMain {
             }
             if (command == null) {
                 throw new IllegalArgumentException("No command");
+            }
+            if (update && locked) {
+                throw new IllegalArgumentException("--update writes micronaut.lock anew and --locked fails on what it does not list: give one of them");
             }
             return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, List.copyOf(applicationArguments));
         }

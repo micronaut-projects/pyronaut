@@ -5342,7 +5342,12 @@ type = "{toolchain}"
             (tool / "lib").mkdir()
             launcher = tool / "bin" / "pyronaut-dev"
             launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-            jars = ["micronaut-pyronaut-dev-0.0.7.jar", "micronaut-pyronaut-processor-0.0.7.jar", "micronaut-pyronaut-dev-tools-0.0.7.jar"]
+            jars = [
+                "micronaut-pyronaut-dev-0.0.7.jar",
+                "micronaut-pyronaut-dev-launch-0.0.7.jar",
+                "micronaut-pyronaut-processor-0.0.7.jar",
+                "micronaut-pyronaut-dev-tools-0.0.7.jar",
+            ]
             for jar in jars:
                 (tool / "lib" / jar).write_text("", encoding="utf-8")
             (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
@@ -5350,15 +5355,25 @@ type = "{toolchain}"
             with patch.dict(os.environ):
                 os.environ.pop("PYRONAUT_DEV_JAR", None)
                 found = cli._pyronaut_dev_entries(resolver)  # noqa: SLF001
-                self.assertEqual(["micronaut-pyronaut-dev-0.0.7.jar"], [Path(entry).name for entry in found])
+                # the launcher loads DevLaunchManifest from the second jar
+                self.assertEqual(
+                    ["micronaut-pyronaut-dev-0.0.7.jar", "micronaut-pyronaut-dev-launch-0.0.7.jar"],
+                    [Path(entry).name for entry in found],
+                )
                 self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
 
     def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
-        override = os.pathsep.join(["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar", "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar"])
+        override = os.pathsep.join(
+            [
+                "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+                "/work/micronaut-pyronaut-dev-launch-0.0.8-SNAPSHOT.jar",
+                "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar",
+            ]
+        )
         with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
             # no pyronaut-dev executable is needed
             self.assertEqual(
-                ["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar"],
+                ["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar", "/work/micronaut-pyronaut-dev-launch-0.0.8-SNAPSHOT.jar"],
                 cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
             )
         classes = os.pathsep.join(["/work/pyronaut-dev/build/classes/java/main", "/work/pyronaut-dev/build/resources/main"])
