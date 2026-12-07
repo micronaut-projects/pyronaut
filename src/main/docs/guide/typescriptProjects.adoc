@@ -1,0 +1,58 @@
+The `micronaut` command builds, runs and tests a Micronaut application written in TypeScript with the same resolver,
+lock file and development runtime Pyronaut uses for Python. A TypeScript project describes its Java side in the
+`micronaut` field of its `package.json`, with the keys of the `[tool.pyronaut]` tables of a `pyproject.toml`
+written in camel case.
+
+== A minimal package.json
+
+[source,json]
+----
+{
+  "name": "shop",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "micronaut dev",
+    "build": "micronaut build",
+    "start": "micronaut run",
+    "test": "micronaut test"
+  },
+  "micronaut": {
+    "platform": "5.2.4",
+    "repositories": ["mavenCentral"],
+    "dependencies": {
+      "runtime": ["io.micronaut:micronaut-http-server-netty"]
+    }
+  }
+}
+----
+
+The `micronaut` field is required: it names the Micronaut platform, whose BOM gives the versions of the Java
+dependencies, and the dependencies of each scope (`runtime`, `developmentRuntime`, `build` and `test`). The sources
+are in `src` and the test files in `test`; `"sources": { "typescript": "...", "typescriptTest": "..." }` names
+other directories. The npm packages in `dependencies` are those the application loads when it runs.
+
+== Resolving the Java dependencies
+
+[source,bash]
+----
+micronaut sync
+----
+
+`micronaut sync` resolves every scope into the local Maven repository (`~/.m2/repository`, or the one
+`--local-repository` or `MICRONAUT_LOCAL_REPOSITORY` names), writes the declarations of the Java API with a
+`tsconfig.json` for the editor, and records each artifact with its SHA-256 checksum in `micronaut.lock`. Commit
+`micronaut.lock` with the project. `build`, `run`, `dev` and `test` run the same resolution first, and skip it when
+neither `package.json` nor the lock changed since the last one and every artifact it resolved is still there.
+
+== Locking
+
+Once `micronaut.lock` exists, every resolution checks the artifacts it resolves against it. The options change how:
+
+`--update`:: Resolves again and records the lock anew, after a change of the dependencies. The lock file is only
+replaced once every scope resolved, so a failed resolution leaves the last lock in place.
+`--locked`:: Fails when an artifact is not listed in the lock or its checksum differs, and never writes the lock. Use
+it in CI and release builds, so that what is built is exactly what was locked. A run with `--locked` checks the
+artifacts every time instead of trusting an earlier resolution.
+`--offline`:: Resolves from the local Maven repository alone.
+
+`--update` and `--locked` cannot be given together.
