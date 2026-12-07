@@ -181,6 +181,18 @@ final class DependencyLock {
         return new DependencyLock(normalized, enforced ? Mode.LOCKED : Mode.VERIFY, Map.copyOf(entries), lockRepository);
     }
 
+    /**
+     * Opens a lock that records what one resolution resolves and nothing else: what the lock file listed before
+     * is not kept, so that an artifact the project no longer resolves leaves it. The file is replaced only by
+     * {@link #write()}, once the resolution succeeded.
+     *
+     * @param file the lock file
+     * @return the lock
+     */
+    static DependencyLock recordAnew(Path file) {
+        return new DependencyLock(file.toAbsolutePath().normalize(), Mode.RECORD, Map.of(), null);
+    }
+
     Mode mode() {
         return mode;
     }

@@ -53,7 +53,11 @@ public final class ProjectDependencies {
      */
     public Map<InstallScope, List<Path>> resolve(Request request) throws IOException {
         Path root = request.projectDirectory().toAbsolutePath().normalize();
-        DependencyLock lock = DependencyLock.open(root.resolve(request.lockFile()), request.lock() == Lock.RECORD, request.lock() == Lock.LOCKED, null);
+        // a lock recorded is of this resolution alone, written once every scope resolved: an artifact no longer
+        // resolved leaves it
+        DependencyLock lock = request.lock() == Lock.RECORD
+            ? DependencyLock.recordAnew(root.resolve(request.lockFile()))
+            : DependencyLock.open(root.resolve(request.lockFile()), false, request.lock() == Lock.LOCKED, null);
         // the lock is this request's alone, handed to each of its resolvers: another resolution of the process,
         // for another project, records in and checks against its own
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
@@ -93,7 +97,7 @@ public final class ProjectDependencies {
         VERIFY,
         /** Every artifact has to be listed. */
         LOCKED,
-        /** The lock file is written from what was resolved. */
+        /** The lock file is written anew from what was resolved, once every scope resolved. */
         RECORD
     }
 

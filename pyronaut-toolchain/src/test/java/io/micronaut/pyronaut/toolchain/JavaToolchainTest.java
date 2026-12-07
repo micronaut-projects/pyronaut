@@ -100,6 +100,62 @@ class JavaToolchainTest {
     }
 
     @Test
+    void aJdkSetAsideOrUnpackedByADownloadAtWorkIsNotFound() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        // where a download that replaces a kept JDK of an earlier Java has it for a while
+        jdk("sdks/.download-1234", "25.0.4", "25.4.4");
+        jdk("sdks/.download-1234/previous", "25.0.4", "25.4.4");
+
+        assertTrue(toolchain(sdks, null, new ArrayList<>()).find(25).isEmpty());
+    }
+
+    @Test
+    void aTarIsReadBeforeItIsUnpackedAndRefusedWhereItHoldsMoreThanAJdkDoes() throws IOException {
+        Path many = directory.resolve("many.tar.gz");
+        Path sparse = directory.resolve("sparse.tar.gz");
+        Path device = directory.resolve("device.tar.gz");
+        Path fits = directory.resolve("fits.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(many))) {
+            for (int i = 0; i < 3; i++) {
+                out.write(tarHeader("graalvm-jdk-25/file" + i, '0', 0));
+            }
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(sparse))) {
+            out.write(tarHeader("graalvm-jdk-25/lib/modules", 'S', 0));
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(device))) {
+            out.write(tarHeader("graalvm-jdk-25/fifo", '6', 0));
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(fits))) {
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 10));
+            out.write(new byte[512]);
+            out.write(new byte[1024]);
+        }
+
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(many, 1 << 20, 2));
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(sparse, 1 << 20, 100));
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(device, 1 << 20, 100));
+        // an entry that says it is larger than the limit allows is refused before it is read
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(fits, 768, 100));
+        JavaToolchain.checkTar(many, 1 << 20, 3);
+        JavaToolchain.checkTar(fits, 1 << 20, 100);
+    }
+
+    // A header of the tar format: a name, a type, and the size of what follows in octal digits
+    private static byte[] tarHeader(String name, char type, long size) {
+        byte[] header = new byte[512];
+        byte[] named = name.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(named, 0, header, 0, named.length);
+        byte[] octal = String.format("%011o", size).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(octal, 0, header, 124, octal.length);
+        header[156] = (byte) type;
+        return header;
+    }
+
+    @Test
     void whereNoneIsThereAndNoneMayBeDownloadedTheMessageSaysWhatWasLookedAt() throws IOException {
         Path sdks = directory.resolve("sdks");
         Path temurin = jdk("temurin", "25.0.4", null);

@@ -44,6 +44,19 @@ final class DependencyLockTest {
     }
 
     @Test
+    void aLockRecordedAnewDropsWhatTheResolutionNoLongerResolves() throws IOException {
+        Path file = tempDir.resolve(DependencyLock.FILE_NAME);
+        Files.writeString(file, DependencyLock.render(List.of(entry("org/removed/removed/1.0/removed-1.0.jar", "removed"))));
+
+        DependencyLock lock = DependencyLock.recordAnew(file);
+        // nothing is written before the resolution succeeded
+        assertEquals(1, DependencyLock.read(file).size());
+        lock.write();
+
+        assertEquals(List.of(), DependencyLock.read(file));
+    }
+
+    @Test
     void rendersSortedEntriesThatReadBack() throws IOException {
         DependencyLock.Entry b = entry("org/b/b/1.0/b-1.0.jar", "b");
         DependencyLock.Entry a = entry("org/a/a/1.0/a-1.0.pom", "a");
