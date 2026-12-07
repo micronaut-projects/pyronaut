@@ -158,11 +158,35 @@ class TypeScriptProjectTest {
         assertTrue(schema.contains("\"typescriptTest\""));
         assertTrue(schema.contains("\"type\": [\"object\", \"string\"]"));
         assertTrue(schema.contains("\"default\": \"fat-jar\""));
-        assertTrue(schema.contains("\"enum\": [\"fat-jar\"]"));
+        assertTrue(schema.contains("\"enum\": [\"fat-jar\", null]"));
         assertTrue(schema.contains("\"default\": \"resources\""));
         for (String absent : List.of("\"tool\"", "\"pyronaut\"", "development-runtime", "\"pythonTest\"", "\"ideStubs\"", "\"processor\"", "\"build-system\"", "\"dynamic\"", "Deprecated alias", "pytest", "wheel")) {
             assertFalse(schema.contains(absent), absent);
         }
+    }
+
+    @Test
+    void theSchemaOfAPackageJsonTakesNullForASettingAsTheReaderDoes() {
+        Map<?, ?> schema = (Map<?, ?>) Json.parse(new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON));
+        Map<?, ?> typescript = (Map<?, ?>) at(schema, "micronaut", "sources", "typescript");
+        assertEquals(List.of("string", "null"), typescript.get("type"));
+        assertEquals("src", typescript.get("default"));
+        Map<?, ?> format = (Map<?, ?>) at(schema, "micronaut", "packaging", "format");
+        assertTrue(((List<?>) format.get("enum")).contains(null));
+        // and the reader takes null as the default
+        Map<String, Object> sources = new java.util.HashMap<>();
+        sources.put("typescript", null);
+        TypeScriptProject.Settings settings = reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", Map.of("sources", sources))))
+            .settings().language(TypeScriptProject.Settings.class);
+        assertEquals("src", settings.sources());
+    }
+
+    private static Object at(Map<?, ?> schema, String... names) {
+        Object current = schema;
+        for (String name : names) {
+            current = ((Map<?, ?>) ((Map<?, ?>) current).get("properties")).get(name);
+        }
+        return current;
     }
 
     private String refused(Map<String, Object> settings) {

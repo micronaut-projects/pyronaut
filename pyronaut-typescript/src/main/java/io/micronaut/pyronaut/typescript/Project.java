@@ -73,7 +73,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         if (!(read instanceof Map<?, ?> packageJson)) {
             throw new IllegalArgumentException(file + " is not a JSON object");
         }
-        if (!packageJson.containsKey(FIELD)) {
+        if (!(packageJson.get(FIELD) instanceof Map<?, ?>)) {
             throw new IllegalArgumentException(file + " has no \"" + FIELD + "\" field: it names the Micronaut platform and the Java dependencies of the project");
         }
         ProjectModel model;
@@ -85,7 +85,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
         return new Project(root, text(packageJson.get("name"), root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
             names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
-            root.resolve(typescript.sources()), root.resolve(typescript.testSources()), model);
+            root.resolve(text(typescript.sources(), "src")), root.resolve(text(typescript.testSources(), "test")), model);
     }
 
     private static String text(Object value, String otherwise) {

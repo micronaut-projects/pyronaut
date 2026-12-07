@@ -20,7 +20,6 @@ import io.micronaut.pyronaut.config.model.ProjectConfigSpec.FieldSpec;
 
 import java.math.BigInteger;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -28,6 +27,9 @@ import java.util.Set;
  * Validates parsed configuration trees against a {@link ProjectFile} schema specification.
  */
 final class ProjectTreeValidator {
+
+    // the settings whose values were always read in any case, as their readers normalize them
+    private static final Set<String> ANY_CASE = Set.of("tool.pyronaut.test.mode", "tool.pyronaut.processor.mode", "tool.pyronaut.test.engine");
 
     private final ProjectFile kind;
 
@@ -150,8 +152,8 @@ final class ProjectTreeValidator {
         if (kind.values(field).contains(normalized)) {
             return;
         }
-        if (field.equals(ProjectConfigSpec.PYRONAUT_TEST_MODE)
-            && kind.values(field).contains(normalized.toLowerCase(Locale.ROOT))) {
+        if (ANY_CASE.contains(field.canonicalPath())
+            && kind.values(field).stream().anyMatch(value -> value.equalsIgnoreCase(normalized))) {
             return;
         }
         throw new ProjectModelException(
@@ -194,6 +196,10 @@ final class ProjectTreeValidator {
         for (Map.Entry<String, JsonNode> entry : table.entries()) {
             String at = path + "." + entry.getKey();
             JsonNode value = entry.getValue();
+            // a key is one name: a key "a.b" is no section a with a setting b, which the readers would not find
+            if (entry.getKey().indexOf('.') >= 0) {
+                throw new ProjectModelException("Unknown setting '" + at + "': a key names one setting or section, and nests by an object");
+            }
             if (fields.contains(at)) {
                 continue;
             }
