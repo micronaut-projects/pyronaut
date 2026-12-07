@@ -100,4 +100,22 @@ public record GuestLanguage(String name,
         developmentModules = List.copyOf(developmentModules);
         testModules = List.copyOf(testModules);
     }
+
+    /**
+     * A language whose client of test resources is a module of the runtime scope, as it was before the language
+     * could say otherwise.
+     *
+     * @param name               the name of the language
+     * @param buildModules       the modules added to the build scope
+     * @param runtimeModules     the modules added to the runtime scope
+     * @param developmentModules the modules added to the development runtime scope beside the runtime ones
+     * @param testModules        the modules added to the test scope beside the runtime ones
+     */
+    public GuestLanguage(String name,
+                         List<String> buildModules,
+                         List<String> runtimeModules,
+                         List<String> developmentModules,
+                         List<String> testModules) {
+        this(name, buildModules, runtimeModules, developmentModules, testModules, true);
+    }
 }
