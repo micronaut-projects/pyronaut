@@ -353,6 +353,21 @@ public final class JavaToolchain {
         verifyNoEscapingSymlinks(normalizedInto);
     }
 
+    // The tar the system installs where it installs its commands, before one that the PATH may name elsewhere
+    private static String tar() {
+        String systemRoot = System.getenv("SystemRoot");
+        List<Path> installed = new ArrayList<>(List.of(Path.of("/usr/bin/tar"), Path.of("/bin/tar")));
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            installed.add(Path.of(systemRoot, "System32", "tar.exe"));
+        }
+        for (Path candidate : installed) {
+            if (Files.isExecutable(candidate)) {
+                return candidate.toString();
+            }
+        }
+        return "tar";
+    }
+
     private static boolean isZip(Path archive) throws IOException {
         byte[] signature = new byte[4];
         try (InputStream in = Files.newInputStream(archive)) {
@@ -413,7 +428,7 @@ public final class JavaToolchain {
 
     // With the tar of the system, which keeps links and permissions on Unix .tar.gz archives
     private static void untar(Path archive, Path into) throws IOException {
-        Process process = new ProcessBuilder("tar", "-xf", archive.toAbsolutePath().normalize().toString(), "-C", into.toString())
+        Process process = new ProcessBuilder(tar(), "-xf", archive.toAbsolutePath().normalize().toString(), "-C", into.toString())
             .redirectErrorStream(true)
             .start();
         String said;

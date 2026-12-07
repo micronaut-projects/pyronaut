@@ -161,6 +161,10 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
             controller.setTestResourcesRunning(healthMessage, containerRows, propertyRows, errorRows);
             return true;
         } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                // what asked for the refresh is told it was interrupted, and the panel still shows what is known
+                Thread.currentThread().interrupt();
+            }
             Optional<Connection> connection = resolveConnection(project, logger);
             if (connection.isPresent()) {
                 return showBasicSnapshot(connection.get(), "insights refresh failed: " + e.getMessage(), controller);
@@ -265,7 +269,7 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
         long running = TuiJsonCodec.jsonLong(docker.body(), "runningContainers");
         List<String> starting = TuiJsonCodec.summarizeArrayPayload(docker.body(), "startingContainers");
         List<String> pulling = TuiJsonCodec.summarizeArrayPayload(docker.body(), "pullingContainers");
-        long inProgress = starting.size() + pulling.size();
+        long inProgress = (long) starting.size() + pulling.size();
         String healthMessage = dockerStatus
             + (running >= 0 ? " (running containers: " + running + ")" : "")
             + (inProgress > 0 ? ", in progress: " + inProgress : "");
