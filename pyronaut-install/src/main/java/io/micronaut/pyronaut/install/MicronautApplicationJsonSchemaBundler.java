@@ -56,6 +56,9 @@ final class MicronautApplicationJsonSchemaBundler {
     // Changes whenever the bundled schema is written differently, so that a schema of an older format is written again
     private static final String FORMAT = "2";
     private static final String LOCAL_REF_PREFIX = "#/$defs/";
+    // what only describes a value: what a reference says of these is said of the value where it is referred to
+    private static final Set<String> ANNOTATIONS = Set.of(
+        "title", "description", "markdownDescription", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment");
 
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
@@ -349,8 +352,7 @@ final class MicronautApplicationJsonSchemaBundler {
                     if (referenced instanceof Map<?, ?> referencedMap) {
                         Map<String, Object> target = inlineLocalRefs(
                             deepCopyMap((Map<String, Object>) referencedMap), definitions, activeRefs);
-                        putSiblings(target, mapValue, definitions, activeRefs);
-                        return target;
+                        return withSiblings(target, mapValue, definitions, activeRefs);
                     }
                     return referenced;
                 } finally {
@@ -367,6 +369,28 @@ final class MicronautApplicationJsonSchemaBundler {
             return resolved;
         }
         return value;
+    }
+
+    // The definition a reference was replaced with, and what the reference says beside it. A sibling that says what
+    // the definition does not is added to it; where one constrains what the definition constrains as well, the two
+    // are kept apart under allOf, so that both hold as they do beside a reference.
+    private static Map<String, Object> withSiblings(Map<String, Object> target,
+                                                    Map<?, ?> reference,
+                                                    Definitions definitions,
+                                                    Set<String> activeRefs) {
+        Map<String, Object> siblings = new LinkedHashMap<>();
+        putSiblings(siblings, reference, definitions, activeRefs);
+        boolean overlapping = siblings.entrySet().stream().anyMatch(sibling -> !ANNOTATIONS.contains(sibling.getKey())
+            && target.containsKey(sibling.getKey()) && !Objects.equals(target.get(sibling.getKey()), sibling.getValue()));
+        if (!overlapping) {
+            target.putAll(siblings);
+            return target;
+        }
+        Map<String, Object> combined = new LinkedHashMap<>();
+        Map<String, Object> constraints = new LinkedHashMap<>();
+        siblings.forEach((key, value) -> (ANNOTATIONS.contains(key) ? combined : constraints).put(key, value));
+        combined.put("allOf", List.of(target, constraints));
+        return combined;
     }
 
     private static void putSiblings(Map<String, Object> target,

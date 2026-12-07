@@ -82,15 +82,19 @@ class TypeScriptProjectTest {
     @Test
     void aPackageJsonHasTheSettingsTheCommandReadsAndNoOther() {
         // what the shared model has for what the command does not do yet is refused, and is not in the schema
-        for (String section : List.of("toolchain", "testResources", "validation", "build", "test", "run", "dev")) {
+        for (String section : List.of("testResources", "validation", "build", "test", "run", "dev")) {
             assertEquals("Unknown setting 'micronaut." + section + "': a project that is described in package.json does not have it",
                 refused(Map.of(section, Map.of())));
         }
         assertEquals("Unknown setting 'micronaut.sources.java': a project that is described in package.json does not have it",
             refused(Map.of("sources", Map.of("java", "src/main/java"))));
-        assertEquals("Unknown setting 'micronaut.toolchain': a project that is described in package.json does not have it",
+        assertEquals("Unknown setting 'micronaut.toolchain.downloadUrl': a project that is described in package.json does not have it",
             refused(Map.of("toolchain", Map.of("downloadUrl", "https://example.com/jdk.tar.gz"))));
         assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
+        // of the toolchain, the Java version a project needs at least, which the command honours
+        assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_JAVA_VERSION));
+        assertEquals("Unknown setting 'micronaut.toolchain.version': a project that is described in package.json does not have it",
+            refused(Map.of("toolchain", Map.of("version", "25"))));
         assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES));
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_ENABLED));

@@ -578,7 +578,8 @@ public final class MicronautMain {
         Step watching = null;
         if (options.watch()) {
             Set<String> started = Set.copyOf(needed);
-            long[] seen = {sourcesState()};
+            // the first poll reads the imports again: a test edited while the modules were read is one it sees
+            long[] seen = {Long.MIN_VALUE};
             watching = () -> {
                 writeTestSources(sources);
                 long state = sourcesState();
@@ -770,17 +771,60 @@ public final class MicronautMain {
     // Writes the modules of npm packages where the run time loads them from
     private int npmModules(String kind, List<String> packages, List<String> told) throws IOException, InterruptedException {
         Path output = project.npmModules(kind);
-        if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
-            deleteRecursively(output);
-            return 0;
-        }
         long started = System.nanoTime();
         Path stamp = project.state().resolve("npm").resolve(kind + ".sha256");
-        // Another command of the project, development mode beside a build, writes the same modules: one at a time
+        // Another command of the project, development mode beside a build, writes the same modules: one at a time,
+        // and what one removes as well
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.lock()) {
+            recoverInterruptedSwap(output);
+            if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
+                deleteRecursively(output);
+                return 0;
+            }
             return npmModules(kind, packages, told, output, stamp, started);
+        }
+    }
+
+    /**
+     * Tidies what a command that ended before it was done left beside the modules, which no command is at work on
+     * while the lock is held: a layout it had not written whole, and the one it had moved aside to put the new one
+     * in its place. Where it ended between the two renames, the one it moved aside is the only whole layout, and is
+     * put back.
+     *
+     * @param output the directory of the modules
+     * @throws IOException if what was left cannot be moved or removed
+     */
+    static void recoverInterruptedSwap(Path output) throws IOException {
+        Path parent = output.getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            return;
+        }
+        String name = output.getFileName().toString();
+        List<Path> replaced = new ArrayList<>();
+        try (Stream<Path> siblings = Files.list(parent)) {
+            for (Path sibling : siblings.toList()) {
+                String file = sibling.getFileName().toString();
+                if (file.startsWith(name + ".new-")) {
+                    deleteRecursively(sibling);
+                } else if (file.startsWith(name + ".old-")) {
+                    replaced.add(sibling);
+                }
+            }
+        }
+        if (!Files.exists(output) && !replaced.isEmpty()) {
+            Path latest = replaced.getFirst();
+            for (Path candidate : replaced) {
+                if (Files.getLastModifiedTime(candidate).compareTo(Files.getLastModifiedTime(latest)) > 0) {
+                    latest = candidate;
+                }
+            }
+            Files.move(latest, output);
+            replaced.remove(latest);
+        }
+        for (Path left : replaced) {
+            deleteRecursively(left);
         }
     }
 
@@ -797,15 +841,6 @@ public final class MicronautMain {
         // time of two renames.
         Path staged = output.resolveSibling(output.getFileName() + ".new-" + ProcessHandle.current().pid());
         Path replaced = output.resolveSibling(output.getFileName() + ".old-" + ProcessHandle.current().pid());
-        // what a command that ended before it was done left: none is at work, since this one holds the lock
-        if (Files.isDirectory(output.getParent())) {
-            try (Stream<Path> siblings = Files.list(output.getParent())) {
-                for (Path left : siblings.filter(sibling -> sibling.getFileName().toString().startsWith(output.getFileName() + ".new-")
-                    || sibling.getFileName().toString().startsWith(output.getFileName() + ".old-")).toList()) {
-                    deleteRecursively(left);
-                }
-            }
-        }
         List<String> command = java(classpath("build"));
         command.add(NPM_TOOL);
         command.add(project.nodeModules().toString());
