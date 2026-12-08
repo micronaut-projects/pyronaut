@@ -523,7 +523,6 @@ public final class MavenClasspathResolver {
         if (progressListener == null) {
             return collected;
         }
-        collected = repositorySystem.collectDependencies(request.session(), request.collect());
         progressListener.begin();
         ProjectModel model = request.model();
         String toolVersion = model.settings() != null && BomResolver.requiresPyronautManagedDependencies(model)

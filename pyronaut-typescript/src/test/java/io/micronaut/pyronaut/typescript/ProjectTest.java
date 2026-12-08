@@ -253,8 +253,13 @@ class ProjectTest {
     void aStringEndsWithItsLineAndATemplateAndABlockCommentDoNot() {
         // a string that is not closed ends at the end of its line, and a comment on the next line is one
         assertEquals(Set.of("a"), Project.imports("const s = 'open\n// import \"c\"\nimport \"a\";"));
-        // a template runs over lines, and what it holds is no comment
-        assertEquals(Set.of("c", "a"), Project.imports("const t = `open\n// import \"c\"\n`; import \"a\";"));
+        // a template runs over lines, and its text is neither a comment nor an import
+        assertEquals(Set.of("a"), Project.imports("const t = `open\n// import \"c\"\n`; import \"a\";"));
+        // what a template interpolates is code, in a template it interpolates as well, braces and all
+        assertEquals(Set.of("d", "e", "a"), Project.imports(
+            "const t = `x ${await import(\"d\")} import \"c\" ${`in ${{ k: require(\"e\") }.k} \\` import \"f\"`}`; import \"a\";"));
+        // a template that is not closed takes the rest of the source
+        assertEquals(Set.of(), Project.imports("const t = `open ${1} import \"a\";"));
         // a block comment that is not closed takes the rest of the source, and one that is stands for a space
         assertEquals(Set.of(), Project.imports("/* open\nimport \"a\";"));
         assertEquals(Set.of("a"), Project.imports("import/* between */\"a\"; const half = 1 /"));
