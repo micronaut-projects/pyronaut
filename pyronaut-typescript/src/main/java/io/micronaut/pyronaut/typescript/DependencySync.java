@@ -135,6 +135,29 @@ final class DependencySync {
             .toAbsolutePath().normalize();
     }
 
+    /**
+     * --locked checks against the lock, --update records it anew, and otherwise it is kept up to date. A run that
+     * PYRONAUT_TEST_RESOURCES_DISABLED leaves test resources out of resolves less than the project does: the lock is
+     * checked and not written, so that it keeps what the project resolves for the runs that have them.
+     *
+     * @param options              what the command was asked
+     * @param testResourcesLeftOut whether the project has test resources that this run leaves out
+     * @return how the lock takes part in the resolution
+     */
+    static ProjectDependencies.Lock lockMode(CliOptions options, boolean testResourcesLeftOut) {
+        if (options.locked()) {
+            return ProjectDependencies.Lock.LOCKED;
+        }
+        if (testResourcesLeftOut) {
+            if (options.update()) {
+                throw new IllegalStateException("PYRONAUT_TEST_RESOURCES_DISABLED leaves test resources out of what is resolved, and " + LOCK_FILE
+                    + " would be recorded without them: run `micronaut sync --update` without it");
+            }
+            return ProjectDependencies.Lock.CHECK;
+        }
+        return options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+    }
+
     static Optional<String> lockChanged(ProjectDependencies.Resolved dependencies, boolean locked) {
         if (dependencies.lockUnchanged()) {
             return Optional.empty();
@@ -419,8 +442,7 @@ final class DependencySync {
         }
 
         private void resolveAndWrite() throws IOException {
-            ProjectDependencies.Lock mode = options.locked() ? ProjectDependencies.Lock.LOCKED
-                : options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
+            ProjectDependencies.Lock mode = lockMode(options, project.testResources() && MicronautMain.testResourcesDisabled(System::getenv));
             boolean locked = Files.isRegularFile(lock);
             ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
                 new ProjectDependencies.Request(libraries.merged(project.model()), project.directory(), localRepository, options.offline(), scopes, LOCK_FILE, mode,

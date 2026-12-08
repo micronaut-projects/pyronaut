@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,20 @@ class DependencySyncTest {
     @AfterEach
     void restoreErr() {
         System.setErr(originalErr);
+    }
+
+    @Test
+    void aRunThatLeavesTestResourcesOutChecksTheLockAndDoesNotWriteIt() {
+        CliOptions dev = CliOptions.parse(new String[]{"dev"});
+        assertEquals(ProjectDependencies.Lock.UPDATE, DependencySync.lockMode(dev, false));
+        // PYRONAUT_TEST_RESOURCES_DISABLED for a project with test resources: the lock keeps them for a later run
+        assertEquals(ProjectDependencies.Lock.CHECK, DependencySync.lockMode(dev, true));
+        assertEquals(ProjectDependencies.Lock.LOCKED, DependencySync.lockMode(CliOptions.parse(new String[]{"dev", "--locked"}), true));
+        // and the lock is not recorded anew without them
+        CliOptions update = CliOptions.parse(new String[]{"sync", "--update"});
+        assertEquals(ProjectDependencies.Lock.RENEW, DependencySync.lockMode(update, false));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> DependencySync.lockMode(update, true));
+        assertTrue(failure.getMessage().contains("PYRONAUT_TEST_RESOURCES_DISABLED"), failure.getMessage());
     }
 
     @Test

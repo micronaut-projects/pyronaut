@@ -44,18 +44,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TestResourcesSessionTest {
 
+    private static final String BINARY_TYPE = "application/x-test-resources+binary";
+    // an empty list as the server of test resources writes it
+    private static final byte[] NO_ENTRIES = {'T', 'R', 'B', '1', 1, 5, 0, 0, 0, 0};
+
     @Test
     void aServerTheSessionAttachedToIsLeftRunning(@TempDir Path dir) throws Exception {
-        // a server on the project's port, which answers as one of test resources does: the library attaches to it
-        // without launching anything, and the session neither owns nor stops it
+        // a server on the project's port, which answers as one of test resources does, in its binary type and not in
+        // JSON: the session attaches to it without launching anything, and neither owns nor stops it
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         List<String> asked = new CopyOnWriteArrayList<>();
         server.createContext("/", exchange -> {
             asked.add(exchange.getRequestURI().getPath());
-            byte[] body = "[\"datasources.default.url\"]".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
+            String accepted = exchange.getRequestHeaders().getFirst("Accept");
+            if (accepted != null && !accepted.contains(BINARY_TYPE) && !accepted.contains("*/*")) {
+                exchange.sendResponseHeaders(406, -1);
+            } else {
+                exchange.getResponseHeaders().add("Content-Type", BINARY_TYPE);
+                exchange.sendResponseHeaders(200, NO_ENTRIES.length);
+                exchange.getResponseBody().write(NO_ENTRIES);
+            }
             exchange.close();
         });
         server.start();
@@ -70,6 +78,70 @@ class TestResourcesSessionTest {
             assertEquals("http://localhost:" + port, session.uri());
             session.stop();
             assertFalse(asked.contains("/stop"), asked.toString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aSecondSessionAttachesToTheServerTheFirstLaunchedAndLeavesItsSettings(@TempDir Path dir) throws Exception {
+        int port;
+        try (ServerSocket free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        // on a port of the server's choosing and on the port of the project: the server answers in its binary type and
+        // refuses JSON, which the build tools ask for, and a second command finds it all the same
+        for (Integer explicitPort : java.util.Arrays.asList(null, port)) {
+            Path settings = dir.resolve("settings-" + explicitPort);
+            ProjectModel.TestResources configured = configured(explicitPort, Map.of(), Map.of());
+            TestResourcesSession first = TestResourcesSession.start(settings, configured, List.of(serverClasses()), java());
+            try {
+                assertTrue(first.started());
+                String written = Files.readString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME));
+
+                TestResourcesSession second = TestResourcesSession.start(settings, configured, List.of(serverClasses()), java());
+
+                assertFalse(second.started());
+                assertEquals(first.uri(), second.uri());
+                assertEquals(first.properties(), second.properties());
+                assertEquals(written, Files.readString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+                // the server was launched once
+                assertEquals(1, Files.readAllLines(settings.resolve("server.log")).stream().filter(line -> line.startsWith("fake test resources server")).count());
+                second.stop();
+                assertEquals(written, Files.readString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+                assertTrue(TestResourcesSession.running(settings).isPresent());
+            } finally {
+                first.stop();
+            }
+            assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+        }
+    }
+
+    @Test
+    void aServerThatDidNotStopKeepsTheSettingsAStopIsTriedAgainWith(@TempDir Path dir) throws Exception {
+        // a server that fails to stop the first time it is asked, and runs on: its settings are what stops it later
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicInteger stops = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/stop", exchange -> {
+            exchange.sendResponseHeaders(stops.incrementAndGet() == 1 ? 500 : 200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path settings = Files.createDirectories(dir.resolve("settings"));
+            ServerSettings mine = new ServerSettings(server.getAddress().getPort(), "mine", null, null);
+            ServerUtils.writeServerSettings(settings, mine);
+            TestResourcesSession session = new TestResourcesSession(settings, mine, true, null);
+
+            session.stop();
+
+            assertEquals(1, stops.get());
+            assertTrue(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+
+            session.stop();
+
+            assertEquals(2, stops.get());
+            assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
         } finally {
             server.stop(0);
         }
