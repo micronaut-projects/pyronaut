@@ -253,8 +253,10 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             if (settings.isPresent() && !isThisSessionsServer(settings.get())) {
                 return;
             }
-            stopServer();
-            deleteServerSettings(settingsDirectory);
+            // a server that did not stop runs on: its settings stay, with the port and token a later stop needs
+            if (stopServer()) {
+                deleteServerSettings(settingsDirectory);
+            }
         } catch (IOException e) {
             System.err.println(STOP_FAILURE + e.getMessage());
         }
@@ -265,13 +267,17 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         return token != null && settings.getAccessToken().filter(token::equals).isPresent();
     }
 
-    private void stopServer() {
+    // whether the server stopped, or was gone already
+    private boolean stopServer() {
         try {
             serverManager.stop(settingsDirectory);
+            return true;
         } catch (IOException e) {
-            if (!isAlreadyStoppedFailure(e)) {
-                System.err.println(STOP_FAILURE + e.getMessage());
+            if (isAlreadyStoppedFailure(e)) {
+                return true;
             }
+            System.err.println(STOP_FAILURE + e.getMessage());
+            return false;
         }
     }
 
@@ -346,7 +352,9 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             String message = current.getMessage();
             if (message != null) {
                 String normalized = message.toLowerCase(Locale.ROOT);
-                if (normalized.contains("connection refused") || normalized.contains("connection reset")) {
+                // a server that ends as it answers the stop closes the connection
+                if (normalized.contains("connection refused") || normalized.contains("connection reset")
+                    || normalized.contains("unexpected end of file")) {
                     return true;
                 }
             }
