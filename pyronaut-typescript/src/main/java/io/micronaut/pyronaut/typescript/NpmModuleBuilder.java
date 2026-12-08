@@ -34,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -128,11 +129,33 @@ final class NpmModuleBuilder {
     // The node_modules npm installed packages in: the project's, and that of each library that has a package npm
     // installed for it alone and not beside the project's
     private static List<Path> npmRoots(Project project, Libraries libraries) {
-        Map<Path, List<String>> declared = new LinkedHashMap<>();
+        Map<Path, Map<String, String>> declared = new LinkedHashMap<>();
         for (Libraries.Library library : libraries.all()) {
-            declared.put(library.project().directory(), library.project().npmDependencies());
+            Path directory = library.project().directory();
+            declared.put(directory, npmRanges(directory.resolve(Project.FILE_NAME), library.project().npmDependencies()));
         }
         return npmRoots(project.nodeModules(), declared);
+    }
+
+    /**
+     * @param file     the package.json of a project
+     * @param packages the npm packages the project depends on
+     * @return the range of versions the file names for each package, null for one it names none for
+     */
+    static Map<String, String> npmRanges(Path file, List<String> packages) {
+        Map<?, ?> dependencies = Map.of();
+        try {
+            if (Json.parse(Files.readString(file)) instanceof Map<?, ?> described && described.get("dependencies") instanceof Map<?, ?> named) {
+                dependencies = named;
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            // no range is known: each package is then to be the version npm installed for the project
+        }
+        Map<String, String> ranges = new LinkedHashMap<>();
+        for (String name : packages) {
+            ranges.put(name, dependencies.get(name) instanceof String range ? range : null);
+        }
+        return ranges;
     }
 
     // The node_modules the modules are read from: the project's, or those roots joined, as Node.js would find a
@@ -148,45 +171,63 @@ final class NpmModuleBuilder {
 
     /**
      * @param own       the node_modules of the project
-     * @param libraries the directory of each library, with the npm packages it depends on
+     * @param libraries the directory of each library, with the npm packages it depends on and the range of versions
+     *                  it names for each, null where it names none
      * @return the node_modules to read packages from: the project's, and that of each library that has a package
-     *     there which the project's has not
-     * @throws IllegalStateException where the project and a library have versions of a package that are not
-     *     compatible: the application runs with one copy of each package, and one of them would be given the other's
+     *     there which none before it has
+     * @throws IllegalStateException where the copy of a package a library is given is not one it accepts: the
+     *     application runs with one copy of each package, that of the first of the node_modules that has it
      */
-    static List<Path> npmRoots(Path own, Map<Path, List<String>> libraries) {
+    static List<Path> npmRoots(Path own, Map<Path, Map<String, String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         libraries.forEach((directory, packages) -> {
             Path installed = directory.resolve(NODE_MODULES);
-            for (String name : packages) {
-                checkCompatible(name, own.resolve(name), installed.resolve(name));
+            boolean read = false;
+            for (Map.Entry<String, String> declared : packages.entrySet()) {
+                String name = declared.getKey();
+                Path selected = roots.stream().map(root -> root.resolve(name)).filter(Files::isDirectory).findFirst().orElse(null);
+                if (selected == null) {
+                    read |= Files.isDirectory(installed.resolve(name));
+                } else {
+                    checkCompatible(name, declared.getValue(), directory, selected, installed.resolve(name));
+                }
             }
-            if (packages.stream().anyMatch(name -> !Files.isDirectory(own.resolve(name)) && Files.isDirectory(installed.resolve(name)))) {
+            if (read) {
                 roots.add(installed);
             }
         });
         return roots;
     }
 
-    // A package the application has and a library has a copy of its own of: the two are one copy at run time, which
-    // is the application's, and that is what the library gets only where npm would call the versions compatible
-    private static void checkCompatible(String name, Path application, Path library) {
-        if (!Files.isDirectory(application) || !Files.isDirectory(library)) {
-            return;
-        }
+    // A package a library depends on of which an earlier node_modules has a copy, the application's or that of a
+    // library before it: the copy is the one the library gets at run time, and it is given it only where the copy
+    // is in the range the library names, or, where that cannot be told, is the version npm installed for the library
+    private static void checkCompatible(String name, String range, Path library, Path selected, Path own) {
+        boolean installed = Files.isDirectory(own);
         try {
-            if (Files.isSameFile(application, library)) {
+            if (installed && Files.isSameFile(selected, own)) {
                 return;
             }
         } catch (IOException e) {
             // read below as two copies
         }
-        String ours = packageVersion(application);
-        String theirs = packageVersion(library);
-        if (!Objects.equals(compatibility(ours), compatibility(theirs))) {
-            throw new IllegalStateException("The npm package " + name + " is installed twice, in versions that are not compatible: " + ours + " in "
-                + application + " for the application, and " + theirs + " in " + library + " for a library of it. The application runs with one"
-                + " copy of each package: install a version that both accept");
+        String version = packageVersion(selected);
+        Optional<Boolean> accepted = NpmRange.parse(range).flatMap(parsed -> parsed.includes(version));
+        if (accepted.isPresent()) {
+            if (!accepted.get()) {
+                throw new IllegalStateException("The npm package " + name + " is " + version + " in " + selected + ", and the library in " + library
+                    + " depends on it in " + range + (installed ? ", for which npm installed " + packageVersion(own) + " in " + own : "")
+                    + ". The application runs with one copy of each package, and that one is not in the range of the library: install a version"
+                    + " of " + name + " that the application and its libraries all accept");
+            }
+            return;
+        }
+        String theirs = installed ? packageVersion(own) : null;
+        if (installed && (version == null || !version.equals(theirs))) {
+            throw new IllegalStateException("The npm package " + name + " is installed twice: " + version + " in " + selected + ", and " + theirs + " in "
+                + own + " for the library in " + library + ", which depends on it as " + (range == null ? "nothing npm reads as a range" : range)
+                + ". The application runs with one copy of each package, and where the range of the library does not tell whether it accepts the"
+                + " version it is given, that is the version npm installed for it: install the same version of " + name + " for both");
         }
     }
 
@@ -197,25 +238,6 @@ final class NpmModuleBuilder {
         } catch (IOException | IllegalArgumentException e) {
             return null;
         }
-    }
-
-    /**
-     * @param version a version of an npm package
-     * @return what a version compatible with it shares with it, as a caret range of npm reads it: the major version,
-     *     the minor below 1.0.0, and the whole version below 0.1.0
-     */
-    static String compatibility(String version) {
-        if (version == null) {
-            return null;
-        }
-        String[] parts = version.split("[.+-]", 4);
-        if (parts.length < 3) {
-            return version;
-        }
-        if (!parts[0].equals("0")) {
-            return parts[0];
-        }
-        return parts[1].equals("0") ? version : "0." + parts[1];
     }
 
     private static int build(Project project, Libraries libraries, JvmCommand jvm, Path nodeModules, List<Path> roots, List<String> packages,

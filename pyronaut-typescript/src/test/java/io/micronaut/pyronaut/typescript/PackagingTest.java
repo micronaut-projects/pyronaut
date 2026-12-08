@@ -166,13 +166,33 @@ class PackagingTest {
     @Test
     void theArgumentsOfAnExecutableAreWrittenToAFileThatNativeImageReads(@TempDir Path directory) throws IOException {
         Path argsFile = directory.resolve("native/args.txt");
-        List<String> command = Packaging.nativeImage(Path.of("/graalvm/bin/native-image"), List.of(Path.of("/app/my classes")), "app.Main", Path.of("/app/shop"),
+        Path nativeImage = Path.of("/graalvm/bin/native-image");
+        Path classes = Path.of("/app/my classes");
+        Path executable = Path.of("/app/shop");
+        List<String> command = Packaging.nativeImage(nativeImage, List.of(classes), "app.Main", executable,
             List.of("", "-H:Name=it's", "-Dpath=C:\\x", "#hash", "-Dplain"), argsFile);
-        assertEquals(List.of("/graalvm/bin/native-image", "@" + argsFile.toAbsolutePath().normalize()), command);
+        assertEquals(List.of(nativeImage.toString(), "@" + argsFile.toAbsolutePath().normalize()), command);
         List<String> lines = Files.readAllLines(argsFile);
         assertEquals(Packaging.JVM_FLAGS.get(0), lines.get(0));
         assertEquals(List.of("\"\"", "\"-H:Name=it's\"", "\"-Dpath=C:\\\\x\"", "\"#hash\"", "-Dplain", "-cp"), lines.subList(1, 7));
-        assertEquals("\"" + Path.of("/app/my classes") + "\"", lines.get(7));
-        assertEquals("app.Main", lines.get(lines.size() - 1));
+        // what native-image reads back is the path as it was, the backslashes of one on Windows among it
+        assertEquals(classes.toString(), argument(lines.get(7)));
+        assertEquals(List.of("-o", executable.toString(), "app.Main"), List.of(lines.get(8), argument(lines.get(9)), lines.get(10)));
+        assertEquals("C:\\x\"y", argument("\"C:\\\\x\\\"y\""));
+    }
+
+    // An argument as native-image reads it from a line of its argument file: a quoted one without its quotes and
+    // with what is escaped in it unescaped
+    private static String argument(String line) {
+        if (line.length() < 2 || !line.startsWith("\"") || !line.endsWith("\"")) {
+            return line;
+        }
+        StringBuilder argument = new StringBuilder();
+        String quoted = line.substring(1, line.length() - 1);
+        for (int i = 0; i < quoted.length(); i++) {
+            char c = quoted.charAt(i);
+            argument.append(c == '\\' && i + 1 < quoted.length() ? quoted.charAt(++i) : c);
+        }
+        return argument.toString();
     }
 }
