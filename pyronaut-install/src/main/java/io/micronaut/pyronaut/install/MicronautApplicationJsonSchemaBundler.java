@@ -67,6 +67,8 @@ final class MicronautApplicationJsonSchemaBundler {
     private static final Set<String> ADJACENT = Set.of(
         PROPERTIES, "patternProperties", "additionalProperties", "unevaluatedProperties", "prefixItems", "items",
         "additionalItems", "unevaluatedItems", "contains", "minContains", "maxContains", "if", "then", "else");
+    // keywords that read what every keyword beside them evaluated, the applicators among them included
+    private static final Set<String> UNEVALUATED = Set.of("unevaluatedProperties", "unevaluatedItems");
 
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
@@ -410,7 +412,9 @@ final class MicronautApplicationJsonSchemaBundler {
     // definition where that changes nothing a value is checked by: it describes the value, or it constrains what the
     // definition does not and neither reads what the keywords beside it evaluated. Otherwise the siblings stay where
     // the reference was and the definition is applied there under allOf, as the reference applied it: both hold, and
-    // what the definition evaluated is evaluated for the keywords beside it, as unevaluatedProperties needs.
+    // what the definition evaluated is evaluated for the keywords beside it, as unevaluatedProperties needs. A
+    // definition with unevaluatedProperties or unevaluatedItems sees only what it evaluated itself, so it keeps a
+    // subschema of its own beside any keyword that could evaluate something.
     private static Map<String, Object> withSiblings(Map<String, Object> target,
                                                     Map<?, ?> reference,
                                                     Definitions definitions,
@@ -420,7 +424,9 @@ final class MicronautApplicationJsonSchemaBundler {
         boolean overlapping = siblings.entrySet().stream().anyMatch(sibling -> !ANNOTATIONS.contains(sibling.getKey())
             && target.containsKey(sibling.getKey()) && !Objects.equals(target.get(sibling.getKey()), sibling.getValue()));
         boolean adjacent = siblings.keySet().stream().anyMatch(ADJACENT::contains) && target.keySet().stream().anyMatch(ADJACENT::contains);
-        if (!overlapping && !adjacent) {
+        boolean sealed = target.keySet().stream().anyMatch(UNEVALUATED::contains)
+            && siblings.keySet().stream().anyMatch(key -> !ANNOTATIONS.contains(key));
+        if (!overlapping && !adjacent && !sealed) {
             target.putAll(siblings);
             return target;
         }
