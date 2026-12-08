@@ -129,6 +129,12 @@ public final class MicronautMain {
         }
         try (TestResourcesManager testResources = new TestResourcesManager()) {
             Project project = Project.load(options.projectDirectory());
+            if (options.command().equals("clean")) {
+                // what the command wrote is removed before the libraries are read: a library installed without its jar
+                // is to keep no project from being cleaned
+                BuildCommand.clean(project);
+                return 0;
+            }
             JvmCommand jvm = JvmCommand.of(project, options);
             Libraries libraries = Libraries.of(project);
             return switch (options.command()) {
@@ -137,10 +143,6 @@ public final class MicronautMain {
                 case "run" -> BuildCommand.runApplication(project, libraries, options, jvm);
                 case "dev" -> again(DevAndTestRunner.dev(project, libraries, options, jvm, testResources, false), options, jvm, testResources, true);
                 case "test" -> again(DevAndTestRunner.test(project, libraries, options, jvm, testResources, false), options, jvm, testResources, false);
-                case "clean" -> {
-                    BuildCommand.clean(project);
-                    yield 0;
-                }
                 default -> {
                     System.err.println("Unknown command: " + options.command());
                     System.err.print(USAGE);
