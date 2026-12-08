@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,6 +45,20 @@ class MicronautMainSyncTest {
     void updateAndLockedAreRejectedTogetherBeforeAnythingIsTouched() {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[]{"sync", "--update", "--locked"}));
         assertTrue(MicronautMain.Options.parse(new String[]{"sync", "--update"}).update());
+    }
+
+    @Test
+    void aRunThatLeavesTestResourcesOutChecksTheLockAndDoesNotWriteIt() {
+        MicronautMain.Options dev = MicronautMain.Options.parse(new String[]{"dev"});
+        assertEquals(ProjectDependencies.Lock.UPDATE, MicronautMain.lockMode(dev, false));
+        // PYRONAUT_TEST_RESOURCES_DISABLED for a project with test resources: the lock keeps them for a later run
+        assertEquals(ProjectDependencies.Lock.CHECK, MicronautMain.lockMode(dev, true));
+        assertEquals(ProjectDependencies.Lock.LOCKED, MicronautMain.lockMode(MicronautMain.Options.parse(new String[]{"dev", "--locked"}), true));
+        // and the lock is not recorded anew without them
+        MicronautMain.Options update = MicronautMain.Options.parse(new String[]{"sync", "--update"});
+        assertEquals(ProjectDependencies.Lock.RENEW, MicronautMain.lockMode(update, false));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> MicronautMain.lockMode(update, true));
+        assertTrue(failure.getMessage().contains("PYRONAUT_TEST_RESOURCES_DISABLED"), failure.getMessage());
     }
 
     @Test

@@ -531,6 +531,53 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void aStartAttachesToTheServerThatRunsForTheSettingsThoughItRefusesJson() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            // as the controller of 4.3.1 does: it answers in its own type to its token, and refuses a request for JSON,
+            // which is what the build tools ask a server that runs for
+            server.createContext("/requirements/entries", exchange -> {
+                String accept = exchange.getRequestHeaders().getFirst("Accept");
+                byte[] body = new byte[0];
+                int code;
+                if (!"theirs".equals(exchange.getRequestHeaders().getFirst("Access-Token"))) {
+                    code = 401;
+                } else if (accept != null && !accept.contains("*/*") && !accept.contains(TEST_RESOURCES_TYPE)) {
+                    code = 406;
+                } else {
+                    code = 200;
+                    exchange.getResponseHeaders().add("Content-Type", TEST_RESOURCES_TYPE);
+                    body = new byte[] {'T', 'R', 'B', '1', 1, 5, 0, 0, 0, 0};
+                }
+                exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            int port = server.getAddress().getPort();
+            Path settingsDir = tempDir.resolve("running-settings");
+            io.micronaut.testresources.buildtools.ServerUtils.writeServerSettings(settingsDir,
+                new io.micronaut.testresources.buildtools.ServerSettings(port, "theirs", 25, null));
+            String written = Files.readString(settingsDir.resolve("test-resources.properties"));
+            PyronautTestResourcesServerMain.DefaultServerManager manager = new PyronautTestResourcesServerMain.DefaultServerManager(request -> {
+                throw new AssertionError("a second server was launched");
+            });
+
+            for (Integer explicitPort : java.util.Arrays.asList(null, port)) {
+                PyronautTestResourcesServerMain.ServerStatus started = manager.start(new PyronautTestResourcesServerMain.ServerStartRequest(
+                    settingsDir, settingsDir.resolve("logs"), settingsDir.resolve("server.port"), tempDir.resolve("no-manifest"),
+                    explicitPort, "mine", null, 60, 60, java.util.Map.of(), java.util.Map.of(), false, null));
+
+                assertEquals(port, started.port());
+                assertEquals(written, Files.readString(settingsDir.resolve("test-resources.properties")));
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void aServerThatAnswersAsNoTestResourcesServerDoesIsNotOne() throws Exception {
         assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(0, "token"));
         int closed;

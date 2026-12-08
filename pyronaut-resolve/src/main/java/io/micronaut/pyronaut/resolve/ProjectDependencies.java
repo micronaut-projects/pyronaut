@@ -118,7 +118,8 @@ public final class ProjectDependencies {
                         }
                         return details.classpath();
                     }));
-                    if (request.lock() != Lock.LOCKED && !MavenClasspathResolver.samePlatforms(scope)) {
+                    // what another platform resolves is resolved for the lock alone, which a check does not write
+                    if (request.lock() != Lock.LOCKED && request.lock() != Lock.CHECK && !MavenClasspathResolver.samePlatforms(scope)) {
                         MavenClasspathResolver every = MavenClasspathResolver.sharing(sharedSystem)
                             .language(language)
                             .withoutEditorArtifacts()
@@ -140,6 +141,10 @@ public final class ProjectDependencies {
                             + scope.getKey().cliValue() + " has on another platform than this one could not be resolved: " + e.getMessage(), e);
                     }
                 }
+            }
+            if (request.lock() == Lock.CHECK) {
+                lock.check();
+                return new Resolved(resolved, List.of(), List.of(), List.of(), Map.copyOf(sources));
             }
             DependencyLock.Change change = lock.change();
             lock.write();
@@ -177,7 +182,13 @@ public final class ProjectDependencies {
         /** Every artifact has to be listed, and be the file that is listed. The lock file is not written. */
         LOCKED,
         /** The lock file is written anew from what was resolved, and what it listed is not checked. */
-        RENEW
+        RENEW,
+        /**
+         * What the lock file lists is checked, as it is where the lock is kept up to date, and the file is not
+         * written: a resolution of a part of what the project resolves, as one of a run that leaves test resources
+         * out, leaves the lock of the whole as it is.
+         */
+        CHECK
     }
 
     /**

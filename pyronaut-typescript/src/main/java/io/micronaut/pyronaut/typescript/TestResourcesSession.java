@@ -21,6 +21,9 @@ import io.micronaut.testresources.buildtools.ServerSettings;
 import io.micronaut.testresources.buildtools.ServerUtils;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -32,8 +35,10 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,6 +63,11 @@ final class TestResourcesSession {
     private static final String ARGS_FILE = "server.args";
     private static final String ENABLE_NATIVE_ACCESS = "--enable-native-access=ALL-UNNAMED";
     private static final int STOP_WAIT_SECONDS = 2;
+    // what the server of test resources answers in, and nothing else: a request that accepts JSON alone is refused
+    private static final String BINARY_TYPE = "application/x-test-resources+binary";
+    // the first bytes of what the server writes in that type
+    private static final byte[] BINARY_HEADER = {'T', 'R', 'B', '1'};
+    private static final int PROBE_TIMEOUT_MILLIS = 1000;
 
     private final Path directory;
     private final ServerSettings server;
@@ -92,6 +102,11 @@ final class TestResourcesSession {
             Path log = directory.resolve("server.log");
             Path port = directory.resolve("server.port");
             Path argsFile = directory.resolve(ARGS_FILE);
+            String token = UUID.randomUUID().toString();
+            Optional<ServerSettings> running = attachable(directory, configured, token);
+            if (running.isPresent()) {
+                return new TestResourcesSession(directory, running.get(), false, null);
+            }
             Forked factory = new Forked(java, log, port, argsFile, configured);
             ServerSettings server;
             try {
@@ -99,7 +114,7 @@ final class TestResourcesSession {
                     configured.explicitPort(),
                     port,
                     directory,
-                    UUID.randomUUID().toString(),
+                    token,
                     null,
                     classpath.stream().map(Path::toFile).toList(),
                     configured.clientTimeout(),
@@ -115,6 +130,66 @@ final class TestResourcesSession {
             // port and token, the settings of which were not there before, without launching anything
             boolean launched = factory.process() != null;
             return new TestResourcesSession(directory, server, launched, factory.process());
+        }
+    }
+
+    // The server that runs for the settings, which a session attaches to. The build tools look for it as well, but
+    // they ask it for JSON, which the server of test resources 4.3 refuses: they would take a server that runs for
+    // stale and launch another, or fail on the port of the project. It is asked here in its own type, as its client
+    // asks it; the build tools are left what no server here answers.
+    private static Optional<ServerSettings> attachable(Path directory, ProjectModel.TestResources configured, String token) throws IOException {
+        Optional<ServerSettings> written;
+        try {
+            written = ServerUtils.readServerSettings(directory);
+        } catch (RuntimeException e) {
+            // settings that cannot be read are the build tools' to report
+            return Optional.empty();
+        }
+        Integer explicitPort = configured.explicitPort();
+        if (written.isPresent() && (explicitPort == null || written.get().getPort() == explicitPort)
+            && answers(written.get().getPort(), written.get().getAccessToken().orElse(null))) {
+            return written;
+        }
+        // a server on the port of the project that asks for no token, as the build tools take one
+        if (explicitPort != null && answers(explicitPort, token)) {
+            ServerSettings settings = new ServerSettings(explicitPort, token, configured.clientTimeout(), configured.serverIdleTimeoutMinutes());
+            ServerUtils.writeServerSettings(directory, settings);
+            return Optional.of(settings);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * @param port  the port a server may listen on
+     * @param token the token it is asked with, if any
+     * @return whether a server of test resources answers there to the token, in its own type
+     */
+    static boolean answers(int port, String token) {
+        if (port <= 0 || !ServerUtils.isServerStarted(port)) {
+            return false;
+        }
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) URI.create("http://localhost:" + port + "/requirements/entries").toURL().openConnection();
+            connection.setConnectTimeout(PROBE_TIMEOUT_MILLIS);
+            connection.setReadTimeout(PROBE_TIMEOUT_MILLIS);
+            connection.setRequestProperty("Accept", BINARY_TYPE);
+            if (token != null) {
+                connection.setRequestProperty("Access-Token", token);
+            }
+            String type = connection.getContentType();
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK || type == null || !type.startsWith(BINARY_TYPE)) {
+                return false;
+            }
+            try (InputStream body = connection.getInputStream()) {
+                return Arrays.equals(body.readNBytes(BINARY_HEADER.length), BINARY_HEADER);
+            }
+        } catch (IOException | RuntimeException e) {
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
         }
     }
 
@@ -188,17 +263,37 @@ final class TestResourcesSession {
             terminateProcess(process);
             return;
         }
-        stopServer(directory);
+        boolean stopped = stopServer(directory);
         terminateProcess(process);
-        deleteArtifacts(directory);
+        // a server that did not stop, and is not a process this session ended, runs on: its settings are what a stop
+        // is tried again with
+        if (stopped || process != null && !process.isAlive()) {
+            deleteArtifacts(directory);
+        }
     }
 
-    private static void stopServer(Path directory) {
+    // whether the server stopped, or was gone already
+    private static boolean stopServer(Path directory) {
         try {
             ServerUtils.stopServer(directory);
-        } catch (IOException | RuntimeException e) {
-            // a server that is gone already has stopped
+            return true;
+        } catch (IOException e) {
+            return isGone(e);
+        } catch (RuntimeException e) {
+            return false;
         }
+    }
+
+    // A server that is not there refuses the connection, and one that ends as it answers closes it
+    private static boolean isGone(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String message = current.getMessage() == null ? "" : current.getMessage().toLowerCase(Locale.ROOT);
+            if (current instanceof java.net.ConnectException || message.contains("connection refused") || message.contains("connection reset")
+                || message.contains("unexpected end of file")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isThisServer(ServerSettings written) {
