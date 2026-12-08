@@ -237,7 +237,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             defaultTestServerPort();
             Thread.currentThread().setContextClassLoader(applicationClassLoader);
             try {
-                return runTests(new TestRun(root, layout, project.testsDir(), resolvedPytestSourceDir, testEngine,
+                return runTests(new TestRun(root, layout, applicationClassLoader, project.testsDir(), resolvedPytestSourceDir, testEngine,
                     streamOutput, console, capture, reporter));
             } catch (Exception e) {
                 return failed(e, capture, console);
@@ -305,7 +305,7 @@ public final class PyronautTestMain implements Callable<Integer> {
     }
 
     private int runTests(TestRun run) throws Exception {
-        ClassLoader applicationClassLoader = run.layout().applicationClassLoader();
+        ClassLoader applicationClassLoader = run.applicationClassLoader();
         if (!ExternalProjectLayout.isExternal(run.root()) || shouldBootstrapPythonContext(applicationClassLoader)) {
             contextBootstrapper.bootstrap(applicationClassLoader, selectApplicationMain(run.pytestSourceDir()));
         }
@@ -381,7 +381,7 @@ public final class PyronautTestMain implements Callable<Integer> {
         if (Files.isDirectory(mainClasses)) {
             classpathRoots.add(mainClasses);
         }
-        for (Class<?> testClass : externalTestClasses(run.root().resolve(testClassesDir).normalize(), run.layout().applicationClassLoader())) {
+        for (Class<?> testClass : externalTestClasses(run.root().resolve(testClassesDir).normalize(), run.applicationClassLoader())) {
             requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
         }
     }
@@ -1080,13 +1080,16 @@ public final class PyronautTestMain implements Callable<Integer> {
             return classpathUrls;
         }
 
-        ClassLoader applicationClassLoader() {
+        // One loader for the run: a second one over the same URLs, with the first as its parent, would find each
+        // resource of the project twice
+        synchronized ClassLoader applicationClassLoader() {
             if (usesNativeSystemClassLoader()) {
                 return ClassLoader.getSystemClassLoader();
             }
-            URLClassLoader loader = new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
-            openedClassLoaders.add(loader);
-            return loader;
+            if (openedClassLoaders.isEmpty()) {
+                openedClassLoaders.add(new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader()));
+            }
+            return openedClassLoaders.getFirst();
         }
 
         @Override
@@ -1153,6 +1156,7 @@ public final class PyronautTestMain implements Callable<Integer> {
      */
     private record TestRun(Path root,
                            ResolvedProjectLayout layout,
+                           ClassLoader applicationClassLoader,
                            Path testsDir,
                            Path pytestSourceDir,
                            PythonSettings.TestEngine testEngine,
