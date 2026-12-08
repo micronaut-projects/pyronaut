@@ -104,26 +104,38 @@ final class NpmModuleBuilder {
         try (Stream<Path> siblings = Files.list(parent)) {
             for (Path sibling : siblings.toList()) {
                 String file = sibling.getFileName().toString();
-                if (file.startsWith(name + ".new.") || file.startsWith(name + ".new-")) {
+                if (isSwapPart(file, name, "new")) {
                     JvmCommand.deleteRecursively(sibling);
-                } else if (file.startsWith(name + ".old.") || file.startsWith(name + ".old-")) {
+                } else if (isSwapPart(file, name, "old")) {
                     replaced.add(sibling);
                 }
             }
         }
         if (!Files.exists(output) && !replaced.isEmpty()) {
-            Path latest = replaced.getFirst();
-            for (Path candidate : replaced) {
-                if (Files.getLastModifiedTime(candidate).compareTo(Files.getLastModifiedTime(latest)) > 0) {
-                    latest = candidate;
-                }
-            }
+            Path latest = latest(replaced);
             Files.move(latest, output);
             replaced.remove(latest);
         }
         for (Path left : replaced) {
             JvmCommand.deleteRecursively(left);
         }
+    }
+
+    // whether a file beside the modules is a layout of a swap, as this version (name.part.) and an earlier one
+    // (name.part-) named it
+    private static boolean isSwapPart(String file, String name, String part) {
+        return file.startsWith(name + "." + part + ".") || file.startsWith(name + "." + part + "-");
+    }
+
+    // the one of the paths modified last
+    private static Path latest(List<Path> paths) throws IOException {
+        Path latest = paths.getFirst();
+        for (Path candidate : paths) {
+            if (Files.getLastModifiedTime(candidate).compareTo(Files.getLastModifiedTime(latest)) > 0) {
+                latest = candidate;
+            }
+        }
+        return latest;
     }
 
     // The node_modules npm installed packages in: the project's, and that of each library that has a package npm
