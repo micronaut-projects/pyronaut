@@ -318,6 +318,50 @@ class ExternalBuildResolverTest {
         assertEquals(ResolutionCache.externalInstallHash(root, repository), ResolutionCache.externalInstallHash(root, repository));
     }
 
+    @Test
+    void theCommandOfEachScopeNamesWhatItResolves(@TempDir Path root) throws Exception {
+        Path output = root.resolve("classpath");
+        java.util.Map<String, String> mavenScopes = java.util.Map.of("build", "compile", "test", "test", "runtime", "runtime");
+        mavenScopes.forEach((scope, included) -> {
+            try {
+                List<Path> temporary = new java.util.ArrayList<>();
+                List<String> command = ExternalBuildResolver.mavenClasspathCommand(root, scope, false, null, output, temporary);
+                assertTrue(command.contains("dependency:build-classpath"), command.toString());
+                assertTrue(command.contains("-Dmdep.outputFile=" + output), command.toString());
+                assertTrue(command.contains("-DincludeScope=" + included), command.toString());
+                assertTrue(temporary.isEmpty());
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        java.util.Map<String, String> gradleScopes = java.util.Map.of("build", "compileClasspath", "test", "testRuntimeClasspath",
+            "annotationProcessor", "annotationProcessor", "runtime", "runtimeClasspath", "testResources", "testResourcesService");
+        for (var scope : gradleScopes.entrySet()) {
+            List<Path> temporary = new java.util.ArrayList<>();
+            List<String> command = ExternalBuildResolver.gradleClasspathCommand(root, root, scope.getKey(), output, temporary);
+            assertEquals(List.of(root.resolve("external-" + scope.getKey() + ".gradle")), temporary);
+            assertEquals("__pyronautWriteClasspath", command.getLast());
+            String script = Files.readString(temporary.getFirst());
+            assertTrue(script.contains("findByName('" + scope.getValue() + "')"), script);
+            // only the test-resources server is given the defaults of the server
+            assertEquals("testResources".equals(scope.getKey()), script.contains("micronaut-test-resources-server"), script);
+        }
+    }
+
+    @Test
+    void theDirectoriesOfASourceSetAreThoseTheBuildNamesOrTheConventionalOnes(@TempDir Path root) throws Exception {
+        Path conventional = Files.createDirectories(root.resolve("src/main/resources"));
+        Path named = Files.createDirectories(root.resolve("custom"));
+        assertEquals(List.of(named), ExternalBuildResolver.orDirectory(List.of(named), root, "src/main/resources"));
+        assertEquals(List.of(conventional), ExternalBuildResolver.orDirectory(List.of(), root, "src/main/resources"));
+        assertEquals(List.of(named), ExternalBuildResolver.resources(ProjectKind.GRADLE, null, root, List.of(named), "main", "src/main/resources"));
+        assertEquals(List.of(conventional.toAbsolutePath()),
+            ExternalBuildResolver.resources(ProjectKind.GRADLE, null, root, List.of(), "main", "src/main/resources").stream().map(Path::toAbsolutePath).toList());
+        // a Maven project without resources in its model has the conventional directory
+        assertEquals(List.of(conventional.toAbsolutePath()),
+            ExternalBuildResolver.resources(ProjectKind.MAVEN, null, root, List.of(), "main", "src/main/resources").stream().map(Path::toAbsolutePath).toList());
+    }
+
     /**
      * Creates a Gradle project that runs this repository's Gradle wrapper, so the
      * result does not depend on whichever Gradle version is installed on the PATH.

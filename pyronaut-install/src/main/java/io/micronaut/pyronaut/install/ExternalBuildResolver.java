@@ -45,6 +45,9 @@ final class ExternalBuildResolver {
     private static final String GROUP_ID = "groupId";
     private static final String DEPENDENCY = "dependency";
     private static final String TEST_RESOURCES_SCOPE = "testResources";
+    private static final String BUILD_SCOPE = "build";
+    private static final String ANNOTATION_PROCESSOR_SCOPE = "annotationProcessor";
+    private static final String ARTIFACT_ID = "artifactId";
     private final MavenClasspathResolver managedResolver;
 
     ExternalBuildResolver() {
@@ -75,19 +78,19 @@ final class ExternalBuildResolver {
                 mavenSourceDirectory(root, "project.build.testSourceDirectory", "testSourceDirectory", "src/test/java", offline, localRepository),
                 directories(root, "src/main/resources"), directories(root, "src/test/resources")
             ) : gradleSourceSets.sourceSets();
-            List<Path> mainSources = sourceSets.get(0).isEmpty() ? directories(root, "src/main/java") : sourceSets.get(0);
-            List<Path> testSources = sourceSets.get(1).isEmpty() ? directories(root, "src/test/java") : sourceSets.get(1);
-            List<Path> mainResources = kind == ProjectKind.MAVEN ? mavenResources(mavenModel, root, "main", "src/main/resources") : (sourceSets.get(2).isEmpty() ? resourceDirectory(root, "src/main/resources") : sourceSets.get(2));
-            List<Path> testResources = kind == ProjectKind.MAVEN ? mavenResources(mavenModel, root, "test", "src/test/resources") : (sourceSets.get(3).isEmpty() ? resourceDirectory(root, "src/test/resources") : sourceSets.get(3));
+            List<Path> mainSources = orDirectory(sourceSets.get(0), root, "src/main/java");
+            List<Path> testSources = orDirectory(sourceSets.get(1), root, "src/test/java");
+            List<Path> mainResources = resources(kind, mavenModel, root, sourceSets.get(2), "main", "src/main/resources");
+            List<Path> testResources = resources(kind, mavenModel, root, sourceSets.get(3), "test", "src/test/resources");
             System.err.println("Resolving " + kind.name() + " compile dependencies...");
-            List<Path> build = resolveClasspath(root, kind, "build", offline, localRepository);
+            List<Path> build = resolveClasspath(root, kind, BUILD_SCOPE, offline, localRepository);
             System.err.println("Resolving " + kind.name() + " runtime dependencies...");
             List<Path> runtime = resolveClasspath(root, kind, "runtime", offline, localRepository);
             System.err.println("Resolving " + kind.name() + " test dependencies...");
             List<Path> test = resolveClasspath(root, kind, "test", offline, localRepository);
             System.err.println("Resolving " + kind.name() + " annotation processors...");
             List<Path> annotationProcessors = kind == ProjectKind.GRADLE
-                ? resolveClasspath(root, kind, "annotationProcessor", offline, localRepository)
+                ? resolveClasspath(root, kind, ANNOTATION_PROCESSOR_SCOPE, offline, localRepository)
                 : resolveMavenAnnotationProcessors(root, mavenModel, build, offline, localRepository);
             boolean testResourcesEnabled = kind == ProjectKind.GRADLE
                 ? gradleSourceSets.testResourcesEnabled() : testResourcesEnabled(mavenModel);
@@ -320,6 +323,20 @@ final class ExternalBuildResolver {
         return result.isEmpty() ? resourceDirectory(root, fallback) : result;
     }
 
+    // The directories a build names, or the conventional one where it names none
+    static List<Path> orDirectory(List<Path> configured, Path root, String fallback) {
+        return configured.isEmpty() ? directories(root, fallback) : configured;
+    }
+
+    // The resource directories of a source set: those of the Maven model, or those Gradle names, or the conventional one
+    static List<Path> resources(ProjectKind kind, org.w3c.dom.Document mavenModel, Path root, List<Path> gradleResources,
+                                String mavenScope, String fallback) {
+        if (kind == ProjectKind.MAVEN) {
+            return mavenResources(mavenModel, root, mavenScope, fallback);
+        }
+        return gradleResources.isEmpty() ? resourceDirectory(root, fallback) : gradleResources;
+    }
+
     private static List<Path> resourceDirectory(Path root, String relative) {
         return List.of(root.resolve(relative).toAbsolutePath().normalize());
     }
@@ -361,7 +378,7 @@ final class ExternalBuildResolver {
             NodeList plugins = effectiveDocument.getElementsByTagName("plugin");
             for (int i = 0; i < plugins.getLength(); i++) {
                 var plugin = plugins.item(i);
-                if (!"maven-compiler-plugin".equals(childText(plugin, "artifactId"))) {
+                if (!"maven-compiler-plugin".equals(childText(plugin, ARTIFACT_ID))) {
                     continue;
                 }
                 NodeList paths = ((org.w3c.dom.Element) plugin).getElementsByTagName("path");
@@ -372,7 +389,7 @@ final class ExternalBuildResolver {
                         continue;
                     }
                     String group = childText(path, GROUP_ID);
-                    String artifact = childText(path, "artifactId");
+                    String artifact = childText(path, ARTIFACT_ID);
                     String version = childText(path, "version");
                     if (group != null && artifact != null && version != null && !version.contains("${")) {
                         coordinates.add(new String[] {group, artifact, version});
@@ -512,7 +529,7 @@ final class ExternalBuildResolver {
     }
 
     // The Maven command that writes the classpath of a scope, and the POM it writes for the test-resources server
-    private static List<String> mavenClasspathCommand(Path root, String scope, boolean offline, Path localRepository,
+    static List<String> mavenClasspathCommand(Path root, String scope, boolean offline, Path localRepository,
                                                       Path output, List<Path> temporary) throws IOException {
         List<String> command = new ArrayList<>();
         command.add(buildToolCommand(root, ProjectKind.MAVEN));
@@ -526,14 +543,14 @@ final class ExternalBuildResolver {
         command.add("-Dmdep.outputFile=" + output);
         command.add("-DincludeScope=" + switch (scope) {
             case "test" -> "test";
-            case "build" -> "compile";
+            case BUILD_SCOPE -> "compile";
             default -> "runtime";
         });
         return command;
     }
 
     // The Gradle command that writes the classpath of a scope, by way of an init script it writes
-    private static List<String> gradleClasspathCommand(Path root, Path cache, String scope, Path output, List<Path> temporary) throws IOException {
+    static List<String> gradleClasspathCommand(Path root, Path cache, String scope, Path output, List<Path> temporary) throws IOException {
         List<String> command = new ArrayList<>();
         command.add(buildToolCommand(root, ProjectKind.GRADLE));
         command.add("--no-daemon");
@@ -543,8 +560,8 @@ final class ExternalBuildResolver {
         String configuration = switch (scope) {
             case "test" -> "testRuntimeClasspath";
             case TEST_RESOURCES_SCOPE -> "testResourcesService";
-            case "build" -> "compileClasspath";
-            case "annotationProcessor" -> "annotationProcessor";
+            case BUILD_SCOPE -> "compileClasspath";
+            case ANNOTATION_PROCESSOR_SCOPE -> "annotationProcessor";
             default -> "runtimeClasspath";
         };
         String outputPath = output.toString().replace("\\", "\\\\");
@@ -655,7 +672,7 @@ final class ExternalBuildResolver {
         List<MavenDependency> result = new ArrayList<>();
         for (Element dependency : directDependencyElements(dependencies)) {
             String group = childText(dependency, GROUP_ID);
-            String artifact = childText(dependency, "artifactId");
+            String artifact = childText(dependency, ARTIFACT_ID);
             String version = childText(dependency, "version");
             if (group != null && artifact != null) {
                 result.add(new MavenDependency(group, artifact, version));
@@ -683,7 +700,7 @@ final class ExternalBuildResolver {
 
     private static String testResourcesVersion(List<Element> dependencies) {
         for (Element dependency : dependencies) {
-            String artifact = childText(dependency, "artifactId");
+            String artifact = childText(dependency, ARTIFACT_ID);
             String version = childText(dependency, "version");
             if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
                 && ("micronaut-test-resources-server".equals(artifact)
@@ -718,7 +735,7 @@ final class ExternalBuildResolver {
         }
         Element dependency = element(document, dependencies, DEPENDENCY);
         appendText(document, dependency, GROUP_ID, group);
-        appendText(document, dependency, "artifactId", artifact);
+        appendText(document, dependency, ARTIFACT_ID, artifact);
         if (version != null && !version.isBlank()) {
             appendText(document, dependency, "version", version);
         }
@@ -743,13 +760,13 @@ final class ExternalBuildResolver {
             if (children.item(index) instanceof Element exclusion
                 && "exclusion".equals(exclusion.getLocalName() == null ? exclusion.getNodeName() : exclusion.getLocalName())
                 && group.equals(childText(exclusion, GROUP_ID))
-                && artifact.equals(childText(exclusion, "artifactId"))) {
+                && artifact.equals(childText(exclusion, ARTIFACT_ID))) {
                     return;
             }
         }
         Element exclusion = element(document, exclusions, "exclusion");
         appendText(document, exclusion, GROUP_ID, group);
-        appendText(document, exclusion, "artifactId", artifact);
+        appendText(document, exclusion, ARTIFACT_ID, artifact);
         exclusions.appendChild(exclusion);
     }
 
@@ -765,7 +782,7 @@ final class ExternalBuildResolver {
     }
 
     private static String dependencyKey(Element dependency) {
-        return childText(dependency, GROUP_ID) + ":" + childText(dependency, "artifactId");
+        return childText(dependency, GROUP_ID) + ":" + childText(dependency, ARTIFACT_ID);
     }
 
     private static Element directChild(Element parent, String name) {
