@@ -42,6 +42,9 @@ import org.w3c.dom.NodeList;
 /** Resolves the root Java source layout exposed by Maven or Gradle. */
 @SuppressWarnings("checkstyle:InnerTypeLast")
 final class ExternalBuildResolver {
+    private static final String GROUP_ID = "groupId";
+    private static final String DEPENDENCY = "dependency";
+    private static final String TEST_RESOURCES_SCOPE = "testResources";
     private final MavenClasspathResolver managedResolver;
 
     ExternalBuildResolver() {
@@ -89,7 +92,7 @@ final class ExternalBuildResolver {
             boolean testResourcesEnabled = kind == ProjectKind.GRADLE
                 ? gradleSourceSets.testResourcesEnabled() : testResourcesEnabled(mavenModel);
             List<Path> testResourcesClasspath = testResourcesEnabled
-                ? resolveClasspath(root, kind, "testResources", offline, localRepository) : List.of();
+                ? resolveClasspath(root, kind, TEST_RESOURCES_SCOPE, offline, localRepository) : List.of();
             List<Path> managedDevelopmentSupport = managedResolver.resolveManagedDevelopmentSupport(
                 localRepository == null ? MavenClasspathResolver.resolveLocalMavenRepository() : localRepository,
                 offline,
@@ -368,7 +371,7 @@ final class ExternalBuildResolver {
                     if (parent == null || !"annotationProcessorPaths".equals(parent.getNodeName())) {
                         continue;
                     }
-                    String group = childText(path, "groupId");
+                    String group = childText(path, GROUP_ID);
                     String artifact = childText(path, "artifactId");
                     String version = childText(path, "version");
                     if (group != null && artifact != null && version != null && !version.contains("${")) {
@@ -484,69 +487,95 @@ final class ExternalBuildResolver {
         Files.createDirectories(cache);
         Path output = cache.resolve("external-" + scope + ".classpath");
         Files.deleteIfExists(output);
-        Path initScript = null;
-        Path temporaryPom = null;
+        List<Path> temporary = new ArrayList<>();
         try {
-            List<String> command = new ArrayList<>();
-            if (kind == ProjectKind.MAVEN) {
-                command.add(buildToolCommand(root, ProjectKind.MAVEN));
-                if ("testResources".equals(scope)) {
-                    temporaryPom = writeMavenTestResourcesPom(root, offline, localRepository);
-                    command.add("-f");
-                    command.add(temporaryPom.toString());
-                }
-                command.add("dependency:build-classpath");
-                command.add("-Dmdep.outputFile=" + output);
-                command.add("-DincludeScope=" + ("test".equals(scope) ? "test" : ("build".equals(scope) ? "compile" : "runtime")));
-            } else {
-                command.add(buildToolCommand(root, ProjectKind.GRADLE));
-                command.add("--no-daemon");
-                initScript = cache.resolve("external-" + scope + ".gradle");
-                Files.deleteIfExists(initScript);
-                String configuration = "test".equals(scope) ? "testRuntimeClasspath" : "testResources".equals(scope) ? "testResourcesService" : "build".equals(scope) ? "compileClasspath" : "annotationProcessor".equals(scope) ? "annotationProcessor" : "runtimeClasspath";
-                String outputPath = output.toString().replace("\\", "\\\\");
-                String testResourcesDefaults = "testResources".equals(scope)
-                    ? gradleTestResourcesDefaults()
-                    : "";
-                Files.writeString(initScript, "gradle.beforeProject { p -> if (p.parent == null) { p.tasks.register('__pyronautWriteClasspath') { doLast { def c = p.configurations.findByName('" + configuration + "'); if (c == null) { c = p.configurations.findByName('compileClasspath') }; " + testResourcesDefaults + " if (c != null) { p.file('" + outputPath + "').text = c.resolve().collect { it.absolutePath }.join(File.pathSeparator) } } } } }", StandardCharsets.UTF_8);
-                command.add("--init-script");
-                command.add(initScript.toString());
-                command.add("__pyronautWriteClasspath");
-            }
+            List<String> command = kind == ProjectKind.MAVEN
+                ? mavenClasspathCommand(root, scope, offline, localRepository, output, temporary)
+                : gradleClasspathCommand(root, cache, scope, output, temporary);
             if (offline) {
                 command.add(kind == ProjectKind.MAVEN ? "-o" : "--offline");
             }
             if (localRepository != null) {
                 command.add("-Dmaven.repo.local=" + localRepository.toAbsolutePath().normalize());
             }
-            Process process = new ProcessBuilder(command).directory(root.toFile()).inheritIO().start();
-            int exitCode = process.waitFor();
-            if (exitCode != 0) {
-                throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
-                    + " dependency resolution failed (exit code " + exitCode + ")");
-            }
-            if (!Files.isRegularFile(output)) {
-                throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
-                    + " dependency resolution produced no classpath for scope '" + scope + "'"
-                    + (kind == ProjectKind.GRADLE
-                        ? "; the root Gradle project must apply the 'java' plugin so that its configurations can be resolved"
-                        : ""));
-            }
-            String value = Files.readString(output, StandardCharsets.UTF_8);
-            return java.util.Arrays.stream(value.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
-                .filter(s -> !s.isBlank()).map(Path::of).filter(Files::exists).distinct().toList();
+            runBuildTool(root, kind, command);
+            return readClasspath(output, kind, scope);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted resolving external build classpath", e);
         } finally {
             Files.deleteIfExists(output);
-            if (initScript != null) {
-                Files.deleteIfExists(initScript);
-            }
-            if (temporaryPom != null) {
-                Files.deleteIfExists(temporaryPom);
+            for (Path file : temporary) {
+                Files.deleteIfExists(file);
             }
         }
+    }
+
+    // The Maven command that writes the classpath of a scope, and the POM it writes for the test-resources server
+    private static List<String> mavenClasspathCommand(Path root, String scope, boolean offline, Path localRepository,
+                                                      Path output, List<Path> temporary) throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(buildToolCommand(root, ProjectKind.MAVEN));
+        if (TEST_RESOURCES_SCOPE.equals(scope)) {
+            Path temporaryPom = writeMavenTestResourcesPom(root, offline, localRepository);
+            temporary.add(temporaryPom);
+            command.add("-f");
+            command.add(temporaryPom.toString());
+        }
+        command.add("dependency:build-classpath");
+        command.add("-Dmdep.outputFile=" + output);
+        command.add("-DincludeScope=" + switch (scope) {
+            case "test" -> "test";
+            case "build" -> "compile";
+            default -> "runtime";
+        });
+        return command;
+    }
+
+    // The Gradle command that writes the classpath of a scope, by way of an init script it writes
+    private static List<String> gradleClasspathCommand(Path root, Path cache, String scope, Path output, List<Path> temporary) throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(buildToolCommand(root, ProjectKind.GRADLE));
+        command.add("--no-daemon");
+        Path initScript = cache.resolve("external-" + scope + ".gradle");
+        Files.deleteIfExists(initScript);
+        temporary.add(initScript);
+        String configuration = switch (scope) {
+            case "test" -> "testRuntimeClasspath";
+            case TEST_RESOURCES_SCOPE -> "testResourcesService";
+            case "build" -> "compileClasspath";
+            case "annotationProcessor" -> "annotationProcessor";
+            default -> "runtimeClasspath";
+        };
+        String outputPath = output.toString().replace("\\", "\\\\");
+        String testResourcesDefaults = TEST_RESOURCES_SCOPE.equals(scope) ? gradleTestResourcesDefaults() : "";
+        Files.writeString(initScript, "gradle.beforeProject { p -> if (p.parent == null) { p.tasks.register('__pyronautWriteClasspath') { doLast { def c = p.configurations.findByName('" + configuration + "'); if (c == null) { c = p.configurations.findByName('compileClasspath') }; " + testResourcesDefaults + " if (c != null) { p.file('" + outputPath + "').text = c.resolve().collect { it.absolutePath }.join(File.pathSeparator) } } } } }", StandardCharsets.UTF_8);
+        command.add("--init-script");
+        command.add(initScript.toString());
+        command.add("__pyronautWriteClasspath");
+        return command;
+    }
+
+    private static void runBuildTool(Path root, ProjectKind kind, List<String> command) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(command).directory(root.toFile()).inheritIO().start();
+        int exitCode = process.waitFor();
+        if (exitCode != 0) {
+            throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
+                + " dependency resolution failed (exit code " + exitCode + ")");
+        }
+    }
+
+    private static List<Path> readClasspath(Path output, ProjectKind kind, String scope) throws IOException {
+        if (!Files.isRegularFile(output)) {
+            throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
+                + " dependency resolution produced no classpath for scope '" + scope + "'"
+                + (kind == ProjectKind.GRADLE
+                    ? "; the root Gradle project must apply the 'java' plugin so that its configurations can be resolved"
+                    : ""));
+        }
+        String value = Files.readString(output, StandardCharsets.UTF_8);
+        return java.util.Arrays.stream(value.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+            .filter(s -> !s.isBlank()).map(Path::of).filter(Files::exists).distinct().toList();
     }
 
     private static Path writeMavenTestResourcesPom(Path root,
@@ -625,7 +654,7 @@ final class ExternalBuildResolver {
     private static List<MavenDependency> directMavenDependencies(Element dependencies) {
         List<MavenDependency> result = new ArrayList<>();
         for (Element dependency : directDependencyElements(dependencies)) {
-            String group = childText(dependency, "groupId");
+            String group = childText(dependency, GROUP_ID);
             String artifact = childText(dependency, "artifactId");
             String version = childText(dependency, "version");
             if (group != null && artifact != null) {
@@ -642,7 +671,7 @@ final class ExternalBuildResolver {
         if (direct != null) {
             return direct;
         }
-        NodeList named = document.getElementsByTagName("dependency");
+        NodeList named = document.getElementsByTagName(DEPENDENCY);
         List<Element> elements = new ArrayList<>();
         for (int index = 0; index < named.getLength(); index++) {
             if (named.item(index) instanceof Element dependency) {
@@ -656,7 +685,7 @@ final class ExternalBuildResolver {
         for (Element dependency : dependencies) {
             String artifact = childText(dependency, "artifactId");
             String version = childText(dependency, "version");
-            if ("io.micronaut.testresources".equals(childText(dependency, "groupId"))
+            if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
                 && ("micronaut-test-resources-server".equals(artifact)
                     || "micronaut-test-resources-server-thin".equals(artifact)
                     || "micronaut-test-resources-client".equals(artifact))
@@ -687,8 +716,8 @@ final class ExternalBuildResolver {
             existing.put(key, dependency);
             return;
         }
-        Element dependency = element(document, dependencies, "dependency");
-        appendText(document, dependency, "groupId", group);
+        Element dependency = element(document, dependencies, DEPENDENCY);
+        appendText(document, dependency, GROUP_ID, group);
         appendText(document, dependency, "artifactId", artifact);
         if (version != null && !version.isBlank()) {
             appendText(document, dependency, "version", version);
@@ -713,13 +742,13 @@ final class ExternalBuildResolver {
         for (int index = 0; index < children.getLength(); index++) {
             if (children.item(index) instanceof Element exclusion
                 && "exclusion".equals(exclusion.getLocalName() == null ? exclusion.getNodeName() : exclusion.getLocalName())
-                && group.equals(childText(exclusion, "groupId"))
+                && group.equals(childText(exclusion, GROUP_ID))
                 && artifact.equals(childText(exclusion, "artifactId"))) {
                     return;
             }
         }
         Element exclusion = element(document, exclusions, "exclusion");
-        appendText(document, exclusion, "groupId", group);
+        appendText(document, exclusion, GROUP_ID, group);
         appendText(document, exclusion, "artifactId", artifact);
         exclusions.appendChild(exclusion);
     }
@@ -728,7 +757,7 @@ final class ExternalBuildResolver {
         List<Element> result = new ArrayList<>();
         NodeList children = dependencies.getChildNodes();
         for (int index = 0; index < children.getLength(); index++) {
-            if (children.item(index) instanceof Element element && "dependency".equals(element.getLocalName() == null ? element.getNodeName() : element.getLocalName())) {
+            if (children.item(index) instanceof Element element && DEPENDENCY.equals(element.getLocalName() == null ? element.getNodeName() : element.getLocalName())) {
                 result.add(element);
             }
         }
@@ -736,7 +765,7 @@ final class ExternalBuildResolver {
     }
 
     private static String dependencyKey(Element dependency) {
-        return childText(dependency, "groupId") + ":" + childText(dependency, "artifactId");
+        return childText(dependency, GROUP_ID) + ":" + childText(dependency, "artifactId");
     }
 
     private static Element directChild(Element parent, String name) {
