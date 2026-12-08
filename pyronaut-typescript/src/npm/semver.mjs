@@ -6,15 +6,26 @@ export function compareSemver(a, b) {
         const dash = withoutBuild.indexOf("-");
         const core = dash < 0 ? withoutBuild : withoutBuild.slice(0, dash);
         const pre = dash < 0 ? [] : withoutBuild.slice(dash + 1).split(".");
-        return { nums: core.split(".").map((n) => Number(n) || 0), pre };
+        return { nums: core.split("."), pre };
+    };
+    // two runs of decimal digits by value, without a Number that loses digits past 2^53: the longer is larger, and
+    // of the same length the text decides
+    const compareDigits = (l, r) => {
+        const ls = l.replace(/^0+(?=.)/, "");
+        const rs = r.replace(/^0+(?=.)/, "");
+        if (ls.length !== rs.length) {
+            return ls.length - rs.length;
+        }
+        return ls < rs ? -1 : ls > rs ? 1 : 0;
     };
     const left = parse(a);
     const right = parse(b);
     for (let i = 0; i < 3; i++) {
-        const l = left.nums[i] ?? 0;
-        const r = right.nums[i] ?? 0;
-        if (l !== r) {
-            return l - r;
+        const l = /^[0-9]+$/.test(left.nums[i] ?? "") ? left.nums[i] : "0";
+        const r = /^[0-9]+$/.test(right.nums[i] ?? "") ? right.nums[i] : "0";
+        const order = compareDigits(l, r);
+        if (order !== 0) {
+            return order;
         }
     }
     // a release ranks above its prereleases
@@ -31,7 +42,7 @@ export function compareSemver(a, b) {
         const ln = numeric.test(l);
         const rn = numeric.test(r);
         if (ln && rn) {
-            return Number(l) - Number(r);
+            return compareDigits(l, r);
         }
         if (ln !== rn) {
             // numeric identifiers rank below alphanumeric ones

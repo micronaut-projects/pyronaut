@@ -99,10 +99,12 @@ jobs:
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     environment: npm
-    # one release at a time: the tag a release takes is decided and published before another release reads it
+    # one release at a time: the tag a release takes is decided and published before another release reads it, and
+    # every release that waits keeps its place, where the default queue would let a newer one replace it
     concurrency:
       group: npm-publish
       cancel-in-progress: false
+      queue: max
     permissions:
       actions: read
       contents: read

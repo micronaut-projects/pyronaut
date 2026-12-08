@@ -188,7 +188,7 @@ class CreateCommandTest {
     @Test
     void aDescriptionWithoutAMicronautObjectHasOnlyTheCommandAligned() {
         String written = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
-        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.3.0\"}}", CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6"));
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}", CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6"));
         assertEquals("{\"micronaut\": {}}", CreateCommand.align("{\"micronaut\": {}}", "0.3.0", "5.4.0", "5.2.6"));
         // a platform that Launch wrote newer than the command's stays
         String newer = "{\"micronaut\": {\"core\": \"5.2.1\", \"platform\": \"9.0.0\"}}";
@@ -270,7 +270,7 @@ class CreateCommandTest {
             """;
         String aligned = CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6");
         assertTrue(aligned.contains("\"dependencies\": {\n    \"core\": \"1.0.0\"\n  }"), aligned);
-        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"@micronaut-projects/cli\": \"0.3.0\""), aligned);
         assertTrue(aligned.contains("\"core\": \"5.4.0\""), aligned);
         assertTrue(aligned.contains("\"platform\": \"5.2.6\""), aligned);
     }
@@ -333,6 +333,28 @@ class CreateCommandTest {
         // newer than the command's stays
         assertEquals(written, CreateCommand.align(written, null, "5.2.0"));
         assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+    }
+
+    @Test
+    void aProjectLaunchWroteForTheOlderNameOfTheCommandAsksForTheCommandUnderItsName() {
+        String written = """
+            {
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1"
+              },
+              "micronaut": {
+                "core": "5.2.1"
+              }
+            }
+            """;
+        assertEquals(written.replace("@micronaut/cli\": \"0.0.1", "@micronaut-projects/cli\": \"0.3.0").replace("5.2.1", "5.3.0"),
+            CreateCommand.align(written, "0.3.0", "5.3.0"));
+        // a command that is not installed from npm leaves the name as it is
+        assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+        // and where both names are there, the first has its version and neither is renamed
+        String both = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.3.0\", \"@micronaut-projects/cli\": \"0.0.1\"}}",
+            CreateCommand.align(both, "0.3.0", null));
     }
 
     @Test

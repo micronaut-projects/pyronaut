@@ -58,6 +58,8 @@ final class CreateCommand {
         """;
     private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final String CLI_KEY = "\"@micronaut-projects/cli\"";
+    private static final String LEGACY_CLI_KEY = "\"@micronaut/cli\"";
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
@@ -440,7 +442,7 @@ final class CreateCommand {
     }
 
     /**
-     * Aligns {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
+     * Aligns {@code @micronaut-projects/cli}, named so where Launch wrote the older {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
      *
      * @param description the {@code package.json}
      * @param command     the CLI npm version, or null
@@ -449,7 +451,7 @@ final class CreateCommand {
      * @return the updated {@code package.json}
      */
     static String align(String description, String command, String core, String platform) {
-        String aligned = command == null ? description : withVersion(description, CLI_VERSION, command);
+        String aligned = command == null ? description : withCommand(description, command);
         int[] micronaut = objectOfKey(aligned, "micronaut");
         if (micronaut.length == 0) {
             return aligned;
@@ -459,10 +461,18 @@ final class CreateCommand {
         return updated.equals(block) ? aligned : aligned.substring(0, micronaut[0]) + updated + aligned.substring(micronaut[1]);
     }
 
-    // The text with the version the pattern finds first replaced, where the pattern finds one
-    private static String withVersion(String text, Pattern pattern, String version) {
-        Matcher found = pattern.matcher(text);
-        return found.find() ? text.substring(0, found.start(2)) + version + text.substring(found.end(2)) : text;
+    // The text with the version of the command replaced, and the package npm published the command under before
+    // @micronaut-projects/cli renamed to it, so that npm finds that version, unless the text names both
+    private static String withCommand(String text, String version) {
+        Matcher found = CLI_VERSION.matcher(text);
+        if (!found.find()) {
+            return text;
+        }
+        String entry = found.group(1);
+        if (entry.startsWith(LEGACY_CLI_KEY) && !text.contains(CLI_KEY)) {
+            entry = CLI_KEY + entry.substring(LEGACY_CLI_KEY.length());
+        }
+        return text.substring(0, found.start(1)) + entry + version + text.substring(found.end(2));
     }
 
     // The text with the version the pattern finds first replaced, where it is older than the given one
