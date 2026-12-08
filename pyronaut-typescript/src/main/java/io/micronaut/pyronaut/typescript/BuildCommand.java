@@ -481,19 +481,46 @@ final class BuildCommand {
      * @param classpath the class path of the image
      * @param directory the directory of the project
      * @return what the configurations of Logback need of the image
-     * @throws IOException if a configuration cannot be read, or is larger than a configuration can be
+     * @throws IOException if the configuration Logback starts with, or one it includes, cannot be read, or is larger
+     *     than a configuration can be
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
         Map<String, Path> named = resourceFiles(classpath);
-        Deque<NativeLogback.Include> configurations = new ArrayDeque<>();
         // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
-        // a configuration is is no configuration unless one includes it
-        for (String name : NativeLogback.entryConfigurations()) {
-            configurations.add(new NativeLogback.Include(false, name));
-        }
+        // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
+        // configurations the class path has; another is read beside it for what it needs only where it can be, and
+        // one that cannot be read does not stop the build of an application that never reads it.
         Set<String> logged = new TreeSet<>();
         Set<String> resources = new TreeSet<>();
         Set<NativeLogback.Include> read = new HashSet<>();
+        boolean started = false;
+        for (String name : NativeLogback.entryConfigurations()) {
+            NativeLogback.Include entry = new NativeLogback.Include(false, name);
+            if (!started) {
+                started = readLogback(entry, classpath, named, directory, logged, resources, read);
+                continue;
+            }
+            Set<String> otherLogged = new TreeSet<>();
+            Set<String> otherResources = new TreeSet<>();
+            Set<NativeLogback.Include> otherRead = new HashSet<>(read);
+            try {
+                readLogback(entry, classpath, named, directory, otherLogged, otherResources, otherRead);
+            } catch (IOException e) {
+                continue;
+            }
+            logged.addAll(otherLogged);
+            resources.addAll(otherResources);
+            read.addAll(otherRead);
+        }
+        return new Logged(logged, resources);
+    }
+
+    // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
+    // configuration itself is there to read
+    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Map<String, Path> named, Path directory,
+                                       Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
+        Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
+        boolean found = false;
         while (!configurations.isEmpty()) {
             NativeLogback.Include include = configurations.poll();
             if (!read.add(include)) {
@@ -504,6 +531,7 @@ final class BuildCommand {
             }
             Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
             if (configuration.isPresent()) {
+                found |= include == entry;
                 if (!include.file()) {
                     resources.add(include.path());
                 }
@@ -512,7 +540,7 @@ final class BuildCommand {
                 configurations.addAll(names.includes());
             }
         }
-        return new Logged(logged, resources);
+        return found;
     }
 
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that

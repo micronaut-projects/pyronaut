@@ -633,6 +633,29 @@ class MicronautMainTest {
     }
 
     @Test
+    void aConfigurationOfLogbackThatLogbackDoesNotStartWithDoesNotStopTheBuildWhereItCannotBeRead(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        // Logback starts with logback-test.xml, and logback.xml is larger than a configuration can be
+        Files.writeString(resources.resolve("logback-test.xml"), "<configuration><appender name=\"A\" class=\"com.example.TestAppender\"/></configuration>");
+        Files.write(resources.resolve("logback.xml"), new byte[2 * 1024 * 1024]);
+
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources), project);
+
+        assertEquals(Set.of("com.example.TestAppender"), logged.classes());
+        assertEquals(Set.of("logback-test.xml"), logged.resources());
+
+        // and one it includes, that cannot be read either, is left out with it
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"large.xml\"/><appender name=\"B\" class=\"com.example.Unread\"/></configuration>");
+        Files.write(project.resolve("large.xml"), new byte[2 * 1024 * 1024]);
+        assertEquals(Set.of("com.example.TestAppender"), BuildCommand.logged(List.of(resources), project).classes());
+
+        // where Logback starts with it, a configuration that cannot be read stops the build
+        Files.delete(resources.resolve("logback-test.xml"));
+        assertThrows(IOException.class, () -> BuildCommand.logged(List.of(resources), project));
+    }
+
+    @Test
     void aConfigurationOfLogbackIsTheFirstOfItsNameOnTheClassPathAndWhatIsNoneIsPassedBy(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         // a directory without the configuration, a file that is no jar, and a jar with a directory of its name
