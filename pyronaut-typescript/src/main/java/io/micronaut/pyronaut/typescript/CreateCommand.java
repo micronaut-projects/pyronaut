@@ -461,18 +461,25 @@ final class CreateCommand {
         return updated.equals(block) ? aligned : aligned.substring(0, micronaut[0]) + updated + aligned.substring(micronaut[1]);
     }
 
-    // The text with the version of the command replaced, and the package npm published the command under before
-    // @micronaut-projects/cli renamed to it, so that npm finds that version, unless the text names both
+    // The text with the version of the command replaced on @micronaut-projects/cli, the package npm publishes it
+    // under. A text that names only the package npm published the command under before has that one renamed, so that
+    // npm finds the version; one that names both keeps the older package as it is, whichever comes first.
     private static String withCommand(String text, String version) {
         Matcher found = CLI_VERSION.matcher(text);
-        if (!found.find()) {
+        java.util.regex.MatchResult chosen = null;
+        while (found.find()) {
+            if (chosen == null || found.group(1).startsWith(CLI_KEY)) {
+                chosen = found.toMatchResult();
+            }
+        }
+        if (chosen == null) {
             return text;
         }
-        String entry = found.group(1);
-        if (entry.startsWith(LEGACY_CLI_KEY) && !text.contains(CLI_KEY)) {
+        String entry = chosen.group(1);
+        if (entry.startsWith(LEGACY_CLI_KEY)) {
             entry = CLI_KEY + entry.substring(LEGACY_CLI_KEY.length());
         }
-        return text.substring(0, found.start(1)) + entry + version + text.substring(found.end(2));
+        return text.substring(0, chosen.start(1)) + entry + version + text.substring(chosen.end(2));
     }
 
     // The text with the version the pattern finds first replaced, where it is older than the given one

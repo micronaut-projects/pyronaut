@@ -351,10 +351,12 @@ class CreateCommandTest {
             CreateCommand.align(written, "0.3.0", "5.3.0"));
         // a command that is not installed from npm leaves the name as it is
         assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
-        // and where both names are there, the first has its version and neither is renamed
-        String both = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.1\"}}";
-        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.3.0\", \"@micronaut-projects/cli\": \"0.0.1\"}}",
-            CreateCommand.align(both, "0.3.0", null));
+        // and where both names are there, in either order, the package npm publishes the command under has the
+        // version and the older one stays as it was
+        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}", "0.3.0", null));
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\", \"@micronaut/cli\": \"0.0.1\"}}",
+            CreateCommand.align("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.0.2\", \"@micronaut/cli\": \"0.0.1\"}}", "0.3.0", null));
     }
 
     @Test
