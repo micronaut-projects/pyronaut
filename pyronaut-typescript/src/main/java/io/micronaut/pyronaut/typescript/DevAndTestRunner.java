@@ -69,7 +69,7 @@ final class DevAndTestRunner {
         FrontEndRunner.prepare(project, libraries, jvm, false, true, true);
         Path directory = project.state().resolve("dev");
         Configured configured = configured(project);
-        Path manifest = manifest(project, libraries, directory, RUNTIME, configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        Path manifest = manifest(project, libraries, options, directory, RUNTIME, configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
@@ -164,10 +164,11 @@ final class DevAndTestRunner {
     private static Path testManifest(Project project, Libraries libraries, CliOptions options, Configured configured, List<String> selected,
                                      List<Path> testClasspath) throws IOException {
         Path reports = testReports(project);
-        DevLaunchManifest described = manifest(project, libraries, project.state().resolve("test"), RUNTIME, configured);
+        DevLaunchManifest described = manifest(project, libraries, options, project.state().resolve("test"), RUNTIME, configured);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", testClasspath)
-            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile",
+                TypeScriptCompiler.compilerOptions(project, false, List.of(), options.inspect() != null)))
             .roots("test.resources.config", project.testResourceRoots())
             .set("test.compile.typescript.at-start", "true")
             .set("test.runner", "junit-platform")
@@ -472,7 +473,8 @@ final class DevAndTestRunner {
 
     // What the launcher is told of the project in either mode, with the options of the processors as they were read
     // once: those the output is kept for and the compiler is told of are the ones the launcher is watched against
-    private static DevLaunchManifest manifest(Project project, Libraries libraries, Path directory, String scope, Configured configured) throws IOException {
+    private static DevLaunchManifest manifest(Project project, Libraries libraries, CliOptions options, Path directory, String scope, Configured configured)
+        throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
         // the compiler of the launcher keeps its state beside the output, and tells by it what changed of the sources
         Path classes = project.classes("dev");
@@ -488,7 +490,8 @@ final class DevAndTestRunner {
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile",
                 DependencySync.withBuildScope(DependencySync.classpath(project, libraries, scope), DependencySync.classpath(project, libraries, BUILD)))
-            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true, configured.processorOptions())))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile",
+                TypeScriptCompiler.compilerOptions(project, true, configured.processorOptions(), options.inspect() != null)))
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
             .roots("resources.other", resources.stream().filter(root -> !root.equals(project.resources().normalize())).toList());

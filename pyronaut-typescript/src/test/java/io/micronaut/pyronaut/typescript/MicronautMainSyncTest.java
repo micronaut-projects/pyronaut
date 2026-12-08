@@ -28,6 +28,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -62,6 +63,30 @@ class MicronautMainSyncTest {
         assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(toolchain(null)));
         assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(toolchain(21)));
         assertEquals(JavaToolchain.JAVA_VERSION + 1, JvmCommand.requiredJavaVersion(toolchain(JavaToolchain.JAVA_VERSION + 1)));
+    }
+
+    @Test
+    void aProjectReadAgainOrALibraryRunsWithTheJavaVersionItAsksFor(@TempDir Path project) throws IOException {
+        Path file = Files.writeString(project.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        JvmCommand started = JvmCommand.of(Project.load(project), CliOptions.parse(new String[] {"dev"}));
+        assertEquals(JavaToolchain.JAVA_VERSION, started.javaVersion());
+        assertFalse(started.sourceMaps());
+        // nothing of the toolchain changed: the JDK found before is kept
+        assertSame(started, started.forProject(Project.load(project)));
+
+        // the project file edited while dev or test --watch runs, or a library, asks for a newer Java
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\", \"toolchain\": { \"javaVersion\": "
+            + (JavaToolchain.JAVA_VERSION + 1) + " } } }");
+        JvmCommand restarted = started.forProject(Project.load(project));
+        assertEquals(JavaToolchain.JAVA_VERSION + 1, restarted.javaVersion());
+
+        // a debugger asked for has the compiler write source maps, for the libraries and after a restart too
+        JvmCommand inspected = JvmCommand.of(Project.load(project), CliOptions.parse(new String[] {"dev", "--inspect"}));
+        assertTrue(inspected.sourceMaps());
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertTrue(inspected.forProject(Project.load(project)).sourceMaps());
+        assertEquals(List.of("--tsc", "tsc", "--source-maps", "true"), TypeScriptCompiler.withSourceMaps(List.of("--tsc", "tsc"), true));
+        assertEquals(List.of("--tsc", "tsc"), TypeScriptCompiler.withSourceMaps(List.of("--tsc", "tsc"), false));
     }
 
     @Test

@@ -313,10 +313,33 @@ final class BuildCommand {
 
     static String buildFingerprint(String format, Path jar, Project project, Libraries libraries, List<Path> packagedRoots, Path classpathFile)
         throws IOException {
-        String runtimeArtifacts = Files.isRegularFile(classpathFile) ? DependencySync.artifacts(List.of(classpathFile)) : "";
+        List<Path> runtime = Files.isRegularFile(classpathFile)
+            ? Files.readAllLines(classpathFile).stream().filter(line -> !line.isBlank()).map(Path::of).toList()
+            : List.of();
         return JvmCommand.digest(format + "\n" + jar + "\n" + project.name() + "\n" + project.version() + "\n"
             + listing(packagedRoots) + "\n" + libraries.written() + "\n"
-            + runtimeArtifacts + "\n" + JvmCommand.installed());
+            + classpathState(runtime) + "\n" + JvmCommand.installed());
+    }
+
+    /**
+     * @param classpath the entries of a class path
+     * @return what is in them as well as where they are: a linked library's directory, or a jar written again where it
+     *     was, changes what is packaged without changing the class path
+     * @throws IOException if an entry cannot be read
+     */
+    static String classpathState(List<Path> classpath) throws IOException {
+        StringBuilder state = new StringBuilder();
+        for (Path entry : classpath) {
+            state.append(entry).append('\n');
+            if (Files.isDirectory(entry)) {
+                state.append(listing(List.of(entry)));
+            } else if (Files.isRegularFile(entry)) {
+                state.append(Files.size(entry)).append(' ').append(Files.getLastModifiedTime(entry).toMillis()).append('\n');
+            } else {
+                state.append("missing\n");
+            }
+        }
+        return state.toString();
     }
 
     /**

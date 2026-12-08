@@ -99,7 +99,7 @@ class CreateCommandTest {
         assertEquals(0, CreateCommand.run(List.of("shop", "--project-dir", "projects"), directory, null));
         assertTrue(Files.isRegularFile(directory.resolve("projects/shop/package.json")));
         assertTrue(Files.isRegularFile(directory.resolve("projects/shop/AGENTS.md")));
-        assertTrue(out().contains("  cd " + Path.of("projects", "shop") + "\n"), this::out);
+        assertTrue(out().lines().anyMatch(("  cd " + Path.of("projects", "shop"))::equals), this::out);
         assertEquals(directory.resolve("elsewhere/shop").toAbsolutePath().normalize(),
             CreateCommand.Request.parse(List.of("shop", "--project-dir", directory.resolve("elsewhere").toString())).directory());
         assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("shop", "--project-dir")));

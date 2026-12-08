@@ -129,7 +129,7 @@ public final class MicronautMain {
         }
         try (TestResourcesManager testResources = new TestResourcesManager()) {
             Project project = Project.load(options.projectDirectory());
-            JvmCommand jvm = new JvmCommand(options.offline(), options.timings(), JvmCommand.requiredJavaVersion(project.model().settings().toolchain()));
+            JvmCommand jvm = JvmCommand.of(project, options);
             Libraries libraries = Libraries.of(project);
             return switch (options.command()) {
                 case "sync" -> syncAndPackages(project, libraries, options, jvm);
@@ -167,12 +167,14 @@ public final class MicronautMain {
 
     // Development mode or the tests again, as long as they end so: the project file changed, and the project is read
     // again, resolved again, and run in a process with the new class path. A library that changed is compiled
-    // already, and the process is all that is new.
-    private static int again(int ended, CliOptions options, JvmCommand jvm, TestResourcesManager testResources, boolean dev)
+    // already, and the process is all that is new, with the JDK the project file asks for now.
+    private static int again(int ended, CliOptions options, JvmCommand started, TestResourcesManager testResources, boolean dev)
         throws IOException, InterruptedException {
         int status = ended;
+        JvmCommand jvm = started;
         while (status == DevAndTestRunner.RESTART || status == DevAndTestRunner.RELAUNCH) {
             Project reloaded = Project.load(options.projectDirectory());
+            jvm = jvm.forProject(reloaded);
             Libraries libraries = Libraries.of(reloaded);
             boolean restarted = status == DevAndTestRunner.RESTART;
             status = dev ? DevAndTestRunner.dev(reloaded, libraries, options, jvm, testResources, restarted)

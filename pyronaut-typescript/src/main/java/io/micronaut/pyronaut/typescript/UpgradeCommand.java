@@ -107,7 +107,7 @@ final class UpgradeCommand {
             return 0;
         }
         upgrade.changes().forEach(change -> System.out.println(PREFIX + change));
-        String unresolvable = unresolvable(written, CommandVersions.CORE, CommandVersions.PLATFORM, System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS"));
+        String unresolvable = unresolvable(written, upgrade.description(), snapshotRepositoryAskedFor());
         if (unresolvable != null) {
             System.err.println(COMMAND + unresolvable);
             return 1;
@@ -284,26 +284,44 @@ final class UpgradeCommand {
         }
     }
 
+    // Whether sync is asked to search the snapshot repository: the property sync reads first, then the environment
+    private static String snapshotRepositoryAskedFor() {
+        String configured = System.getProperty("pyronaut.sonatype.snapshots.enabled");
+        return configured != null ? configured : System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS");
+    }
+
     /**
-     * @param description a {@code package.json}
-     * @param core        the version of Micronaut Core of this command
-     * @param platform    the version of the platform of this command
-     * @param snapshots   PYRONAUT_SONATYPE_SNAPSHOTS, which has the snapshot repository searched, or null
-     * @return why the project could not resolve a snapshot this command names, or null where it could: sync searches
-     *     no snapshot repository unless the project names its repositories or the environment asks for it
+     * @param written   a {@code package.json}
+     * @param upgraded  that file after the upgrade
+     * @param snapshots whether the snapshot repository is asked for, as the setting or the environment says, or null
+     * @return why the project could not resolve a snapshot the upgrade writes, or null where it could: sync searches
+     *     no snapshot repository unless the environment asks for it, so only the repositories the project names, other
+     *     than Maven Central, could hold one
      */
-    static String unresolvable(String description, String core, String platform, String snapshots) {
-        String snapshot = core.endsWith("-SNAPSHOT") ? core : platform.endsWith("-SNAPSHOT") ? platform : null;
-        if (snapshot == null || (snapshots != null && Boolean.parseBoolean(snapshots.strip()))) {
+    static String unresolvable(String written, String upgraded, String snapshots) {
+        if (snapshots != null && Boolean.parseBoolean(snapshots.strip())) {
             return null;
         }
-        if (Json.parse(description) instanceof Map<?, ?> root && root.get("micronaut") instanceof Map<?, ?> micronaut
-            && micronaut.get("repositories") instanceof List<?> repositories && !repositories.isEmpty()) {
+        Map<?, ?> before = micronautObject(written);
+        Map<?, ?> after = micronautObject(upgraded);
+        String snapshot = null;
+        for (String key : List.of("core", "platform")) {
+            if (after.get(key) instanceof String version && version.endsWith("-SNAPSHOT") && !version.equals(before.get(key))) {
+                snapshot = version;
+                break;
+            }
+        }
+        if (snapshot == null || (after.get("repositories") instanceof List<?> repositories && repositories.stream()
+            .anyMatch(repository -> !(repository instanceof String name) || !name.strip().equalsIgnoreCase("mavenCentral")))) {
             return null;
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
             + " repository the project does not name, so npm install could not resolve it. Nothing was written: install a"
-            + " released /cli, or name the repositories in micronaut.repositories";
+            + " released @micronaut-projects/cli, or name the repositories in micronaut.repositories";
+    }
+
+    private static Map<?, ?> micronautObject(String description) {
+        return Json.parse(description) instanceof Map<?, ?> root && root.get("micronaut") instanceof Map<?, ?> micronaut ? micronaut : Map.of();
     }
 
     /**
