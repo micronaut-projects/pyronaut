@@ -35,5 +35,13 @@ public final class TypeScriptApplication {
      */
     public static void main(String[] args) throws IOException {
         Files.write(Path.of("ran.txt"), List.of(args));
+        // what of the resources of the project its class path has
+        List<String> found = new java.util.ArrayList<>();
+        for (String name : List.of("application.json", "shared.txt", "package.json")) {
+            if (TypeScriptApplication.class.getClassLoader().getResource(name) != null) {
+                found.add(name);
+            }
+        }
+        Files.write(Path.of("resources-found.txt"), found);
     }
 }

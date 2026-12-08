@@ -135,6 +135,17 @@ class ProjectTest {
     }
 
     @Test
+    void aBlankAdditionalResourceDirectoryAddsNotTheProjectItself() throws IOException {
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"sources\": { \"additionalResources\": [\"\", \" \"], \"additionalTestResources\": [\"\"] } } }");
+        Files.createDirectories(directory.resolve("resources"));
+        Project project = Project.load(directory);
+
+        assertEquals(List.of(project.resources()), project.resourceRoots());
+        assertEquals(List.of(), project.testResourceRoots());
+    }
+
+    @Test
     void theTestsFindTheirOwnResourcesBeforeThoseOfTheApplication() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"testResources\": \"fixtures\" } } }");
         Files.writeString(Files.createDirectories(directory.resolve("resources")).resolve("application.properties"), "from=main");
