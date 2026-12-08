@@ -130,7 +130,7 @@ public enum InstallScope {
             int major = Integer.parseInt(parts[0]);
             int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
             return major > THIN_SERVER_MAJOR || (major == THIN_SERVER_MAJOR && minor >= THIN_SERVER_MINOR);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             return true;
         }
     }

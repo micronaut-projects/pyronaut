@@ -226,6 +226,98 @@ class ExternalBuildResolverTest {
         assertFalse(generated.contains("<artifactId>micronaut-test-resources-server</artifactId>"));
     }
 
+    @Test
+    void theServerOfTheVersionTheProjectNamesIsPreparedBeforeOneDependencyManagementNames() throws Exception {
+        var root = Files.createTempDirectory("pyronaut-maven-test-resources-direct-server");
+        var effectivePom = root.resolve("effective-pom.xml");
+        Files.writeString(effectivePom, """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+              <dependencyManagement>
+                <dependencies>
+                  <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId><version>4.3.1</version></dependency>
+                </dependencies>
+              </dependencyManagement>
+              <dependencies>
+                <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId><version>4.1.0</version></dependency>
+              </dependencies>
+            </project>
+            """);
+
+        ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+
+        String generated = Files.readString(effectivePom);
+        String dependencies = generated.substring(generated.indexOf("</dependencyManagement>"));
+        assertTrue(dependencies.contains("<artifactId>micronaut-test-resources-server</artifactId>"), generated);
+        assertFalse(dependencies.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"), generated);
+        assertFalse(dependencies.contains("4.3.1"), generated);
+    }
+
+    @Test
+    void aServerAPlatformGivesTheVersionOfIsTheServerOfThatVersion(@TempDir Path directory) throws Exception {
+        // a platform at 4.1.0, which publishes no thin server, manages the server the project names without a version
+        Path repository = directory.resolve("repository");
+        List<String[]> managed = new java.util.ArrayList<>();
+        for (String module : InstallScope.testResourcesServerDefaults("4.1.0")) {
+            String[] parts = module.split(":");
+            String version = "io.micronaut.testresources".equals(parts[0]) ? "4.1.0" : "1.0.0";
+            managed.add(new String[] {parts[0], parts[1], version});
+            artifact(repository, parts[0], parts[1], version, "jar", "");
+        }
+        StringBuilder management = new StringBuilder();
+        for (String[] module : managed) {
+            management.append("<dependency><groupId>").append(module[0]).append("</groupId><artifactId>").append(module[1])
+                .append("</artifactId><version>").append(module[2]).append("</version></dependency>");
+        }
+        artifact(repository, "com.example", "platform", "1.0.0", "pom",
+            "<dependencyManagement><dependencies>" + management + "</dependencies></dependencyManagement>");
+        Path root = gradleProject("pyronaut-gradle-test-resources-platform");
+        Files.writeString(root.resolve("settings.gradle"), "rootProject.name = 'application'\n");
+        Files.writeString(root.resolve("build.gradle"), """
+            plugins { id 'java' }
+            repositories { maven { url = uri('%s') } }
+            configurations { testResourcesService { canBeResolved = true; canBeConsumed = false } }
+            dependencies {
+                testResourcesService platform('com.example:platform:1.0.0')
+                testResourcesService 'io.micronaut.testresources:micronaut-test-resources-server'
+            }
+            """.formatted(repository.toUri()));
+
+        List<Path> classpath = ExternalBuildResolver.resolveClasspath(root, ProjectKind.GRADLE, "testResources", true, null);
+
+        List<String> names = classpath.stream().map(path -> path.getFileName().toString()).toList();
+        assertTrue(names.contains("micronaut-test-resources-server-4.1.0.jar"), names.toString());
+        assertTrue(names.stream().noneMatch(name -> name.startsWith("micronaut-test-resources-server-thin")), names.toString());
+    }
+
+    // Writes an artifact to a Maven repository: a POM with the given content, and a jar where it is one
+    private static void artifact(Path repository, String group, String artifact, String version, String packaging, String content) throws Exception {
+        Path directory = Files.createDirectories(repository.resolve(group.replace('.', '/')).resolve(artifact).resolve(version));
+        Files.writeString(directory.resolve(artifact + "-" + version + ".pom"), """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version><packaging>%s</packaging>
+              %s
+            </project>
+            """.formatted(group, artifact, version, packaging, content));
+        if ("jar".equals(packaging)) {
+            try (var jar = new java.util.jar.JarOutputStream(Files.newOutputStream(directory.resolve(artifact + "-" + version + ".jar")))) {
+                jar.putNextEntry(new java.util.zip.ZipEntry("META-INF/"));
+            }
+        }
+    }
+
+    @Test
+    void externalInstallHashChangesWithTheVersionOfTheInstallCache(@TempDir Path root) throws Exception {
+        // a Maven or Gradle project installed by a Pyronaut whose server classpath was another is resolved again
+        Files.writeString(root.resolve("pom.xml"), "<project/>");
+        Path repository = root.resolve("repo");
+        assertNotEquals(ResolutionCache.externalInstallHash(root, repository, "test-resources-server-classpath-v2"),
+            ResolutionCache.externalInstallHash(root, repository));
+        assertEquals(ResolutionCache.externalInstallHash(root, repository), ResolutionCache.externalInstallHash(root, repository));
+    }
+
     /**
      * Creates a Gradle project that runs this repository's Gradle wrapper, so the
      * result does not depend on whichever Gradle version is installed on the PATH.

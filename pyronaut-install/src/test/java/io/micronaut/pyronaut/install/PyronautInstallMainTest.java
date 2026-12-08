@@ -885,13 +885,17 @@ class PyronautInstallMainTest {
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.3.1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "4.3.1");
         writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "4.3.1");
+        // a module the project adds that depends on the fat server
+        writeArtifactWithDependencies(repository, "com.example", "resources-provider", "1.0.0",
+            List.of(new DependencyCoordinate("io.micronaut.testresources", "micronaut-test-resources-server", "4.3.1")));
         writeBom(repository, "io.micronaut.testresources", "micronaut-test-resources-bom", "4.3.1", List.of());
         writeTestResourcesServerDefaultsBom(repository);
 
         Path project = tempDir.resolve("project-test-resources-thin-server");
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"),
-            pyprojectWithTestResources(repository, true).replace("version = \"2.9.0\"", "version = \"4.3.1\""));
+            pyprojectWithTestResources(repository, true).replace("version = \"2.9.0\"", "version = \"4.3.1\"")
+                + "additional-modules = [\"com.example:resources-provider:1.0.0\"]\n");
 
         PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
         command.projectDir = project;
@@ -901,7 +905,8 @@ class PyronautInstallMainTest {
         List<String> serverEntries = Files.readAllLines(
             project.resolve("__pyronaut__").resolve("resolved-test-resources-server-dependencies"), StandardCharsets.UTF_8);
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.endsWith("micronaut-test-resources-server-thin-4.3.1.jar")));
-        assertTrue(serverEntries.stream().noneMatch(entry -> entry.endsWith("micronaut-test-resources-server-4.3.1.jar")));
+        assertTrue(serverEntries.stream().noneMatch(entry -> entry.endsWith("micronaut-test-resources-server-4.3.1.jar")), serverEntries::toString);
+        assertTrue(serverEntries.stream().anyMatch(entry -> entry.endsWith("resources-provider-1.0.0.jar")), serverEntries::toString);
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-testcontainers")));
     }
 

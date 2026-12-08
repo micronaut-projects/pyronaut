@@ -479,7 +479,7 @@ final class ExternalBuildResolver {
         return path.isAbsolute() ? path : root.resolve(path);
     }
 
-    private static List<Path> resolveClasspath(Path root, ProjectKind kind, String scope, boolean offline, Path localRepository) throws IOException {
+    static List<Path> resolveClasspath(Path root, ProjectKind kind, String scope, boolean offline, Path localRepository) throws IOException {
         Path cache = ExternalProjectLayout.outputDirectory(root);
         Files.createDirectories(cache);
         Path output = cache.resolve("external-" + scope + ".classpath");
@@ -569,7 +569,7 @@ final class ExternalBuildResolver {
         }
 
         List<MavenDependency> applicationDependencies = directMavenDependencies(dependencies);
-        String testResourcesVersion = testResourcesVersion(document);
+        String testResourcesVersion = testResourcesVersion(document, dependencies);
         if (testResourcesVersion == null || testResourcesVersion.isBlank()) {
             testResourcesVersion = VersionInfo.getVersion();
         }
@@ -635,22 +635,33 @@ final class ExternalBuildResolver {
         return List.copyOf(result);
     }
 
-    private static String testResourcesVersion(org.w3c.dom.Document document) {
-        NodeList dependencies = document.getElementsByTagName("dependency");
-        for (int index = 0; index < dependencies.getLength(); index++) {
-            if (!(dependencies.item(index) instanceof Element dependency)) {
-                continue;
+    // The Test Resources version of the project: that of a server or client it depends on itself, before one that
+    // dependency management or anything else in the effective model names, which a direct dependency overrides
+    private static String testResourcesVersion(org.w3c.dom.Document document, Element directDependencies) {
+        String direct = testResourcesVersion(directDependencyElements(directDependencies));
+        if (direct != null) {
+            return direct;
+        }
+        NodeList named = document.getElementsByTagName("dependency");
+        List<Element> elements = new ArrayList<>();
+        for (int index = 0; index < named.getLength(); index++) {
+            if (named.item(index) instanceof Element dependency) {
+                elements.add(dependency);
             }
-            if ("io.micronaut.testresources".equals(childText(dependency, "groupId"))) {
-                String artifact = childText(dependency, "artifactId");
-                if ("micronaut-test-resources-server".equals(artifact)
+        }
+        return testResourcesVersion(elements);
+    }
+
+    private static String testResourcesVersion(List<Element> dependencies) {
+        for (Element dependency : dependencies) {
+            String artifact = childText(dependency, "artifactId");
+            String version = childText(dependency, "version");
+            if ("io.micronaut.testresources".equals(childText(dependency, "groupId"))
+                && ("micronaut-test-resources-server".equals(artifact)
                     || "micronaut-test-resources-server-thin".equals(artifact)
-                    || "micronaut-test-resources-client".equals(artifact)) {
-                    String version = childText(dependency, "version");
-                    if (version != null && !version.isBlank()) {
-                        return version;
-                    }
-                }
+                    || "micronaut-test-resources-client".equals(artifact))
+                && version != null && !version.isBlank()) {
+                return version;
             }
         }
         return null;
@@ -763,10 +774,14 @@ final class ExternalBuildResolver {
             .map(value -> "'" + value + "'")
             .collect(java.util.stream.Collectors.joining(", "));
         // The plugin puts the fat server on the configuration. From the version with a thin server on, the thin one
-        // takes its place, and the fat one is excluded; before it, the fat one stays.
+        // takes its place, and the fat one is excluded; before it, the fat one stays. A server named without a
+        // version, as one a platform manages, is of the version a copy of the configuration resolves it to.
         return "if (c != null) { "
             + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && (it.name == 'micronaut-test-resources-server' || it.name == 'micronaut-test-resources-server-thin') }; "
             + "def trVersion = trDependency?.version; "
+            + "if (!trVersion && trDependency != null) { try { trVersion = c.copyRecursive().incoming.resolutionResult.allComponents"
+            + ".collect { it.moduleVersion }.find { it != null && it.group == 'io.micronaut.testresources' && it.name == trDependency.name }?.version "
+            + "} catch (Exception ignored) { trVersion = null } }; "
             + "def trParts = (trVersion ?: '').tokenize('.-'); "
             + "def trThin = !(trParts.size() > 0 && trParts[0].isInteger() && ((trParts[0] as int) < 4 "
             + "|| ((trParts[0] as int) == 4 && trParts.size() > 1 && trParts[1].isInteger() && (trParts[1] as int) < 2))); "
