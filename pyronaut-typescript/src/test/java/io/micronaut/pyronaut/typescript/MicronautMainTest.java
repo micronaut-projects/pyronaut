@@ -271,6 +271,54 @@ class MicronautMainTest {
     }
 
     @Test
+    void aPackageNpmPutAtTheRootOfTheWorkspaceOfALinkedLibraryIsReadFromThere() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        // a library of a workspace of its own, to which the application is linked: npm hoisted its packages
+        Path workspace = directory.resolve("workspace");
+        Path library = Files.createDirectories(workspace.resolve("packages/library"));
+        installed(workspace.resolve("node_modules"), "dayjs", "1.11.13");
+
+        assertEquals(List.of(own, workspace.resolve("node_modules")),
+            MicronautMain.npmRoots(own, Map.of(library, ranges("dayjs", "^1.11.0"))));
+        // and the hoisted copy is the one held against the application's
+        installed(own, "dayjs", "1.10.0");
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("dayjs", "^1.11.0"))));
+        assertTrue(refused.getMessage().contains("1.11.13 in " + workspace.resolve("node_modules/dayjs")), refused.getMessage());
+    }
+
+    @Test
+    void aPackageTheApplicationAndALibraryInstallAsAliasesOfOtherPackagesIsRefused() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installedAs(own, "codec", "codec-a", "1.0.0");
+        Path library = directory.resolve("library");
+        installedAs(library.resolve("node_modules"), "codec", "codec-b", "1.0.0");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "npm:codec-b@1.0.0"))));
+        assertTrue(refused.getMessage().contains("codec is codec-a in " + own.resolve("codec")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("codec-b in " + library.resolve("node_modules/codec")), refused.getMessage());
+        // and a library with no copy of its own that names another package than the application's
+        Path bare = Files.createDirectories(directory.resolve("bare"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("codec", "npm:codec-b@1.0.0"))));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("codec", "^1.0.0"))));
+
+        // the same package under the same alias is shared
+        installedAs(library.resolve("node_modules"), "codec", "codec-a", "1.0.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "npm:codec-a@1.0.0"))));
+    }
+
+    @Test
+    void aCaretRangeWithAnEqualsSignAcceptsTheApplicationsLaterVersion() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "1.4.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "1.3.0");
+
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^=1.2.3"))));
+    }
+
+    @Test
     void theRangeOfEachPackageIsReadFromTheDependenciesOfTheLibrary() throws IOException {
         Path file = Files.writeString(directory.resolve("package.json"), "{ \"dependencies\": { \"zod\": \"^4.5.0\", \"dayjs\": 1 } }");
 
@@ -288,6 +336,12 @@ class MicronautMainTest {
             ranges.put(named[i], named[i + 1]);
         }
         return ranges;
+    }
+
+    // Writes a package as npm installs an alias of another: under the alias, with the other's description
+    private static void installedAs(Path nodeModules, String alias, String name, String version) throws IOException {
+        Files.createDirectories(nodeModules.resolve(alias));
+        Files.writeString(nodeModules.resolve(alias).resolve("package.json"), "{ \"name\": \"" + name + "\", \"version\": \"" + version + "\" }");
     }
 
     // Writes a package as npm installs one
