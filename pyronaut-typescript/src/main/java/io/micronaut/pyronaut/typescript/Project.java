@@ -280,29 +280,79 @@ final class Project {
         return sawAny;
     }
 
-    // The text of a source without its comments or non-import string literal contents so keywords like `from "x"` inside
-    // ordinary strings never produce false-positive runtime imports.
+    // The text of a source without its comments, nor the text of its templates, nor what a string holds where it names
+    // no module: what looks like a comment or an import in it is neither. What a template interpolates is code, and is
+    // kept.
     private static String uncommented(String source) {
         StringBuilder text = new StringBuilder(source.length());
-        int length = source.length();
-        int at = 0;
-        while (at < length) {
+        code(source, 0, false, text);
+        return text.toString();
+    }
+
+    // Copies the code from the position on, up to the end of the source or, in an interpolation, up to the brace that
+    // closes it; returns where it stopped
+    private static int code(String source, int from, boolean interpolated, StringBuilder text) {
+        int depth = 0;
+        int at = from;
+        while (at < source.length()) {
             char c = source.charAt(at);
-            int commentEnd = commentEnd(source, at);
-            if (c == '"' || c == '\'' || c == '`') {
-                at = appendQuoted(text, source, at);
-            } else if (commentEnd >= 0) {
-                if (source.charAt(at + 1) == '*') {
-                    // a block comment may stand between two words
-                    text.append(' ');
+            if (c == '}' && interpolated && depth == 0) {
+                return at;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+            at = token(source, at, text);
+        }
+        return at;
+    }
+
+    // Copies what starts at the position: a string, a template as its interpolations, a comment as nothing, or a
+    // space where it stands between two words, and any other character as it is; returns where that ends
+    private static int token(String source, int at, StringBuilder text) {
+        char c = source.charAt(at);
+        if (c == '"' || c == '\'') {
+            return appendQuoted(text, source, at);
+        }
+        if (c == '`') {
+            return template(source, at, text);
+        }
+        int commentEnd = commentEnd(source, at);
+        if (commentEnd < 0) {
+            text.append(c);
+            return at + 1;
+        }
+        if (source.charAt(at + 1) == '*') {
+            text.append(' ');
+        }
+        return commentEnd;
+    }
+
+    // Copies a template: its text as spaces, as nothing it says is imported, and what it interpolates as code; returns
+    // where it ends, past its closing quote or at the end of the source
+    private static int template(String source, int at, StringBuilder text) {
+        text.append('`');
+        int length = source.length();
+        int end = at + 1;
+        while (end < length && source.charAt(end) != '`') {
+            if (source.startsWith("${", end)) {
+                text.append("${");
+                end = code(source, end + 2, true, text);
+                if (end < length) {
+                    text.append('}');
+                    end++;
                 }
-                at = commentEnd;
             } else {
-                text.append(c);
-                at++;
+                text.append(' ');
+                end += source.charAt(end) == '\\' ? 2 : 1;
             }
         }
-        return text.toString();
+        if (end < length) {
+            text.append('`');
+        }
+        return Math.min(end + 1, length);
     }
 
     private static boolean isImportSpecifierPosition(CharSequence prefix) {
@@ -354,13 +404,13 @@ final class Project {
         return -1;
     }
 
-    // Where the string or template that starts at the quote ends: past its closing quote, at the end of its line for a
-    // string that is not closed, or at the end of the source
+    // Where the string that starts at the quote ends: past its closing quote, at the end of its line where it is not
+    // closed, or at the end of the source
     private static int quotedEnd(String source, int at) {
         char quote = source.charAt(at);
         int length = source.length();
         int end = at + 1;
-        while (end < length && source.charAt(end) != quote && (quote == '`' || source.charAt(end) != '\n')) {
+        while (end < length && source.charAt(end) != quote && source.charAt(end) != '\n') {
             end += source.charAt(end) == '\\' ? 2 : 1;
         }
         return Math.min(end + 1, length);
@@ -370,7 +420,7 @@ final class Project {
     // code: only one where an import names its package is kept, and a template never is
     private static int appendQuoted(StringBuilder text, String source, int at) {
         int end = quotedEnd(source, at);
-        if (source.charAt(at) != '`' && isImportSpecifierPosition(text)) {
+        if (isImportSpecifierPosition(text)) {
             text.append(source, at, end);
         } else {
             text.append("\"\"");
