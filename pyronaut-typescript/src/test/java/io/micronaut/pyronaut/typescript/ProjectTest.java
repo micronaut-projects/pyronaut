@@ -115,6 +115,24 @@ class ProjectTest {
     }
 
     @Test
+    void theAdditionalResourceDirectoriesAreFoundInTheirOwnScope() throws IOException {
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"sources\": { \"additionalResources\": [\"shared\"], \"additionalTestResources\": [\"more-fixtures\", \"absent\"] } } }");
+        Files.createDirectories(directory.resolve("resources"));
+        Files.createDirectories(directory.resolve("shared"));
+        Path moreFixtures = Files.createDirectories(directory.resolve("more-fixtures"));
+        Files.writeString(moreFixtures.resolve("only-in-additional.txt"), "found");
+        Project project = Project.load(directory);
+
+        List<Path> tests = MicronautMain.resourceRoots(project, "test");
+        assertEquals(List.of(project.directory().resolve("more-fixtures"), project.resources(), project.directory().resolve("shared")), tests);
+        assertEquals(List.of(project.resources(), project.directory().resolve("shared")), MicronautMain.resourceRoots(project, "runtime"));
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {tests.getFirst().toUri().toURL()}, null)) {
+            assertEquals("found", new String(loader.getResourceAsStream("only-in-additional.txt").readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void theTestsFindTheirOwnResourcesBeforeThoseOfTheApplication() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"testResources\": \"fixtures\" } } }");
         Files.writeString(Files.createDirectories(directory.resolve("resources")).resolve("application.properties"), "from=main");

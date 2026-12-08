@@ -492,16 +492,14 @@ public final class MicronautMain {
      * @param project the project
      * @param scope   {@code test} for the tests, or what the application runs with
      * @return the directories of resources the launch has, in the order they are found in: of the tests, the test
-     *     resources come before those of the application
+     *     resources and those the project adds for them come before those of the application and those it adds
      */
     static List<Path> resourceRoots(Project project, String scope) {
         List<Path> roots = new ArrayList<>();
-        if ("test".equals(scope) && Files.isDirectory(project.testResources())) {
-            roots.add(project.testResources());
+        if ("test".equals(scope)) {
+            roots.addAll(project.testResourceRoots());
         }
-        if (Files.isDirectory(project.resources())) {
-            roots.add(project.resources());
-        }
+        project.resourceRoots().stream().filter(root -> !roots.contains(root)).forEach(roots::add);
         return roots;
     }
 

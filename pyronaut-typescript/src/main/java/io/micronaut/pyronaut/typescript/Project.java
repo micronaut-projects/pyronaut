@@ -123,6 +123,37 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return the directories of resources of the application that exist: its own, and those the project adds
+     */
+    List<Path> resourceRoots() {
+        return roots(resources(), model.settings().sources().additionalResources());
+    }
+
+    /**
+     * @return the directories of resources of the tests that exist
+     */
+    List<Path> testResourceRoots() {
+        return roots(testResources(), model.settings().sources().additionalTestResources());
+    }
+
+    // a blank directory of the project is its default one, as resources() and testResources() read it
+    private List<Path> roots(Path first, List<String> others) {
+        List<Path> roots = new ArrayList<>();
+        List<Path> named = new ArrayList<>();
+        named.add(first);
+        if (others != null) {
+            others.forEach(name -> named.add(directory.resolve(name)));
+        }
+        for (Path name : named) {
+            Path root = name.normalize();
+            if (Files.isDirectory(root) && !roots.contains(root)) {
+                roots.add(root);
+            }
+        }
+        return roots;
+    }
+
+    /**
      * @param kind {@code main}, {@code test}, or what development mode compiles into
      * @return the class output of that kind
      */
