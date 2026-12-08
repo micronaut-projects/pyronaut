@@ -25,7 +25,7 @@ import java.util.List;
 
 /**
  * Invokes {@code TypeScriptCompile} (via a JDK {@code @argfile} so long classpaths and documentation lists do not
- * overflow Windows command-line limits) and compiles worked local library dependencies using the shared JDK.
+ * overflow Windows command-line limits) and compiles worked local library dependencies, each with the JDK it asks for.
  */
 final class TypeScriptCompiler {
 
@@ -56,7 +56,7 @@ final class TypeScriptCompiler {
             "--classpath", String.join(File.pathSeparator, effectiveClasspath.stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(),
             "--work", project.work(kind).toString()));
-        toolArgs.addAll(project.compilerOptions(application, processorOptions));
+        toolArgs.addAll(compilerOptions(project, application, processorOptions, jvm.sourceMaps()));
         Path documentation = project.sourcesFile(application ? "runtime" : "test");
         List<String> documented = Files.isRegularFile(documentation)
             ? Files.readAllLines(documentation).stream().filter(line -> !line.isBlank()).toList()
@@ -107,6 +107,31 @@ final class TypeScriptCompiler {
         JvmCommand.write(stamp, options);
     }
 
+    /**
+     * @param project          the project
+     * @param application      whether the sources of the application are compiled, and not its tests
+     * @param processorOptions the options of the processors
+     * @param sourceMaps       whether a debugger is asked for, which maps what runs back to the TypeScript sources
+     * @return the options of the compiler
+     */
+    static List<String> compilerOptions(Project project, boolean application, List<String> processorOptions, boolean sourceMaps) {
+        return withSourceMaps(project.compilerOptions(application, processorOptions), sourceMaps);
+    }
+
+    /**
+     * @param options    the options of the compiler
+     * @param sourceMaps whether a debugger is asked for
+     * @return the options, and where a debugger is asked for, the one that has the compiler write source maps
+     */
+    static List<String> withSourceMaps(List<String> options, boolean sourceMaps) {
+        List<String> arguments = new ArrayList<>(options);
+        if (sourceMaps) {
+            arguments.addAll(List.of("--source-maps", "true"));
+        }
+        return arguments;
+    }
+
+    // Each library with the JDK its own toolchain asks for: a library may need a newer Java than the application
     static int compileLibraries(Libraries libraries, CliOptions options, JvmCommand sharedJvm) throws IOException, InterruptedException {
         for (Libraries.Library library : libraries.all()) {
             if (!library.worked()) {
@@ -114,9 +139,10 @@ final class TypeScriptCompiler {
             }
             long started = System.nanoTime();
             Libraries nested = Libraries.of(library.project());
-            int status = DependencySync.sync(library.project(), nested, options, sharedJvm, false, true);
+            JvmCommand jvm = sharedJvm.forProject(library.project());
+            int status = DependencySync.sync(library.project(), nested, options, jvm, false, true);
             if (status == 0) {
-                status = compile(library.project(), nested, sharedJvm, "main", library.project().sources(),
+                status = compile(library.project(), nested, jvm, "main", library.project().sources(),
                     DependencySync.classpath(library.project(), nested, "runtime"), true);
             }
             if (status != 0) {

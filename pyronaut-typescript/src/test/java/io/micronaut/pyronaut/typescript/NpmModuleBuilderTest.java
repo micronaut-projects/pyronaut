@@ -54,6 +54,19 @@ class NpmModuleBuilderTest {
     }
 
     @Test
+    void aLayoutMovedAsideByAnEarlierVersionOfTheCommandIsPutBackToo() throws IOException {
+        Path output = directory.resolve("npm").resolve("main");
+        Path earlier = layout("main.old-4242", "earlier", 1_000);
+        Path unfinished = layout("main.new-4242", "unfinished", 2_000);
+
+        NpmModuleBuilder.recoverInterruptedSwap(output);
+
+        assertEquals("earlier", Files.readString(output.resolve("module.js")));
+        assertFalse(Files.exists(earlier));
+        assertFalse(Files.exists(unfinished));
+    }
+
+    @Test
     void aLayoutThatIsWholeIsKeptAndWhatWasLeftBesideItIsRemoved() throws IOException {
         Path output = layout("main", "whole", 3_000);
         layout("main.old.1", "replaced", 1_000);

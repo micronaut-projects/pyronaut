@@ -56,25 +56,59 @@ final class JvmCommand {
     private final boolean offline;
     private final boolean timings;
     private final int javaVersion;
+    private final boolean sourceMaps;
     private Jdk jdk;
 
     JvmCommand(boolean offline, boolean timings) {
-        this(offline, timings, JavaToolchain.JAVA_VERSION, null);
+        this(offline, timings, JavaToolchain.JAVA_VERSION, null, false);
     }
 
     JvmCommand(boolean offline, boolean timings, int javaVersion) {
-        this(offline, timings, javaVersion, null);
+        this(offline, timings, javaVersion, null, false);
     }
 
     JvmCommand(boolean offline, boolean timings, Jdk jdk) {
-        this(offline, timings, JavaToolchain.JAVA_VERSION, jdk);
+        this(offline, timings, JavaToolchain.JAVA_VERSION, jdk, false);
     }
 
-    private JvmCommand(boolean offline, boolean timings, int javaVersion, Jdk jdk) {
+    private JvmCommand(boolean offline, boolean timings, int javaVersion, Jdk jdk, boolean sourceMaps) {
         this.offline = offline;
         this.timings = timings;
         this.javaVersion = javaVersion;
         this.jdk = jdk;
+        this.sourceMaps = sourceMaps;
+    }
+
+    /**
+     * @param project the project the command runs for
+     * @param options the options of the command
+     * @return the tools and the application of the project run with the JDK its toolchain asks for, and compiled with
+     *     source maps where a debugger is asked for
+     */
+    static JvmCommand of(Project project, CliOptions options) {
+        return new JvmCommand(options.offline(), options.timings(), requiredJavaVersion(project.model().settings().toolchain()), null,
+            options.inspect() != null);
+    }
+
+    /**
+     * @param project a project read again, or a library the project works on
+     * @return this, where the project asks for the Java version this runs with, and otherwise one that runs with the
+     *     JDK the project asks for: a project file edited to raise the version, or a library that needs a newer Java
+     */
+    JvmCommand forProject(Project project) {
+        int required = requiredJavaVersion(project.model().settings().toolchain());
+        return required == javaVersion ? this : new JvmCommand(offline, timings, required, null, sourceMaps);
+    }
+
+    int javaVersion() {
+        return javaVersion;
+    }
+
+    /**
+     * @return whether the TypeScript compiler writes source maps, for a debugger that is asked for
+     */
+    boolean sourceMaps() {
+        return sourceMaps;
     }
 
     /**

@@ -48,6 +48,18 @@ class MicronautMainTest {
     Path directory;
 
     @Test
+    void whatIsPackagedChangesWithALinkedLibraryEditedInPlace() throws IOException {
+        Path classes = Files.createDirectories(directory.resolve("library/classes"));
+        Path resource = Files.writeString(classes.resolve("logback.xml"), "<configuration/>");
+        String before = BuildCommand.classpathState(List.of(classes));
+
+        Files.writeString(resource, "<configuration debug=\"true\"/>");
+        Files.setLastModifiedTime(resource, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(resource).toMillis() + 2000));
+
+        assertNotEquals(before, BuildCommand.classpathState(List.of(classes)));
+    }
+
+    @Test
     void aJarWrittenAgainWhereItWasChangesTheStateOfTheJars() throws IOException {
         Path jar = directory.resolve("repository/io/micronaut/micronaut-typescript-compile/1.0.0-SNAPSHOT/compile.jar");
         Files.createDirectories(jar.getParent());
@@ -317,6 +329,14 @@ class MicronautMainTest {
         Files.writeString(jarDep, "v2-modified");
         String fp2 = BuildCommand.buildFingerprint("fat-jar", directory.resolve("dist/app.jar"), project, libs, List.of(), runtimeList);
         assertNotEquals(fp1, fp2);
+        // a class of a linked library written again in place changes neither the size nor the time of its directory
+        Path libraryClasses = Files.createDirectories(directory.resolve("linked/classes/demo"));
+        Path compiled = Files.writeString(libraryClasses.resolve("Greeter.class"), "v1");
+        Files.writeString(runtimeList, jarDep + "\n" + libraryClasses.getParent() + "\n");
+        String fp3 = BuildCommand.buildFingerprint("fat-jar", directory.resolve("dist/app.jar"), project, libs, List.of(), runtimeList);
+        Files.writeString(compiled, "v2");
+        Files.setLastModifiedTime(compiled, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(compiled).toMillis() + 2000));
+        assertNotEquals(fp3, BuildCommand.buildFingerprint("fat-jar", directory.resolve("dist/app.jar"), project, libs, List.of(), runtimeList));
 
         // Pattern selection supports wildcards and .tsx/.mts/.cts test extensions
         Files.writeString(directory.resolve("test/view.test.tsx"), "");

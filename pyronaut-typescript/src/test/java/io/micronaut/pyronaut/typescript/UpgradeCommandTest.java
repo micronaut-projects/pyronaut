@@ -133,12 +133,28 @@ class UpgradeCommandTest {
     void aSnapshotIsNotNamedWhereTheProjectCouldNotResolveIt() {
         String plain = "{ \"name\": \"shop\", \"micronaut\": { \"core\": \"5.3.0\" } }";
         // the default repositories, where sync searches no snapshot repository
-        assertTrue(UpgradeCommand.unresolvable(plain, "5.4.0-SNAPSHOT", "5.3.0", null).contains("5.4.0-SNAPSHOT"));
-        assertTrue(UpgradeCommand.unresolvable(plain, "5.4.0", "5.4.0-SNAPSHOT", "false").contains("5.4.0-SNAPSHOT"));
+        assertTrue(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), null).contains("5.4.0-SNAPSHOT"));
+        String platform = "{ \"micronaut\": { \"core\": \"5.3.0\", \"platform\": \"5.2.4\" } }";
+        assertTrue(UpgradeCommand.unresolvable(platform, platform.replace("5.2.4", "5.4.0-SNAPSHOT"), "false").contains("5.4.0-SNAPSHOT"));
+        // Maven Central named on its own holds no snapshot either
+        String central = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\"] } }";
+        assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null).contains("5.4.0-SNAPSHOT"));
         // a release, repositories the project names, or the snapshot repository asked for
-        assertNull(UpgradeCommand.unresolvable(plain, "5.4.0", "5.4.0", null));
-        assertNull(UpgradeCommand.unresolvable("{ \"micronaut\": { \"repositories\": [\"https://repo.example/snapshots\"] } }", "5.4.0-SNAPSHOT", "5.3.0", null));
-        assertNull(UpgradeCommand.unresolvable(plain, "5.4.0-SNAPSHOT", "5.3.0", "true"));
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0"), null));
+        String named = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\", \"https://repo.example/snapshots\"] } }";
+        assertNull(UpgradeCommand.unresolvable(named, named.replace("5.3.0", "5.4.0-SNAPSHOT"), null));
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), "true"));
+        // a snapshot the upgrade does not write: only the platform is raised, to a release
+        String platformOnly = "{ \"micronaut\": { \"platform\": \"5.2.4\" } }";
+        assertNull(UpgradeCommand.unresolvable(platformOnly, platformOnly.replace("5.2.4", "5.2.6"), null));
+    }
+
+    @Test
+    void anUpgradeOfOnlyThePlatformToAReleaseIsWrittenByACommandOfACoreSnapshot() {
+        String written = "{ \"micronaut\": { \"platform\": \"5.2.4\" } }";
+        UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(written, "5.4.0-SNAPSHOT", "5.2.6");
+        assertEquals("{ \"micronaut\": { \"platform\": \"5.2.6\" } }", upgrade.description());
+        assertNull(UpgradeCommand.unresolvable(written, upgrade.description(), null));
     }
 
     @Test

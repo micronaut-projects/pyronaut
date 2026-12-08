@@ -88,7 +88,7 @@ final class NpmModuleBuilder {
      * Tidies what a command that ended before it was done left beside the modules, which no command is at work on
      * while the lock is held: a layout it had not written whole, and the one it had moved aside to put the new one
      * in its place. Where it ended between the two renames, the one it moved aside is the only whole layout, and is
-     * put back.
+     * put back. A command of an earlier version named them {@code .new-<pid>} and {@code .old-<pid>}.
      *
      * @param output the directory of the modules
      * @throws IOException if what was left cannot be moved or removed
@@ -103,9 +103,9 @@ final class NpmModuleBuilder {
         try (Stream<Path> siblings = Files.list(parent)) {
             for (Path sibling : siblings.toList()) {
                 String file = sibling.getFileName().toString();
-                if (file.startsWith(name + ".new.")) {
+                if (file.startsWith(name + ".new.") || file.startsWith(name + ".new-")) {
                     JvmCommand.deleteRecursively(sibling);
-                } else if (file.startsWith(name + ".old.")) {
+                } else if (file.startsWith(name + ".old.") || file.startsWith(name + ".old-")) {
                     replaced.add(sibling);
                 }
             }
