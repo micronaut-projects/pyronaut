@@ -41,6 +41,8 @@ final class NpmRange {
     private static final Pattern OPERATOR = Pattern.compile("^(<=|>=|<|>|=|~>|~|\\^)");
     private static final Pattern HYPHEN = Pattern.compile("(\\S+)\\s+-\\s+(\\S+)");
     private static final Pattern SPACED_OPERATOR = Pattern.compile("(<=|>=|<|>|=|~>|~|\\^)\\s+");
+    // what npm reads between an operator and its version, as in ^=1.2.3 and >=v1.2
+    private static final Pattern PLAIN = Pattern.compile("^[v=]*");
 
     private final List<List<Comparator>> sets;
 
@@ -94,8 +96,8 @@ final class NpmRange {
     private static List<Comparator> comparators(String set) {
         Matcher hyphen = HYPHEN.matcher(set);
         if (hyphen.matches()) {
-            Partial from = Partial.parse(hyphen.group(1));
-            Partial to = Partial.parse(hyphen.group(2));
+            Partial from = Partial.parse(PLAIN.matcher(hyphen.group(1)).replaceFirst(""));
+            Partial to = Partial.parse(PLAIN.matcher(hyphen.group(2)).replaceFirst(""));
             return from == null || to == null ? null : hyphen(from, to);
         }
         List<Comparator> comparators = new ArrayList<>();
@@ -106,7 +108,7 @@ final class NpmRange {
         for (String token : joined.split("\\s+")) {
             Matcher operator = OPERATOR.matcher(token);
             String op = operator.find() ? operator.group(1) : "";
-            Partial partial = Partial.parse(token.substring(op.length()));
+            Partial partial = Partial.parse(PLAIN.matcher(token.substring(op.length())).replaceFirst(""));
             if (partial == null) {
                 return null;
             }

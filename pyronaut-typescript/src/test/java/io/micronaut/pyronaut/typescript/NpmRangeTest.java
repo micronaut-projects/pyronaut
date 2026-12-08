@@ -102,6 +102,18 @@ class NpmRangeTest {
     }
 
     @Test
+    void anEqualsSignOrAVBetweenAnOperatorAndItsVersionIsReadAsNpmReadsIt() {
+        assertIn("^=1.2.3", "1.2.3", "1.4.0");
+        assertOut("^=1.2.3", "2.0.0", "1.2.2");
+        assertIn("~=1.2.3", "1.2.9");
+        assertOut("~=1.2.3", "1.3.0");
+        assertIn(">=v1.2.0", "1.2.0", "3.0.0");
+        assertIn("==1.2.3", "1.2.3");
+        assertIn("=1.0.0 - =2.0.0", "1.5.0");
+        assertOut("=1.0.0 - =2.0.0", "2.0.1");
+    }
+
+    @Test
     void versionsAreRankedAsSemanticVersioningRanksThem() {
         assertTrue(version("1.0.0-alpha").compareTo(version("1.0.0-alpha.1")) < 0);
         assertTrue(version("1.0.0-alpha.1").compareTo(version("1.0.0-alpha.beta")) < 0);
