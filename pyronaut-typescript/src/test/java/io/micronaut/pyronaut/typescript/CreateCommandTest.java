@@ -360,6 +360,25 @@ class CreateCommandTest {
     }
 
     @Test
+    void onlyTheDependencyOnTheCommandIsAlignedAndAnOverrideThatRefersToItIsKept() {
+        String written = """
+            {
+              "overrides": { "@micronaut-projects/cli": "$@micronaut-projects/cli" },
+              "devDependencies": { "@micronaut-projects/cli": "0.0.2" }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", null);
+        assertTrue(aligned.contains("\"devDependencies\": { \"@micronaut-projects/cli\": \"0.3.0\" }"), aligned);
+        assertTrue(aligned.contains("\"overrides\": { \"@micronaut-projects/cli\": \"$@micronaut-projects/cli\" }"), aligned);
+        // and one in dependencies is aligned as one in devDependencies is
+        assertEquals("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.0.2\"}}", "0.3.0", null));
+        // a text that depends on no command is left as it is
+        String overridden = "{\"overrides\": {\"@micronaut-projects/cli\": \"0.0.2\"}}";
+        assertEquals(overridden, CreateCommand.align(overridden, "0.3.0", null));
+    }
+
+    @Test
     void aVersionComesBeforeANewerOneAndASnapshotBeforeItsRelease() {
         assertTrue(CreateCommand.older("5.2.1", "5.3.0-SNAPSHOT"));
         assertTrue(CreateCommand.older("5.3.0-SNAPSHOT", "5.3.0"));

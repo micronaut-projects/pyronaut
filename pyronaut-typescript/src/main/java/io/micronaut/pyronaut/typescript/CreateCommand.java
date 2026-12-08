@@ -462,14 +462,22 @@ final class CreateCommand {
     }
 
     // The text with the version of the command replaced on @micronaut-projects/cli, the package npm publishes it
-    // under. A text that names only the package npm published the command under before has that one renamed, so that
-    // npm finds the version; one that names both keeps the older package as it is, whichever comes first.
+    // under, where the project depends on it: in its dependencies or its devDependencies, and not where overrides or
+    // another field names it, as "$@micronaut-projects/cli" in overrides refers to the version the project depends on.
+    // A text that names only the package npm published the command under before has that one renamed, so that npm
+    // finds the version; one that names both keeps the older package as it is, whichever comes first.
     private static String withCommand(String text, String version) {
-        Matcher found = CLI_VERSION.matcher(text);
         java.util.regex.MatchResult chosen = null;
-        while (found.find()) {
-            if (chosen == null || found.group(1).startsWith(CLI_KEY)) {
-                chosen = found.toMatchResult();
+        for (String field : List.of("devDependencies", "dependencies")) {
+            int[] span = objectOfKey(text, field);
+            if (span.length == 0) {
+                continue;
+            }
+            Matcher found = CLI_VERSION.matcher(text).region(span[0], span[1]);
+            while (found.find()) {
+                if (chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY)) {
+                    chosen = found.toMatchResult();
+                }
             }
         }
         if (chosen == null) {
