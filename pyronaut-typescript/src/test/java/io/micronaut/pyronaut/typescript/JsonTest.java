@@ -45,4 +45,15 @@ class JsonTest {
         IllegalArgumentException depthError = assertThrows(IllegalArgumentException.class, () -> Json.parse(deep));
         assertTrue(depthError.getMessage().contains("nesting exceeds limit"), depthError.getMessage());
     }
+
+    @Test
+    void readsEveryEscapeOfAStringAndOnlyAsciiHexadecimalDigits() {
+        assertEquals("\" \\ / \n \t \r \b \f é É", Json.parse("\"\\\" \\\\ \\/ \\n \\t \\r \\b \\f \\u00e9 \\u00C9\""));
+
+        for (String invalid : new String[] {
+            "\"open", "\"ends with a backslash\\", "\"\\u00\uFF10\uFF10\"", "\"\\u00g0\""
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> Json.parse(invalid), invalid);
+        }
+    }
 }

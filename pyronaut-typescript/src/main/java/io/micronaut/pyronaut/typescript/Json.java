@@ -248,49 +248,69 @@ final class Json {
         expect('"');
         StringBuilder value = new StringBuilder();
         while (true) {
-            if (at >= text.length()) {
-                throw unexpected();
-            }
-            char c = text.charAt(at++);
+            char c = next();
             if (c == '"') {
                 return value.toString();
             }
             if (c < 0x20) {
                 throw unexpected();
             }
-            if (c != '\\') {
-                value.append(c);
-                continue;
-            }
-            if (at >= text.length()) {
+            value.append(c == '\\' ? escaped() : c);
+        }
+    }
+
+    // The character that follows, which there must be
+    private char next() {
+        if (at >= text.length()) {
+            throw unexpected();
+        }
+        return text.charAt(at++);
+    }
+
+    // The character an escape past its backslash stands for
+    private char escaped() {
+        char escaped = next();
+        return switch (escaped) {
+            case '"', '\\', '/' -> escaped;
+            case 'n' -> '\n';
+            case 't' -> '\t';
+            case 'r' -> '\r';
+            case 'b' -> '\b';
+            case 'f' -> '\f';
+            case 'u' -> unicode();
+            default -> throw unexpected();
+        };
+    }
+
+    // The character the four hexadecimal digits of a unicode escape stand for
+    private char unicode() {
+        if (at + 4 > text.length()) {
+            throw unexpected();
+        }
+        int code = 0;
+        for (int i = 0; i < 4; i++) {
+            int digit = hexDigit(text.charAt(at + i));
+            if (digit < 0) {
                 throw unexpected();
             }
-            char escaped = text.charAt(at++);
-            switch (escaped) {
-                case '"', '\\', '/' -> value.append(escaped);
-                case 'n' -> value.append('\n');
-                case 't' -> value.append('\t');
-                case 'r' -> value.append('\r');
-                case 'b' -> value.append('\b');
-                case 'f' -> value.append('\f');
-                case 'u' -> {
-                    if (at + 4 > text.length()) {
-                        throw unexpected();
-                    }
-                    String hex = text.substring(at, at + 4);
-                    for (int i = 0; i < 4; i++) {
-                        char h = hex.charAt(i);
-                        boolean isHex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
-                        if (!isHex) {
-                            throw unexpected();
-                        }
-                    }
-                    value.append((char) Integer.parseInt(hex, 16));
-                    at += 4;
-                }
-                default -> throw unexpected();
-            }
+            code = code * 16 + digit;
         }
+        at += 4;
+        return (char) code;
+    }
+
+    // The value of an ASCII hexadecimal digit, or -1 for any other character
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
     }
 
     private void space() {
