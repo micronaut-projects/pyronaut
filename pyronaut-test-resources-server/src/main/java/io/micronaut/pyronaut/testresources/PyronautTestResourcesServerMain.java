@@ -496,6 +496,10 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         @Override
         public ServerStatus start(ServerStartRequest request) throws IOException {
             Files.createDirectories(request.settingsDir());
+            Optional<ServerSettings> running = attachable(request);
+            if (running.isPresent()) {
+                return new ServerStatus(true, running.get().getPort(), LOCALHOST + running.get().getPort());
+            }
             ServerFactory serverFactory = serverFactoryFactory.apply(request);
             ServerSettings settings = ServerUtils.startOrConnectToExistingServer(
                 request.explicitPort(),
@@ -509,6 +513,32 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 serverFactory
             );
             return new ServerStatus(true, settings.getPort(), LOCALHOST + settings.getPort());
+        }
+
+        // The server that runs for the settings. The build tools look for it as well, but they ask it for JSON, which
+        // the server of test resources 4.3 refuses: they would take a server that runs for stale and launch another,
+        // or fail on the port of the project. It is asked here in its own type; the build tools are left what no
+        // server here answers.
+        private static Optional<ServerSettings> attachable(ServerStartRequest request) throws IOException {
+            Optional<ServerSettings> written;
+            try {
+                written = ServerUtils.readServerSettings(request.settingsDir());
+            } catch (RuntimeException e) {
+                // settings that cannot be read are the build tools' to report
+                return Optional.empty();
+            }
+            Integer explicitPort = request.explicitPort();
+            if (written.isPresent() && (explicitPort == null || written.get().getPort() == explicitPort)
+                && matchesServerIdentity(written.get().getPort(), written.get().getAccessToken().orElse(null))) {
+                return written;
+            }
+            // a server on the port of the project that asks for no token, as the build tools take one
+            if (explicitPort != null && ServerUtils.isServerStarted(explicitPort) && matchesServerIdentity(explicitPort, request.accessToken())) {
+                ServerSettings settings = new ServerSettings(explicitPort, request.accessToken(), request.clientTimeout(), request.idleTimeoutMinutes());
+                ServerUtils.writeServerSettings(request.settingsDir(), settings);
+                return Optional.of(settings);
+            }
+            return Optional.empty();
         }
 
         @Override

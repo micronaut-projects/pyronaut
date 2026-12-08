@@ -341,7 +341,8 @@ public final class MicronautMain {
         if (!resolved) {
             // The lock is of what the project resolves: an edit of the dependencies adds to it and takes out of
             // it, so that the next run checks what this one resolved. With --locked nothing is written, and an
-            // artifact that is not listed fails the run.
+            // artifact that is not listed fails the run. Nor is anything written for a run that leaves test
+            // resources out, which resolves less than the project does.
             boolean locked = Files.isRegularFile(lock);
             // with what the libraries of the project run with, so that one resolution finds a version of each artifact
             ProjectDependencies.Resolved dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT).withSources(documented).resolve(
@@ -447,10 +448,29 @@ public final class MicronautMain {
             + "\n" + ProjectDependencies.environment() + "\n" + installed() + "\n" + artifacts(lists));
     }
 
-    // --locked checks against the lock, --update records it anew, and otherwise it is kept up to date
     private ProjectDependencies.Lock lockMode() {
+        return lockMode(options, project.testResources() && testResourcesDisabled(System::getenv));
+    }
+
+    /**
+     * --locked checks against the lock, --update records it anew, and otherwise it is kept up to date. A run that
+     * PYRONAUT_TEST_RESOURCES_DISABLED leaves test resources out of resolves less than the project does: the lock is
+     * checked and not written, so that it keeps what the project resolves for the runs that have them.
+     *
+     * @param options                 what the command was asked
+     * @param testResourcesLeftOut    whether the project has test resources that this run leaves out
+     * @return how the lock takes part in the resolution
+     */
+    static ProjectDependencies.Lock lockMode(Options options, boolean testResourcesLeftOut) {
         if (options.locked()) {
             return ProjectDependencies.Lock.LOCKED;
+        }
+        if (testResourcesLeftOut) {
+            if (options.update()) {
+                throw new IllegalStateException("PYRONAUT_TEST_RESOURCES_DISABLED leaves test resources out of what is resolved, and " + LOCK_FILE
+                    + " would be recorded without them: run `micronaut sync --update` without it");
+            }
+            return ProjectDependencies.Lock.CHECK;
         }
         return options.update() ? ProjectDependencies.Lock.RENEW : ProjectDependencies.Lock.UPDATE;
     }
