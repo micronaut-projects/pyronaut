@@ -218,12 +218,25 @@ final class DirectSourceTestResourcesSessionTest {
             assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8));
             assertFalse(Files.exists(projectRoot.resolve("gone/.micronaut/test-resources/test-resources.properties")));
 
+            // a server that answers the stop with an error runs on, and keeps the port and token a later stop needs
             manager = new RecordingServerManager();
             manager.stopFailure = new IOException("the server answered 500");
-            DirectSourceTestResourcesSession.open(projectRoot.resolve("failing"), manager, line -> { }).close();
+            Path failing = projectRoot.resolve("failing");
+            Path settings = failing.resolve(".micronaut/test-resources/test-resources.properties");
+            DirectSourceTestResourcesSession.open(failing, manager, line -> { }).close();
             assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8)
                 .contains("Unable to stop direct-source Test Resources server: the server answered 500"), err::toString);
-            assertFalse(Files.exists(projectRoot.resolve("failing/.micronaut/test-resources/test-resources.properties")));
+            assertTrue(manager.running);
+            assertEquals(manager.startedToken, ServerUtils.readServerSettings(settings.getParent()).flatMap(ServerSettings::getAccessToken).orElseThrow());
+
+            // and the stop is tried again with them
+            manager.stopFailure = null;
+            int exit = new picocli.CommandLine(new PyronautTestResourcesServerMain(io.micronaut.pyronaut.config.model.python.PythonProject.reader(), manager))
+                .execute("stop", "--project-dir", failing.toString());
+            assertEquals(0, exit);
+            assertEquals(2, manager.stopCalls);
+            assertFalse(manager.running);
+            assertFalse(Files.exists(settings));
         } finally {
             System.setErr(originalErr);
         }
@@ -267,10 +280,16 @@ final class DirectSourceTestResourcesSessionTest {
         @Override
         public boolean stop(Path settingsDir) throws IOException {
             stopCalls++;
+            // a server that refuses the connection is gone, and one that answers with an error runs on
+            if (stopFailure != null && !(stopFailure instanceof java.net.ConnectException)) {
+                throw stopFailure;
+            }
             running = false;
             if (stopFailure != null) {
                 throw stopFailure;
             }
+            // the build tools delete the settings of a server they stopped
+            Files.deleteIfExists(settingsDir.resolve(ServerUtils.PROPERTIES_FILE_NAME));
             return true;
         }
     }
