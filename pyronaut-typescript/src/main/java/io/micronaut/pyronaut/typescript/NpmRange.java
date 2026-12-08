@@ -44,13 +44,13 @@ final class NpmRange {
 
     private final List<List<Comparator>> sets;
 
+    private NpmRange(List<List<Comparator>> sets) {
+        this.sets = sets;
+    }
+
     // whether a prerelease or build metadata, where there is one, is identifiers joined by dots, none of them empty
     private static boolean identifiers(String text) {
         return text == null || !(text.startsWith(".") || text.endsWith(".") || text.contains(".."));
-    }
-
-    private NpmRange(List<List<Comparator>> sets) {
-        this.sets = sets;
     }
 
     /**
