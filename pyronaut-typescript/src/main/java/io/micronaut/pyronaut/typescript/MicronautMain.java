@@ -82,6 +82,7 @@ import java.util.zip.ZipFile;
  */
 public final class MicronautMain {
 
+    private static final String NODE_MODULES = "node_modules";
     private static final String LOCK_FILE = "micronaut.lock";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
@@ -2276,10 +2277,10 @@ public final class MicronautMain {
     // nearest directory above it that has one, as where a workspace the library is in has npm put it at its root
     private static Path installedFor(Path library, String name) {
         for (Path directory = library.toAbsolutePath(); directory != null; directory = directory.getParent()) {
-            if (directory.getFileName() != null && directory.getFileName().toString().equals("node_modules")) {
+            if (directory.getFileName() != null && directory.getFileName().toString().equals(NODE_MODULES)) {
                 continue;
             }
-            Path installed = directory.resolve("node_modules").resolve(name);
+            Path installed = directory.resolve(NODE_MODULES).resolve(name);
             if (Files.isDirectory(installed)) {
                 return installed;
             }
@@ -2291,43 +2292,56 @@ public final class MicronautMain {
     // library before it: the copy is the one the library gets at run time, and it is given it only where the copy
     // is in the range the library names, or, where that cannot be told, is the version npm installed for the library
     private static void checkCompatible(String name, String range, Path library, Path selected, Path own) {
-        boolean installed = own != null;
-        try {
-            if (installed && Files.isSameFile(selected, own)) {
-                return;
-            }
-        } catch (IOException e) {
-            // read below as two copies
+        if (sameCopy(selected, own)) {
+            return;
         }
-        // a package named for another, as npm:other@1.0.0 installs other under the name, is that other package
-        String expected = aliased(range).orElse(name);
-        String given = packageName(selected);
-        String theirName = installed ? packageName(own) : null;
-        if (given != null && (!given.equals(expected) || theirName != null && !given.equals(theirName))) {
-            throw new IllegalStateException("The npm package " + name + " is " + given + " in " + selected + ", and the library in " + library
-                + " depends on it as " + (range == null ? "nothing npm reads as a range" : range)
-                + (theirName != null ? ", for which npm installed " + theirName + " in " + own : "")
-                + ". The application runs with one copy of each package, and that one is another package than the library's: install " + name
-                + " as the same package for the application and its libraries");
-        }
+        checkSamePackage(name, range, library, selected, own);
         String version = packageVersion(selected);
         Optional<Boolean> accepted = NpmRange.parse(range).flatMap(parsed -> parsed.includes(version));
         if (accepted.isPresent()) {
             if (!accepted.get()) {
                 throw new IllegalStateException("The npm package " + name + " is " + version + " in " + selected + ", and the library in " + library
-                    + " depends on it in " + range + (installed ? ", for which npm installed " + packageVersion(own) + " in " + own : "")
+                    + " depends on it in " + range + (own != null ? ", for which npm installed " + packageVersion(own) + " in " + own : "")
                     + ". The application runs with one copy of each package, and that one is not in the range of the library: install a version"
                     + " of " + name + " that the application and its libraries all accept");
             }
             return;
         }
-        String theirs = installed ? packageVersion(own) : null;
-        if (installed && (version == null || !version.equals(theirs))) {
+        String theirs = own != null ? packageVersion(own) : null;
+        if (own != null && (version == null || !version.equals(theirs))) {
             throw new IllegalStateException("The npm package " + name + " is installed twice: " + version + " in " + selected + ", and " + theirs + " in "
-                + own + " for the library in " + library + ", which depends on it as " + (range == null ? "nothing npm reads as a range" : range)
+                + own + " for the library in " + library + ", which depends on it as " + described(range)
                 + ". The application runs with one copy of each package, and where the range of the library does not tell whether it accepts the"
                 + " version it is given, that is the version npm installed for it: install the same version of " + name + " for both");
         }
+    }
+
+    // Whether the copy a library is given is the one npm installed for it
+    private static boolean sameCopy(Path selected, Path own) {
+        try {
+            return own != null && Files.isSameFile(selected, own);
+        } catch (IOException e) {
+            // read as two copies
+            return false;
+        }
+    }
+
+    // A package named for another, as npm:other@1.0.0 installs other under the name, is that other package: the copy
+    // a library is given is to be the package it names, and the one npm installed for it
+    private static void checkSamePackage(String name, String range, Path library, Path selected, Path own) {
+        String expected = aliased(range).orElse(name);
+        String given = packageName(selected);
+        String theirName = own != null ? packageName(own) : null;
+        if (given != null && (!given.equals(expected) || theirName != null && !given.equals(theirName))) {
+            throw new IllegalStateException("The npm package " + name + " is " + given + " in " + selected + ", and the library in " + library
+                + " depends on it as " + described(range) + (theirName != null ? ", for which npm installed " + theirName + " in " + own : "")
+                + ". The application runs with one copy of each package, and that one is another package than the library's: install " + name
+                + " as the same package for the application and its libraries");
+        }
+    }
+
+    private static String described(String range) {
+        return range == null ? "nothing npm reads as a range" : range;
     }
 
     private static String packageVersion(Path directory) {
@@ -2364,7 +2378,7 @@ public final class MicronautMain {
         }
         try {
             return Stream.iterate(installed.toRealPath(), path -> path != null, Path::getParent)
-                .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals("node_modules"));
+                .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals(NODE_MODULES));
         } catch (IOException e) {
             return true;
         }
