@@ -686,7 +686,7 @@ final class ExternalBuildResolver {
 
     private static String testResourcesVersion(List<Element> dependencies) {
         for (Element dependency : dependencies) {
-            String artifact = childText(dependency, "artifactId");
+            String artifact = childText(dependency, ARTIFACT_ID);
             String version = childText(dependency, "version");
             if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
                 && ("micronaut-test-resources-server".equals(artifact)
