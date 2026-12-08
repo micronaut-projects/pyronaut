@@ -196,6 +196,24 @@ class MicronautMainCommandTest {
         assertTrue(Files.exists(directory.resolve(Project.FILE_NAME)));
     }
 
+    @Test
+    void cleanRemovesTheStateOfAProjectWithALibraryInstalledWithoutItsJar() throws IOException {
+        Files.writeString(directory.resolve(Project.FILE_NAME), """
+            { "name": "shop", "version": "1.0.0", "dependencies": { "unbuilt": "1.0.0" }, "micronaut": { "repositories": ["mavenCentral"] } }
+            """);
+        Path unbuilt = Files.createDirectories(directory.resolve("node_modules/unbuilt"));
+        Files.writeString(unbuilt.resolve(Project.FILE_NAME), """
+            { "name": "unbuilt", "version": "1.0.0", "micronaut": { "packaging": { "format": "library" } } }
+            """);
+        Files.createDirectories(directory.resolve(".micronaut/resolved"));
+
+        assertEquals(0, MicronautMain.run(new String[]{"clean", "--project-dir", directory.toString()}), this::err);
+        assertFalse(Files.exists(directory.resolve(".micronaut")));
+        // the libraries are read by the other commands
+        assertEquals(8, MicronautMain.run(new String[]{"build", "--project-dir", directory.toString()}));
+        assertTrue(err().contains("has no dist/unbuilt-1.0.0.jar"), this::err);
+    }
+
     private void writeProject(String repositories) throws IOException {
         Files.writeString(directory.resolve(Project.FILE_NAME), """
             {

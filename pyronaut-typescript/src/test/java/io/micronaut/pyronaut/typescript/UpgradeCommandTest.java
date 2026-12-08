@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -24,6 +25,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -33,6 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A project is brought up to the Micronaut of the command that runs, and never below what it names.
  */
 class UpgradeCommandTest {
+
+    // the settings of a user who has none
+    private static final Supplier<MavenRepositoryConfiguration> NO_SETTINGS =
+        () -> MavenRepositoryConfiguration.load(Path.of("no-such-directory", "settings.toml"));
 
     @TempDir
     Path directory;
@@ -133,20 +139,50 @@ class UpgradeCommandTest {
     void aSnapshotIsNotNamedWhereTheProjectCouldNotResolveIt() {
         String plain = "{ \"name\": \"shop\", \"micronaut\": { \"core\": \"5.3.0\" } }";
         // the default repositories, where sync searches no snapshot repository
-        assertTrue(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), null).contains("5.4.0-SNAPSHOT"));
+        assertTrue(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), null, NO_SETTINGS).contains("5.4.0-SNAPSHOT"));
         String platform = "{ \"micronaut\": { \"core\": \"5.3.0\", \"platform\": \"5.2.4\" } }";
-        assertTrue(UpgradeCommand.unresolvable(platform, platform.replace("5.2.4", "5.4.0-SNAPSHOT"), "false").contains("5.4.0-SNAPSHOT"));
+        assertTrue(UpgradeCommand.unresolvable(platform, platform.replace("5.2.4", "5.4.0-SNAPSHOT"), "false", NO_SETTINGS).contains("5.4.0-SNAPSHOT"));
         // Maven Central named on its own holds no snapshot either
         String central = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\"] } }";
-        assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null).contains("5.4.0-SNAPSHOT"));
+        assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, NO_SETTINGS).contains("5.4.0-SNAPSHOT"));
         // a release, repositories the project names, or the snapshot repository asked for
-        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0"), null));
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0"), null, NO_SETTINGS));
         String named = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\", \"https://repo.example/snapshots\"] } }";
-        assertNull(UpgradeCommand.unresolvable(named, named.replace("5.3.0", "5.4.0-SNAPSHOT"), null));
-        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), "true"));
+        assertNull(UpgradeCommand.unresolvable(named, named.replace("5.3.0", "5.4.0-SNAPSHOT"), null, NO_SETTINGS));
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), "true", NO_SETTINGS));
         // a snapshot the upgrade does not write: only the platform is raised, to a release
         String platformOnly = "{ \"micronaut\": { \"platform\": \"5.2.4\" } }";
-        assertNull(UpgradeCommand.unresolvable(platformOnly, platformOnly.replace("5.2.4", "5.2.6"), null));
+        assertNull(UpgradeCommand.unresolvable(platformOnly, platformOnly.replace("5.2.4", "5.2.6"), null, NO_SETTINGS));
+    }
+
+    @Test
+    void aSnapshotWrittenAsAnObjectIsRefusedAndTheFileIsLeftAsItWas() throws IOException {
+        String object = "{ \"micronaut\": { \"core\": { \"version\": \"5.3.0\" } } }";
+        assertTrue(UpgradeCommand.unresolvable(object, object.replace("5.3.0", "5.4.0-SNAPSHOT"), null, NO_SETTINGS).contains("5.4.0-SNAPSHOT"));
+
+        Path file = Files.writeString(directory.resolve("package.json"), object);
+        assertEquals(1, UpgradeCommand.upgradeFile(file, false, "5.4.0-SNAPSHOT", "5.2.6", null, NO_SETTINGS));
+        assertEquals(object, Files.readString(file));
+    }
+
+    @Test
+    void aSnapshotIsNamedWhereTheUsersSettingsGiveSyncARepositoryThatCouldHoldIt() throws IOException {
+        String central = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\"] } }";
+        String plain = "{ \"micronaut\": { \"core\": \"5.3.0\" } }";
+        // one put before those of every project
+        Supplier<MavenRepositoryConfiguration> prepended = settings("prepend-repositories = [\"https://repo.example/snapshots\"]");
+        assertNull(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, prepended));
+        // one for a project that names none, and not for one that names its own
+        Supplier<MavenRepositoryConfiguration> defaults = settings("repositories = [\"https://repo.example/snapshots\"]");
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), null, defaults));
+        assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, defaults).contains("5.4.0-SNAPSHOT"));
+    }
+
+    // The Maven settings of a user, with the given lines in [maven]
+    private Supplier<MavenRepositoryConfiguration> settings(String lines) throws IOException {
+        Path file = Files.writeString(Files.createDirectories(directory.resolve("settings")).resolve("settings.toml"), "[maven]\n" + lines + "\n");
+        MavenRepositoryConfiguration read = MavenRepositoryConfiguration.load(file);
+        return () -> read;
     }
 
     @Test
@@ -154,7 +190,7 @@ class UpgradeCommandTest {
         String written = "{ \"micronaut\": { \"platform\": \"5.2.4\" } }";
         UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(written, "5.4.0-SNAPSHOT", "5.2.6");
         assertEquals("{ \"micronaut\": { \"platform\": \"5.2.6\" } }", upgrade.description());
-        assertNull(UpgradeCommand.unresolvable(written, upgrade.description(), null));
+        assertNull(UpgradeCommand.unresolvable(written, upgrade.description(), null, NO_SETTINGS));
     }
 
     @Test

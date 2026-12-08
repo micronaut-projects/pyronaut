@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -25,6 +27,7 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * {@code micronaut upgrade}: brings the Micronaut Core and the platform a project names up to those of the command
@@ -89,6 +92,21 @@ final class UpgradeCommand {
 
     // Raises the versions the project file names, or says what it would raise
     private static int upgradeFile(Path file, boolean dryRun) throws IOException {
+        return upgradeFile(file, dryRun, CommandVersions.CORE, CommandVersions.PLATFORM, snapshotRepositoryAskedFor(), MavenRepositoryConfiguration::load);
+    }
+
+    /**
+     * @param file      the {@code package.json} of the project
+     * @param dryRun    whether to say what would be raised and write nothing
+     * @param core      the version of Core the command has
+     * @param platform  the version of the platform the command has
+     * @param snapshots whether the snapshot repository is asked for, as the setting or the environment says, or null
+     * @param settings  the Maven settings of the user, read where the upgrade writes a snapshot
+     * @return the exit status
+     * @throws IOException if the project file cannot be read or written
+     */
+    static int upgradeFile(Path file, boolean dryRun, String core, String platform, String snapshots,
+                           Supplier<MavenRepositoryConfiguration> settings) throws IOException {
         if (!Files.isRegularFile(file)) {
             System.err.println("micronaut: no " + Project.FILE_NAME + " in " + file.getParent());
             return 2;
@@ -96,18 +114,18 @@ final class UpgradeCommand {
         String written = Files.readString(file, StandardCharsets.UTF_8);
         Upgrade upgrade;
         try {
-            upgrade = upgrade(written, CommandVersions.CORE, CommandVersions.PLATFORM);
+            upgrade = upgrade(written, core, platform);
         } catch (IllegalArgumentException e) {
             System.err.println(COMMAND + file + ": " + e.getMessage());
             return 1;
         }
         if (upgrade.changes().isEmpty()) {
             System.out.println(PREFIX + "Nothing to upgrade: the project names no older Micronaut than this command has, Core "
-                + CommandVersions.CORE + " and platform " + CommandVersions.PLATFORM);
+                + core + " and platform " + platform);
             return 0;
         }
         upgrade.changes().forEach(change -> System.out.println(PREFIX + change));
-        String unresolvable = unresolvable(written, upgrade.description(), snapshotRepositoryAskedFor());
+        String unresolvable = unresolvable(written, upgrade.description(), snapshots, settings);
         if (unresolvable != null) {
             System.err.println(COMMAND + unresolvable);
             return 1;
@@ -294,11 +312,13 @@ final class UpgradeCommand {
      * @param written   a {@code package.json}
      * @param upgraded  that file after the upgrade
      * @param snapshots whether the snapshot repository is asked for, as the setting or the environment says, or null
+     * @param settings  the Maven settings of the user, read only where the upgrade writes a snapshot
      * @return why the project could not resolve a snapshot the upgrade writes, or null where it could: sync searches
-     *     no snapshot repository unless the environment asks for it, so only the repositories the project names, other
-     *     than Maven Central, could hold one
+     *     no snapshot repository unless the environment asks for it, so only a repository it searches other than Maven
+     *     Central could hold one: one the user's settings put before the project's, one the project names, or, where it
+     *     names none, one the user's settings name for every project
      */
-    static String unresolvable(String written, String upgraded, String snapshots) {
+    static String unresolvable(String written, String upgraded, String snapshots, Supplier<MavenRepositoryConfiguration> settings) {
         if (snapshots != null && Boolean.parseBoolean(snapshots.strip())) {
             return null;
         }
@@ -306,18 +326,41 @@ final class UpgradeCommand {
         Map<?, ?> after = micronautObject(upgraded);
         String snapshot = null;
         for (String key : List.of("core", "platform")) {
-            if (after.get(key) instanceof String version && version.endsWith("-SNAPSHOT") && !version.equals(before.get(key))) {
+            String version = versionOf(after.get(key));
+            if (version != null && version.endsWith("-SNAPSHOT") && !version.equals(versionOf(before.get(key)))) {
                 snapshot = version;
                 break;
             }
         }
-        if (snapshot == null || (after.get("repositories") instanceof List<?> repositories && repositories.stream()
-            .anyMatch(repository -> !(repository instanceof String name) || !name.strip().equalsIgnoreCase("mavenCentral")))) {
+        if (snapshot == null || searched(after, settings.get()).stream().anyMatch(repository -> !repository.strip().equalsIgnoreCase("mavenCentral"))) {
             return null;
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
             + " repository the project does not name, so npm install could not resolve it. Nothing was written: install a"
-            + " released @micronaut-projects/cli, or name the repositories in micronaut.repositories";
+            + " released @micronaut/cli, or name the repositories in micronaut.repositories";
+    }
+
+    // A version written as a string, or as an object with a version field
+    private static String versionOf(Object value) {
+        if (value instanceof String version) {
+            return version;
+        }
+        return value instanceof Map<?, ?> described && described.get("version") instanceof String version ? version : null;
+    }
+
+    // The repositories sync searches, as the resolver puts them together: those the user's settings put first, then
+    // those the project names, or those the user's settings name where the project names none, or Maven Central
+    private static List<String> searched(Map<?, ?> micronaut, MavenRepositoryConfiguration settings) {
+        List<String> searched = new ArrayList<>(settings.prependRepositories());
+        if (micronaut.get("repositories") instanceof List<?> named && !named.isEmpty()) {
+            // a repository that is not named as a string is read as one that could hold the snapshot
+            named.forEach(repository -> searched.add(repository instanceof String name ? name : String.valueOf(repository)));
+        } else if (!settings.repositories().isEmpty()) {
+            searched.addAll(settings.repositories());
+        } else {
+            searched.add("mavenCentral");
+        }
+        return searched;
     }
 
     private static Map<?, ?> micronautObject(String description) {
