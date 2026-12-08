@@ -42,6 +42,14 @@ public final class TypeScriptApplication {
         String port = System.getProperty("micronaut.server.port");
         if (port == null) {
             Files.write(Path.of("ran.txt"), List.of(args));
+            // what of the resources of the project its class path has
+            List<String> found = new java.util.ArrayList<>();
+            for (String name : List.of("application.json", "shared.txt", "package.json")) {
+                if (TypeScriptApplication.class.getClassLoader().getResource(name) != null) {
+                    found.add(name);
+                }
+            }
+            Files.write(Path.of("resources-found.txt"), found);
             return;
         }
         if (System.getenv(FAIL) != null) {
