@@ -123,7 +123,11 @@ final class TestResourcesSession {
             } catch (IOException | RuntimeException e) {
                 // a server that is still starting would otherwise be left behind, with nobody to stop it
                 factory.end();
-                deleteArtifacts(directory);
+                // what this start wrote is deleted, and what it did not, as the settings and argument file of a server
+                // that runs on another port when the port of this start is taken, is left to that server
+                if (factory.launching() || hasToken(directory, token)) {
+                    deleteArtifacts(directory);
+                }
                 throw new IllegalStateException("The server of test resources did not start: " + e.getMessage() + " Its output is in " + log, e);
             }
             // the session owns the server it launched, and no other: the library may connect to one that answers its
@@ -401,6 +405,15 @@ final class TestResourcesSession {
         }
     }
 
+    // whether the settings in the directory are those of a server started with the token
+    private static boolean hasToken(Path directory, String token) {
+        try {
+            return ServerUtils.readServerSettings(directory).flatMap(ServerSettings::getAccessToken).filter(token::equals).isPresent();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private static void deleteArtifacts(Path directory) {
         try {
             Files.deleteIfExists(directory.resolve("server.port"));
@@ -423,6 +436,7 @@ final class TestResourcesSession {
         private final Path argsFile;
         private final ProjectModel.TestResources configured;
         private Process process;
+        private boolean launching;
 
         Forked(Path java, Path log, Path port, Path argsFile, ProjectModel.TestResources configured) {
             this.java = java;
@@ -436,8 +450,14 @@ final class TestResourcesSession {
             return process;
         }
 
+        // whether the library asked for a server, which writes the argument file whether or not it launches
+        boolean launching() {
+            return launching;
+        }
+
         @Override
         public void startServer(ServerUtils.ProcessParameters parameters) throws IOException {
+            launching = true;
             writeArgfile(argsFile, buildArgfileLines(parameters, configured));
             List<String> command = new ArrayList<>();
             command.add(java.toString());

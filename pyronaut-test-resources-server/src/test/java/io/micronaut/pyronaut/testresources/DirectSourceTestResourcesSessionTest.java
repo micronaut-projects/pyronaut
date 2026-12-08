@@ -221,6 +221,7 @@ final class DirectSourceTestResourcesSessionTest {
             // a server that answers the stop with an error runs on, and keeps the port and token a later stop needs
             manager = new RecordingServerManager();
             manager.stopFailure = new IOException("the server answered 500");
+            RecordingServerManager failingManager = manager;
             Path failing = projectRoot.resolve("failing");
             Path settings = failing.resolve(".micronaut/test-resources/test-resources.properties");
             DirectSourceTestResourcesSession.open(failing, manager, line -> { }).close();
@@ -229,7 +230,28 @@ final class DirectSourceTestResourcesSessionTest {
             assertTrue(manager.running);
             assertEquals(manager.startedToken, ServerUtils.readServerSettings(settings.getParent()).flatMap(ServerSettings::getAccessToken).orElseThrow());
 
+            // as does one whose connection closed before it answered the stop, and which runs on
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("Connection reset");
+            Path dropped = projectRoot.resolve("dropped");
+            Path droppedSettings = dropped.resolve(".micronaut/test-resources/test-resources.properties");
+            DirectSourceTestResourcesSession.open(dropped, manager, line -> { }).close();
+            assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8)
+                .contains("Unable to stop direct-source Test Resources server: Connection reset, and the server still runs"), err::toString);
+            assertTrue(manager.running);
+            assertTrue(Files.exists(droppedSettings));
+
+            // where it ended as it closed the connection, it is gone, with its settings
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("Connection reset");
+            manager.endsAsTheConnectionCloses = true;
+            Path ended = projectRoot.resolve("ended");
+            DirectSourceTestResourcesSession.open(ended, manager, line -> { }).close();
+            assertFalse(manager.running);
+            assertFalse(Files.exists(ended.resolve(".micronaut/test-resources/test-resources.properties")));
+
             // and the stop is tried again with them
+            manager = failingManager;
             manager.stopFailure = null;
             int exit = new picocli.CommandLine(new PyronautTestResourcesServerMain(io.micronaut.pyronaut.config.model.python.PythonProject.reader(), manager))
                 .execute("stop", "--project-dir", failing.toString());
@@ -250,6 +272,8 @@ final class DirectSourceTestResourcesSessionTest {
         private boolean failStart;
         private boolean externalTokenOnStart;
         private IOException stopFailure;
+        // whether the server ends as the connection of a stop that fails closes
+        private boolean endsAsTheConnectionCloses;
 
         @Override
         public PyronautTestResourcesServerMain.ServerStatus start(
@@ -281,7 +305,7 @@ final class DirectSourceTestResourcesSessionTest {
         public boolean stop(Path settingsDir) throws IOException {
             stopCalls++;
             // a server that refuses the connection is gone, and one that answers with an error runs on
-            if (stopFailure != null && !(stopFailure instanceof java.net.ConnectException)) {
+            if (stopFailure != null && !(stopFailure instanceof java.net.ConnectException) && !endsAsTheConnectionCloses) {
                 throw stopFailure;
             }
             running = false;

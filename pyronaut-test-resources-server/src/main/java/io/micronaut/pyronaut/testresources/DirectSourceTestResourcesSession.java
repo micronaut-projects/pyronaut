@@ -48,6 +48,9 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static final String LOCK_FILE = "start.lock";
     private static final String ACCESS_TOKEN_PROPERTY = "micronaut.test.resources.server.access.token";
     private static final String STOP_FAILURE = "Unable to stop direct-source Test Resources server: ";
+    // how long a server whose connection closed as it was asked to stop is given to end, and how often it is asked
+    private static final long STOP_EXIT_WAIT_MILLIS = 5_000;
+    private static final long STOP_EXIT_POLL_MILLIS = 100;
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
     private static final String SERVER_CLASSPATH_MANIFEST =
@@ -273,12 +276,38 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             serverManager.stop(settingsDirectory);
             return true;
         } catch (IOException e) {
-            if (isAlreadyStoppedFailure(e)) {
+            if (isRefused(e)) {
                 return true;
+            }
+            // a connection that closed before the answer was read is the end of a server that stops as it answers,
+            // or of the connection alone: the server is asked whether it runs before what a later stop needs is gone
+            if (isDropped(e)) {
+                if (hasEnded()) {
+                    return true;
+                }
+                System.err.println(STOP_FAILURE + e.getMessage() + ", and the server still runs");
+                return false;
             }
             System.err.println(STOP_FAILURE + e.getMessage());
             return false;
         }
+    }
+
+    // whether the server of the settings no longer runs, within the time a server is given to end
+    private boolean hasEnded() {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(STOP_EXIT_WAIT_MILLIS);
+        while (serverManager.status(settingsDirectory).running()) {
+            if (System.nanoTime() - deadline >= 0) {
+                return false;
+            }
+            try {
+                Thread.sleep(STOP_EXIT_POLL_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private static ServerSettings readSettings(Path settingsDirectory) throws IOException {
@@ -343,23 +372,27 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         }
     }
 
-    private static boolean isAlreadyStoppedFailure(Throwable throwable) {
-        Throwable current = throwable;
-        while (current != null) {
-            if (current instanceof ConnectException) {
+    // whether nothing listens where the server did: it is gone
+    private static boolean isRefused(Throwable throwable) {
+        return causes(throwable, current -> current instanceof ConnectException || messageContains(current, "connection refused"));
+    }
+
+    // whether the connection closed before the answer to the stop was read
+    private static boolean isDropped(Throwable throwable) {
+        return causes(throwable, current -> messageContains(current, "connection reset") || messageContains(current, "unexpected end of file"));
+    }
+
+    private static boolean causes(Throwable throwable, java.util.function.Predicate<Throwable> test) {
+        for (Throwable current = throwable; current != null; current = current.getCause()) {
+            if (test.test(current)) {
                 return true;
             }
-            String message = current.getMessage();
-            if (message != null) {
-                String normalized = message.toLowerCase(Locale.ROOT);
-                // a server that ends as it answers the stop closes the connection
-                if (normalized.contains("connection refused") || normalized.contains("connection reset")
-                    || normalized.contains("unexpected end of file")) {
-                    return true;
-                }
-            }
-            current = current.getCause();
         }
         return false;
+    }
+
+    private static boolean messageContains(Throwable throwable, String text) {
+        String message = throwable.getMessage();
+        return message != null && message.toLowerCase(Locale.ROOT).contains(text);
     }
 }
