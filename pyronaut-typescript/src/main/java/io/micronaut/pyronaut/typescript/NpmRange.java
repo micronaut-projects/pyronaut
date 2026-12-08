@@ -33,14 +33,21 @@ import java.util.regex.Pattern;
  */
 final class NpmRange {
 
-    private static final String IDENTIFIERS = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
-    private static final Pattern VERSION = Pattern.compile("v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-(" + IDENTIFIERS + "))?(?:\\+" + IDENTIFIERS + ")?");
-    private static final Pattern PARTIAL = Pattern.compile("v?(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:-(" + IDENTIFIERS + "))?(?:\\+" + IDENTIFIERS + ")?)?)?");
+    // identifiers joined by dots, read as one run of their characters that identifiers() checks has no empty one: a
+    // repeated group of the expression would recurse once for each identifier
+    private static final String IDENTIFIERS = "[0-9A-Za-z.-]++";
+    private static final Pattern VERSION = Pattern.compile("v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-(" + IDENTIFIERS + "))?(?:\\+(" + IDENTIFIERS + "))?");
+    private static final Pattern PARTIAL = Pattern.compile("v?(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:\\.(\\d+|[xX*])(?:-(" + IDENTIFIERS + "))?(?:\\+(" + IDENTIFIERS + "))?)?)?");
     private static final Pattern OPERATOR = Pattern.compile("^(<=|>=|<|>|=|~>|~|\\^)");
     private static final Pattern HYPHEN = Pattern.compile("(\\S+)\\s+-\\s+(\\S+)");
     private static final Pattern SPACED_OPERATOR = Pattern.compile("(<=|>=|<|>|=|~>|~|\\^)\\s+");
 
     private final List<List<Comparator>> sets;
+
+    // whether a prerelease or build metadata, where there is one, is identifiers joined by dots, none of them empty
+    private static boolean identifiers(String text) {
+        return text == null || !(text.startsWith(".") || text.endsWith(".") || text.contains(".."));
+    }
 
     private NpmRange(List<List<Comparator>> sets) {
         this.sets = sets;
@@ -198,7 +205,7 @@ final class NpmRange {
 
         static Partial parse(String text) {
             Matcher matcher = PARTIAL.matcher(text);
-            if (!matcher.matches()) {
+            if (!matcher.matches() || !identifiers(matcher.group(4)) || !identifiers(matcher.group(5))) {
                 return null;
             }
             try {
@@ -259,7 +266,7 @@ final class NpmRange {
          */
         static Optional<Version> parse(String text) {
             Matcher matcher = text == null ? null : VERSION.matcher(text.trim());
-            if (matcher == null || !matcher.matches()) {
+            if (matcher == null || !matcher.matches() || !identifiers(matcher.group(4)) || !identifiers(matcher.group(5))) {
                 return Optional.empty();
             }
             try {
