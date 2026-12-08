@@ -2250,43 +2250,65 @@ public final class MicronautMain {
      * @param own       the node_modules of the project
      * @param libraries the directory of each library, with the npm packages it depends on and the range of versions
      *                  it names for each, null where it names none
-     * @return the node_modules to read packages from: the project's, and that of each library that has a package
-     *     there which none before it has
+     * @return the node_modules to read packages from: the project's, and, for a package of a library which none before
+     *     it has, the node_modules Node.js finds it in from the library: its own, or that of a directory above it
      * @throws IllegalStateException where the copy of a package a library is given is not one it accepts: the
      *     application runs with one copy of each package, that of the first of the node_modules that has it
      */
     static List<Path> npmRoots(Path own, Map<Path, Map<String, String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         libraries.forEach((directory, packages) -> {
-            Path installed = directory.resolve("node_modules");
-            boolean read = false;
             for (Map.Entry<String, String> declared : packages.entrySet()) {
                 String name = declared.getKey();
                 Path selected = roots.stream().map(root -> root.resolve(name)).filter(Files::isDirectory).findFirst().orElse(null);
-                if (selected == null) {
-                    read |= Files.isDirectory(installed.resolve(name));
-                } else {
-                    checkCompatible(name, declared.getValue(), directory, selected, installed.resolve(name));
+                Path installed = installedFor(directory, name);
+                if (selected != null) {
+                    checkCompatible(name, declared.getValue(), directory, selected, installed);
+                } else if (installed != null && !roots.contains(installed.getParent())) {
+                    roots.add(installed.getParent());
                 }
-            }
-            if (read) {
-                roots.add(installed);
             }
         });
         return roots;
+    }
+
+    // The copy of a package that Node.js finds from a library: in the node_modules of its directory or of the
+    // nearest directory above it that has one, as where a workspace the library is in has npm put it at its root
+    private static Path installedFor(Path library, String name) {
+        for (Path directory = library.toAbsolutePath(); directory != null; directory = directory.getParent()) {
+            if (directory.getFileName() != null && directory.getFileName().toString().equals("node_modules")) {
+                continue;
+            }
+            Path installed = directory.resolve("node_modules").resolve(name);
+            if (Files.isDirectory(installed)) {
+                return installed;
+            }
+        }
+        return null;
     }
 
     // A package a library depends on of which an earlier node_modules has a copy, the application's or that of a
     // library before it: the copy is the one the library gets at run time, and it is given it only where the copy
     // is in the range the library names, or, where that cannot be told, is the version npm installed for the library
     private static void checkCompatible(String name, String range, Path library, Path selected, Path own) {
-        boolean installed = Files.isDirectory(own);
+        boolean installed = own != null;
         try {
             if (installed && Files.isSameFile(selected, own)) {
                 return;
             }
         } catch (IOException e) {
             // read below as two copies
+        }
+        // a package named for another, as npm:other@1.0.0 installs other under the name, is that other package
+        String expected = aliased(range).orElse(name);
+        String given = packageName(selected);
+        String theirName = installed ? packageName(own) : null;
+        if (given != null && (!given.equals(expected) || theirName != null && !given.equals(theirName))) {
+            throw new IllegalStateException("The npm package " + name + " is " + given + " in " + selected + ", and the library in " + library
+                + " depends on it as " + (range == null ? "nothing npm reads as a range" : range)
+                + (theirName != null ? ", for which npm installed " + theirName + " in " + own : "")
+                + ". The application runs with one copy of each package, and that one is another package than the library's: install " + name
+                + " as the same package for the application and its libraries");
         }
         String version = packageVersion(selected);
         Optional<Boolean> accepted = NpmRange.parse(range).flatMap(parsed -> parsed.includes(version));
@@ -2309,12 +2331,30 @@ public final class MicronautMain {
     }
 
     private static String packageVersion(Path directory) {
+        return manifestValue(directory, "version");
+    }
+
+    private static String packageName(Path directory) {
+        return manifestValue(directory, "name");
+    }
+
+    private static String manifestValue(Path directory, String key) {
         try {
             return Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described
-                && described.get("version") instanceof String version ? version : null;
+                && described.get(key) instanceof String value ? value : null;
         } catch (IOException | IllegalArgumentException e) {
             return null;
         }
+    }
+
+    // The package an alias of npm installs, as npm:codec@1.0.0 and npm:@scope/codec@^1 do
+    private static Optional<String> aliased(String range) {
+        if (range == null || !range.startsWith("npm:")) {
+            return Optional.empty();
+        }
+        String target = range.substring("npm:".length()).trim();
+        int version = target.indexOf('@', 1);
+        return Optional.of(version < 0 ? target : target.substring(0, version)).filter(found -> !found.isEmpty());
     }
 
     // A package that is a link to a directory in no node_modules: one that npm linked, as it is worked on
