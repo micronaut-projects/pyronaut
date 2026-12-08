@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +37,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -195,38 +197,103 @@ class MicronautMainTest {
 
     @Test
     void aPackageALibraryHasInstalledForItselfIsReadFromItsNodeModules() throws IOException {
-        Path own = Files.createDirectories(directory.resolve("app/node_modules/zod"));
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "4.1.0");
         Path library = directory.resolve("library");
-        Files.createDirectories(library.resolve("node_modules/dayjs"));
+        installed(library.resolve("node_modules"), "dayjs", "1.11.13");
         Path other = directory.resolve("other");
-        Files.createDirectories(other.resolve("node_modules/zod"));
+        installed(other.resolve("node_modules"), "zod", "4.1.0");
 
-        assertEquals(List.of(own.getParent(), library.resolve("node_modules")),
-            MicronautMain.npmRoots(own.getParent(), Map.of(library, List.of("zod", "dayjs"))));
+        assertEquals(List.of(own, library.resolve("node_modules")),
+            MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.0.0", "dayjs", "^1.11.0"))));
         // a library whose packages npm put beside the application's adds nothing
-        assertEquals(List.of(own.getParent()), MicronautMain.npmRoots(own.getParent(), Map.of(other, List.of("zod"))));
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(other, ranges("zod", "^4.1.0"))));
     }
 
     @Test
-    void aPackageTheApplicationAndALibraryHaveInVersionsThatAreNotCompatibleIsRefusedWithBoth() throws IOException {
+    void aPackageTheApplicationHasInAVersionOutOfTheRangeOfALibraryIsRefusedWithBoth() throws IOException {
         Path own = directory.resolve("app/node_modules");
-        Files.createDirectories(own.resolve("zod"));
-        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        installed(own, "zod", "4.0.0");
         Path library = directory.resolve("library");
-        Files.createDirectories(library.resolve("node_modules/zod"));
-        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"3.24.2\" }");
+        installed(library.resolve("node_modules"), "zod", "4.5.1");
 
+        // the same major version, and yet the library compiled against what 4.5 added
         IllegalStateException refused = assertThrows(IllegalStateException.class,
-            () -> MicronautMain.npmRoots(own, Map.of(library, List.of("zod"))));
-        assertTrue(refused.getMessage().contains("4.1.0 in " + own.resolve("zod")), refused.getMessage());
-        assertTrue(refused.getMessage().contains("3.24.2 in " + library.resolve("node_modules/zod")), refused.getMessage());
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.5.0"))));
+        assertTrue(refused.getMessage().contains("zod is 4.0.0 in " + own.resolve("zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("library in " + library + " depends on it in ^4.5.0"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("4.5.1 in " + library.resolve("node_modules/zod")), refused.getMessage());
 
-        // a version npm would give the library in its place is the application's
-        Files.writeString(library.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.0.2\" }");
-        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, List.of("zod"))));
-        assertEquals("4", MicronautMain.compatibility("4.1.0-beta.1"));
-        assertEquals("0.3", MicronautMain.compatibility("0.3.9"));
-        assertEquals("0.0.4", MicronautMain.compatibility("0.0.4"));
+        // a version in the range of the library is the one it is given
+        installed(own, "zod", "4.6.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.5.0"))));
+        // and one the library has no copy of its own of is held to its range all the same
+        Path bare = Files.createDirectories(directory.resolve("bare"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("zod", "^3.0.0"))));
+    }
+
+    @Test
+    void aPackageTwoLibrariesHaveInVersionsTheOtherDoesNotAcceptIsRefused() throws IOException {
+        // the application has no copy: the first library's is the one both are given
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        Path first = directory.resolve("first");
+        installed(first.resolve("node_modules"), "zod", "3.24.2");
+        Path second = directory.resolve("second");
+        installed(second.resolve("node_modules"), "zod", "4.1.0");
+        Map<Path, Map<String, String>> libraries = new LinkedHashMap<>();
+        libraries.put(first, ranges("zod", "^3.24.0"));
+        libraries.put(second, ranges("zod", "^4.0.0"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, libraries));
+        assertTrue(refused.getMessage().contains("zod is 3.24.2 in " + first.resolve("node_modules/zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("library in " + second + " depends on it in ^4.0.0"), refused.getMessage());
+
+        // a version of the first that the second accepts is the one both are given
+        libraries.put(second, ranges("zod", "^3.20.0 || ^4.0.0"));
+        assertEquals(List.of(own, first.resolve("node_modules")), MicronautMain.npmRoots(own, libraries));
+    }
+
+    @Test
+    void aPackageWhoseRangeCannotBeReadIsToBeTheVersionNpmInstalledForTheLibrary() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "4.1.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "4.1.1");
+
+        for (String range : new String[] {"latest", "file:../zod", "npm:zod@^4.0.0"}) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("zod", range))), range);
+            assertTrue(refused.getMessage().contains("4.1.0 in " + own.resolve("zod")), refused.getMessage());
+            assertTrue(refused.getMessage().contains("4.1.1 in " + library.resolve("node_modules/zod")), refused.getMessage());
+        }
+        installed(library.resolve("node_modules"), "zod", "4.1.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "latest"))));
+    }
+
+    @Test
+    void theRangeOfEachPackageIsReadFromTheDependenciesOfTheLibrary() throws IOException {
+        Path file = Files.writeString(directory.resolve("package.json"), "{ \"dependencies\": { \"zod\": \"^4.5.0\", \"dayjs\": 1 } }");
+
+        Map<String, String> ranges = MicronautMain.npmRanges(file, List.of("zod", "dayjs", "left-pad"));
+        assertEquals("^4.5.0", ranges.get("zod"));
+        assertNull(ranges.get("dayjs"));
+        assertNull(ranges.get("left-pad"));
+        assertEquals(List.of("zod", "dayjs", "left-pad"), List.copyOf(ranges.keySet()));
+    }
+
+    // The ranges a library names, by package
+    private static Map<String, String> ranges(String... named) {
+        Map<String, String> ranges = new LinkedHashMap<>();
+        for (int i = 0; i < named.length; i += 2) {
+            ranges.put(named[i], named[i + 1]);
+        }
+        return ranges;
+    }
+
+    // Writes a package as npm installs one
+    private static void installed(Path nodeModules, String name, String version) throws IOException {
+        Files.createDirectories(nodeModules.resolve(name));
+        Files.writeString(nodeModules.resolve(name).resolve("package.json"), "{ \"name\": \"" + name + "\", \"version\": \"" + version + "\" }");
     }
 
     @Test

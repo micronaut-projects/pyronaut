@@ -24,7 +24,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -86,7 +85,8 @@ class MetadataRepositoryDownloadTest {
     @Test
     void anArchiveIsDownloadedAndAFailureIsSaid() throws IOException {
         byte[] archive = archive();
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        // the address the client connects to: a JVM that prefers IPv6 would otherwise bind ::1
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/metadata.zip", exchange -> {
             exchange.sendResponseHeaders(200, archive.length);
             try (OutputStream body = exchange.getResponseBody()) {
