@@ -78,24 +78,24 @@ final class ExternalBuildResolver {
                 mavenSourceDirectory(root, "project.build.testSourceDirectory", "testSourceDirectory", "src/test/java", offline, localRepository),
                 directories(root, "src/main/resources"), directories(root, "src/test/resources")
             ) : gradleSourceSets.sourceSets();
-            List<Path> mainSources = orDirectory(sourceSets.get(0), root, "src/main/java");
-            List<Path> testSources = orDirectory(sourceSets.get(1), root, "src/test/java");
-            List<Path> mainResources = resources(kind, mavenModel, root, sourceSets.get(2), "main", "src/main/resources");
-            List<Path> testResources = resources(kind, mavenModel, root, sourceSets.get(3), "test", "src/test/resources");
+            List<Path> mainSources = sourceSets.get(0).isEmpty() ? directories(root, "src/main/java") : sourceSets.get(0);
+            List<Path> testSources = sourceSets.get(1).isEmpty() ? directories(root, "src/test/java") : sourceSets.get(1);
+            List<Path> mainResources = kind == ProjectKind.MAVEN ? mavenResources(mavenModel, root, "main", "src/main/resources") : (sourceSets.get(2).isEmpty() ? resourceDirectory(root, "src/main/resources") : sourceSets.get(2));
+            List<Path> testResources = kind == ProjectKind.MAVEN ? mavenResources(mavenModel, root, "test", "src/test/resources") : (sourceSets.get(3).isEmpty() ? resourceDirectory(root, "src/test/resources") : sourceSets.get(3));
             System.err.println("Resolving " + kind.name() + " compile dependencies...");
-            List<Path> build = resolveClasspath(root, kind, BUILD_SCOPE, offline, localRepository);
+            List<Path> build = resolveClasspath(root, kind, "build", offline, localRepository);
             System.err.println("Resolving " + kind.name() + " runtime dependencies...");
             List<Path> runtime = resolveClasspath(root, kind, "runtime", offline, localRepository);
             System.err.println("Resolving " + kind.name() + " test dependencies...");
             List<Path> test = resolveClasspath(root, kind, "test", offline, localRepository);
             System.err.println("Resolving " + kind.name() + " annotation processors...");
             List<Path> annotationProcessors = kind == ProjectKind.GRADLE
-                ? resolveClasspath(root, kind, ANNOTATION_PROCESSOR_SCOPE, offline, localRepository)
+                ? resolveClasspath(root, kind, "annotationProcessor", offline, localRepository)
                 : resolveMavenAnnotationProcessors(root, mavenModel, build, offline, localRepository);
             boolean testResourcesEnabled = kind == ProjectKind.GRADLE
                 ? gradleSourceSets.testResourcesEnabled() : testResourcesEnabled(mavenModel);
             List<Path> testResourcesClasspath = testResourcesEnabled
-                ? resolveClasspath(root, kind, TEST_RESOURCES_SCOPE, offline, localRepository) : List.of();
+                ? resolveClasspath(root, kind, "testResources", offline, localRepository) : List.of();
             List<Path> managedDevelopmentSupport = managedResolver.resolveManagedDevelopmentSupport(
                 localRepository == null ? MavenClasspathResolver.resolveLocalMavenRepository() : localRepository,
                 offline,
@@ -323,20 +323,6 @@ final class ExternalBuildResolver {
         return result.isEmpty() ? resourceDirectory(root, fallback) : result;
     }
 
-    // The directories a build names, or the conventional one where it names none
-    static List<Path> orDirectory(List<Path> configured, Path root, String fallback) {
-        return configured.isEmpty() ? directories(root, fallback) : configured;
-    }
-
-    // The resource directories of a source set: those of the Maven model, or those Gradle names, or the conventional one
-    static List<Path> resources(ProjectKind kind, org.w3c.dom.Document mavenModel, Path root, List<Path> gradleResources,
-                                String mavenScope, String fallback) {
-        if (kind == ProjectKind.MAVEN) {
-            return mavenResources(mavenModel, root, mavenScope, fallback);
-        }
-        return gradleResources.isEmpty() ? resourceDirectory(root, fallback) : gradleResources;
-    }
-
     private static List<Path> resourceDirectory(Path root, String relative) {
         return List.of(root.resolve(relative).toAbsolutePath().normalize());
     }
@@ -378,7 +364,7 @@ final class ExternalBuildResolver {
             NodeList plugins = effectiveDocument.getElementsByTagName("plugin");
             for (int i = 0; i < plugins.getLength(); i++) {
                 var plugin = plugins.item(i);
-                if (!"maven-compiler-plugin".equals(childText(plugin, ARTIFACT_ID))) {
+                if (!"maven-compiler-plugin".equals(childText(plugin, "artifactId"))) {
                     continue;
                 }
                 NodeList paths = ((org.w3c.dom.Element) plugin).getElementsByTagName("path");
@@ -388,8 +374,8 @@ final class ExternalBuildResolver {
                     if (parent == null || !"annotationProcessorPaths".equals(parent.getNodeName())) {
                         continue;
                     }
-                    String group = childText(path, GROUP_ID);
-                    String artifact = childText(path, ARTIFACT_ID);
+                    String group = childText(path, "groupId");
+                    String artifact = childText(path, "artifactId");
                     String version = childText(path, "version");
                     if (group != null && artifact != null && version != null && !version.contains("${")) {
                         coordinates.add(new String[] {group, artifact, version});
@@ -561,7 +547,7 @@ final class ExternalBuildResolver {
             case "test" -> "testRuntimeClasspath";
             case TEST_RESOURCES_SCOPE -> "testResourcesService";
             case BUILD_SCOPE -> "compileClasspath";
-            case ANNOTATION_PROCESSOR_SCOPE -> "annotationProcessor";
+            case ANNOTATION_PROCESSOR_SCOPE -> ANNOTATION_PROCESSOR_SCOPE;
             default -> "runtimeClasspath";
         };
         String outputPath = output.toString().replace("\\", "\\\\");
@@ -671,8 +657,8 @@ final class ExternalBuildResolver {
     private static List<MavenDependency> directMavenDependencies(Element dependencies) {
         List<MavenDependency> result = new ArrayList<>();
         for (Element dependency : directDependencyElements(dependencies)) {
-            String group = childText(dependency, GROUP_ID);
-            String artifact = childText(dependency, ARTIFACT_ID);
+            String group = childText(dependency, "groupId");
+            String artifact = childText(dependency, "artifactId");
             String version = childText(dependency, "version");
             if (group != null && artifact != null) {
                 result.add(new MavenDependency(group, artifact, version));
@@ -700,7 +686,7 @@ final class ExternalBuildResolver {
 
     private static String testResourcesVersion(List<Element> dependencies) {
         for (Element dependency : dependencies) {
-            String artifact = childText(dependency, ARTIFACT_ID);
+            String artifact = childText(dependency, "artifactId");
             String version = childText(dependency, "version");
             if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
                 && ("micronaut-test-resources-server".equals(artifact)
@@ -733,9 +719,9 @@ final class ExternalBuildResolver {
             existing.put(key, dependency);
             return;
         }
-        Element dependency = element(document, dependencies, DEPENDENCY);
-        appendText(document, dependency, GROUP_ID, group);
-        appendText(document, dependency, ARTIFACT_ID, artifact);
+        Element dependency = element(document, dependencies, "dependency");
+        appendText(document, dependency, "groupId", group);
+        appendText(document, dependency, "artifactId", artifact);
         if (version != null && !version.isBlank()) {
             appendText(document, dependency, "version", version);
         }
@@ -759,14 +745,14 @@ final class ExternalBuildResolver {
         for (int index = 0; index < children.getLength(); index++) {
             if (children.item(index) instanceof Element exclusion
                 && "exclusion".equals(exclusion.getLocalName() == null ? exclusion.getNodeName() : exclusion.getLocalName())
-                && group.equals(childText(exclusion, GROUP_ID))
-                && artifact.equals(childText(exclusion, ARTIFACT_ID))) {
+                && group.equals(childText(exclusion, "groupId"))
+                && artifact.equals(childText(exclusion, "artifactId"))) {
                     return;
             }
         }
         Element exclusion = element(document, exclusions, "exclusion");
-        appendText(document, exclusion, GROUP_ID, group);
-        appendText(document, exclusion, ARTIFACT_ID, artifact);
+        appendText(document, exclusion, "groupId", group);
+        appendText(document, exclusion, "artifactId", artifact);
         exclusions.appendChild(exclusion);
     }
 
@@ -774,7 +760,7 @@ final class ExternalBuildResolver {
         List<Element> result = new ArrayList<>();
         NodeList children = dependencies.getChildNodes();
         for (int index = 0; index < children.getLength(); index++) {
-            if (children.item(index) instanceof Element element && DEPENDENCY.equals(element.getLocalName() == null ? element.getNodeName() : element.getLocalName())) {
+            if (children.item(index) instanceof Element element && "dependency".equals(element.getLocalName() == null ? element.getNodeName() : element.getLocalName())) {
                 result.add(element);
             }
         }
@@ -782,7 +768,7 @@ final class ExternalBuildResolver {
     }
 
     private static String dependencyKey(Element dependency) {
-        return childText(dependency, GROUP_ID) + ":" + childText(dependency, ARTIFACT_ID);
+        return childText(dependency, "groupId") + ":" + childText(dependency, "artifactId");
     }
 
     private static Element directChild(Element parent, String name) {

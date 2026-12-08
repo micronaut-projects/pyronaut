@@ -349,17 +349,42 @@ class ExternalBuildResolverTest {
     }
 
     @Test
-    void theDirectoriesOfASourceSetAreThoseTheBuildNamesOrTheConventionalOnes(@TempDir Path root) throws Exception {
-        Path conventional = Files.createDirectories(root.resolve("src/main/resources"));
-        Path named = Files.createDirectories(root.resolve("custom"));
-        assertEquals(List.of(named), ExternalBuildResolver.orDirectory(List.of(named), root, "src/main/resources"));
-        assertEquals(List.of(conventional), ExternalBuildResolver.orDirectory(List.of(), root, "src/main/resources"));
-        assertEquals(List.of(named), ExternalBuildResolver.resources(ProjectKind.GRADLE, null, root, List.of(named), "main", "src/main/resources"));
-        assertEquals(List.of(conventional.toAbsolutePath()),
-            ExternalBuildResolver.resources(ProjectKind.GRADLE, null, root, List.of(), "main", "src/main/resources").stream().map(Path::toAbsolutePath).toList());
-        // a Maven project without resources in its model has the conventional directory
-        assertEquals(List.of(conventional.toAbsolutePath()),
-            ExternalBuildResolver.resources(ProjectKind.MAVEN, null, root, List.of(), "main", "src/main/resources").stream().map(Path::toAbsolutePath).toList());
+    void theVersionOfAServerOrClientNamedOnlyInDependencyManagementOrAsTheThinServerIsTheOneUsed() throws Exception {
+        var root = Files.createTempDirectory("pyronaut-maven-test-resources-managed-server");
+        var effectivePom = root.resolve("effective-pom.xml");
+        // no direct server or client: the version dependency management names is the one
+        Files.writeString(effectivePom, """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+              <dependencyManagement>
+                <dependencies>
+                  <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-client</artifactId><version>4.1.0</version></dependency>
+                </dependencies>
+              </dependencyManagement>
+            </project>
+            """);
+        ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+        String managed = Files.readString(effectivePom);
+        String dependencies = managed.substring(managed.indexOf("</dependencyManagement>"));
+        assertTrue(dependencies.contains("<artifactId>micronaut-test-resources-server</artifactId>"), managed);
+        assertTrue(dependencies.contains("<version>4.1.0</version>"), managed);
+
+        // a direct thin server names the version too
+        Files.writeString(effectivePom, """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+              <dependencies>
+                <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server-thin</artifactId><version>4.3.1</version></dependency>
+              </dependencies>
+            </project>
+            """);
+        ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+        String thin = Files.readString(effectivePom);
+        assertTrue(thin.contains("<artifactId>micronaut-test-resources-server-thin</artifactId>"), thin);
+        assertTrue(thin.contains("<version>4.3.1</version>"), thin);
+        assertFalse(thin.contains("<artifactId>micronaut-test-resources-server</artifactId>"), thin);
     }
 
     /**
