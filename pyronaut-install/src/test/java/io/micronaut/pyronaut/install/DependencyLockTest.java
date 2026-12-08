@@ -560,6 +560,43 @@ final class DependencyLockTest {
     }
 
     @Test
+    void aLockThatIsCheckedRefusesASnapshotThatWasPublishedAgainAndLeavesTheFile() throws IOException {
+        Path lockFile = tempDir.resolve("micronaut.lock");
+        DependencyLock first = DependencyLock.keep(lockFile, MICRONAUT, false, false);
+        first.artifactResolved(artifact("com.example:release:1.0", "release"), REPOSITORY);
+        first.artifactResolved(artifact("com.example:snapshot:1.0-SNAPSHOT", "snapshot"), REPOSITORY);
+        first.write();
+        String locked = Files.readString(lockFile);
+
+        // what is listed and the same file passes, and what is not listed is left out
+        DependencyLock same = DependencyLock.checking(lockFile, MICRONAUT);
+        assertEquals(DependencyLock.Mode.VERIFY, same.mode());
+        same.artifactResolved(artifact("com.example:snapshot:1.0-SNAPSHOT", "snapshot"), REPOSITORY);
+        same.artifactResolved(artifact("com.example:unlisted:1.0", "unlisted"), REPOSITORY);
+        same.check();
+
+        // a snapshot published again is another file than the one locked, which a check does not take
+        DependencyLock republished = DependencyLock.checking(lockFile, MICRONAUT);
+        republished.artifactResolved(artifact("com.example:snapshot:1.0-SNAPSHOT", "published again"), REPOSITORY);
+        String snapshot = assertThrows(ProjectModelException.class, republished::check).getMessage();
+        assertTrue(snapshot.contains("com.example:snapshot:jar:1.0-SNAPSHOT does not match micronaut.lock"), snapshot);
+        assertTrue(snapshot.contains("A snapshot that was published again"), snapshot);
+        assertEquals(locked, Files.readString(lockFile));
+
+        // nor a release that is another file
+        DependencyLock tampered = DependencyLock.checking(lockFile, MICRONAUT);
+        tampered.artifactResolved(artifact("com.example:release:1.0", "another file"), null);
+        String release = assertThrows(ProjectModelException.class, tampered::check).getMessage();
+        assertTrue(release.contains("com.example:release:jar:1.0 does not match micronaut.lock"), release);
+        assertEquals(locked, Files.readString(lockFile));
+
+        // and with no lock file there is nothing to check
+        DependencyLock none = DependencyLock.checking(tempDir.resolve("absent.lock"), MICRONAUT);
+        none.artifactResolved(artifact("com.example:release:1.0", "release"), REPOSITORY);
+        none.check();
+    }
+
+    @Test
     void aLockThatIsKeptRefusesAnotherFileOfAReleaseAndTakesTheOneOfASnapshot() throws IOException {
         Path lockFile = tempDir.resolve("micronaut.lock");
         DependencyLock first = DependencyLock.keep(lockFile, MICRONAUT, false, false);
