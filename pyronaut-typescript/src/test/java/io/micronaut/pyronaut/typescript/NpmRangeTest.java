@@ -109,6 +109,13 @@ class NpmRangeTest {
         assertTrue(version("1.0.0-rc.1").compareTo(version("1.0.0")) < 0);
         assertTrue(version("1.0.0-beta.99999999999999999999").compareTo(version("1.0.0-beta.100000000000000000000")) < 0);
         assertEquals(0, version("1.0.0+build.1").compareTo(version("1.0.0+build.2")));
+        // an empty identifier is no version, and a long prerelease is read without a stack that grows with it
+        for (String invalid : new String[] {"1.0.0-alpha..1", "1.0.0-.alpha", "1.0.0-alpha.", "1.0.0+build..1", "1.0.0+"}) {
+            assertTrue(NpmRange.Version.parse(invalid).isEmpty(), invalid);
+        }
+        assertTrue(NpmRange.parse("^1.0.0-alpha..1").isEmpty());
+        String identifiers = String.join(".", java.util.Collections.nCopies(100_000, "a"));
+        assertEquals(0, version("1.0.0-" + identifiers).compareTo(version("1.0.0-" + identifiers)));
     }
 
     private static NpmRange.Version version(String text) {
