@@ -316,9 +316,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        if (Files.isDirectory(project.resources())) {
-            resources.add(project.resources());
-        }
+        resources.addAll(project.resourceRoots());
         Path packager = packagerLibraries();
         if (packager != null) {
             // The packager copies its launcher from the jar it is loaded from, which a native executable is not: it
@@ -701,9 +699,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        if (Files.isDirectory(project.resources())) {
-            roots.add(project.resources());
-        }
+        roots.addAll(project.resourceRoots());
         return roots;
     }
 

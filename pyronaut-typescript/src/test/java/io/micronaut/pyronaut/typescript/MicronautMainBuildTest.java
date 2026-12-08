@@ -164,6 +164,28 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void buildAndRunHaveTheResourcesOfTheDirectoriesTheProjectAddsAndNotTheProjectItself() throws IOException {
+        String described = Files.readString(project.resolve(Project.FILE_NAME));
+        Files.writeString(project.resolve(Project.FILE_NAME), described.replace("\"sources\": { ",
+            "\"sources\": { \"additionalResources\": [\"shared\", \"\"], "));
+        Files.writeString(Files.createDirectories(project.resolve("shared")).resolve("shared.txt"), "only here");
+        // resolved before, as for the project the other tests have
+        Files.writeString(project.resolve(".micronaut/resolved/sync.sha256"), MicronautMain.syncInputs(Project.load(project),
+            MicronautMain.Options.parse(new String[] {"sync", "--offline"}), project.resolve("micronaut.lock"), localRepository));
+
+        assertEquals(0, command("run"), this::err);
+        assertEquals(List.of("application.json", "shared.txt"), Files.readAllLines(project.resolve("resources-found.txt")));
+
+        assertEquals(0, command("build"), this::err);
+        try (java.util.zip.ZipFile jar = new java.util.zip.ZipFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            // each directory of resources is a root of its own in the jar
+            List<String> entries = jar.stream().map(java.util.zip.ZipEntry::getName).toList();
+            assertTrue(entries.stream().anyMatch(name -> name.endsWith("/shared.txt")), entries::toString);
+            assertFalse(entries.stream().anyMatch(name -> name.endsWith("/package.json") || name.endsWith("/src/main.ts")), entries::toString);
+        }
+    }
+
+    @Test
     void runStartsTheApplicationWithItsArguments() throws IOException {
         assertEquals(0, command("run", "--", "--port", "8081"), this::err);
 

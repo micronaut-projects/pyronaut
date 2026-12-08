@@ -136,13 +136,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return roots(testResources(), model.settings().sources().additionalTestResources());
     }
 
-    // a blank directory of the project is its default one, as resources() and testResources() read it
+    // a blank directory of the project is its default one, as resources() and testResources() read it, and a blank
+    // one it adds is none: it would put the whole of the project on the class path
     private List<Path> roots(Path first, List<String> others) {
         List<Path> roots = new ArrayList<>();
         List<Path> named = new ArrayList<>();
         named.add(first);
         if (others != null) {
-            others.forEach(name -> named.add(directory.resolve(name)));
+            others.stream().filter(name -> name != null && !name.isBlank()).forEach(name -> named.add(directory.resolve(name)));
         }
         for (Path name : named) {
             Path root = name.normalize();

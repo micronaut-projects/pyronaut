@@ -115,6 +115,18 @@ class ProjectTest {
     }
 
     @Test
+    void aBlankAdditionalResourceDirectoryAddsNotTheProjectItself() throws IOException {
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"sources\": { \"additionalResources\": [\"\", \" \"], \"additionalTestResources\": [\"\"] } } }");
+        Files.createDirectories(directory.resolve("resources"));
+        Project project = Project.load(directory);
+
+        assertEquals(List.of(project.resources()), project.resourceRoots());
+        assertEquals(List.of(), project.testResourceRoots());
+        assertFalse(MicronautMain.resourceRoots(project, "test").contains(project.directory()));
+    }
+
+    @Test
     void theAdditionalResourceDirectoriesAreFoundInTheirOwnScope() throws IOException {
         Files.writeString(directory.resolve("package.json"),
             "{ \"micronaut\": { \"sources\": { \"additionalResources\": [\"shared\"], \"additionalTestResources\": [\"more-fixtures\", \"absent\"] } } }");
