@@ -143,14 +143,16 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
               "$defs": {
                 "Named": {"type": "object", "properties": {"x": {}}, "minProperties": 1},
                 "Closed": {"type": "object", "additionalProperties": false},
-                "Port": {"type": "integer", "minimum": 5}
+                "Port": {"type": "integer", "minimum": 5},
+                "Sealed": {"type": "object", "unevaluatedProperties": false}
               },
               "type": "object",
               "properties": {
                 "named": {"$ref": "#/$defs/Named", "minProperties": 0, "unevaluatedProperties": false},
                 "closed": {"$ref": "#/$defs/Closed", "properties": {"y": {}}},
                 "port": {"$ref": "#/$defs/Port", "minimum": 1},
-                "other": {"$ref": "#/$defs/Port", "maximum": 9}
+                "other": {"$ref": "#/$defs/Port", "maximum": 9},
+                "sealed": {"$ref": "#/$defs/Sealed", "allOf": [{"properties": {"x": {}}}]}
               }
             }
             """;
@@ -171,6 +173,9 @@ class MicronautApplicationJsonSchemaBundlerRegressionTest {
         accepted.put("{\"port\": 3}", false);
         accepted.put("{\"other\": 7}", true);
         accepted.put("{\"other\": 10}", false);
+        // what the keywords beside a reference evaluate is not evaluated within the definition it refers to
+        accepted.put("{\"sealed\": {}}", true);
+        accepted.put("{\"sealed\": {\"x\": 1}}", false);
         accepted.forEach((value, expected) -> {
             assertEquals(expected, sourceSchema.validate(value, InputFormat.JSON).isEmpty(), "source: " + value);
             assertEquals(expected, bundledSchema.validate("{\"demo\": " + value + "}", InputFormat.JSON).isEmpty(),
