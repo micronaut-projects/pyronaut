@@ -51,6 +51,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private static final String OWNED_SESSION_FILE = "__pyronaut__/test-resources-session.json";
     // where a server of test resources listens, on this machine
     private static final String LOCALHOST = "http://localhost:";
+    // the type the server of test resources answers in, and the header of what it writes in it
+    private static final String BINARY_TYPE = "application/x-test-resources+binary";
+    private static final byte[] BINARY_HEADER = {'T', 'R', 'B', '1'};
     private static final String LOGS_DIRECTORY = "logs";
     private static final String SERVER_LOG_FILE = "test-resources.log";
     private static final String LOGS_DIR_SYSTEM_PROPERTY = "pyronaut.test-resources.logs-dir";
@@ -529,11 +532,11 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             }
             Integer explicitPort = request.explicitPort();
             if (written.isPresent() && (explicitPort == null || written.get().getPort() == explicitPort)
-                && matchesServerIdentity(written.get().getPort(), written.get().getAccessToken().orElse(null))) {
+                && answersInBinary(written.get().getPort(), written.get().getAccessToken().orElse(null))) {
                 return written;
             }
             // a server on the port of the project that asks for no token, as the build tools take one
-            if (explicitPort != null && ServerUtils.isServerStarted(explicitPort) && matchesServerIdentity(explicitPort, request.accessToken())) {
+            if (explicitPort != null && ServerUtils.isServerStarted(explicitPort) && answersInBinary(explicitPort, request.accessToken())) {
                 ServerSettings settings = new ServerSettings(explicitPort, request.accessToken(), request.clientTimeout(), request.idleTimeoutMinutes());
                 ServerUtils.writeServerSettings(request.settingsDir(), settings);
                 return Optional.of(settings);
@@ -554,8 +557,32 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         }
 
         static boolean matchesServerIdentity(int port, String accessToken) {
+            return probe(port, accessToken).map(response -> {
+                String type = response.headers().firstValue("Content-Type").orElse("");
+                String body = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+                return type.contains("application/x-test-resources") || body.trim().startsWith("[");
+            }).orElse(false);
+        }
+
+        /**
+         * @param port        the port a server may listen on
+         * @param accessToken the token it is asked with, if any
+         * @return whether a server of test resources answers there to the token in its own type, its body that type's
+         *     header: what a start attaches to without the build tools, which check what answers in JSON themselves
+         */
+        static boolean answersInBinary(int port, String accessToken) {
+            return probe(port, accessToken).map(response -> {
+                byte[] body = response.body();
+                return response.headers().firstValue("Content-Type").orElse("").startsWith(BINARY_TYPE)
+                    && body.length >= BINARY_HEADER.length
+                    && java.util.Arrays.equals(body, 0, BINARY_HEADER.length, BINARY_HEADER, 0, BINARY_HEADER.length);
+            }).orElse(false);
+        }
+
+        // what the server on the port answers a request for its entries with, where it answers with a success
+        private static Optional<java.net.http.HttpResponse<byte[]>> probe(int port, String accessToken) {
             if (port <= 0) {
-                return false;
+                return Optional.empty();
             }
             try {
                 java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
@@ -565,24 +592,22 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     .uri(java.net.URI.create(LOCALHOST + port + "/requirements/entries"))
                     .timeout(java.time.Duration.ofSeconds(1))
                     // the only type the controller of test resources produces: it refuses any other a request accepts
-                    .header("Accept", "application/x-test-resources+binary")
+                    .header("Accept", BINARY_TYPE)
                     .GET();
                 if (accessToken != null && !accessToken.isBlank()) {
                     request.header("Access-Token", accessToken);
                 }
-                java.net.http.HttpResponse<String> response = client.send(
-                    request.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                java.net.http.HttpResponse<byte[]> response = client.send(
+                    request.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    return false;
+                    return Optional.empty();
                 }
-                String body = response.body();
-                String type = response.headers().firstValue("Content-Type").orElse("");
-                return type.contains("application/x-test-resources") || body != null && body.trim().startsWith("[");
+                return Optional.of(response);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return false;
+                return Optional.empty();
             } catch (IOException | RuntimeException e) {
-                return false;
+                return Optional.empty();
             }
         }
 

@@ -578,6 +578,53 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void aStartAttachesToNoServiceOnThePortThatAnswersOtherwiseThanInTheBinaryType() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicReference<String> type = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<byte[]> answer = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            server.createContext("/requirements/entries", exchange -> {
+                byte[] body = answer.get();
+                exchange.getResponseHeaders().add("Content-Type", type.get());
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            int port = server.getAddress().getPort();
+            Path settingsDir = tempDir.resolve("occupied-settings");
+            PyronautTestResourcesServerMain.DefaultServerManager manager = new PyronautTestResourcesServerMain.DefaultServerManager(request -> {
+                throw new IllegalStateException("launched");
+            });
+            // a truncated JSON array, which the build tools are left to check, and the type of test resources with
+            // something else than what it writes
+            List<java.util.Map.Entry<String, byte[]>> answers = List.of(
+                java.util.Map.entry("application/json", "[".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                java.util.Map.entry(TEST_RESOURCES_TYPE, new byte[] {'T', 'R'}),
+                java.util.Map.entry(TEST_RESOURCES_TYPE, "<html></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            for (java.util.Map.Entry<String, byte[]> other : answers) {
+                type.set(other.getKey());
+                answer.set(other.getValue());
+                PyronautTestResourcesServerMain.ServerStartRequest request = new PyronautTestResourcesServerMain.ServerStartRequest(
+                    settingsDir, settingsDir.resolve("logs"), settingsDir.resolve("server.port"), tempDir.resolve("no-manifest"),
+                    port, "mine", null, 60, 60, java.util.Map.of(), java.util.Map.of(), false, null);
+
+                IllegalStateException launched = assertThrows(IllegalStateException.class, () -> manager.start(request), other.getKey());
+                assertEquals("launched", launched.getMessage());
+                assertFalse(Files.exists(settingsDir.resolve("test-resources.properties")), other.getKey());
+                assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.answersInBinary(port, "mine"), other.getKey());
+            }
+
+            type.set(TEST_RESOURCES_TYPE);
+            answer.set(new byte[] {'T', 'R', 'B', '1', 1, 5, 0, 0, 0, 0});
+            assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.answersInBinary(port, "mine"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void aServerThatAnswersAsNoTestResourcesServerDoesIsNotOne() throws Exception {
         assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(0, "token"));
         int closed;
