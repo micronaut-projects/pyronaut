@@ -29,7 +29,9 @@ import java.nio.file.StandardCopyOption;
 /**
  * Stands in for the server of Micronaut Test Resources in the tests of the command: it listens where it is told,
  * writes its port where the build tools read it, says it has nothing to resolve, and ends when it is asked to stop.
- * It needs nothing but the JDK, so that a test launches it with its own classes as the class path.
+ * It answers as the server of Micronaut Test Resources 4.3 does: in the binary type of test resources and no other,
+ * so that a request that accepts JSON alone is refused, and to the token it was started with alone. It needs nothing
+ * but the JDK, so that a test launches it with its own classes as the class path.
  */
 public final class TestResourcesService {
 
@@ -39,6 +41,14 @@ public final class TestResourcesService {
     private static final String ENVIRONMENT = "FAKE_SERVER_ENV";
     // a server of a test that is never stopped ends on its own
     private static final long LIFETIME_MILLIS = 60_000;
+    // the type the server of test resources produces, and the only one it answers in
+    private static final String BINARY_TYPE = "application/x-test-resources+binary";
+    // the token the build tools start the server with, which every request has to carry
+    private static final String TOKEN_PROPERTY = "server.access-token";
+    // an empty list as the server writes it: the header TRB1, the version 1, the tag of a list and a count of none
+    private static final byte[] NO_ENTRIES = {'T', 'R', 'B', '1', 1, 5, 0, 0, 0, 0};
+    // what the server answers a request to stop: the header, the version, the tag of a boolean and true
+    private static final byte[] STOPPED = {'T', 'R', 'B', '1', 1, 1, 1};
 
     private TestResourcesService() {
     }
@@ -55,10 +65,16 @@ public final class TestResourcesService {
             }
         }
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), Integer.getInteger("micronaut.server.port", 0)), 0);
-        server.createContext("/requirements/entries", exchange -> respond(exchange, "application/json", "[]"));
+        server.createContext("/requirements/entries", exchange -> {
+            if (admitted(exchange)) {
+                respond(exchange, 200, BINARY_TYPE, NO_ENTRIES);
+            }
+        });
         server.createContext("/stop", exchange -> {
-            respond(exchange, "application/x-test-resources+binary", "0");
-            end(0);
+            if (admitted(exchange)) {
+                respond(exchange, 200, BINARY_TYPE, STOPPED);
+                end(0);
+            }
         });
         server.start();
         System.out.println("fake test resources server on port " + server.getAddress().getPort() + ", environment " + System.getenv(ENVIRONMENT));
@@ -71,11 +87,33 @@ public final class TestResourcesService {
         end(LIFETIME_MILLIS);
     }
 
-    private static void respond(HttpExchange exchange, String type, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().add("Content-Type", type);
-        exchange.sendResponseHeaders(200, bytes.length);
-        exchange.getResponseBody().write(bytes);
+    // Whether a request is answered, as the server of test resources answers it: one without the token is refused,
+    // and so is one that accepts no type the server produces, as the build tools' request for JSON
+    private static boolean admitted(HttpExchange exchange) throws IOException {
+        String token = System.getProperty(TOKEN_PROPERTY);
+        if (token != null && !token.equals(exchange.getRequestHeaders().getFirst("Access-Token"))) {
+            respond(exchange, 401, null, new byte[0]);
+            return false;
+        }
+        String accepted = exchange.getRequestHeaders().getFirst("Accept");
+        if (accepted != null && !accepted.contains(BINARY_TYPE) && !accepted.contains("*/*")) {
+            respond(exchange, 406, "application/json", ("{\"message\":\"Specified Accept Types [" + accepted + "] not supported. Supported types: ["
+                + BINARY_TYPE + "]\"}").getBytes(StandardCharsets.UTF_8));
+            return false;
+        }
+        return true;
+    }
+
+    private static void respond(HttpExchange exchange, int status, String type, byte[] body) throws IOException {
+        if (type != null) {
+            exchange.getResponseHeaders().add("Content-Type", type);
+        }
+        if (body.length == 0) {
+            exchange.sendResponseHeaders(status, -1);
+        } else {
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+        }
         exchange.close();
     }
 
