@@ -303,6 +303,31 @@ class TestResourcesSessionTest {
     }
 
     @Test
+    void aStartOnAPortTakenByAnotherServiceLeavesTheServerThatRunsItsSettings(@TempDir Path dir) throws Exception {
+        Path settings = dir.resolve("settings");
+        TestResourcesSession first = TestResourcesSession.start(settings, configured(null, Map.of(), Map.of()), List.of(serverClasses()), java());
+        com.sun.net.httpserver.HttpServer other = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            other.start();
+            String written = Files.readString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME));
+            String arguments = Files.readString(settings.resolve("server.args"));
+
+            // the build tools refuse the port before anything is launched
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> TestResourcesSession.start(settings,
+                configured(other.getAddress().getPort(), Map.of(), Map.of()), List.of(serverClasses()), java()));
+
+            assertTrue(failure.getMessage().contains("already in use"), failure.getMessage());
+            assertEquals(written, Files.readString(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+            assertEquals(arguments, Files.readString(settings.resolve("server.args")));
+            assertTrue(TestResourcesSession.running(settings).isPresent());
+        } finally {
+            other.stop(0);
+            first.stop();
+        }
+        assertFalse(Files.exists(settings.resolve(ServerUtils.PROPERTIES_FILE_NAME)));
+    }
+
+    @Test
     void aServerWhosePortCannotBeReadIsEndedAsTheSessionFails(@TempDir Path dir) throws Exception {
         Path settings = dir.resolve("settings");
         ProjectModel.TestResources configured = configured(null, Map.of("fake.port-file-content", "no port"), Map.of());

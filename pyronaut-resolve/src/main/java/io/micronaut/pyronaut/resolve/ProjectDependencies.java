@@ -93,7 +93,9 @@ public final class ProjectDependencies {
     public Resolved resolve(Request request) throws IOException {
         Path root = request.projectDirectory().toAbsolutePath().normalize();
         DependencyLock.Tool tool = new DependencyLock.Tool(request.tool(), request.updateCommand(), request.renewCommand());
-        DependencyLock lock = DependencyLock.keep(root.resolve(request.lockFile()), tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
+        Path lockFile = root.resolve(request.lockFile());
+        DependencyLock lock = request.lock() == Lock.CHECK ? DependencyLock.checking(lockFile, tool)
+            : DependencyLock.keep(lockFile, tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
         MavenRepositoryConfiguration sharedConfiguration = MavenRepositoryConfiguration.load();
         RepositorySystem sharedSystem = AetherSessionFactory.newRepositorySystem();
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
@@ -184,9 +186,9 @@ public final class ProjectDependencies {
         /** The lock file is written anew from what was resolved, and what it listed is not checked. */
         RENEW,
         /**
-         * What the lock file lists is checked, as it is where the lock is kept up to date, and the file is not
-         * written: a resolution of a part of what the project resolves, as one of a run that leaves test resources
-         * out, leaves the lock of the whole as it is.
+         * What the lock file lists is checked, a snapshot as a release, and the file is not written: a resolution of
+         * a part of what the project resolves, as one of a run that leaves test resources out, leaves the lock of the
+         * whole as it is, and so cannot take a snapshot that was published again under its version.
          */
         CHECK
     }
