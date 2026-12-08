@@ -1,0 +1,43 @@
+Pyronaut is not yet at 1.0.0, so a minor release can change its public API. This section lists those changes and how to move code that uses them.
+
+=== 0.2.0
+
+The project model no longer belongs to Python: it describes a project of any language, and what only a Python project has moved to the new module `micronaut-pyronaut-config-python`. Code that reads a project with the Java API of `micronaut-pyronaut-config-model` changes as follows:
+
+[cols="1,1",options="header"]
+|===
+|Before 0.2.0
+|From 0.2.0
+
+|`PyprojectModel`
+|`ProjectModel`
+
+|`PyprojectModelException`
+|`ProjectModelException`
+
+|`PyprojectConfigSpec`
+|`ProjectConfigSpec`, and `PythonProject` for the settings only a Python project has
+
+|`new PyprojectModelReader().readProjectDirectory(directory)`, `readFile(file)`, `readTree(tree)`
+|`PythonProject.reader().readProjectDirectory(directory)`, `readFile(file)`, `readTree(tree)`
+
+|`new PyprojectModelReader().readProjectToml(file)`
+|`PythonProject.readProjectToml(file)`
+
+|`PyprojectModelReader.FILE_NAME`
+|`PythonProject.FILE_NAME`
+
+|The Python settings of a model, such as its Python sources, processor, test engine and IDE stubs
+|`PythonSettings.of(model)`
+
+|`new PyprojectJsonSchemaGenerator().generate()` and `generateProject()`
+|`PyprojectSchema.generate(generator)` and `PyprojectSchema.generateProject(generator)`, with a `ProjectJsonSchemaGenerator`
+
+|`new PyprojectJsonSchemaGenerator().write(file)` and `writeProject(file)`
+|`PyprojectSchema.write(generator, file)` and `PyprojectSchema.writeProject(generator, file)`
+
+|`PyprojectJsonSchemaGenerator.SCHEMA_FILE_NAME` and `PROJECT_SCHEMA_FILE_NAME`
+|`PyprojectSchema.FILE_NAME` and `PyprojectSchema.PROJECT_FILE_NAME`
+|===
+
+`PythonProject`, `PythonSettings` and `PyprojectSchema` are in the package `io.micronaut.pyronaut.config.model.python` of `micronaut-pyronaut-config-python`, which brings `micronaut-pyronaut-config-model` with it. The files a project is described in, `pyproject.toml` and `project.toml`, are read as before: nothing changes for a project, only for code that reads one.
