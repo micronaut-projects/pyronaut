@@ -337,7 +337,7 @@ final class UpgradeCommand {
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
             + " repository the project does not name, so npm install could not resolve it. Nothing was written: install a"
-            + " released @micronaut/cli, or name the repositories in micronaut.repositories";
+            + " released @micronaut-projects/cli, or name the repositories in micronaut.repositories";
     }
 
     // A version written as a string, or as an object with a version field
