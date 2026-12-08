@@ -40,7 +40,8 @@ A TypeScript project enables test resources in the `micronaut` field of its `pac
 before the application and stop it when they end. `micronaut run` and `micronaut build` do not start it. A server that
 another `micronaut dev` or `micronaut test` of the same project started is used and left running. The settings and the
 log of the server are kept in `.micronaut/test-resources`. Set `PYRONAUT_TEST_RESOURCES_DISABLED=true` to turn the
-server off for one run.
+server off for one run. Such a run checks `micronaut.lock` and does not write it, so the lock keeps the test resources
+for the runs that have them.
 
 == Lifecycle
 

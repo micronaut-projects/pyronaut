@@ -107,6 +107,50 @@ class ProjectDependenciesTest {
     }
 
     @Test
+    void aResolutionOfPartOfTheProjectChecksTheLockAndLeavesItForALockedResolutionOfTheWhole() throws Exception {
+        Path remoteRepo = Files.createDirectories(tempDir.resolve("remote-repo"));
+        writeJarArtifact(remoteRepo, "com.example", "app", "1.0", "");
+        writeJarArtifact(remoteRepo, "com.example", "client", "1.0", "");
+        Path projectDir = Files.createDirectories(tempDir.resolve("project"));
+        Path localRepo = tempDir.resolve("local-repo");
+        ProjectDependencies dependencies = new ProjectDependencies(GuestLanguage.TYPESCRIPT);
+        dependencies.resolve(request(remoteRepo, projectDir, localRepo, List.of("com.example:app:1.0", "com.example:client:1.0"), ProjectDependencies.Lock.UPDATE));
+        Path lock = projectDir.resolve("micronaut.lock");
+        String whole = Files.readString(lock);
+
+        // a run that leaves a part out, as test resources, resolves without it and leaves the lock as it was
+        ProjectDependencies.Resolved part = dependencies.resolve(request(remoteRepo, projectDir, localRepo, List.of("com.example:app:1.0"), ProjectDependencies.Lock.CHECK));
+        assertTrue(part.lockUnchanged());
+        assertFalse(part.classpaths().get(InstallScope.RUNTIME).stream().anyMatch(p -> p.endsWith("client-1.0.jar")));
+        assertEquals(whole, Files.readString(lock));
+
+        // so a locked resolution of the whole passes after it
+        ProjectDependencies.Resolved locked = dependencies.resolve(request(remoteRepo, projectDir, localRepo, List.of("com.example:app:1.0", "com.example:client:1.0"), ProjectDependencies.Lock.LOCKED));
+        assertTrue(locked.classpaths().get(InstallScope.RUNTIME).stream().anyMatch(p -> p.endsWith("client-1.0.jar")));
+
+        // and what the lock lists is still checked
+        Files.writeString(localRepo.resolve("com/example/app/1.0/app-1.0.jar"), "tampered", StandardCharsets.UTF_8);
+        ProjectModelException failure = assertThrows(ProjectModelException.class, () -> dependencies.resolve(
+            request(remoteRepo, projectDir, localRepo, List.of("com.example:app:1.0"), ProjectDependencies.Lock.CHECK)));
+        assertTrue(failure.getMessage().contains("does not match micronaut.lock"), failure.getMessage());
+        assertEquals(whole, Files.readString(lock));
+    }
+
+    private static ProjectDependencies.Request request(Path remoteRepo, Path projectDir, Path localRepo, List<String> runtime, ProjectDependencies.Lock lock) {
+        ProjectModel model = new ProjectModel(
+            new ProjectModel.Project("demo", "1.0.0", List.of()),
+            null,
+            new ProjectModel.Settings(
+                null, null, List.of(remoteRepo.toUri().toString()), null,
+                new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
+                null, null, null, null, null, null, null, null, false, null
+            )
+        );
+        return new ProjectDependencies.Request(model, projectDir, localRepo, false, List.of(InstallScope.RUNTIME), "micronaut.lock", lock,
+            "Micronaut", "micronaut sync", "micronaut sync --update");
+    }
+
+    @Test
     void localMavenRepositoryOriginNeverLeaksHomeDirectoryPathIntoLockfile() throws Exception {
         Path m2Local = MavenClasspathResolver.resolveLocalMavenRepository();
         Path snapshotJar = m2Local.resolve("com/example/snap/1.0-SNAPSHOT/snap-1.0-SNAPSHOT.jar");
