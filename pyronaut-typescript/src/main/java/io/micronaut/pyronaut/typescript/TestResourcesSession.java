@@ -163,6 +163,12 @@ final class TestResourcesSession {
         return Optional.empty();
     }
 
+    // the media type of test resources, read whole and in any case, before its parameters
+    private static boolean isBinaryType(String contentType) {
+        int parameters = contentType.indexOf(';');
+        return (parameters < 0 ? contentType : contentType.substring(0, parameters)).trim().equalsIgnoreCase(BINARY_TYPE);
+    }
+
     /**
      * @param port  the port a server may listen on
      * @param token the token it is asked with, if any
@@ -177,12 +183,14 @@ final class TestResourcesSession {
             connection = (HttpURLConnection) URI.create("http://localhost:" + port + "/requirements/entries").toURL().openConnection();
             connection.setConnectTimeout(PROBE_TIMEOUT_MILLIS);
             connection.setReadTimeout(PROBE_TIMEOUT_MILLIS);
+            // the answer is the one of the port asked: a redirect is no answer, and is not followed with the token
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", BINARY_TYPE);
             if (token != null) {
                 connection.setRequestProperty("Access-Token", token);
             }
             String type = connection.getContentType();
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK || type == null || !type.startsWith(BINARY_TYPE)) {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK || type == null || !isBinaryType(type)) {
                 return false;
             }
             try (InputStream body = connection.getInputStream()) {
