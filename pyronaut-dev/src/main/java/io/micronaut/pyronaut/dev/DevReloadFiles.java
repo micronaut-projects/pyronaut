@@ -371,7 +371,7 @@ final class DevReloadFiles {
             if (path != null) {
                 outputs.add(path);
             }
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException _) {
             // the manifest declares no output for the language
         }
     }
@@ -435,8 +435,7 @@ final class DevReloadFiles {
 
         @Override
         public CompilationResult compile(CompilationRequest request) {
-            Path output = request.classOutput();
-            if (output != null && processedOutputs.contains(output.toAbsolutePath().normalize())) {
+            if (processedOutputs.contains(request.classOutput().toAbsolutePath().normalize())) {
                 forget.run();
             }
             return delegate.compile(request);
