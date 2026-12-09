@@ -230,7 +230,7 @@ public final class PyronautTestMain implements Callable<Integer> {
         // the live region.
         try (ResolvedProjectLayout layout = project.layout();
              TestProgressReporter reporter = TestProgressReporter.create(console, streamOutput);
-             TestResourcesLogMirror _ = TestResourcesLogMirror.start(entry -> mirror(reporter, entry))) {
+             var _ = TestResourcesLogMirror.start(entry -> mirror(reporter, entry))) {
             ClassLoader applicationClassLoader = layout.applicationClassLoader();
             prepareApplication(root, applicationClassLoader);
             previousBeanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
