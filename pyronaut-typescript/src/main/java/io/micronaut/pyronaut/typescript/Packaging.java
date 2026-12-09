@@ -152,12 +152,12 @@ final class Packaging {
             .replaceAll("[^a-z0-9._-]+", "-")
             .replaceAll("\\.{2,}", "-")
             .replaceAll("_{3,}", "-")
-            .replaceAll("-{2,}", "-")
-            .replaceAll("(?:^[._-]+)|(?:[._-]+$)", "");
+            .replaceAll("-{2,}", "-");
+        plain = withoutSeparatorsAtTheEnds(plain);
         if (plain.isEmpty()) {
             plain = "app";
         } else if (plain.length() > 128) {
-            plain = plain.substring(0, 128).replaceAll("[._-]+$", "");
+            plain = withoutSeparatorsAtTheEnds(plain.substring(0, 128));
         }
         String tag = version.replaceAll("[^A-Za-z0-9._-]+", "-")
             .replaceAll("^[._-]+", "");
@@ -167,6 +167,24 @@ final class Packaging {
             tag = tag.substring(0, 128);
         }
         return plain + ":" + tag;
+    }
+
+    // A name without the dots, underscores and hyphens it starts or ends with, read once: a pattern anchored at the
+    // end tries again at each separator of a long run that is not at the end
+    private static String withoutSeparatorsAtTheEnds(String name) {
+        int start = 0;
+        int end = name.length();
+        while (start < end && isSeparator(name.charAt(start))) {
+            start++;
+        }
+        while (end > start && isSeparator(name.charAt(end - 1))) {
+            end--;
+        }
+        return name.substring(start, end);
+    }
+
+    private static boolean isSeparator(char c) {
+        return c == '.' || c == '_' || c == '-';
     }
 
     /**

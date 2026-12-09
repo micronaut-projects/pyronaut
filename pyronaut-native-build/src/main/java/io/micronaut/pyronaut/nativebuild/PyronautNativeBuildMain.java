@@ -574,7 +574,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             zip.stream()
                 .filter(zipEntry -> !zipEntry.isDirectory() && zipEntry.getName().startsWith("META-INF/GRAALPY-VFS/"))
                 .forEach(zipEntry -> resources.add(zipEntry.getName()));
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             return Set.of();
         }
         return resources;
@@ -672,7 +672,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 .filter(path -> {
                     try (var files = Files.list(path)) {
                         return files.anyMatch(Files::isRegularFile);
-                    } catch (IOException e) {
+                    } catch (IOException _) {
                         return false;
                     }
                 })
@@ -733,7 +733,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 zip.stream()
                     .filter(zipEntry -> !zipEntry.isDirectory() && zipEntry.getName().startsWith("META-INF/GRAALPY-VFS/"))
                     .forEach(zipEntry -> resources.add(zipEntry.getName()));
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // Skip unreadable jars; native-image will surface real classpath issues separately.
             }
         }
@@ -851,7 +851,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 if (group != null && artifactId != null && version != null) {
                     return group + ":" + artifactId + ":" + version;
                 }
-            } catch (Exception ignored) {
+            } catch (Exception _) {
                 // A malformed or unrelated POM must not prevent native-image
                 // construction; callers can still use the classpath entry.
             }
@@ -1009,7 +1009,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         try (var files = Files.list(parent)) {
             files.filter(path -> path.getFileName().toString().equals(pomName))
                 .forEach(candidates::add);
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Continue with Gradle cache discovery below.
         }
         if (!candidates.isEmpty()) {
@@ -1026,7 +1026,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         try (var files = Files.walk(versionDirectory, 3)) {
             files.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".pom"))
                 .forEach(candidates::add);
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // No POM metadata available for this entry.
         }
         return List.copyOf(candidates);
