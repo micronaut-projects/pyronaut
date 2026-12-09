@@ -69,7 +69,7 @@ final class TuiIncrementalEventStream implements AutoCloseable {
             thread.interrupt();
             try {
                 thread.join(500);
-            } catch (InterruptedException ignored) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }
@@ -80,16 +80,16 @@ final class TuiIncrementalEventStream implements AutoCloseable {
             try {
                 drainNewLines();
                 Thread.sleep(80);
-            } catch (InterruptedException ignored) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (Exception ignored) {
+            } catch (Exception _) {
                 // the live tree is a view only: an event that cannot be read leaves it as it is, and the next pass reads on
             }
         }
         try {
             drainNewLines();
-        } catch (Exception ignored) {
+        } catch (Exception _) {
             // the stream is closing: what cannot be read is left out of the live tree
         }
     }
