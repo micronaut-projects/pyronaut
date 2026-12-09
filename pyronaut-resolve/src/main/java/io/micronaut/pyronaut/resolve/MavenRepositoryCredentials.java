@@ -98,7 +98,7 @@ final class MavenRepositoryCredentials {
                 normalized = normalized.substring(0, normalized.length() - 1);
             }
             return URI.create(normalized);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

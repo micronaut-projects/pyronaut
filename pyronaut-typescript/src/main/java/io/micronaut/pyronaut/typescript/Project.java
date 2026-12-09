@@ -456,7 +456,7 @@ final class Project {
                         next.addAll(names(described.get(kind)));
                     }
                 }
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException _) {
                 // a description that is no JSON names nothing
             }
         }
