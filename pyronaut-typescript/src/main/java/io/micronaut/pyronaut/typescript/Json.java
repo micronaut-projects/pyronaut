@@ -239,7 +239,7 @@ final class Json {
                 throw unexpected();
             }
             return parsed;
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             throw unexpected();
         }
     }
