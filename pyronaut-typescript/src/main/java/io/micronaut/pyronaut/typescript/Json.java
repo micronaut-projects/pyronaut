@@ -65,6 +65,16 @@ final class Json {
         return text.append('\n').toString();
     }
 
+    /**
+     * @param value a string
+     * @return the string as JSON, in quotes and with what JSON escapes escaped
+     */
+    static String quote(String value) {
+        StringBuilder text = new StringBuilder();
+        quote(value, text);
+        return text.toString();
+    }
+
     private static void write(Object value, String indent, StringBuilder text) {
         if (value instanceof Map<?, ?> object) {
             writeObject(object, indent, text);
