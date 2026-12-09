@@ -70,8 +70,9 @@ final class NpmModuleBuilder {
             Set<String> wanted = new LinkedHashSet<>(named.stream().filter(name -> !libraryNames.contains(name)).toList());
             // and what the libraries depend on, which the application runs with as it runs with them, wherever npm
             // installed it: beside the application's packages, or in a library's own node_modules
-            List<Path> roots = npmRoots(project, libraries);
-            Path root = npmRoot(project, kind, roots);
+            NpmRoots found = npmRoots(project, libraries);
+            List<Path> roots = found.roots();
+            Path root = npmRoot(project, kind, found);
             libraries.npmDependencies().stream().filter(name -> Files.isDirectory(root.resolve(name))).forEach(wanted::add);
             List<String> packages = List.copyOf(wanted);
             if (packages.isEmpty() || !Files.isDirectory(root)) {
@@ -140,7 +141,7 @@ final class NpmModuleBuilder {
 
     // The node_modules npm installed packages in: the project's, and that of each library that has a package npm
     // installed for it alone and not beside the project's
-    private static List<Path> npmRoots(Project project, Libraries libraries) {
+    private static NpmRoots npmRoots(Project project, Libraries libraries) {
         Map<Path, Map<String, String>> declared = new LinkedHashMap<>();
         for (Libraries.Library library : libraries.all()) {
             Path directory = library.project().directory();
@@ -170,14 +171,14 @@ final class NpmModuleBuilder {
         return ranges;
     }
 
-    // The node_modules the modules are read from: the project's, or those roots joined, as Node.js would find a
-    // package from the library that depends on it
-    private static Path npmRoot(Project project, String kind, List<Path> roots) throws IOException {
-        if (roots.size() == 1) {
-            return roots.get(0);
+    // The node_modules the modules are read from: the project's, or those roots joined with the copies chosen for
+    // the libraries, as Node.js would find a package from the library that depends on it
+    private static Path npmRoot(Project project, String kind, NpmRoots found) throws IOException {
+        if (found.roots().size() == 1) {
+            return found.roots().get(0);
         }
         Path joined = project.state().resolve("npm").resolve(kind + "-node_modules");
-        NodeModules.join(joined, roots);
+        NodeModules.join(joined, found.roots(), found.selected());
         return joined;
     }
 
@@ -190,33 +191,41 @@ final class NpmModuleBuilder {
      * @throws IllegalStateException where the copy of a package a library is given is not one it accepts: the
      *     application runs with one copy of each package, that of the first of the node_modules that has it
      */
-    static List<Path> npmRoots(Path own, Map<Path, Map<String, String>> libraries) {
+    static NpmRoots npmRoots(Path own, Map<Path, Map<String, String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
+        Map<String, Path> selected = new LinkedHashMap<>();
         libraries.forEach((directory, packages) -> {
             for (Map.Entry<String, String> declared : packages.entrySet()) {
                 String name = declared.getKey();
-                Path selected = roots.stream().map(root -> root.resolve(name)).filter(Files::isDirectory).findFirst().orElse(null);
-                Path installed = installedFor(directory, name);
-                if (selected != null) {
-                    checkCompatible(name, declared.getValue(), directory, selected, installed);
-                } else if (installed != null && !roots.contains(installed.getParent())) {
-                    roots.add(installed.getParent());
+                // The copy the application runs with: its own, or the one a library before this one that depends on
+                // the package was given. What else a node_modules a library's package was found in holds is none:
+                // it is not what Node.js finds from this library.
+                Path given = Files.isDirectory(own.resolve(name)) ? own.resolve(name) : selected.get(name);
+                Installed installed = installedFor(directory, name);
+                if (given != null) {
+                    checkCompatible(name, declared.getValue(), directory, given, installed == null ? null : installed.copy());
+                } else if (installed != null) {
+                    selected.put(name, installed.copy());
+                    if (!roots.contains(installed.nodeModules())) {
+                        roots.add(installed.nodeModules());
+                    }
                 }
             }
         });
-        return roots;
+        return new NpmRoots(List.copyOf(roots), Collections.unmodifiableMap(selected));
     }
 
     // The copy of a package that Node.js finds from a library: in the node_modules of its directory or of the
     // nearest directory above it that has one, as where a workspace the library is in has npm put it at its root
-    private static Path installedFor(Path library, String name) {
+    private static Installed installedFor(Path library, String name) {
         for (Path directory = library.toAbsolutePath(); directory != null; directory = directory.getParent()) {
             if (directory.getFileName() != null && directory.getFileName().toString().equals(NODE_MODULES)) {
                 continue;
             }
-            Path installed = directory.resolve(NODE_MODULES).resolve(name);
+            Path nodeModules = directory.resolve(NODE_MODULES);
+            Path installed = nodeModules.resolve(name);
             if (Files.isDirectory(installed)) {
-                return installed;
+                return new Installed(nodeModules, installed);
             }
         }
         return null;
@@ -263,15 +272,22 @@ final class NpmModuleBuilder {
     // A package named for another, as npm:other@1.0.0 installs other under the name, is that other package: the copy
     // a library is given is to be the package it names, and the one npm installed for it
     private static void checkSamePackage(String name, String range, Path library, Path selected, Path own) {
-        String expected = aliased(range).orElse(name);
         String given = packageName(selected);
         String theirName = own != null ? packageName(own) : null;
-        if (given != null && (!given.equals(expected) || theirName != null && !given.equals(theirName))) {
+        // a package installed from a file, a link, a repository or an address has the name its own description gives
+        // it, not the one it is installed under: it is held to the copy npm installed for the library alone
+        String expected = fromSource(range) ? theirName : aliased(range).orElse(name);
+        if (given != null && expected != null && (!given.equals(expected) || theirName != null && !given.equals(theirName))) {
             throw new IllegalStateException("The npm package " + name + " is " + given + " in " + selected + ", and the library in " + library
                 + " depends on it as " + described(range) + (theirName != null ? ", for which npm installed " + theirName + " in " + own : "")
                 + ". The application runs with one copy of each package, and that one is another package than the library's: install " + name
                 + " as the same package for the application and its libraries");
         }
+    }
+
+    // Whether a dependency is installed from a file, a link, a repository or an address rather than from the registry
+    private static boolean fromSource(String range) {
+        return range != null && !range.startsWith("npm:") && (range.contains(":") || range.contains("/"));
     }
 
     private static String described(String range) {
@@ -511,5 +527,19 @@ final class NpmModuleBuilder {
         });
         Collections.sort(lines);
         lines.forEach(line -> builder.append(line).append('\n'));
+    }
+
+    /**
+     * @param roots    the node_modules to read packages from: the project's, then each that a package of a library
+     *                 was found in, which what the packages depend on is read from
+     * @param selected the copy of each package a library depends on that the project's node_modules has none of, by
+     *                 its name: the one Node.js finds from the first library that depends on it
+     */
+    record NpmRoots(List<Path> roots, Map<String, Path> selected) {
+    }
+
+    // A copy of a package, and the node_modules it was found in, which is the directory above it only where the
+    // package has no scope
+    private record Installed(Path nodeModules, Path copy) {
     }
 }
