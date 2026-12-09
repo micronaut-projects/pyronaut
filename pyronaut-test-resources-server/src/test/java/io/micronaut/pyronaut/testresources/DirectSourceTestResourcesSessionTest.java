@@ -268,8 +268,9 @@ final class DirectSourceTestResourcesSessionTest {
     void openAttachesToNoListenerWhoseAnswerIsCutShort(@TempDir Path projectRoot) throws Exception {
         com.sun.net.httpserver.HttpServer listener = com.sun.net.httpserver.HttpServer.create(
             new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicReference<String> answer = new java.util.concurrent.atomic.AtomicReference<>();
         listener.createContext("/requirements/entries", exchange -> {
-            byte[] body = "[\"datasources.default.url\"".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] body = answer.get().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -277,15 +278,20 @@ final class DirectSourceTestResourcesSessionTest {
         });
         listener.start();
         try {
-            // stale settings name a port where something else answers with what starts as a list of entries
-            ServerUtils.writeServerSettings(projectRoot.resolve(".micronaut/test-resources"),
-                new ServerSettings(listener.getAddress().getPort(), "stale-token", null, null));
-            List<String> output = new CopyOnWriteArrayList<>();
-            // it is not attached to: a server of its own is started, which fails here for want of its classpath
-            assertThrows(Exception.class, () -> DirectSourceTestResourcesSession.open(
-                projectRoot, new PyronautTestResourcesServerMain.DefaultServerManager(), output::add));
-            assertFalse(output.contains("[test-resources] attach external server"), output.toString());
-            assertTrue(output.contains("[test-resources] start owned server"), output.toString());
+            // stale settings name a port where something else answers with what starts as a list of entries: cut
+            // short, or with an escape JSON has not
+            for (String body : List.of("[\"datasources.default.url\"", "[\"datasources.\\u12\"]", "[\"datasources\\.default\"]")) {
+                answer.set(body);
+                Path project = Files.createDirectories(projectRoot.resolve("project-" + body.length()));
+                ServerUtils.writeServerSettings(project.resolve(".micronaut/test-resources"),
+                    new ServerSettings(listener.getAddress().getPort(), "stale-token", null, null));
+                List<String> output = new CopyOnWriteArrayList<>();
+                // it is not attached to: a server of its own is started, which fails here for want of its classpath
+                assertThrows(Exception.class, () -> DirectSourceTestResourcesSession.open(
+                    project, new PyronautTestResourcesServerMain.DefaultServerManager(), output::add), body);
+                assertFalse(output.contains("[test-resources] attach external server"), body + " " + output);
+                assertTrue(output.contains("[test-resources] start owned server"), body + " " + output);
+            }
         } finally {
             listener.stop(0);
         }

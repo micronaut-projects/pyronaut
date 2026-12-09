@@ -53,6 +53,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private static final String LOCALHOST = "http://localhost:";
     // the type the server of test resources answers in, and the header of what it writes in it
     private static final String BINARY_TYPE = "application/x-test-resources+binary";
+    private static final String JSON_TYPE = "application/json";
     private static final byte[] BINARY_HEADER = {'T', 'R', 'B', '1'};
     private static final String LOGS_DIRECTORY = "logs";
     private static final String SERVER_LOG_FILE = "test-resources.log";
@@ -591,13 +592,22 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 && java.util.Arrays.equals(body, 0, BINARY_HEADER.length, BINARY_HEADER, 0, BINARY_HEADER.length);
         }
 
-        // an answer in JSON whose body is an array of strings, whole: one that is cut short, or holds anything but
-        // strings, is no list of entries
+        // an answer in JSON whose body is an array of strings, whole and as JSON writes it: one that is cut short, is
+        // no UTF-8, holds anything but strings, or a string with an escape JSON has not, is no list of entries
         private static boolean isJsonStringArray(java.net.http.HttpResponse<byte[]> response) {
-            if (!response.headers().firstValue("Content-Type").orElse("").startsWith("application/json")) {
+            if (!response.headers().firstValue("Content-Type").orElse("").startsWith(JSON_TYPE)) {
                 return false;
             }
-            String body = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+            String body;
+            try {
+                body = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(response.body()))
+                    .toString();
+            } catch (java.nio.charset.CharacterCodingException _) {
+                return false;
+            }
             int at = skipSpace(body, 0);
             if (at >= body.length() || body.charAt(at) != '[') {
                 return false;
@@ -634,7 +644,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             return end;
         }
 
-        // past the JSON string that starts at the position, or -1 where none starts there or it is not closed
+        // past the JSON string that starts at the position, or -1 where none starts there, it is not closed, or it
+        // holds a control character or an escape JSON has not: a backslash before one of "\/bfnrt, or a u and four
+        // hexadecimal digits
         private static int stringEnd(String text, int at) {
             if (at >= text.length() || text.charAt(at) != '"') {
                 return -1;
@@ -648,9 +660,26 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 if (c < 0x20) {
                     return -1;
                 }
-                end += c == '\\' ? 2 : 1;
+                if (c != '\\') {
+                    end++;
+                } else if (end + 1 < text.length() && "\"\\/bfnrt".indexOf(text.charAt(end + 1)) >= 0) {
+                    end += 2;
+                } else if (end + 5 < text.length() && text.charAt(end + 1) == 'u' && isHex(text, end + 2, end + 6)) {
+                    end += 6;
+                } else {
+                    return -1;
+                }
             }
             return -1;
+        }
+
+        private static boolean isHex(String text, int from, int to) {
+            for (int i = from; i < to; i++) {
+                if (Character.digit(text.charAt(i), 16) < 0) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // what the server on the port answers a request for its entries with, where it answers with a success
@@ -665,8 +694,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder()
                     .uri(java.net.URI.create(LOCALHOST + port + "/requirements/entries"))
                     .timeout(java.time.Duration.ofSeconds(1))
-                    // the only type the controller of test resources produces: it refuses any other a request accepts
-                    .header("Accept", BINARY_TYPE)
+                    // the type the controller of test resources produces, which refuses a request that does not accept
+                    // it, and JSON, which a server of an older version answers with and refuses one without
+                    .header("Accept", BINARY_TYPE + ", " + JSON_TYPE + ";q=0.5")
                     .GET();
                 if (accessToken != null && !accessToken.isBlank()) {
                     request.header("Access-Token", accessToken);
