@@ -314,9 +314,10 @@ final class UpgradeCommand {
      * @param snapshots whether the snapshot repository is asked for, as the setting or the environment says, or null
      * @param settings  the Maven settings of the user, read only where the upgrade writes a snapshot
      * @return why the project could not resolve a snapshot the upgrade writes, or null where it could: sync searches
-     *     no snapshot repository unless the environment asks for it, so only a repository it searches other than Maven
-     *     Central could hold one: one the user's settings put before the project's, one the project names, or, where it
-     *     names none, one the user's settings name for every project
+     *     no snapshot repository unless the environment asks for it, so only a repository it searches at another address
+     *     than Maven Central's could hold one: one the user's settings put before the project's, one the project names,
+     *     or, where it names none, one the user's settings name for every project, each at the address of the mirror
+     *     that takes its place, where one does
      */
     static String unresolvable(String written, String upgraded, String snapshots, Supplier<MavenRepositoryConfiguration> settings) {
         if (snapshots != null && Boolean.parseBoolean(snapshots.strip())) {
@@ -332,12 +333,30 @@ final class UpgradeCommand {
                 break;
             }
         }
-        if (snapshot == null || searched(after, settings.get()).stream().anyMatch(repository -> !repository.strip().equalsIgnoreCase("mavenCentral"))) {
+        if (snapshot == null) {
+            return null;
+        }
+        MavenRepositoryConfiguration configured = settings.get();
+        if (configured.searchedUrls(searched(after, configured), null).stream().anyMatch(url -> !isMavenCentral(url))) {
             return null;
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
             + " repository the project does not name, so npm install could not resolve it. Nothing was written: install a"
             + " released @micronaut-projects/cli, or name the repositories in micronaut.repositories";
+    }
+
+    // Whether an address is that of Maven Central, by either of its names, which holds no snapshot
+    private static boolean isMavenCentral(String url) {
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            String host = uri.getHost();
+            String path = uri.getPath() == null ? "" : uri.getPath().replaceAll("/+$", "");
+            return host != null && (host.equalsIgnoreCase("repo1.maven.org") || host.equalsIgnoreCase("repo.maven.apache.org"))
+                && path.equals("/maven2");
+        } catch (IllegalArgumentException _) {
+            // an address that cannot be read is no Maven Central's
+            return false;
+        }
     }
 
     // A version written as a string, or as an object with a version field

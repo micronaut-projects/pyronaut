@@ -179,6 +179,41 @@ class UpgradeCommandTest {
     }
 
     // The Maven settings of a user, with the given lines in [maven]
+    @Test
+    void aRepositoryIsHeldToTheAddressSyncSearchesItAtAfterTheMirrors() throws IOException {
+        // Maven Central named by its address is Maven Central, and the file is left as it was
+        for (String address : List.of("https://repo1.maven.org/maven2/", "https://repo.maven.apache.org/maven2")) {
+            String central = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"" + address + "\"] } }";
+            assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, NO_SETTINGS).contains("5.4.0-SNAPSHOT"), address);
+            Path file = Files.writeString(directory.resolve("package.json"), central);
+            assertEquals(1, UpgradeCommand.upgradeFile(file, false, "5.4.0-SNAPSHOT", "5.2.6", null, NO_SETTINGS), address);
+            assertEquals(central, Files.readString(file), address);
+        }
+        // and one a mirror takes the place of is searched at the mirror, which could hold the snapshot
+        String central = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"mavenCentral\"] } }";
+        String plain = "{ \"micronaut\": { \"core\": \"5.3.0\" } }";
+        Supplier<MavenRepositoryConfiguration> mirrored = settings("""
+            [[maven.mirrors]]
+            id = "snapshots"
+            url = "https://repo.example/snapshots"
+            mirror-of = "mavenCentral"
+            """);
+        assertNull(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, mirrored));
+        assertNull(UpgradeCommand.unresolvable(plain, plain.replace("5.3.0", "5.4.0-SNAPSHOT"), null, mirrored));
+        Path file = Files.writeString(directory.resolve("package.json"), central);
+        assertEquals(0, UpgradeCommand.upgradeFile(file, false, "5.4.0-SNAPSHOT", "5.2.6", null, mirrored));
+        assertTrue(Files.readString(file).contains("5.4.0-SNAPSHOT"));
+        // a mirror of Maven Central itself is Maven Central
+        Supplier<MavenRepositoryConfiguration> centralMirror = settings("""
+            [[maven.mirrors]]
+            id = "central"
+            url = "https://repo.maven.apache.org/maven2/"
+            mirror-of = "*"
+            """);
+        String named = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"https://repo.example/snapshots\"] } }";
+        assertTrue(UpgradeCommand.unresolvable(named, named.replace("5.3.0", "5.4.0-SNAPSHOT"), null, centralMirror).contains("5.4.0-SNAPSHOT"));
+    }
+
     private Supplier<MavenRepositoryConfiguration> settings(String lines) throws IOException {
         Path file = Files.writeString(Files.createDirectories(directory.resolve("settings")).resolve("settings.toml"), "[maven]\n" + lines + "\n");
         MavenRepositoryConfiguration read = MavenRepositoryConfiguration.load(file);
