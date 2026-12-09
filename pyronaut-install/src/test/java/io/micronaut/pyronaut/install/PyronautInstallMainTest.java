@@ -928,6 +928,42 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void testResourcesServerIsTheThinJarFromTheVersionThatPublishesIt() throws Exception {
+        Path repository = tempDir.resolve("repo-test-resources-thin-server");
+        writeArtifact(repository, "com.example", "runtime-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "4.3.1");
+        // both servers are published; the fat one, which the build tools name, bundles a Micronaut core of its own
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.3.1");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server-thin", "4.3.1");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-testcontainers", "4.3.1");
+        // a module the project adds that depends on the fat server
+        writeArtifactWithDependencies(repository, "com.example", "resources-provider", "1.0.0",
+            List.of(new DependencyCoordinate("io.micronaut.testresources", "micronaut-test-resources-server", "4.3.1")));
+        writeBom(repository, "io.micronaut.testresources", "micronaut-test-resources-bom", "4.3.1", List.of());
+        writeTestResourcesServerDefaultsBom(repository);
+
+        Path project = tempDir.resolve("project-test-resources-thin-server");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"),
+            pyprojectWithTestResources(repository, true).replace("version = \"2.9.0\"", "version = \"4.3.1\"")
+                + "additional-modules = [\"com.example:resources-provider:1.0.0\"]\n");
+
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        List<String> serverEntries = Files.readAllLines(
+            project.resolve("__pyronaut__").resolve("resolved-test-resources-server-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(serverEntries.stream().anyMatch(entry -> entry.endsWith("micronaut-test-resources-server-thin-4.3.1.jar")));
+        assertTrue(serverEntries.stream().noneMatch(entry -> entry.endsWith("micronaut-test-resources-server-4.3.1.jar")), serverEntries::toString);
+        assertTrue(serverEntries.stream().anyMatch(entry -> entry.endsWith("resources-provider-1.0.0.jar")), serverEntries::toString);
+        assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-testcontainers")));
+    }
+
+    @Test
     void testResourcesServerManifestIncludesInferredAndAdditionalModulesWithFiltering() throws Exception {
         Path repository = tempDir.resolve("repo-test-resources-server-manifest");
         writeArtifact(repository, "com.mysql", "mysql-connector-j", "8.3.0");
