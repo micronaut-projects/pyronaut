@@ -157,4 +157,25 @@ class TestProgressReporterTest {
             "  at tests/test_app.py:9 in test_sum"
         ), lines);
     }
+
+    @Test
+    void failureLinesOfADeepPythonTracebackShowTheInnermostFrames() {
+        List<PythonAssertionError.PythonFrame> frames = new java.util.ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            frames.add(new PythonAssertionError.PythonFrame("app", "f" + i, "src/app.py", i));
+        }
+
+        List<String> lines = TestProgressReporter.failureLines(new PythonAssertionError("RecursionError: too deep", frames));
+
+        assertEquals(List.of(
+            "RecursionError: too deep",
+            "  at src/app.py:10 in f10",
+            "  at src/app.py:9 in f9",
+            "  at src/app.py:8 in f8",
+            "  at src/app.py:7 in f7",
+            "  at src/app.py:6 in f6",
+            "  at src/app.py:5 in f5",
+            "  ..."
+        ), lines);
+    }
 }

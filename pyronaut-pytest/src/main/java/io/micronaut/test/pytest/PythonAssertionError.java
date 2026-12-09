@@ -34,7 +34,8 @@ public class PythonAssertionError extends AssertionError {
         "^(com\\.oracle\\.truffle\\.|com\\.oracle\\.svm\\.|com\\.oracle\\.graal\\.python\\.|org\\.graalvm\\.polyglot\\.|org\\.graalvm\\.python\\.embedding\\.|org\\.junit\\.platform\\.|picocli\\.|io\\.micronaut\\.pyronaut\\.test\\.PyronautTestMain|io\\.micronaut\\.test\\.pytest\\.PytestTestEngine|io\\.micronaut\\.test\\.pytest\\.execution\\.PytestTestExecutor).*"
     );
 
-    private final List<PythonFrame> pythonFrames;
+    // the stack trace holds the frames too: a deserialized failure keeps them there
+    private final transient List<PythonFrame> pythonFrames;
 
     public PythonAssertionError(String message, Throwable cause) {
         super(message, cause);
@@ -72,7 +73,7 @@ public class PythonAssertionError extends AssertionError {
      * @since 0.2.0
      */
     public List<PythonFrame> pythonFrames() {
-        return pythonFrames;
+        return pythonFrames == null ? List.of() : pythonFrames;
     }
 
     /**
@@ -82,7 +83,7 @@ public class PythonAssertionError extends AssertionError {
      */
     @Override
     public String toString() {
-        if (pythonFrames.isEmpty()) {
+        if (pythonFrames().isEmpty()) {
             return super.toString();
         }
         String message = getMessage();

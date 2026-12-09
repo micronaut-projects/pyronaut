@@ -102,21 +102,11 @@ public final class PytestFunctionInvoker {
         }
 
         private static @Nullable Value guestException(Throwable error) {
-            if (!(error instanceof PolyglotException polyglotException)
-                || !polyglotException.isGuestException()
-                || polyglotException.isInternalError()
-                || polyglotException.isCancelled()
-                || polyglotException.isExit()
-                || polyglotException.isInterrupted()) {
-                return null;
+            // a Python exception: a Java one, or the context exiting, is reported from the Java side
+            if (error instanceof PolyglotException polyglotException && polyglotException.isGuestException() && !polyglotException.isExit()) {
+                return polyglotException.getGuestObject();
             }
-            try {
-                Value guest = polyglotException.getGuestObject();
-                return guest == null || guest.isNull() || guest.isHostObject() ? null : guest;
-            } catch (RuntimeException e) {
-                // the context the exception belongs to is closed: the failure is reported from the Java side
-                return null;
-            }
+            return null;
         }
 
         private static Throwable unwrapHostException(Throwable error) {
