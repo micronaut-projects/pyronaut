@@ -462,6 +462,10 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         ServerStatus status(Path settingsDir);
 
         boolean stop(Path settingsDir) throws IOException;
+
+        // whether the server of the settings is gone for certain: nothing listens on its port, or there are no
+        // settings. A server that does not answer as it should, or in time, may still run, and is not gone.
+        boolean hasStopped(Path settingsDir);
     }
 
     record ServerStartRequest(Path settingsDir,
@@ -556,12 +560,16 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             return new ServerStatus(running, port, running ? LOCALHOST + port : "");
         }
 
+        /**
+         * @param port        the port a server may listen on
+         * @param accessToken the token it is asked with, if any
+         * @return whether a server of test resources answers there to the token: in its own type, its body that type's
+         *     header, or as a server of an older version does, with a JSON array of strings and nothing else
+         */
         static boolean matchesServerIdentity(int port, String accessToken) {
-            return probe(port, accessToken).map(response -> {
-                String type = response.headers().firstValue("Content-Type").orElse("");
-                String body = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
-                return type.contains("application/x-test-resources") || body.trim().startsWith("[");
-            }).orElse(false);
+            return probe(port, accessToken)
+                .map(response -> isBinary(response) || isJsonStringArray(response))
+                .orElse(false);
         }
 
         /**
@@ -571,12 +579,77 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
          *     header: what a start attaches to without the build tools, which check what answers in JSON themselves
          */
         static boolean answersInBinary(int port, String accessToken) {
-            return probe(port, accessToken).map(response -> {
-                byte[] body = response.body();
-                return response.headers().firstValue("Content-Type").orElse("").startsWith(BINARY_TYPE)
-                    && body.length >= BINARY_HEADER.length
-                    && java.util.Arrays.equals(body, 0, BINARY_HEADER.length, BINARY_HEADER, 0, BINARY_HEADER.length);
-            }).orElse(false);
+            return probe(port, accessToken).map(DefaultServerManager::isBinary).orElse(false);
+        }
+
+        // an answer in the type of test resources, its body that type's header
+        private static boolean isBinary(java.net.http.HttpResponse<byte[]> response) {
+            byte[] body = response.body();
+            return response.headers().firstValue("Content-Type").orElse("").startsWith(BINARY_TYPE)
+                && body.length >= BINARY_HEADER.length
+                && java.util.Arrays.equals(body, 0, BINARY_HEADER.length, BINARY_HEADER, 0, BINARY_HEADER.length);
+        }
+
+        // an answer in JSON whose body is an array of strings, whole: one that is cut short, or holds anything but
+        // strings, is no list of entries
+        private static boolean isJsonStringArray(java.net.http.HttpResponse<byte[]> response) {
+            if (!response.headers().firstValue("Content-Type").orElse("").startsWith("application/json")) {
+                return false;
+            }
+            String body = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+            int at = skipSpace(body, 0);
+            if (at >= body.length() || body.charAt(at) != '[') {
+                return false;
+            }
+            at = skipSpace(body, at + 1);
+            if (at < body.length() && body.charAt(at) == ']') {
+                return skipSpace(body, at + 1) == body.length();
+            }
+            while (true) {
+                at = stringEnd(body, at);
+                if (at < 0) {
+                    return false;
+                }
+                at = skipSpace(body, at);
+                if (at >= body.length()) {
+                    return false;
+                }
+                char next = body.charAt(at);
+                if (next == ']') {
+                    return skipSpace(body, at + 1) == body.length();
+                }
+                if (next != ',') {
+                    return false;
+                }
+                at = skipSpace(body, at + 1);
+            }
+        }
+
+        private static int skipSpace(String text, int at) {
+            int end = at;
+            while (end < text.length() && " \t\r\n".indexOf(text.charAt(end)) >= 0) {
+                end++;
+            }
+            return end;
+        }
+
+        // past the JSON string that starts at the position, or -1 where none starts there or it is not closed
+        private static int stringEnd(String text, int at) {
+            if (at >= text.length() || text.charAt(at) != '"') {
+                return -1;
+            }
+            int end = at + 1;
+            while (end < text.length()) {
+                char c = text.charAt(end);
+                if (c == '"') {
+                    return end + 1;
+                }
+                if (c < 0x20) {
+                    return -1;
+                }
+                end += c == '\\' ? 2 : 1;
+            }
+            return -1;
         }
 
         // what the server on the port answers a request for its entries with, where it answers with a success
@@ -609,6 +682,43 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             } catch (IOException | RuntimeException e) {
                 return Optional.empty();
             }
+        }
+
+        @Override
+        public boolean hasStopped(Path settingsDir) {
+            Optional<ServerSettings> settings;
+            try {
+                settings = ServerUtils.readServerSettings(settingsDir);
+            } catch (RuntimeException e) {
+                // settings that cannot be read name no port to look at: what they hold is kept
+                return false;
+            }
+            return settings.isEmpty() || !listens(settings.get().getPort());
+        }
+
+        // whether anything takes a connection on the port of this machine: a port that refuses one on every address
+        // of localhost is free, and one that cannot be told about counts as taken
+        private static boolean listens(int port) {
+            if (port <= 0) {
+                return false;
+            }
+            java.net.InetAddress[] addresses;
+            try {
+                addresses = java.net.InetAddress.getAllByName("localhost");
+            } catch (java.net.UnknownHostException e) {
+                addresses = new java.net.InetAddress[] {java.net.InetAddress.getLoopbackAddress()};
+            }
+            for (java.net.InetAddress address : addresses) {
+                try (java.net.Socket socket = new java.net.Socket()) {
+                    socket.connect(new java.net.InetSocketAddress(address, port), 1_000);
+                    return true;
+                } catch (ConnectException e) {
+                    // nothing listens on this address
+                } catch (IOException e) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override
