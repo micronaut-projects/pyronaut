@@ -84,6 +84,42 @@ class TestResourcesSessionTest {
     }
 
     @Test
+    void aProbeFollowsNoRedirectAndReadsTheMediaTypeWhole() throws Exception {
+        // a server of test resources, which answers in its type, written in another case and with a parameter
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        List<String> tokens = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<String> type = new java.util.concurrent.atomic.AtomicReference<>();
+        target.createContext("/", exchange -> {
+            tokens.add(String.valueOf(exchange.getRequestHeaders().getFirst("Access-Token")));
+            exchange.getResponseHeaders().add("Content-Type", type.get());
+            exchange.sendResponseHeaders(200, NO_ENTRIES.length);
+            exchange.getResponseBody().write(NO_ENTRIES);
+            exchange.close();
+        });
+        // and a listener on another port that sends what it is asked there
+        HttpServer redirecting = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        redirecting.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Location", "http://localhost:" + target.getAddress().getPort() + "/requirements/entries");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        target.start();
+        redirecting.start();
+        try {
+            type.set("Application/X-Test-Resources+Binary; v=1");
+            assertTrue(TestResourcesSession.answers(target.getAddress().getPort(), "token"));
+            tokens.clear();
+            assertFalse(TestResourcesSession.answers(redirecting.getAddress().getPort(), "token"));
+            assertEquals(List.of(), tokens);
+            type.set(BINARY_TYPE + "x");
+            assertFalse(TestResourcesSession.answers(target.getAddress().getPort(), "token"));
+        } finally {
+            redirecting.stop(0);
+            target.stop(0);
+        }
+    }
+
+    @Test
     void aSecondSessionAttachesToTheServerTheFirstLaunchedAndLeavesItsSettings(@TempDir Path dir) throws Exception {
         int port;
         try (ServerSocket free = new ServerSocket(0)) {
