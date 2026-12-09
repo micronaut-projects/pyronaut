@@ -43,6 +43,7 @@ final class DependencySync {
     static final String LOCK_FILE = "micronaut.lock";
     private static final String ARTIFACT = "artifact";
     private static final String RUNTIME = "runtime";
+    private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String SNAPSHOTS_PROPERTY = "pyronaut.sonatype.snapshots.enabled";
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
     private static final Pattern SAFE_VERSION = Pattern.compile("[A-Za-z0-9._-]+");
@@ -199,9 +200,11 @@ final class DependencySync {
         return artifacts.toString();
     }
 
+    // An artifact of the build scope that is there in another version is left out: one with a classifier of its own,
+    // such as example-1.0-processor.jar beside example-1.0.jar, is another artifact
     static List<Path> withBuildScope(List<Path> classpath, List<Path> build) {
         List<Path> launched = new ArrayList<>(classpath);
-        Set<Path> artifacts = new LinkedHashSet<>();
+        Set<String> artifacts = new LinkedHashSet<>();
         classpath.forEach(entry -> artifacts.add(artifact(entry)));
         for (Path entry : build) {
             if (artifacts.add(artifact(entry))) {
@@ -246,7 +249,7 @@ final class DependencySync {
             throw new IllegalStateException("The application has no GraalVM on its class path that " + described + " could be added for");
         }
         List<Path> entries = resolvedBeside(project, options, name + "-" + version, name, module + ":" + version, command);
-        Set<Path> has = new LinkedHashSet<>();
+        Set<String> has = new LinkedHashSet<>();
         classpath.forEach(entry -> has.add(artifact(entry)));
         return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
     }
@@ -359,9 +362,32 @@ final class DependencySync {
         return String.join("\n", paths.stream().map(Path::toString).toList()) + "\n";
     }
 
-    private static Path artifact(Path entry) {
+    // The directory of an artifact in a Maven repository, above that of its version, with the classifier of the file,
+    // or the entry itself
+    private static String artifact(Path entry) {
         Path version = entry.getParent();
-        return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
+        String name = entry.getFileName().toString();
+        if (version == null || version.getParent() == null || !name.endsWith(".jar")) {
+            return entry.toString();
+        }
+        Path artifact = version.getParent();
+        String rest = name.substring(0, name.length() - ".jar".length());
+        String artifactId = artifact.getFileName().toString();
+        if (rest.startsWith(artifactId + "-")) {
+            rest = rest.substring(artifactId.length() + 1);
+        }
+        String versionName = version.getFileName().toString();
+        if (rest.startsWith(versionName)) {
+            rest = rest.substring(versionName.length());
+        } else if (versionName.endsWith(SNAPSHOT_SUFFIX)) {
+            // a snapshot the repository keeps under its time stamp, as 1.0-20261209.101500-3
+            java.util.regex.Matcher stamped = Pattern.compile(
+                Pattern.quote(versionName.substring(0, versionName.length() - SNAPSHOT_SUFFIX.length())) + "-\\d{8}\\.\\d{6}-\\d+").matcher(rest);
+            if (stamped.lookingAt()) {
+                rest = rest.substring(stamped.end());
+            }
+        }
+        return artifact + java.io.File.pathSeparator + rest;
     }
 
     private static Path realOrNormalized(Path path) {

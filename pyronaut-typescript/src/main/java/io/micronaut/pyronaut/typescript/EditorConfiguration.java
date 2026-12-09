@@ -37,7 +37,7 @@ final class EditorConfiguration {
         Path generated = project.work("main").resolve("tsconfig.editor.json");
         String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
-            JvmCommand.write(file, "{\n  \"extends\": \"" + extended + "\"\n}\n");
+            JvmCommand.write(file, "{\n  \"extends\": " + Json.quote(extended) + "\n}\n");
         } else if (Files.isRegularFile(file) && Files.isRegularFile(generated) && !Files.readString(file).contains(generated.getFileName().toString())) {
             System.err.println("[micronaut] tsconfig.json does not extend " + extended
                 + ": an editor finds the declarations of the Java API once it has \"extends\": \"" + extended + "\"");
@@ -69,8 +69,9 @@ final class EditorConfiguration {
         String extended = relative(tests, generated);
         String application = relative(tests, sources);
         String declarations = relative(tests, generated.resolveSibling(".micronaut").resolve("types"));
-        return "{\n  \"extends\": \"" + extended + "\",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", \"" + application + "\"]\n  },\n"
-            + "  \"include\": [\".\", \"" + application + "\", \"" + declarations + "\"]\n}\n";
+        // a directory may be named with a quote, a backslash or a control character, which JSON escapes
+        return "{\n  \"extends\": " + Json.quote(extended) + ",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", " + Json.quote(application)
+            + "]\n  },\n  \"include\": [\".\", " + Json.quote(application) + ", " + Json.quote(declarations) + "]\n}\n";
     }
 
     private static String relative(Path from, Path to) {
