@@ -50,7 +50,6 @@ import java.util.function.Function;
 final class TestResourcesScopePlanner {
     private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
-    private static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
         TEST_RESOURCES_CLIENT_MODULE
@@ -152,24 +151,33 @@ final class TestResourcesScopePlanner {
         LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>(
             inferredServerDependencies(testResources, version, appDependencies));
 
-        List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
-        for (String additionalModule : additionalModules) {
-            MavenDependency normalized = normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions);
-            if (normalized != null) {
-                coordinates.add(normalized);
-            }
-        }
+        coordinates.addAll(additionalTestResourcesModules(testResources, version, managedVersions));
 
+        // the build tools name the fat server: the server of the version takes its place
+        String serverModule = InstallScope.testResourcesServerModule(version);
         coordinates.stream()
+            .map(dependency -> InstallScope.isTestResourcesServerModule(dependency.getGroup() + ":" + dependency.getArtifact())
+                ? new MavenDependency(TEST_RESOURCES_GROUP, serverModule.substring(serverModule.indexOf(':') + 1), dependency.getVersion())
+                : dependency)
             .filter(TestResourcesScopePlanner::isDependencyAllowedOnServerClasspath)
             .map(TestResourcesScopePlanner::coordinate)
             .forEach(resolvedCoordinates::add);
         return List.copyOf(resolvedCoordinates);
     }
 
+    private static List<MavenDependency> additionalTestResourcesModules(ProjectModel.TestResources testResources,
+                                                                        String version,
+                                                                        Map<String, String> managedVersions) {
+        List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
+        return additionalModules.stream()
+            .map(additionalModule -> normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions))
+            .filter(Objects::nonNull)
+            .toList();
+    }
+
     // The modules the server always has, those of Test Resources at its version where one is known
     private static List<String> defaultServerCoordinates(String version) {
-        return InstallScope.TEST_RESOURCES_SERVER.defaultDependencies().stream()
+        return InstallScope.testResourcesServerDefaults(version).stream()
             .map(dependency -> dependency.startsWith(TEST_RESOURCES_GROUP + ":") && version != null
                 ? dependency + ":" + version
                 : dependency)
@@ -316,15 +324,24 @@ final class TestResourcesScopePlanner {
             || ScopeCoordinatePlanner.normalizedVersion(model.settings().platformVersion()) != null;
     }
 
+    // Whether the server of the Test Resources version is the thin one
+    static boolean thinServerSelected(ProjectModel model, Map<String, String> managedVersions) {
+        ProjectModel.TestResources testResources = model.settings() == null ? null : model.settings().testResources();
+        return testResources != null && InstallScope.TEST_RESOURCES_SERVER_MODULE.equals(
+            InstallScope.testResourcesServerModule(defaultTestResourcesVersion(testResources, managedVersions)));
+    }
+
     private static String defaultTestResourcesVersion(ProjectModel.TestResources testResources,
                                                       Map<String, String> managedVersions) {
         String configured = ScopeCoordinatePlanner.normalizedVersion(testResources.version());
         if (configured != null) {
             return configured;
         }
-        String managedServer = ScopeCoordinatePlanner.normalizedVersion(managedVersions.get(TEST_RESOURCES_SERVER_MODULE));
-        if (managedServer != null) {
-            return managedServer;
+        for (String server : List.of(InstallScope.TEST_RESOURCES_SERVER_MODULE, InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE)) {
+            String managedServer = ScopeCoordinatePlanner.normalizedVersion(managedVersions.get(server));
+            if (managedServer != null) {
+                return managedServer;
+            }
         }
         String managedClient = ScopeCoordinatePlanner.normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
         if (managedClient != null) {

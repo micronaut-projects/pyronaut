@@ -175,7 +175,7 @@ final class ScopeCoordinatePlanner {
                                    Map<String, String> versionOverrides) {
         String effectiveCoordinate = overrideCoordinate(coordinate, versionOverrides);
         String[] parts = effectiveCoordinate.split(":");
-        List<Exclusion> exclusions = exclusions(model, scope, coordinate);
+        List<Exclusion> exclusions = exclusions(model, scope, coordinate, managedVersions);
         if (parts.length == 4 || parts.length == 5) {
             return new Dependency(new DefaultArtifact(effectiveCoordinate), JavaScopes.RUNTIME, false, exclusions);
         }
@@ -241,11 +241,15 @@ final class ScopeCoordinatePlanner {
         return coordinate;
     }
 
-    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate) {
+    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate, Map<String, String> managedVersions) {
         String module = moduleKey(coordinate);
         LinkedHashSet<String> values = new LinkedHashSet<>();
         if (scope == InstallScope.TEST_RESOURCES_SERVER && TEST_RESOURCES_CONTROL_PANEL_MODULE.equals(module)) {
             values.add(NASHORN_MODULE);
+        }
+        if (scope == InstallScope.TEST_RESOURCES_SERVER && TestResourcesScopePlanner.thinServerSelected(model, managedVersions)) {
+            // a module that depends on the fat server would bring it in beside the thin one, under another artifact
+            values.add(InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE);
         }
         if (model.settings() == null || model.settings().dependencies() == null) {
             return values.stream().map(value -> {
