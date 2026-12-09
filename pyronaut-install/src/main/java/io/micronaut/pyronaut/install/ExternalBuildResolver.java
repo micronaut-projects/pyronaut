@@ -667,12 +667,18 @@ final class ExternalBuildResolver {
         return List.copyOf(result);
     }
 
-    // The Test Resources version of the project: that of a server or client it depends on itself, before one that
-    // dependency management or anything else in the effective model names, which a direct dependency overrides
+    // The Test Resources version of the project: that of a server or client it depends on itself, then one its
+    // dependency management names, before one anything else in the effective model names, as a build plugin's
     private static String testResourcesVersion(org.w3c.dom.Document document, Element directDependencies) {
         String direct = testResourcesVersion(directDependencyElements(directDependencies));
         if (direct != null) {
             return direct;
+        }
+        Element management = directChild(document.getDocumentElement(), "dependencyManagement");
+        Element managedDependencies = management == null ? null : directChild(management, "dependencies");
+        String managed = managedDependencies == null ? null : testResourcesVersion(directDependencyElements(managedDependencies));
+        if (managed != null) {
+            return managed;
         }
         NodeList named = document.getElementsByTagName(DEPENDENCY);
         List<Element> elements = new ArrayList<>();

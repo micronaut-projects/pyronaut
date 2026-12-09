@@ -422,6 +422,41 @@ class ExternalBuildResolverTest {
     }
 
     @Test
+    void theVersionDependencyManagementNamesComesBeforeThatOfABuildPluginsServer() throws Exception {
+        var effectivePom = Files.createTempDirectory("pyronaut-maven-test-resources-plugin-server").resolve("effective-pom.xml");
+        Files.writeString(effectivePom, """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+              <dependencyManagement>
+                <dependencies>
+                  <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-client</artifactId><version>4.3.1</version></dependency>
+                </dependencies>
+              </dependencyManagement>
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>example</groupId><artifactId>example-maven-plugin</artifactId><version>1.0</version>
+                    <dependencies>
+                      <dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId><version>4.1.0</version></dependency>
+                    </dependencies>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+            """);
+
+        ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+
+        String pom = Files.readString(effectivePom);
+        String modules = serverDependencies(pom.replaceAll("(?s)<dependencyManagement>.*</dependencyManagement>", "")
+            .replaceAll("(?s)<build>.*</build>", ""));
+        assertTrue(modules.contains("micronaut-test-resources-server-thin:4.3.1"), pom);
+        assertFalse(modules.contains("micronaut-test-resources-server:"), pom);
+        assertFalse(modules.contains("4.1.0"), pom);
+    }
+
+    @Test
     void theVersionOfAServerOrClientNamedOnlyInDependencyManagementOrAsTheThinServerIsTheOneUsed() throws Exception {
         var root = Files.createTempDirectory("pyronaut-maven-test-resources-managed-server");
         var effectivePom = root.resolve("effective-pom.xml");
