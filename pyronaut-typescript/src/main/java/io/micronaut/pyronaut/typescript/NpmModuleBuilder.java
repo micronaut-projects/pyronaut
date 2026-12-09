@@ -161,7 +161,7 @@ final class NpmModuleBuilder {
             if (Json.parse(Files.readString(file)) instanceof Map<?, ?> described && described.get("dependencies") instanceof Map<?, ?> named) {
                 dependencies = named;
             }
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException _) {
             // no range is known: each package is then to be the version npm installed for the project
         }
         Map<String, String> ranges = new LinkedHashMap<>();
@@ -242,7 +242,7 @@ final class NpmModuleBuilder {
         String version = packageVersion(selected);
         Optional<Boolean> accepted = NpmRange.parse(range).flatMap(parsed -> parsed.includes(version));
         if (accepted.isPresent()) {
-            if (!accepted.get()) {
+            if (Boolean.FALSE.equals(accepted.get())) {
                 throw new IllegalStateException("The npm package " + name + " is " + version + " in " + selected + ", and the library in " + library
                     + " depends on it in " + range + (own != null ? ", for which npm installed " + packageVersion(own) + " in " + own : "")
                     + ". The application runs with one copy of each package, and that one is not in the range of the library: install a version"
@@ -263,7 +263,7 @@ final class NpmModuleBuilder {
     private static boolean sameCopy(Path selected, Path own) {
         try {
             return own != null && Files.isSameFile(selected, own);
-        } catch (IOException e) {
+        } catch (IOException _) {
             // read as two copies
             return false;
         }
@@ -306,7 +306,7 @@ final class NpmModuleBuilder {
         try {
             return Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described
                 && described.get(key) instanceof String value ? value : null;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException _) {
             return null;
         }
     }
@@ -354,7 +354,7 @@ final class NpmModuleBuilder {
         } finally {
             try {
                 Runtime.getRuntime().removeShutdownHook(ending);
-            } catch (IllegalStateException ignored) {
+            } catch (IllegalStateException _) {
                 // Shutdown already in progress.
             }
         }
@@ -406,7 +406,7 @@ final class NpmModuleBuilder {
                 // Windows may hold a brief handle lock on the old output directory; delete staged cleanly and retry once.
                 try {
                     Thread.sleep(150);
-                } catch (InterruptedException interrupted) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
                 JvmCommand.deleteRecursively(output);
@@ -426,7 +426,7 @@ final class NpmModuleBuilder {
         }
     }
 
-    static String installedPackages(Project project, Libraries libraries, List<String> packages) throws IOException {
+    static String installedPackages(Project project, List<String> packages) throws IOException {
         return installedPackages(project, project.nodeModules(), List.of(project.nodeModules()), packages);
     }
 

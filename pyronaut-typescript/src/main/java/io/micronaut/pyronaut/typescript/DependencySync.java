@@ -367,7 +367,7 @@ final class DependencySync {
     private static Path realOrNormalized(Path path) {
         try {
             return Files.exists(path) ? path.toRealPath() : path.toAbsolutePath().normalize();
-        } catch (IOException e) {
+        } catch (IOException _) {
             return path.toAbsolutePath().normalize();
         }
     }

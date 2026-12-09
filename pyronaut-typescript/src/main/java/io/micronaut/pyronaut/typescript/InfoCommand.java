@@ -300,7 +300,7 @@ final class InfoCommand {
         Path tsc;
         try {
             tsc = project.tsc(true);
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException _) {
             return "not installed: run `npm install`";
         }
         Path directory = tsc.getParent() == null ? null : tsc.getParent().getParent();
@@ -327,7 +327,7 @@ final class InfoCommand {
                 return null;
             }
             return read.get("version") instanceof String version && !version.isBlank() ? version : null;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException _) {
             return null;
         }
     }
@@ -341,7 +341,7 @@ final class InfoCommand {
         Process process;
         try {
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        } catch (IOException e) {
+        } catch (IOException _) {
             return null;
         }
         // read beside the wait, so that a tool that prints no line and does not end is given up on all the same
@@ -351,7 +351,7 @@ final class InfoCommand {
                 // what follows the first line is read so that the tool does not wait to write it
                 reader.transferTo(Writer.nullWriter());
                 return line;
-            } catch (IOException e) {
+            } catch (IOException _) {
                 return null;
             }
         });
@@ -363,7 +363,7 @@ final class InfoCommand {
             }
             String line = first.get(5, TimeUnit.SECONDS);
             return process.exitValue() == 0 && line != null && !line.isBlank() ? line.strip() : null;
-        } catch (IOException | ExecutionException | TimeoutException e) {
+        } catch (IOException | ExecutionException | TimeoutException _) {
             process.destroyForcibly();
             return null;
         }

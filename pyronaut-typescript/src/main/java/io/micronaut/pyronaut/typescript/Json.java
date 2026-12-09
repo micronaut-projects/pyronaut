@@ -27,7 +27,7 @@ import java.util.Map;
  */
 final class Json {
     private static final int MAX_DEPTH = 512;
-    private static final java.util.regex.Pattern RFC_NUMBER = java.util.regex.Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+    private static final java.util.regex.Pattern RFC_NUMBER = java.util.regex.Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
     private final String text;
     private int at;
@@ -230,7 +230,7 @@ final class Json {
             if (number.indexOf('.') < 0 && number.indexOf('e') < 0 && number.indexOf('E') < 0) {
                 try {
                     return Long.valueOf(number);
-                } catch (NumberFormatException ignored) {
+                } catch (NumberFormatException _) {
                     // Fall through to finite double for integers outside long range.
                 }
             }

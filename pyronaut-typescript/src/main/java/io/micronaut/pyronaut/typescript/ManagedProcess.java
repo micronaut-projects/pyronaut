@@ -36,7 +36,7 @@ final class ManagedProcess {
         try {
             Runtime.getRuntime().addShutdownHook(shutdownHook);
             this.hookRegistered = true;
-        } catch (IllegalStateException ignored) {
+        } catch (IllegalStateException _) {
             terminateProcessTree(process);
         }
     }
@@ -70,7 +70,7 @@ final class ManagedProcess {
         return process.exitValue();
     }
 
-    void stop() throws InterruptedException {
+    void stop() {
         try {
             terminateProcessTree(process);
         } finally {
@@ -85,7 +85,7 @@ final class ManagedProcess {
         hookRegistered = false;
         try {
             Runtime.getRuntime().removeShutdownHook(shutdownHook);
-        } catch (IllegalStateException ignored) {
+        } catch (IllegalStateException _) {
             // Shutdown already in progress.
         }
     }
@@ -99,7 +99,7 @@ final class ManagedProcess {
                 process.destroyForcibly();
                 process.waitFor(FORCE_STOP_SECONDS, TimeUnit.SECONDS);
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
             Thread.currentThread().interrupt();

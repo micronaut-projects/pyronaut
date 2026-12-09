@@ -131,11 +131,7 @@ final class FrontEndRunner {
 
     static void stopBundlers(List<ManagedProcess> bundlers) {
         for (ManagedProcess bundler : bundlers) {
-            try {
-                bundler.stop();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            bundler.stop();
         }
     }
 

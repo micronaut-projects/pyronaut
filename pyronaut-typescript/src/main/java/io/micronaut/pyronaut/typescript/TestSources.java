@@ -52,7 +52,7 @@ final class TestSources {
                 Files.writeString(temporary, text, StandardCharsets.ISO_8859_1);
                 try {
                     Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (AtomicMoveNotSupportedException e) {
+                } catch (AtomicMoveNotSupportedException _) {
                     Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
                 }
             } finally {
