@@ -587,7 +587,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         // an answer in the type of test resources, its body that type's header
         private static boolean isBinary(java.net.http.HttpResponse<byte[]> response) {
             byte[] body = response.body();
-            return response.headers().firstValue("Content-Type").orElse("").startsWith(BINARY_TYPE)
+            return isType(response, BINARY_TYPE)
                 && body.length >= BINARY_HEADER.length
                 && java.util.Arrays.equals(body, 0, BINARY_HEADER.length, BINARY_HEADER, 0, BINARY_HEADER.length);
         }
@@ -595,7 +595,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         // an answer in JSON whose body is an array of strings, whole and as JSON writes it: one that is cut short, is
         // no UTF-8, holds anything but strings, or a string with an escape JSON has not, is no list of entries
         private static boolean isJsonStringArray(java.net.http.HttpResponse<byte[]> response) {
-            if (!response.headers().firstValue("Content-Type").orElse("").startsWith(JSON_TYPE)) {
+            if (!isType(response, JSON_TYPE)) {
                 return false;
             }
             String body;
@@ -673,13 +673,22 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             return -1;
         }
 
+        // the digits JSON writes an escape with, in ASCII alone: Character.digit takes others, such as fullwidth ones
         private static boolean isHex(String text, int from, int to) {
             for (int i = from; i < to; i++) {
-                if (Character.digit(text.charAt(i), 16) < 0) {
+                char c = text.charAt(i);
+                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')) {
                     return false;
                 }
             }
             return true;
+        }
+
+        // whether the answer is in the media type, which is read whole and in any case, before its parameters
+        private static boolean isType(java.net.http.HttpResponse<byte[]> response, String type) {
+            String contentType = response.headers().firstValue("Content-Type").orElse("");
+            int parameters = contentType.indexOf(';');
+            return (parameters < 0 ? contentType : contentType.substring(0, parameters)).trim().equalsIgnoreCase(type);
         }
 
         // what the server on the port answers a request for its entries with, where it answers with a success
