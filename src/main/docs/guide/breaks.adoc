@@ -18,7 +18,7 @@ The project model no longer belongs to Python: it describes a project of any lan
 |`PyprojectConfigSpec`
 |`ProjectConfigSpec`, and `PythonProject` for the settings only a Python project has
 
-|`new PyprojectModelReader().readProjectDirectory(directory)`, `readFile(file)`, `readTree(tree)`
+|`new PyprojectModelReader().readProjectDirectory(directory)` and `readFile(file)`
 |`PythonProject.reader().readProjectDirectory(directory)`, `readFile(file)`, `readTree(tree)`
 
 |`new PyprojectModelReader().readProjectToml(file)`
