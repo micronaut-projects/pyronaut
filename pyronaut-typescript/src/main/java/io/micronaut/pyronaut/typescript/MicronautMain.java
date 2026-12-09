@@ -35,7 +35,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -1560,7 +1559,7 @@ public final class MicronautMain {
         // and what one removes as well
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock _ = channel.lock()) {
+             var _ = channel.lock()) {
             recoverInterruptedSwap(output);
             // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
             Libraries libraries = libraries();
