@@ -62,10 +62,12 @@ export class HelloController {
 ----
 
 The scripts run the `micronaut` command, which no npm package of the project provides. Build it from a checkout of
-Pyronaut and put its `bin` directory on the `PATH` first:
+Pyronaut and put its `bin` directory on the `PATH` first. Where Pyronaut builds against a snapshot of Micronaut Core,
+the build needs the revision of Core it pins, in the `micronaut-core` submodule:
 
 [source,bash]
 ----
+git submodule update --init --depth 1 -- micronaut-core
 ./gradlew :micronaut-pyronaut-typescript:installDist
 export PATH="$PWD/pyronaut-typescript/build/install/micronaut-pyronaut-typescript/bin:$PATH"
 ----
