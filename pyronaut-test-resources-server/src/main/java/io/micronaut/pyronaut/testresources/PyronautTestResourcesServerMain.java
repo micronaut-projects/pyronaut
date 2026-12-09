@@ -249,7 +249,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     }
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
+            // settings that cannot be removed are left: a later start reads them and checks the server they name
         }
     }
 
@@ -260,7 +261,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             if (matcher.find()) {
                 return Optional.ofNullable(matcher.group(1));
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             return Optional.empty();
         }
         return Optional.empty();
@@ -324,7 +325,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             try {
                 Files.createDirectories(defaultLogsDir);
                 System.setProperty(LOGS_DIR_SYSTEM_PROPERTY, defaultLogsDir.toString());
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 return;
             }
         }
@@ -342,7 +343,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 return 0;
             }
             return Files.readAllLines(path).size();
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             return 0;
         }
     }
@@ -359,7 +360,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     System.err.println(line);
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
         }
     }
 
@@ -530,7 +531,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             Optional<ServerSettings> written;
             try {
                 written = ServerUtils.readServerSettings(request.settingsDir());
-            } catch (RuntimeException e) {
+            } catch (RuntimeException _) {
                 // settings that cannot be read are the build tools' to report
                 return Optional.empty();
             }
@@ -676,10 +677,10 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                     return Optional.empty();
                 }
                 return Optional.of(response);
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return Optional.empty();
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException _) {
                 return Optional.empty();
             }
         }
@@ -689,7 +690,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             Optional<ServerSettings> settings;
             try {
                 settings = ServerUtils.readServerSettings(settingsDir);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException _) {
                 // settings that cannot be read name no port to look at: what they hold is kept
                 return false;
             }
@@ -705,16 +706,16 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             java.net.InetAddress[] addresses;
             try {
                 addresses = java.net.InetAddress.getAllByName("localhost");
-            } catch (java.net.UnknownHostException e) {
+            } catch (java.net.UnknownHostException _) {
                 addresses = new java.net.InetAddress[] {java.net.InetAddress.getLoopbackAddress()};
             }
             for (java.net.InetAddress address : addresses) {
                 try (java.net.Socket socket = new java.net.Socket()) {
                     socket.connect(new java.net.InetSocketAddress(address, port), 1_000);
                     return true;
-                } catch (ConnectException e) {
+                } catch (ConnectException _) {
                     // nothing listens on this address
-                } catch (IOException e) {
+                } catch (IOException _) {
                     return true;
                 }
             }
