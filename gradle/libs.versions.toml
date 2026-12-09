@@ -71,7 +71,7 @@ slf4j-jul-to-slf4j = { module = "org.slf4j:jul-to-slf4j", version.ref = "slf4j" 
 micronaut-test-resources-build-tools = { module = "io.micronaut.testresources:micronaut-test-resources-build-tools", version.ref = "micronaut-test-resources" }
 micronaut-test-resources-core = { module = "io.micronaut.testresources:micronaut-test-resources-core", version.ref = "micronaut-test-resources" }
 micronaut-test-resources-control-panel = { module = "io.micronaut.testresources:micronaut-test-resources-control-panel", version.ref = "micronaut-test-resources" }
-micronaut-test-resources-server = { module = "io.micronaut.testresources:micronaut-test-resources-server", version.ref = "micronaut-test-resources" }
+micronaut-test-resources-server-thin = { module = "io.micronaut.testresources:micronaut-test-resources-server-thin", version.ref = "micronaut-test-resources" }
 micronaut-test-resources-client = { module = "io.micronaut.testresources:micronaut-test-resources-client", version.ref = "micronaut-test-resources" }
 micronaut-control-panel-core = { module = "io.micronaut.controlpanel:micronaut-control-panel-core", version.ref = "micronaut-control-panel" }
 docker-java-api = { module = "com.github.docker-java:docker-java-api", version.ref = "docker-java" }
