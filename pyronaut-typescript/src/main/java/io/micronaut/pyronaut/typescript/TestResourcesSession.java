@@ -25,7 +25,6 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -98,7 +97,7 @@ final class TestResourcesSession {
         Files.createDirectories(directory);
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock _ = channel.lock()) {
+                var _ = channel.lock()) {
             Path log = directory.resolve("server.log");
             Path port = directory.resolve("server.port");
             Path argsFile = directory.resolve(ARGS_FILE);
@@ -251,7 +250,7 @@ final class TestResourcesSession {
         }
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock _ = channel.lock()) {
+                var _ = channel.lock()) {
             stopUnderLock();
         } catch (IOException _) {
             // without the lock nothing tells whose the settings are: only the process this session launched is ended
