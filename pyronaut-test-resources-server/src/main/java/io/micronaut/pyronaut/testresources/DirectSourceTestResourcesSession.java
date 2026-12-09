@@ -293,10 +293,11 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         }
     }
 
-    // whether the server of the settings no longer runs, within the time a server is given to end
+    // whether the server of the settings is gone for certain, within the time a server is given to end: one that does
+    // not answer as it should, or in time, may run on, and keeps the port and token a later stop needs
     private boolean hasEnded() {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(STOP_EXIT_WAIT_MILLIS);
-        while (serverManager.status(settingsDirectory).running()) {
+        while (!serverManager.hasStopped(settingsDirectory)) {
             if (System.nanoTime() - deadline >= 0) {
                 return false;
             }

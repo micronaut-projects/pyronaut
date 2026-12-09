@@ -499,7 +499,7 @@ class PyronautTestResourcesServerMainTest {
                 } else if ("expected-token".equals(token)) {
                     code = 200;
                     exchange.getResponseHeaders().add("Content-Type", TEST_RESOURCES_TYPE);
-                    body = new byte[] {0, 1, 2};
+                    body = new byte[] {'T', 'R', 'B', '1', 0, 1, 2};
                 } else {
                     code = 401;
                 }
@@ -625,6 +625,49 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void anAnswerCutShortOrInAnotherShapeIsNoServerOfTestResources() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicReference<String[]> answer = new java.util.concurrent.atomic.AtomicReference<>();
+        server.createContext("/requirements/entries", exchange -> {
+            byte[] body = answer.get()[1].getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            exchange.getResponseHeaders().add("Content-Type", answer.get()[0]);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            for (String[] refused : new String[][] {
+                {"application/json", "[\"datasources.default.url\""},
+                {"application/json", "[\"datasources.default.url\","},
+                {"application/json", "[\"datasources.default.url"},
+                {"application/json", "[\"a\", 1]"},
+                {"application/json", "[\"a\"] trailing"},
+                {"text/html", "[\"a\"]"},
+                {"application/x-test-resources+binary", "TRB"},
+                {"application/x-test-resources+binary", "\u0000\u0001\u0002"},
+            }) {
+                answer.set(refused);
+                assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "token"),
+                    refused[0] + " " + refused[1]);
+            }
+            for (String[] accepted : new String[][] {
+                {"application/json", " [ ] "},
+                {"application/json; charset=utf-8", "[\"a\", \"b \\\" ]\"]\n"},
+                {"application/x-test-resources+binary", "TRB1\u0000"},
+            }) {
+                answer.set(accepted);
+                assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "token"),
+                    accepted[0] + " " + accepted[1]);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void aServerThatAnswersAsNoTestResourcesServerDoesIsNotOne() throws Exception {
         assertFalse(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(0, "token"));
         int closed;
@@ -697,6 +740,11 @@ class PyronautTestResourcesServerMainTest {
                 throw stopError;
             }
             return true;
+        }
+
+        @Override
+        public boolean hasStopped(Path settingsDir) {
+            return !status(settingsDir).running();
         }
     }
 }
