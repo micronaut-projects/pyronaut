@@ -221,7 +221,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND
             );
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // the log file is a copy of what the panel shows: the panel goes on without it
         }
     }
