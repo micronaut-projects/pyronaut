@@ -147,7 +147,15 @@ final class NodeModules {
     // Links each package of the roots in the directory, the first root that has a package before the others, and
     // takes away what is linked there and is no package of them any more
     static void join(Path joined, List<Path> roots) throws IOException {
-        Map<String, Path> packages = packages(roots);
+        join(joined, roots, Map.of());
+    }
+
+    // As above, with the copies of packages that are chosen: they come after the packages of the first root, and
+    // before those of the others
+    static void join(Path joined, List<Path> roots, Map<String, Path> chosen) throws IOException {
+        Map<String, Path> packages = packages(roots.subList(0, Math.min(1, roots.size())));
+        chosen.forEach(packages::putIfAbsent);
+        packages(roots.subList(Math.min(1, roots.size()), roots.size())).forEach(packages::putIfAbsent);
         Files.createDirectories(joined);
         // what is there and is not wanted: a link to another place, and the link of a package that is gone
         for (Path entry : list(joined)) {
