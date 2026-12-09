@@ -55,7 +55,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
                     graalVm = unquoted(line);
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException _) {
             return null;
         }
         if (graalVm != null && graalVm.isBlank()) {
@@ -82,7 +82,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
                     }
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException _) {
             return null;
         }
         return null;
@@ -104,7 +104,7 @@ public record Jdk(Path home, String javaVersion, String graalVmVersion) {
         String first = javaVersion.split("[.+_-]")[0];
         try {
             return Integer.parseInt(first);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             return 0;
         }
     }

@@ -124,7 +124,7 @@ final class Json {
         String number = text.substring(start, at);
         try {
             return number.matches("-?\\d+") ? (Object) Long.valueOf(number) : (Object) Double.valueOf(number);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             throw unexpected();
         }
     }
