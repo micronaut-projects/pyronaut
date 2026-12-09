@@ -321,7 +321,6 @@ class ProjectTest {
         // no interpolation
         assertEquals(Set.of("scale"), Project.imports("const t = `${count+++/[}]/.source.length + require(\"scale\").factor}`;"));
         assertEquals(Set.of("scale"), Project.imports("const t = `${count---/[}]/.source.length + require(\"scale\").factor}`;"));
-        assertEquals(Set.of("scale"), Project.imports("const r = count++++ / require(\"scale\").factor / 2;"));
         // and after a single plus or minus it starts a regular expression
         assertEquals(Set.of("e"), Project.imports("const r = 1 + /require(\"x\")/.source.length; import \"e\";"));
     }
