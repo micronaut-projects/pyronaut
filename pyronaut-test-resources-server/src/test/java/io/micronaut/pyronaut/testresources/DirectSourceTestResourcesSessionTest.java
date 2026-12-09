@@ -279,8 +279,9 @@ final class DirectSourceTestResourcesSessionTest {
         listener.start();
         try {
             // stale settings name a port where something else answers with what starts as a list of entries: cut
-            // short, or with an escape JSON has not
-            for (String body : List.of("[\"datasources.default.url\"", "[\"datasources.\\u12\"]", "[\"datasources\\.default\"]")) {
+            // short, or with an escape JSON has not, one of them with fullwidth digits
+            for (String body : List.of("[\"datasources.default.url\"", "[\"datasources.\\u12\"]", "[\"datasources\\.default\"]",
+                "[\"datasources.\\u\uFF10\uFF10\uFF14\uFF11\"]")) {
                 answer.set(body);
                 Path project = Files.createDirectories(projectRoot.resolve("project-" + body.length()));
                 ServerUtils.writeServerSettings(project.resolve(".micronaut/test-resources"),
