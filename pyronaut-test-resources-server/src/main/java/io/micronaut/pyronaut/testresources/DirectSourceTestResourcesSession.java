@@ -117,7 +117,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         Files.createDirectories(settingsDirectory);
         try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock ignored = channel.lock()) {
+                FileLock _ = channel.lock()) {
             PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
             if (existing.running()) {
                 statusSink.accept("[test-resources] attach external server");
@@ -195,7 +195,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                 ? null
                 : model.settings().testResources().clientTimeout();
             return configured == null ? DEFAULT_CLIENT_TIMEOUT_SECONDS : configured;
-        } catch (ProjectModelException e) {
+        } catch (ProjectModelException _) {
             return DEFAULT_CLIENT_TIMEOUT_SECONDS;
         }
     }
@@ -227,7 +227,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         if (shutdownHook != null && Thread.currentThread() != shutdownHook) {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
+            } catch (IllegalStateException _) {
                 // JVM shutdown is already in progress.
             }
         }
@@ -251,7 +251,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     // one another command started after it ended
     private void stopOwnedServer() {
         try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock ignored = channel.lock()) {
+                FileLock _ = channel.lock()) {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.isPresent() && !isThisSessionsServer(settings.get())) {
                 return;
@@ -303,7 +303,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             }
             try {
                 Thread.sleep(STOP_EXIT_POLL_MILLIS);
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return false;
             }
@@ -341,7 +341,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             if (settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent()) {
                 serverManager.stop(settingsDirectory);
             }
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | RuntimeException _) {
             // the server the start left behind may be gone already: its settings are deleted below all the same
         } finally {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
@@ -369,7 +369,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                     }
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
         }
     }
 
