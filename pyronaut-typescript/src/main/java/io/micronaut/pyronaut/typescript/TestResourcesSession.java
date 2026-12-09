@@ -98,7 +98,7 @@ final class TestResourcesSession {
         Files.createDirectories(directory);
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock ignored = channel.lock()) {
+                FileLock _ = channel.lock()) {
             Path log = directory.resolve("server.log");
             Path port = directory.resolve("server.port");
             Path argsFile = directory.resolve(ARGS_FILE);
@@ -145,7 +145,7 @@ final class TestResourcesSession {
         Optional<ServerSettings> written;
         try {
             written = ServerUtils.readServerSettings(directory);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             // settings that cannot be read are the build tools' to report
             return Optional.empty();
         }
@@ -188,7 +188,7 @@ final class TestResourcesSession {
             try (InputStream body = connection.getInputStream()) {
                 return Arrays.equals(body.readNBytes(BINARY_HEADER.length), BINARY_HEADER);
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException _) {
             return false;
         } finally {
             if (connection != null) {
@@ -243,9 +243,9 @@ final class TestResourcesSession {
         }
         try (FileChannel channel = FileChannel.open(directory.resolve(START_LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock ignored = channel.lock()) {
+                FileLock _ = channel.lock()) {
             stopUnderLock();
-        } catch (IOException e) {
+        } catch (IOException _) {
             // without the lock nothing tells whose the settings are: only the process this session launched is ended
             terminateProcess(process);
         }
@@ -257,7 +257,7 @@ final class TestResourcesSession {
         Optional<ServerSettings> written;
         try {
             written = ServerUtils.readServerSettings(directory);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             // settings that cannot be read tell nothing of whose they are: they stay, and only the process this
             // session launched is ended
             terminateProcess(process);
@@ -283,7 +283,7 @@ final class TestResourcesSession {
             return true;
         } catch (IOException e) {
             return isGone(e);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return false;
         }
     }
@@ -399,7 +399,7 @@ final class TestResourcesSession {
             }
             process.destroyForcibly();
             process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             process.destroyForcibly();
         }
@@ -409,7 +409,7 @@ final class TestResourcesSession {
     private static boolean hasToken(Path directory, String token) {
         try {
             return ServerUtils.readServerSettings(directory).flatMap(ServerSettings::getAccessToken).filter(token::equals).isPresent();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return false;
         }
     }
@@ -419,7 +419,7 @@ final class TestResourcesSession {
             Files.deleteIfExists(directory.resolve("server.port"));
             Files.deleteIfExists(directory.resolve(ServerUtils.PROPERTIES_FILE_NAME));
             Files.deleteIfExists(directory.resolve(ARGS_FILE));
-        } catch (IOException e) {
+        } catch (IOException _) {
             // what is left is found stale by the next session, which asks the port
         }
     }
@@ -478,7 +478,7 @@ final class TestResourcesSession {
                     if (!process.waitFor(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
                         process.destroyForcibly();
                     }
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                     process.destroyForcibly();
                 }
