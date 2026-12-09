@@ -230,7 +230,7 @@ public final class PyronautTestMain implements Callable<Integer> {
         // the live region.
         try (ResolvedProjectLayout layout = project.layout();
              TestProgressReporter reporter = TestProgressReporter.create(console, streamOutput);
-             TestResourcesLogMirror testResources = TestResourcesLogMirror.start(entry -> mirror(reporter, entry))) {
+             TestResourcesLogMirror _ = TestResourcesLogMirror.start(entry -> mirror(reporter, entry))) {
             ClassLoader applicationClassLoader = layout.applicationClassLoader();
             prepareApplication(root, applicationClassLoader);
             previousBeanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
@@ -411,7 +411,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             try {
                 Class<?> testClass = Class.forName(className, false, applicationClassLoader);
                 requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
-            } catch (ClassNotFoundException e) {
+            } catch (ClassNotFoundException _) {
                 console.println("Unable to load selected test class: " + className);
                 return false;
             }
@@ -1146,6 +1146,7 @@ public final class PyronautTestMain implements Callable<Integer> {
      *
      * @param root the project directory
      * @param layout where the classes and resources are
+     * @param applicationClassLoader the class loader of the application
      * @param testsDir the directory of the tests
      * @param pytestSourceDir the directory pytest reads the tests from
      * @param testEngine the engines that run
