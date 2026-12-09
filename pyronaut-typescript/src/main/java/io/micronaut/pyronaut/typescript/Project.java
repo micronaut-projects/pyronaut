@@ -305,6 +305,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     // Whether what is before the position leaves room for a value rather than follows one: an operator, an opening
     // bracket, a separator, the start of the source, or a word such as return after which an expression comes. An
     // increment or a decrement is none of them: before a slash it follows the value it changes, as in count++ / 2.
+    // A run of plus signs is read as JavaScript reads it, two at a time: one left over, as in count+++/x/, is an
+    // operator, and the slash after it starts a regular expression.
     private static boolean startsExpression(String source, int at) {
         int before = at - 1;
         while (before >= 0 && Character.isWhitespace(source.charAt(before))) {
@@ -314,8 +316,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             return true;
         }
         char c = source.charAt(before);
-        if ((c == '+' || c == '-') && before > 0 && source.charAt(before - 1) == c) {
-            return false;
+        if (c == '+' || c == '-') {
+            int run = 1;
+            while (before - run >= 0 && source.charAt(before - run) == c) {
+                run++;
+            }
+            if (run % 2 == 0) {
+                return false;
+            }
         }
         if ("(,=:[!&|?{};+-*%<>~^".indexOf(c) >= 0) {
             return true;
