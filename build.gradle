@@ -177,6 +177,7 @@ subprojects {
         PyronautTestHome.unsetOverridesOfHome(environment)
         environment(testHomeEnvironment)
         jvmArgumentProviders.add(new PyronautTestHome.MavenRepositoryArgument(testHomeRepository))
+        PyronautTestHome.trackAsInputs(it)
         mustRunAfter(":$testHomePublicationsTask")
         finalizedBy(checkMavenLocalUntouched)
         doFirst { task ->
