@@ -122,6 +122,9 @@ class CoverageTest {
             LH:1
             end_of_record
             """, coverage.lcov());
+        assertTrue(coverage.loaded("src/shop/orders.ts"));
+        assertFalse(coverage.loaded("src/shop/unused.ts"));
+        assertFalse(coverage.loaded("shop/orders.ts"));
         List<String> table = coverage.table(List.of("src/shop/unused.ts")).lines().toList();
         assertEquals(4, table.size(), table.toString());
         assertTrue(table.get(0).matches("  src/shop/orders\\.ts\\s+66\\.7%\\s+4/6\\s+not run: 10, 14"), table.get(0));

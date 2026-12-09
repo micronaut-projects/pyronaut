@@ -123,6 +123,14 @@ final class Coverage {
     }
 
     /**
+     * @param source a source by its path in the project
+     * @return whether a test loaded it: whether the coverage has a record of it
+     */
+    boolean loaded(String source) {
+        return sources.containsKey(source);
+    }
+
+    /**
      * @return the report, in the LCOV format
      */
     String lcov() {
