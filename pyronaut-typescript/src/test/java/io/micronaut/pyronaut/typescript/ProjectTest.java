@@ -305,6 +305,18 @@ class ProjectTest {
     }
 
     @Test
+    void aBraceInARegularExpressionClosesNoInterpolationAndASlashAfterAValueDivides() {
+        // the brace in the regular expression is no end of the interpolation: what follows it is still code
+        assertEquals(Set.of("formatter", "a"), Project.imports(
+            "const t = `${/[}]/.test(value) ? require(\"formatter\").format(value) : value}`; import \"a\";"));
+        // what a regular expression holds is not imported, nor is it a comment; a slash in a class ends nothing
+        assertEquals(Set.of("b"), Project.imports("const r = /import \"x\"|[/]{2}/g; import \"b\";"));
+        assertEquals(Set.of("c"), Project.imports("function f(v) { return /}/.test(v); }\nimport \"c\";"));
+        // after a value a slash divides, and a brace after it is code
+        assertEquals(Set.of("d"), Project.imports("const t = `${total / 2} and ${count / 4}`; import \"d\";"));
+    }
+
+    @Test
     void theNameOfTheJarIsAFileOfTheDirectoryItIsWrittenInto() throws IOException {
         for (String[] named : new String[][] {
             {"shop", "1.0.0", "shop-1.0.0.jar"},
