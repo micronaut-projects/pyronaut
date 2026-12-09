@@ -264,7 +264,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
         return StaticCompilationReportRefresh.refreshingAfterCompilation(DevReloadFiles.forgettingProcessorState(
             LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
-            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), MAIN_PASS));
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), DevReloadFiles.processedOutputs(manifest), MAIN_PASS));
     }
 
     @Override

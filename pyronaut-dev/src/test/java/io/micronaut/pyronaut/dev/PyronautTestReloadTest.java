@@ -1,6 +1,9 @@
 package io.micronaut.pyronaut.dev;
 
+import io.micronaut.dev.compile.CompilationRequest;
+import io.micronaut.dev.compile.CompilationResult;
 import io.micronaut.dev.compile.IncrementalMode;
+import io.micronaut.dev.compile.SourceCompiler;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.livereload.LiveReloadScript;
 import io.micronaut.dev.manifest.DevManifest;
@@ -14,8 +17,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -211,6 +216,41 @@ class PyronautTestReloadTest {
         // the application and the tests compile against the image's compiler jar, after the project's
         PyronautDevReloadTest.assertCompilerJarAfter(manifest.compileClasspath(), runtimeJar, image);
         PyronautDevReloadTest.assertCompilerJarAfter(manifest.testView().compileClasspath(), testJar, image);
+
+        // the runtime starts by compiling the tests alone into their output, which leaves the state alone
+        List<Path> compiled = new ArrayList<>();
+        SourceCompiler compiler = new SourceCompiler() {
+            @Override
+            public Set<SourceKind> kinds() {
+                return Set.of(SourceKind.PYTHON);
+            }
+
+            @Override
+            public CompilationResult compile(CompilationRequest request) {
+                compiled.add(request.classOutput());
+                return null;
+            }
+        };
+        SourceCompiler compilers = PyronautTestReload.forgettingProcessorState(Map.of(SourceKind.PYTHON, compiler), manifest)
+            .get(SourceKind.PYTHON);
+        compilers.compile(request(manifest.testView()));
+        assertEquals(List.of(manifest.testClassOutput(SourceKind.PYTHON)), compiled);
+        assertTrue(Files.exists(pyronaut.resolve("processor-test.sha256")));
+        assertTrue(Files.exists(pyronaut.resolve("processor-main.sha256")));
+        assertTrue(Files.exists(pyronaut.resolve("incremental/test")));
+        assertTrue(Files.exists(pyronaut.resolve("incremental/main")));
+        // a change of the application compiles into the processed classes, which pyronaut process wrote
+        compilers.compile(request(manifest));
+        assertEquals(List.of(manifest.testClassOutput(SourceKind.PYTHON), layout.classes()), compiled);
+        assertFalse(Files.exists(pyronaut.resolve("processor-test.sha256")));
+        assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
+        assertFalse(Files.exists(pyronaut.resolve("incremental/test")));
+        assertFalse(Files.exists(pyronaut.resolve("incremental/main")));
+    }
+
+    private static CompilationRequest request(DevManifest manifest) {
+        return new CompilationRequest(SourceKind.PYTHON, List.of(), Set.of(), Set.of(), true, List.of(), List.of(),
+            manifest.classOutput(SourceKind.PYTHON), manifest.generatedSources(SourceKind.PYTHON), List.of());
     }
 
     @Test

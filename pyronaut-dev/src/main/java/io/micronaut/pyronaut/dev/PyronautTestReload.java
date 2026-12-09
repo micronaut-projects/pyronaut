@@ -165,9 +165,22 @@ public final class PyronautTestReload extends MicronautDevMain {
 
     @Override
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
-        return StaticCompilationReportRefresh.refreshingAfterCompilation(DevReloadFiles.forgettingProcessorState(
-            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
-            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES));
+        return StaticCompilationReportRefresh.refreshingAfterCompilation(forgettingProcessorState(
+            LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)), manifest));
+    }
+
+    /**
+     * The compilers, forgetting the processor's state as they compile the application into the processed classes,
+     * but not as they compile the tests alone into the output of test mode, which no {@code pyronaut process} writes.
+     *
+     * @param compilers The compilers by language
+     * @param manifest The manifest of test mode
+     * @return The compilers to use
+     */
+    static Map<SourceKind, SourceCompiler> forgettingProcessorState(Map<SourceKind, SourceCompiler> compilers,
+                                                                    DevManifest manifest) {
+        return DevReloadFiles.forgettingProcessorState(compilers, manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR),
+            DevReloadFiles.processedOutputs(manifest), PASSES);
     }
 
     /**
