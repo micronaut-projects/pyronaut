@@ -744,7 +744,7 @@ public final class PyronautNativeImageBuilder {
                 .map(relative -> relative.toString().replace('\\', '/').replace('/', '.'))
                 .filter(pkg -> !pkg.isEmpty())
                 .forEach(packages::add);
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Native-image will report unreadable classpath entries itself.
         }
     }
@@ -761,7 +761,7 @@ public final class PyronautNativeImageBuilder {
                     packages.add(name.substring(0, slash).replace('/', '.'));
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Native-image will report unreadable classpath entries itself.
         }
     }
