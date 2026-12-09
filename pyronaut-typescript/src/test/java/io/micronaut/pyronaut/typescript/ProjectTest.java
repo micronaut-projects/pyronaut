@@ -396,6 +396,11 @@ class ProjectTest {
         assertEquals(Set.of("c"), Project.imports("function f(v) { return /}/.test(v); }\nimport \"c\";"));
         // after a value a slash divides, and a brace after it is code
         assertEquals(Set.of("d"), Project.imports("const t = `${total / 2} and ${count / 4}`; import \"d\";"));
+        // as it does after an increment or a decrement of a value, and what is between two such slashes is code
+        assertEquals(Set.of("scale"), Project.imports("const r = count++ / require(\"scale\").factor / 2;"));
+        assertEquals(Set.of("scale"), Project.imports("const r = count-- / require(\"scale\").factor / 2;"));
+        // and after a single plus or minus it starts a regular expression
+        assertEquals(Set.of("e"), Project.imports("const r = 1 + /require(\"x\")/.source.length; import \"e\";"));
     }
 
     @Test
