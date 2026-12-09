@@ -134,7 +134,7 @@ final class BomResolver {
                 visitedBoms,
                 managed
             );
-        } catch (ProjectModelException ignored) {
+        } catch (ProjectModelException _) {
             // Every Pyronaut module is published with the tool version.
         }
         addFallbackPyronautManagedDependencies(model, toolVersion, managed);
@@ -271,7 +271,7 @@ final class BomResolver {
                                                        Map<String, Dependency> managedDependencies) {
         try {
             addManagedDependenciesFromBom(bomArtifact, repositories, session, visitedBoms, managedDependencies);
-        } catch (ProjectModelException ignored) {
+        } catch (ProjectModelException _) {
             // Some managed artifacts use a *-bom name without being published as a Maven BOM.
         }
     }

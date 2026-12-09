@@ -54,8 +54,8 @@ public final class ProjectDependencies {
      */
     public static String environment() {
         return MavenRepositoryConfiguration.load().fingerprint() + "\n" + System.getProperty("os.name", "") + "\n" + System.getProperty("os.arch", "")
-            + "\n" + System.getProperty("pyronaut.sonatype.snapshots.enabled", "") + "\n" + String.valueOf(System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS"))
-            + "\n" + String.valueOf(System.getenv("PYRONAUT_TEST_RESOURCES_DISABLED"));
+            + "\n" + System.getProperty("pyronaut.sonatype.snapshots.enabled", "") + "\n" + System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS")
+            + "\n" + System.getenv("PYRONAUT_TEST_RESOURCES_DISABLED");
     }
 
     /**
@@ -79,7 +79,7 @@ public final class ProjectDependencies {
         DependencyLock lock = DependencyLock.keep(root.resolve(request.lockFile()), tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
         MavenRepositoryConfiguration sharedConfiguration = MavenRepositoryConfiguration.load();
         RepositorySystem sharedSystem = AetherSessionFactory.newRepositorySystem();
-        try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
+        try (ChecksumWarningFilter _ = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, Future<List<Path>>> elsewhere = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);

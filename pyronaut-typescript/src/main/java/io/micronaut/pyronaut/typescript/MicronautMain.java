@@ -340,7 +340,7 @@ public final class MicronautMain {
             installed.append(file.getFileName()).append(' ');
             try {
                 installed.append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis());
-            } catch (IOException e) {
+            } catch (IOException _) {
                 installed.append("missing");
             }
             installed.append('\n');
@@ -363,7 +363,7 @@ public final class MicronautMain {
             Files.writeString(temporary, text);
             try {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
@@ -389,7 +389,7 @@ public final class MicronautMain {
                 try {
                     Path artifact = Path.of(line);
                     artifacts.append(Files.size(artifact)).append(' ').append(Files.getLastModifiedTime(artifact).toMillis());
-                } catch (IOException | RuntimeException e) {
+                } catch (IOException | RuntimeException _) {
                     artifacts.append("missing");
                 }
                 artifacts.append('\n');
@@ -837,13 +837,13 @@ public final class MicronautMain {
         // and what one removes as well
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock _ = channel.lock()) {
             recoverInterruptedSwap(output);
             if (packages.isEmpty() || !Files.isDirectory(project.nodeModules())) {
                 deleteRecursively(output);
                 return 0;
             }
-            return npmModules(kind, packages, told, output, stamp, started);
+            return npmModules(packages, told, output, stamp, started);
         }
     }
 
@@ -888,7 +888,7 @@ public final class MicronautMain {
         }
     }
 
-    private int npmModules(String kind, List<String> packages, List<String> told, Path output, Path stamp, long started)
+    private int npmModules(List<String> packages, List<String> told, Path output, Path stamp, long started)
         throws IOException, InterruptedException {
         String inputs = digest(installedPackages(packages));
         // a package that is a link is one that is worked on beside the project: nothing here tells what changed in it

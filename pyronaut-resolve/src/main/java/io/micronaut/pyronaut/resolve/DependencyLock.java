@@ -170,16 +170,16 @@ public final class DependencyLock {
      * Opens the lock for an install invocation.
      *
      * @param file       the lock file
-     * @param record     whether resolved artifacts are recorded ({@code pyronaut lock})
+     * @param recording  whether resolved artifacts are recorded ({@code pyronaut lock})
      * @param locked     whether every artifact must be listed in the lock
      * @param repository a directory, in Maven repository layout, holding the
      *                   locked artifacts; resolution then uses nothing else
      * @return the lock
      * @throws IOException if the lock file cannot be read
      */
-    public static DependencyLock open(Path file, boolean record, boolean locked, Path repository) throws IOException {
+    public static DependencyLock open(Path file, boolean recording, boolean locked, Path repository) throws IOException {
         Path normalized = file.toAbsolutePath().normalize();
-        if (record) {
+        if (recording) {
             if (locked || repository != null) {
                 throw new IllegalArgumentException("--write-lock cannot be combined with --locked or --lock-repository");
             }
@@ -329,7 +329,7 @@ public final class DependencyLock {
             return;
         }
         if (mode == Mode.RECORD) {
-            record(artifact, origin, path, checksum);
+            recordArtifact(artifact, origin, path, checksum);
         } else if (mode == Mode.UPDATE) {
             update(artifact, origin, path, resolvedFile, checksum);
         } else {
@@ -342,13 +342,13 @@ public final class DependencyLock {
         if (entry != null && entry.sha256().equalsIgnoreCase(checksum)) {
             recorded.put(entry.path(), entry);
         } else if (entry == null || artifact.isSnapshot()) {
-            record(artifact, origin, path, checksum);
+            recordArtifact(artifact, origin, path, checksum);
         } else {
             verify(artifact, path, resolved, checksum);
         }
     }
 
-    private void record(Artifact artifact, ArtifactRepository origin, String path, String checksum) {
+    private void recordArtifact(Artifact artifact, ArtifactRepository origin, String path, String checksum) {
         if (origin instanceof RemoteRepository remote && !isLocalRepositoryOrigin(remote)) {
             String repositoryUrl = withTrailingSlash(remote.getUrl());
             recorded.put(path, new Entry(coordinates(artifact), path, repositoryUrl, repositoryUrl + path, checksum));
@@ -370,7 +370,7 @@ public final class DependencyLock {
         try {
             Path originPath = Path.of(URI.create(url)).toAbsolutePath().normalize();
             return originPath.equals(localMavenRepository);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return false;
         }
     }
@@ -503,7 +503,7 @@ public final class DependencyLock {
                 Files.writeString(temporary, DependencyLockCodec.render(recorded.values(), tool), StandardCharsets.UTF_8);
                 try {
                     Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
+                } catch (AtomicMoveNotSupportedException _) {
                     Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
                 }
             } finally {
