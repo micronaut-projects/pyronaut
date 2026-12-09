@@ -98,7 +98,7 @@ public final class ProjectDependencies {
             : DependencyLock.keep(lockFile, tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
         MavenRepositoryConfiguration sharedConfiguration = MavenRepositoryConfiguration.load();
         RepositorySystem sharedSystem = AetherSessionFactory.newRepositorySystem();
-        try (ChecksumWarningFilter _ = ChecksumWarningFilter.install()) {
+        try (var _ = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, Future<List<Path>>> elsewhere = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);
