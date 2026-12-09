@@ -92,7 +92,7 @@ public final class RelaunchMarker {
         }
         try {
             Files.deleteIfExists(marker);
-        } catch (IOException e) {
+        } catch (IOException _) {
             // started again all the same: the next start clears it
         }
         return true;
