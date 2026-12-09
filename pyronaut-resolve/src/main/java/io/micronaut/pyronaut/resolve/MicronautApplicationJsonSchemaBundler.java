@@ -279,7 +279,7 @@ public final class MicronautApplicationJsonSchemaBundler {
             Files.writeString(temporary, content, StandardCharsets.UTF_8);
             try {
                 Files.move(temporary, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(temporary, normalized, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
