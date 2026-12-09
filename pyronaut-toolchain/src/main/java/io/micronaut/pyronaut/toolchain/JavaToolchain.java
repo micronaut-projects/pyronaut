@@ -142,7 +142,7 @@ public final class JavaToolchain {
                     kept.add(jdk);
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException _) {
             return Optional.empty();
         }
         // the latest of those that serve
@@ -185,7 +185,7 @@ public final class JavaToolchain {
         Object jvmLock = DOWNLOAD_LOCKS.computeIfAbsent(normalizedSdks, ignored -> new Object());
         synchronized (jvmLock) {
             try (FileChannel channel = FileChannel.open(normalizedSdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 FileLock lock = channel.lock()) {
+                 FileLock _ = channel.lock()) {
                 Optional<Jdk> installed = find(javaVersion);
                 if (installed.isPresent()) {
                     return installed.get();
@@ -413,7 +413,7 @@ public final class JavaToolchain {
     private static void move(Path from, Path to) throws IOException {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
+        } catch (AtomicMoveNotSupportedException _) {
             Files.move(from, to);
         }
     }
@@ -850,7 +850,7 @@ public final class JavaToolchain {
     private static long number(String part) {
         try {
             return Long.parseLong(part);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             return -1;
         }
     }

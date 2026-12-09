@@ -53,7 +53,7 @@ final class TuiJsonCodec {
         try {
             Map<String, Object> parsed = JSON_MAPPER.readValue(trimmed, MAP_ARGUMENT);
             return parsed == null ? Map.of() : parsed;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException _) {
             return Map.of();
         }
     }
@@ -69,7 +69,7 @@ final class TuiJsonCodec {
         try {
             List<Object> parsed = JSON_MAPPER.readValue(trimmed, LIST_ARGUMENT);
             return parsed == null ? List.of() : parsed;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException _) {
             return List.of();
         }
     }
@@ -97,7 +97,7 @@ final class TuiJsonCodec {
         if (value instanceof String text) {
             try {
                 return Long.parseLong(text.trim());
-            } catch (NumberFormatException ignored) {
+            } catch (NumberFormatException _) {
                 return fallback;
             }
         }
