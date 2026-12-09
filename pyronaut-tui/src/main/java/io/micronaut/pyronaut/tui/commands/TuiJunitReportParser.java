@@ -183,10 +183,10 @@ final class TuiJunitReportParser {
         }
         try {
             return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             try {
                 return (int) Math.floor(Double.parseDouble(value));
-            } catch (NumberFormatException ignored) {
+            } catch (NumberFormatException _) {
                 return 0;
             }
         }
