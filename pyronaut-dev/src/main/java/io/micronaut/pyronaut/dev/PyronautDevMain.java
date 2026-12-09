@@ -982,7 +982,7 @@ public final class PyronautDevMain implements Callable<Integer> {
                             };
                             reportResults.add(new JUnitReportWriter.TestResult(
                                 identifier.getDisplayName(), status,
-                                result.getThrowable().map(Throwable::toString).orElse(""),
+                                result.getThrowable().map(JUnitReportWriter::details).orElse(""),
                                 out == null ? "" : out.toString(StandardCharsets.UTF_8),
                                 err == null ? "" : err.toString(StandardCharsets.UTF_8),
                                 System.nanoTime() - startNanos));

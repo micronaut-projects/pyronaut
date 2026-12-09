@@ -392,7 +392,7 @@ public final class PyronautTestMain implements Callable<Integer> {
                             Long startNanos = started.remove(identifier);
                             testResults.add(new JUnitReportWriter.TestResult(
                                 TestProgressReporter.name(identifier), reportStatus,
-                                result.getThrowable().map(Throwable::toString).orElse(""), stdout.toString(), stderr.toString(),
+                                result.getThrowable().map(JUnitReportWriter::details).orElse(""), stdout.toString(), stderr.toString(),
                                 startNanos == null ? -1 : System.nanoTime() - startNanos));
                         }
                     });

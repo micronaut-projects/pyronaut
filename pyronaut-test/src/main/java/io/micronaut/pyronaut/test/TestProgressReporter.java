@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.test;
 import io.micronaut.pyronaut.config.terminal.Glyphs;
 import io.micronaut.pyronaut.config.terminal.LiveRegion;
 import io.micronaut.pyronaut.config.terminal.Terminal;
+import io.micronaut.test.pytest.PythonAssertionError;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -322,6 +323,17 @@ public final class TestProgressReporter implements TestExecutionListener, AutoCl
                 message.lines().skip(1).forEach(lines::add);
             } else {
                 message.lines().forEach(lines::add);
+            }
+        }
+        if (throwable instanceof PythonAssertionError pythonFailure && !pythonFailure.pythonFrames().isEmpty()) {
+            // Where the Python code failed, innermost first: the path and the line of the failing statement
+            List<PythonAssertionError.PythonFrame> pythonFrames = pythonFailure.pythonFrames();
+            for (int i = pythonFrames.size() - 1, shown = 0; i >= 0; i--, shown++) {
+                if (shown == MAX_STACK_FRAMES) {
+                    lines.add("  ...");
+                    break;
+                }
+                lines.add("  at " + pythonFrames.get(i).location());
             }
         }
         // Frames from the JUnit platform, the JDK and the test tooling say

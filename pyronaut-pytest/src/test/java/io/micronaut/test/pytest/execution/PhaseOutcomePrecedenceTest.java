@@ -68,7 +68,7 @@ class PhaseOutcomePrecedenceTest {
 
         // The body's failure is published, not the finalizer's later skip.
         assertTrue(finished.contains("\"status\":\"FAILED\""), finished);
-        assertTrue(finished.contains("PythonAssertionError: RuntimeError: body failed 1717"), finished);
+        assertTrue(finished.contains("\"failure\":\"RuntimeError: body failed 1717\\n\\tat test_body_fails.test_body_fails(test_body_fails.py:9)"), finished);
         assertFalse(finished.contains("finalizer skipped"), finished);
     }
 
@@ -90,7 +90,7 @@ class PhaseOutcomePrecedenceTest {
                 pass
             """);
 
-        assertFailedInFinalizer(finished, "test_setup_skips.py:6: RuntimeError");
+        assertFailedInFinalizer(finished, "at test_setup_skips.failing_finalizer(test_setup_skips.py:6)");
     }
 
     @Test
@@ -115,9 +115,8 @@ class PhaseOutcomePrecedenceTest {
 
     private static void assertFailedInFinalizer(String finished, String location) {
         assertTrue(finished.contains("\"status\":\"FAILED\""), finished);
-        assertTrue(finished.contains("raise RuntimeError('finalizer failed 2323')"), finished);
         assertTrue(finished.contains("RuntimeError: finalizer failed 2323"), finished);
-        // The teardown error's own pytest traceback is published, not the earlier skip.
+        // The teardown error's own Python traceback is published, not the earlier skip.
         assertTrue(finished.contains(location), finished);
     }
 

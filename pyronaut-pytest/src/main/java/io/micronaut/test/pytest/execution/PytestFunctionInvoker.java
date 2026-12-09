@@ -16,6 +16,7 @@
 package io.micronaut.test.pytest.execution;
 
 import io.micronaut.context.python.PythonAsyncioRuntime;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.test.pytest.extension.PytestMicronautExtension;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -78,6 +79,11 @@ public final class PytestFunctionInvoker {
         public final String message;
         public final String exceptionClass;
         public final String stack;
+        /**
+         * The exception Python code raised, when the failure is one: the plugin raises it again so pytest reports
+         * the original exception with its traceback, rather than a message rendered on the Java side.
+         */
+        public final Value pythonError;
 
         private Result(boolean success, Throwable error) {
             this.success = success;
@@ -85,11 +91,31 @@ public final class PytestFunctionInvoker {
                 this.message = null;
                 this.exceptionClass = null;
                 this.stack = null;
+                this.pythonError = null;
             } else {
                 Throwable rendered = unwrapHostException(error);
                 this.message = rendered.getMessage();
                 this.exceptionClass = rendered.getClass().getName();
                 this.stack = stackTraceToString(rendered);
+                this.pythonError = guestException(rendered);
+            }
+        }
+
+        private static @Nullable Value guestException(Throwable error) {
+            if (!(error instanceof PolyglotException polyglotException)
+                || !polyglotException.isGuestException()
+                || polyglotException.isInternalError()
+                || polyglotException.isCancelled()
+                || polyglotException.isExit()
+                || polyglotException.isInterrupted()) {
+                return null;
+            }
+            try {
+                Value guest = polyglotException.getGuestObject();
+                return guest == null || guest.isNull() || guest.isHostObject() ? null : guest;
+            } catch (RuntimeException e) {
+                // the context the exception belongs to is closed: the failure is reported from the Java side
+                return null;
             }
         }
 

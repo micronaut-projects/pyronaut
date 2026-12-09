@@ -1,0 +1,209 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.test.pytest.execution;
+
+import io.micronaut.context.python.GraalPyContextFactory;
+import io.micronaut.context.python.PythonContextRuntime;
+import io.micronaut.test.pytest.PythonAssertionError;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Value;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.platform.engine.EngineExecutionListener;
+import org.junit.platform.engine.TestExecutionResult;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An exception a Python test raises is published as pytest reports it: the failing assertion, with the explanation
+ * when pytest rewrote it, and the Python file and line as the stack trace.
+ */
+@Timeout(120)
+class PythonFailureReportingTest {
+    private static final String SOURCE = """
+        import pytest
+
+
+        def helper(values):
+            return {"total": sum(values)}
+
+
+        def test_plain_assert():
+            values = [1, 2, 3]
+            assert sum(values) + 1 == len(values) * 2
+
+
+        def test_assert_with_message():
+            status = 500
+            assert status == 200, "server said no"
+
+
+        def test_nested_call():
+            result = helper([1, 2])
+            assert result["total"] == 4
+
+
+        def test_key_error():
+            {}["missing"]
+        """;
+
+    @TempDir
+    Path tempDir;
+
+    @AfterEach
+    @BeforeEach
+    void resetRuntime() {
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+    }
+
+    @Test
+    void failingAssertionNamesTheStatementAndItsLocation() throws Exception {
+        PythonAssertionError failure = failure(run(false), "test_plain_assert");
+
+        assertEquals("assert sum(values) + 1 == len(values) * 2", failure.getMessage());
+        assertEquals("assert sum(values) + 1 == len(values) * 2", failure.toString());
+        StackTraceElement top = failure.getStackTrace()[0];
+        assertEquals("test_failures", top.getClassName());
+        assertEquals("test_plain_assert", top.getMethodName());
+        assertEquals("test_failures.py", top.getFileName());
+        assertEquals(10, top.getLineNumber());
+        PythonAssertionError.PythonFrame frame = failure.pythonFrames().getLast();
+        assertTrue(frame.path().endsWith("test_failures.py"), frame.path());
+        assertTrue(frame.location().endsWith("test_failures.py:10 in test_plain_assert"), frame.location());
+        // The frames of the plugin calling the test across the Java boundary are not the test's
+        assertEquals(1, failure.getStackTrace().length, List.of(failure.getStackTrace()).toString());
+    }
+
+    @Test
+    void assertionMessageFollowsTheStatement() throws Exception {
+        PythonAssertionError failure = failure(run(false), "test_assert_with_message");
+
+        assertEquals("assert status == 200, \"server said no\"\nAssertionError: server said no", failure.getMessage());
+        assertEquals(15, failure.getStackTrace()[0].getLineNumber());
+    }
+
+    @Test
+    void framesListTheInnermostCallFirst() throws Exception {
+        PythonAssertionError failure = failure(run(false), "test_nested_call");
+
+        assertEquals("assert result[\"total\"] == 4", failure.getMessage());
+        assertEquals("test_nested_call", failure.getStackTrace()[0].getMethodName());
+        assertEquals(20, failure.getStackTrace()[0].getLineNumber());
+    }
+
+    @Test
+    void otherExceptionsKeepTheirPythonType() throws Exception {
+        PythonAssertionError failure = failure(run(false), "test_key_error");
+
+        assertEquals("KeyError: 'missing'", failure.getMessage());
+        assertEquals("test_key_error", failure.getStackTrace()[0].getMethodName());
+        assertEquals(24, failure.getStackTrace()[0].getLineNumber());
+    }
+
+    @Test
+    void rewrittenAssertionCarriesPytestsExplanation() throws Exception {
+        List<Finished> results = run(true);
+
+        PythonAssertionError plain = failure(results, "test_plain_assert");
+        assertEquals("""
+            assert (6 + 1) == (3 * 2)
+             +  where 6 = sum([1, 2, 3])
+             +  and   3 = len([1, 2, 3])""", plain.getMessage());
+        assertEquals(10, plain.getStackTrace()[0].getLineNumber());
+
+        PythonAssertionError nested = failure(results, "test_nested_call");
+        assertTrue(nested.getMessage().startsWith("assert 3 == 4"), nested.getMessage());
+
+        PythonAssertionError withMessage = failure(results, "test_assert_with_message");
+        assertTrue(withMessage.getMessage().contains("server said no"), withMessage.getMessage());
+        assertTrue(withMessage.getMessage().contains("assert 500 == 200"), withMessage.getMessage());
+    }
+
+    @Test
+    void reportsShowTheMessageAndThePythonFrames() throws Exception {
+        PythonAssertionError failure = failure(run(false), "test_plain_assert");
+
+        String details = JUnitReportWriter.details(failure);
+        assertTrue(details.startsWith("assert sum(values) + 1 == len(values) * 2"), details);
+        assertTrue(details.contains("\tat test_failures.test_plain_assert(test_failures.py:10)"), details);
+        assertEquals("assert sum(values) + 1 == len(values) * 2", JUnitReportWriter.failureMessage(details));
+        assertFalse(details.contains("PythonAssertionError"), details);
+    }
+
+    private static PythonAssertionError failure(List<Finished> results, String testName) {
+        Finished finished = results.stream()
+            .filter(result -> result.testId().endsWith("::" + testName))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("No result for " + testName + " in " + results));
+        assertEquals(TestExecutionResult.Status.FAILED, finished.result().getStatus(), finished.toString());
+        return assertInstanceOf(PythonAssertionError.class, finished.result().getThrowable().orElseThrow());
+    }
+
+    private List<Finished> run(boolean rewriteAssertions) throws Exception {
+        Path testFile = tempDir.resolve("test_failures.py");
+        Files.writeString(testFile, SOURCE, StandardCharsets.UTF_8);
+        List<Finished> results = new ArrayList<>();
+        try (Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            JUnitPytestTestListener listener = new JUnitPytestTestListener(
+                EngineExecutionListener.NOOP,
+                Set.of(),
+                tempDir.resolve("index.html").toString(),
+                tempDir.resolve("last-nodeid.txt").toString(),
+                tempDir.resolve("events.ndjson").toString()
+            ) {
+                @Override
+                public void afterTest(String testId, Value item, TestExecutionResult result) {
+                    results.add(new Finished(testId, result));
+                    super.afterTest(testId, item, result);
+                }
+            };
+            if (rewriteAssertions) {
+                // Assertion rewriting is off in Pyronaut runs (Micronaut's mapped bytecode must be used); with it on,
+                // the explanation pytest gives is what the failure carries.
+                context.eval("python", """
+                    import pyronaut.test.pytest_runner as _runner
+                    import pytest as _pytest
+                    _main = _pytest.main
+                    def _rewriting_main(args, plugins=None):
+                        return _main([arg for arg in args if arg != "--assert=plain"], plugins=plugins)
+                    _pytest.main = _rewriting_main
+                    """);
+            }
+            Value runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
+            Value exitCode = runner.execute(new String[]{testFile.toString()}, listener, tempDir.resolve("junit.xml").toString());
+            assertEquals(1, exitCode.asInt(), results.toString());
+        }
+        assertEquals(4, results.size(), results.toString());
+        return results;
+    }
+
+    private record Finished(String testId, TestExecutionResult result) {
+    }
+}

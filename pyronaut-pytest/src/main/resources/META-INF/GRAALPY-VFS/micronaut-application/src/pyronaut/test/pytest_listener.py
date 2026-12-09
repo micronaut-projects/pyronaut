@@ -13,8 +13,15 @@ import traceback
 import java
 from typing import get_origin, get_args
 
+try:
+    from _pytest.outcomes import OutcomeException as _OutcomeException
+except ImportError:  # pragma: no cover - every supported pytest has it
+    _OutcomeException = ()
+
 PytestFunctionInvoker = java.type("io.micronaut.test.pytest.execution.PytestFunctionInvoker")
 ServerErrorCapture = java.type("io.micronaut.test.pytest.execution.ServerErrorCapture")
+
+_SERVER_ERRORS_TITLE = "Server-side exceptions logged during the test"
 
 _INTERNAL_TRACE_MARKERS = (
     "com.oracle.truffle.",
@@ -134,6 +141,96 @@ def _format_call_failure(result) -> str:
     return _compact_assertion_failure(result)
 
 
+def _python_error(result):
+    """The exception Python code raised in a test body called through the Java boundary, or None
+    when the failure is a Java one, which keeps its Java rendering."""
+    error = getattr(result, "pythonError", None)
+    if not isinstance(error, BaseException):
+        return None
+    if type(error).__name__ == "ForeignException":
+        return None
+    return error
+
+
+def _is_pytest_outcome(exc) -> bool:
+    """Whether ``exc`` is one of pytest's outcomes (``pytest.fail``, ``pytest.skip``, ``pytest.exit``),
+    whose message is the whole report."""
+    return isinstance(exc, _OutcomeException)
+
+
+def _crash_statement(entry) -> Optional[str]:
+    """The source of the statement that raised, when it is an ``assert``."""
+    try:
+        statement = str(entry.statement).strip()
+    except Exception:
+        return None
+    return statement if statement.startswith("assert") else None
+
+
+def _python_failure(item, excinfo):
+    """The message and the traceback frames of an exception Python code raised during a test phase.
+
+    The message is the one pytest shows in its short summary: a rewritten assertion's explanation
+    and diff. Without assertion rewriting a bare ``AssertionError`` says nothing, so the failing
+    ``assert`` statement stands in for it. Returns None for pytest's own outcomes.
+    """
+    exc = getattr(excinfo, "value", None)
+    if exc is None or _is_pytest_outcome(exc):
+        return None
+    try:
+        traceback = item._traceback_filter(excinfo)
+    except Exception:
+        traceback = excinfo.traceback
+    # A test module that declares beans is imported from the application VFS before pytest
+    # collects its on-disk copy, so its frames name the VFS file: report the collected file.
+    test_module = getattr(getattr(item, "module", None), "__name__", None)
+    test_path = getattr(item, "path", None)
+    frames = []
+    for entry in traceback:
+        try:
+            frame_globals = entry.frame.f_globals
+            module = frame_globals.get("__name__") if hasattr(frame_globals, "get") else None
+            path = test_path if test_path is not None and module is not None and module == test_module else entry.path
+            frames.append((module, entry.name, _display_path(path), entry.lineno + 1))
+        except Exception:
+            continue
+    detail = f"{exc}"
+    try:
+        message = excinfo.exconly(tryshort=True)
+    except Exception:
+        message = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    if isinstance(exc, AssertionError) and len(traceback) > 0:
+        crash = traceback[-1]
+        if _is_rewritten(crash):
+            if detail.startswith("assert "):
+                # The explanation pytest's assertion rewriting gives, with its diff
+                message = detail
+        else:
+            # Without rewriting the exception says nothing: name the assertion that failed, then its message
+            statement = _crash_statement(crash)
+            if statement:
+                message = f"{statement}\n{type(exc).__name__}: {detail}" if detail else statement
+    # A message that quotes a Java exception keeps only its frames outside the runtime
+    return _filter_internal_traceback_frames(message), frames
+
+
+def _is_rewritten(entry) -> bool:
+    """Whether pytest rewrote the assertions of the module the traceback entry runs in."""
+    try:
+        return "@pytest_ar" in entry.frame.f_globals
+    except Exception:
+        return False
+
+
+def _display_path(path) -> str:
+    text = f"{path}"
+    try:
+        relative = os.path.relpath(text)
+    except ValueError:
+        return text
+    return text if relative.startswith("..") else relative
+
+
 def _rootless_module_name(path) -> Optional[str]:
     """Return the name pytest's prepend import mode gives a test module."""
     if path.suffix != ".py" or path.name == "__init__.py":
@@ -184,6 +281,17 @@ def _is_preloaded_copy(path) -> bool:
 class _ExpectedFailure:
     def __init__(self, reason: str):
         self.reason = reason or "Expected failure"
+
+
+class _PythonFailure:
+    """An exception Python code raised in a test phase, as pytest reports it."""
+
+    def __init__(self, message: str, frames):
+        self.message = message
+        self.frames = frames
+
+    def __str__(self):
+        return self.message
 
 
 class _SkippedTest:
@@ -289,6 +397,14 @@ class MicronautPytestPlugin:
         result = PytestFunctionInvoker.call(lambda: testfunction(**testargs), self._get_test_id(pyfuncitem))
         if getattr(result, "success", False):
             return True
+        python_error = _python_error(result)
+        if python_error is not None:
+            # The Java result holds the exception: dropping it keeps the traceback of the exception
+            # raised here from referring back to it across the Java boundary.
+            result = None
+            # The exception the test raised, with its traceback: pytest reports it as it reports any
+            # failing test, with the failing line, the assertion explanation and the location.
+            raise python_error
         pytest.fail(_format_call_failure(result), pytrace=False)
         return True
 
@@ -365,7 +481,7 @@ class MicronautPytestPlugin:
         self._attach_console_output(item, call.when, test_id)
         outcome = yield
         report = outcome.get_result()
-        self._attach_server_errors(report)
+        server_errors = self._attach_server_errors(report)
         if call.when == "teardown":
             # Capture stays active until the teardown report is built so a
             # fixture finalizer's server exception reaches its failure report.
@@ -373,7 +489,7 @@ class MicronautPytestPlugin:
                 ServerErrorCapture.end()
             except Exception:
                 pass
-        self._record_call_result(test_id, call, report)
+        self._record_call_result(test_id, call, report, item, server_errors)
 
     def _attach_console_output(self, item, when, test_id):
         for stream, key in (("stdout", "stdout"), ("stderr", "stderr")):
@@ -396,16 +512,17 @@ class MicronautPytestPlugin:
             return
         if not text:
             return
-        title = "Server-side exceptions logged during the test"
+        title = _SERVER_ERRORS_TITLE
         text = str(text)
         longrepr = getattr(report, "longrepr", None)
         if hasattr(longrepr, "addsection"):
             longrepr.addsection(title, text)
-            return
+            return text
         failure = report.longreprtext if longrepr is not None else ""
         report.longrepr = f"{failure}\n{title}:\n{text}".lstrip("\n")
+        return text
 
-    def _record_call_result(self, test_id, call, report):
+    def _record_call_result(self, test_id, call, report, item=None, server_errors=None):
         """Store the outcome of a test phase for the result published after teardown.
 
         The outcome is read from the phase report, so it is the one pytest reports: a
@@ -418,7 +535,14 @@ class MicronautPytestPlugin:
                 # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
                 result = f"XPASS(strict): {was_xfail}"
             elif call.excinfo is not None:
-                result = call.excinfo.value
+                failure = _python_failure(item, call.excinfo) if item is not None else None
+                if failure is not None:
+                    message, frames = failure
+                    if server_errors:
+                        message = f"{message}\n\n{_SERVER_ERRORS_TITLE}:\n{server_errors}"
+                    result = _PythonFailure(message, frames)
+                else:
+                    result = call.excinfo.value
             else:
                 result = getattr(report, "longreprtext", None) or "Test failed"
         elif getattr(report, "skipped", False):
@@ -538,6 +662,8 @@ class MicronautPytestPlugin:
 
         if isinstance(exception, (_ExpectedFailure, _SkippedTest)):
             result = self.listener.abortedResult(exception.reason)
+        elif isinstance(exception, _PythonFailure):
+            result = self.listener.failedPythonResult(exception.message, exception.frames)
         elif exception is not None:
             result = self.listener.failedAssertionResult(
                 self.failure_messages.get(test_id) or f"{exception}"
