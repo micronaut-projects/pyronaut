@@ -64,7 +64,7 @@ final class NodeModules {
                     if (Json.parse(Files.readString(description)) instanceof Map<?, ?> described && described.containsKey("workspaces")) {
                         return above;
                     }
-                } catch (IOException | IllegalArgumentException e) {
+                } catch (IOException | IllegalArgumentException _) {
                     // a file that cannot be read names no workspace
                 }
             }
@@ -128,7 +128,8 @@ final class NodeModules {
                 entries.filter(entry -> entry.getFileName().toString().startsWith("@"))
                     .sorted()
                     .forEach(scopeDir -> state.append('/').append(scopeDir.getFileName()).append('@').append(modified(scopeDir)));
-            } catch (IOException ignored) {
+            } catch (IOException _) {
+                // a directory that cannot be listed adds nothing to the state
             }
             state.append('\n');
         }
@@ -138,7 +139,7 @@ final class NodeModules {
     private static long modified(Path file) {
         try {
             return Files.getLastModifiedTime(file).toMillis();
-        } catch (IOException e) {
+        } catch (IOException _) {
             return -1;
         }
     }
@@ -201,7 +202,7 @@ final class NodeModules {
     private static Path resolveTargetRealPath(Path candidate) {
         try {
             return candidate.toRealPath();
-        } catch (IOException e) {
+        } catch (IOException _) {
             return null;
         }
     }

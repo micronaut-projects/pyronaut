@@ -269,7 +269,7 @@ final class AddCommand {
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
             decoder.decode(java.nio.ByteBuffer.wrap(bytes));
             return true;
-        } catch (java.nio.charset.CharacterCodingException e) {
+        } catch (java.nio.charset.CharacterCodingException _) {
             return false;
         }
     }
@@ -472,7 +472,7 @@ final class AddCommand {
                 target = Json.parse(has);
                 first = Json.parse(was);
                 second = Json.parse(wanted);
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException _) {
                 left.add(name + " is not JSON");
                 return null;
             }
@@ -481,9 +481,9 @@ final class AddCommand {
                 return null;
             }
             Map<String, Object> merged = copy(into);
-            int before = done.size();
+            int doneBefore = done.size();
             new JsonMerge(name, done, left).merge(merged, from, to, "");
-            return done.size() == before ? null : Json.write(merged);
+            return done.size() == doneBefore ? null : Json.write(merged);
         }
 
         // Writes what was staged, the list of features last and only if every file was added

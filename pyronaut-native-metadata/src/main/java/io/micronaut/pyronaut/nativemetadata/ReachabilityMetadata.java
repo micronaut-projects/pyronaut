@@ -179,7 +179,7 @@ public final class ReachabilityMetadata {
         try {
             try {
                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
             }
             moved = true;
@@ -337,7 +337,7 @@ public final class ReachabilityMetadata {
                 return null;
             }
             return relative.getName(groupIndex) + ":" + relative.getName(groupIndex + 1);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }
@@ -349,7 +349,7 @@ public final class ReachabilityMetadata {
         // ZipFile reads only the central directory; streaming the jar would inflate every entry
         try (ZipFile zip = new ZipFile(entry.toFile())) {
             return zip.stream().anyMatch(zipEntry -> !zipEntry.isDirectory() && zipEntry.getName().startsWith("META-INF/native-image/"));
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Native-image will report unreadable classpath entries itself.
         }
         return false;
