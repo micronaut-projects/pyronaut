@@ -212,6 +212,19 @@ class UpgradeCommandTest {
             """);
         String named = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"https://repo.example/snapshots\"] } }";
         assertTrue(UpgradeCommand.unresolvable(named, named.replace("5.3.0", "5.4.0-SNAPSHOT"), null, centralMirror).contains("5.4.0-SNAPSHOT"));
+        // a repository the settings put first is mirrored by the id sync gives it, prepend-0: to Maven Central here,
+        // so sync searches Central alone, and the file is left as it was
+        Supplier<MavenRepositoryConfiguration> prependedToCentral = settings("""
+            prepend-repositories = ["https://repo.example/snapshots"]
+            [[maven.mirrors]]
+            id = "central"
+            url = "https://repo1.maven.org/maven2/"
+            mirror-of = "prepend-0"
+            """);
+        assertTrue(UpgradeCommand.unresolvable(central, central.replace("5.3.0", "5.4.0-SNAPSHOT"), null, prependedToCentral).contains("5.4.0-SNAPSHOT"));
+        Path prepended = Files.writeString(directory.resolve("package.json"), central);
+        assertEquals(1, UpgradeCommand.upgradeFile(prepended, false, "5.4.0-SNAPSHOT", "5.2.6", null, prependedToCentral));
+        assertEquals(central, Files.readString(prepended));
     }
 
     private Supplier<MavenRepositoryConfiguration> settings(String lines) throws IOException {
