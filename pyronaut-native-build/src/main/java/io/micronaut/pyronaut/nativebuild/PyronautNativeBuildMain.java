@@ -905,7 +905,8 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                     }
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
+            // an unreadable file names no coordinates
         }
         return null;
     }

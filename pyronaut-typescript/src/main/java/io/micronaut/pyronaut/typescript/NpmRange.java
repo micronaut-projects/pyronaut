@@ -215,7 +215,7 @@ final class NpmRange {
                 Long minor = major == null ? null : part(matcher.group(2));
                 Long patch = minor == null ? null : part(matcher.group(3));
                 return new Partial(major, minor, patch, patch == null || matcher.group(4) == null ? "" : matcher.group(4));
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException _) {
                 return null;
             }
         }
@@ -274,7 +274,7 @@ final class NpmRange {
             try {
                 return Optional.of(new Version(Long.parseLong(matcher.group(1)), Long.parseLong(matcher.group(2)), Long.parseLong(matcher.group(3)),
                     matcher.group(4) == null ? "" : matcher.group(4)));
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException _) {
                 return Optional.empty();
             }
         }

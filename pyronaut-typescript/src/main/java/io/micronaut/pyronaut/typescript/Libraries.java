@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -80,7 +81,7 @@ final class Libraries {
             }
             Project library = loadLibrary(project, name, real);
             // a package that npm linked is a project that is worked on; one it copied is as it was published
-            boolean worked = Stream.iterate(real, path -> path != null, Path::getParent)
+            boolean worked = Stream.iterate(real, Objects::nonNull, Path::getParent)
                 .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals(NODE_MODULES));
             Path jar = worked ? null : publishedJar(name, library, real);
             Set<Path> inner = new LinkedHashSet<>(within);
