@@ -170,7 +170,7 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return 130;
         }
@@ -264,7 +264,7 @@ public final class MicronautMain {
         }
         try {
             return Files.readAllLines(classpathFile).stream().filter(line -> !line.isBlank()).allMatch(line -> Files.exists(Path.of(line)));
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException _) {
             return false;
         }
     }
@@ -779,7 +779,7 @@ public final class MicronautMain {
             } finally {
                 try {
                     Runtime.getRuntime().removeShutdownHook(ending);
-                } catch (IllegalStateException e) {
+                } catch (IllegalStateException _) {
                     // the JVM is shutting down, and the hook runs
                 }
             }
@@ -805,7 +805,7 @@ public final class MicronautMain {
         } finally {
             try {
                 Runtime.getRuntime().removeShutdownHook(ending);
-            } catch (IllegalStateException e) {
+            } catch (IllegalStateException _) {
                 // the JVM is shutting down, and the hook runs
             }
         }
