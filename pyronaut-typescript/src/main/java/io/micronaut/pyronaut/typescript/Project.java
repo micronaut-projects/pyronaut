@@ -296,7 +296,8 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     // Whether what is before the position leaves room for a value rather than follows one: an operator, an opening
-    // bracket, a separator, the start of the source, or a word such as return after which an expression comes
+    // bracket, a separator, the start of the source, or a word such as return after which an expression comes. An
+    // increment or a decrement is none of them: before a slash it follows the value it changes, as in count++ / 2.
     private static boolean startsExpression(String source, int at) {
         int before = at - 1;
         while (before >= 0 && Character.isWhitespace(source.charAt(before))) {
@@ -306,6 +307,9 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             return true;
         }
         char c = source.charAt(before);
+        if ((c == '+' || c == '-') && before > 0 && source.charAt(before - 1) == c) {
+            return false;
+        }
         if ("(,=:[!&|?{};+-*%<>~^".indexOf(c) >= 0) {
             return true;
         }
