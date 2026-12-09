@@ -327,10 +327,10 @@ final class CompilerDaemon {
         handle.destroy();
         try {
             handle.onExit().get(2, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             handle.destroyForcibly();
-        } catch (Exception e) {
+        } catch (Exception _) {
             handle.destroyForcibly();
         }
     }
@@ -370,7 +370,7 @@ final class CompilerDaemon {
             DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             requireHeader(input);
             return input.readByte() == PONG;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }
@@ -466,7 +466,8 @@ final class CompilerDaemon {
         if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
             try {
                 Files.setPosixFilePermissions(file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-            } catch (IOException ignored) {
+            } catch (IOException _) {
+                // a file system that keeps no such permissions leaves them as they are
             }
         }
     }
@@ -479,7 +480,8 @@ final class CompilerDaemon {
                     PosixFilePermission.OWNER_WRITE,
                     PosixFilePermission.OWNER_EXECUTE
                 ));
-            } catch (IOException ignored) {
+            } catch (IOException _) {
+                // a file system that keeps no such permissions leaves them as they are
             }
         }
     }
@@ -593,12 +595,12 @@ final class CompilerDaemon {
                         try {
                             update(digest, Long.toString(Files.size(entry)));
                             update(digest, Long.toString(Files.getLastModifiedTime(entry).toMillis()));
-                        } catch (IOException ignored) {
+                        } catch (IOException _) {
                             update(digest, "unreadable");
                         }
                     }
                 });
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 update(digest, "unreadable-dir");
             }
             return;

@@ -191,7 +191,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             if (devParent instanceof URLClassLoader urlClassLoader) {
                 try {
                     urlClassLoader.close();
-                } catch (IOException ignored) {
+                } catch (IOException _) {
                     // the JVM is exiting: the jars the loader holds open are closed with it
                 }
             }

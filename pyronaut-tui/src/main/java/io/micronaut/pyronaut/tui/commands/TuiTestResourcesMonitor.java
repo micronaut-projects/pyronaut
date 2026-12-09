@@ -464,14 +464,14 @@ final class TuiTestResourcesMonitor implements AutoCloseable {
                 try {
                     tick.run();
                     failures = 0;
-                } catch (Exception ignored) {
+                } catch (Exception _) {
                     failures = Math.min(failures + 1, 4);
                 }
                 long multiplier = failures == 0 ? 1L : (1L << Math.min(2, failures));
                 long sleepMillis = Math.min(MAX_BACKOFF_MILLIS, POLL_MILLIS * multiplier);
                 try {
                     Thread.sleep(sleepMillis);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                     return;
                 }
