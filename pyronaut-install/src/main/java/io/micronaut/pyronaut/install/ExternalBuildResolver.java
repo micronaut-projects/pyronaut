@@ -44,6 +44,7 @@ import org.w3c.dom.NodeList;
 final class ExternalBuildResolver {
     private static final String GROUP_ID = "groupId";
     private static final String DEPENDENCY = "dependency";
+    private static final String DEPENDENCIES = "dependencies";
     private static final String TEST_RESOURCES_SCOPE = "testResources";
     private static final String BUILD_SCOPE = "build";
     private static final String ANNOTATION_PROCESSOR_SCOPE = "annotationProcessor";
@@ -675,7 +676,7 @@ final class ExternalBuildResolver {
             return direct;
         }
         Element management = directChild(document.getDocumentElement(), "dependencyManagement");
-        Element managedDependencies = management == null ? null : directChild(management, "dependencies");
+        Element managedDependencies = management == null ? null : directChild(management, DEPENDENCIES);
         String managed = managedDependencies == null ? null : testResourcesVersion(directDependencyElements(managedDependencies));
         if (managed != null) {
             return managed;
