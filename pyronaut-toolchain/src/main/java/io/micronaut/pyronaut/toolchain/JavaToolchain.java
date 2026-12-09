@@ -452,7 +452,7 @@ public final class JavaToolchain {
                 return Optional.empty();
             }
             return Optional.of(ProxySelector.of(new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort())));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
             return Optional.empty();
         }
@@ -500,7 +500,7 @@ public final class JavaToolchain {
         try {
             int parsed = Integer.parseInt(raw);
             return parsed > 0 && parsed <= 65535 ? parsed : null;
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             return null;
         }
     }
@@ -589,10 +589,10 @@ public final class JavaToolchain {
                 }
                 reading.interrupt();
                 response.body().close();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 // the download ended
                 Thread.currentThread().interrupt();
-            } catch (IOException e) {
+            } catch (IOException _) {
                 // the stream was closed already
             }
         });

@@ -574,7 +574,7 @@ public final class ProjectFile {
         }
 
         private boolean leftOut(String path) {
-            return without.stream().anyMatch(left -> path.equals(left) || path.startsWith(left + "."));
+            return without.stream().anyMatch(excluded -> path.equals(excluded) || path.startsWith(excluded + "."));
         }
 
         /**
