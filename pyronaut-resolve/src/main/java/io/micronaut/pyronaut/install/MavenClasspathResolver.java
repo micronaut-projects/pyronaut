@@ -86,6 +86,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Resolves classpaths using Apache Maven Resolver.
@@ -812,7 +813,10 @@ final class MavenClasspathResolver {
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
         if (includeDefaultDependencies) {
-            resolvedCoordinates.addAll(testResourcesServerDefaultCoordinates(version));
+            // the default dependencies of the server, those of Test Resources at its version where it has one
+            InstallScope.testResourcesServerDefaults(version).stream()
+                .map(dependency -> dependency.startsWith(TEST_RESOURCES_GROUP + ":") && version != null ? dependency + ":" + version : dependency)
+                .forEach(resolvedCoordinates::add);
         }
         LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>();
         List<MavenDependency> inferred = Boolean.FALSE.equals(testResources.inferClasspath())
@@ -821,7 +825,12 @@ final class MavenClasspathResolver {
                 ? TestResourcesClasspath.inferTestResourcesClasspath(appDependencies)
                 : TestResourcesClasspath.inferTestResourcesClasspath(appDependencies, version);
         coordinates.addAll(inferred);
-        coordinates.addAll(additionalTestResourcesModules(testResources, version, managedVersions));
+        if (testResources.additionalModules() != null) {
+            testResources.additionalModules().stream()
+                .map(additionalModule -> normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions))
+                .filter(Objects::nonNull)
+                .forEach(coordinates::add);
+        }
 
         // the build tools name the fat server: the server of the version takes its place
         String serverModule = InstallScope.testResourcesServerModule(version);
@@ -833,23 +842,6 @@ final class MavenClasspathResolver {
             .map(MavenClasspathResolver::coordinate)
             .forEach(resolvedCoordinates::add);
         return List.copyOf(resolvedCoordinates);
-    }
-
-    // The default dependencies of the server, those of Test Resources at its version where it has one
-    private static List<String> testResourcesServerDefaultCoordinates(String version) {
-        return InstallScope.testResourcesServerDefaults(version).stream()
-            .map(dependency -> dependency.startsWith(TEST_RESOURCES_GROUP + ":") && version != null ? dependency + ":" + version : dependency)
-            .toList();
-    }
-
-    private List<MavenDependency> additionalTestResourcesModules(PyprojectModel.TestResources testResources,
-                                                                 String version,
-                                                                 Map<String, String> managedVersions) {
-        List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
-        return additionalModules.stream()
-            .map(additionalModule -> normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions))
-            .filter(Objects::nonNull)
-            .toList();
     }
 
     boolean resolvesTestResourcesServer(PyprojectModel model) {
@@ -869,18 +861,12 @@ final class MavenClasspathResolver {
         }
         PyprojectModel.Dependencies dependencies = model.pyronaut().dependencies();
         LinkedHashSet<MavenDependency> appCoordinates = new LinkedHashSet<>();
-        if (dependencies.runtime() != null) {
-            dependencies.runtime().stream()
-                .map(this::toMavenDependency)
-                .filter(Objects::nonNull)
-                .forEach(appCoordinates::add);
-        }
-        if (dependencies.test() != null) {
-            dependencies.test().stream()
-                .map(this::toMavenDependency)
-                .filter(Objects::nonNull)
-                .forEach(appCoordinates::add);
-        }
+        Stream.of(dependencies.runtime(), dependencies.test())
+            .filter(Objects::nonNull)
+            .flatMap(List::stream)
+            .map(this::toMavenDependency)
+            .filter(Objects::nonNull)
+            .forEach(appCoordinates::add);
         return List.copyOf(appCoordinates);
     }
 
@@ -1219,13 +1205,6 @@ final class MavenClasspathResolver {
         }
         return normalizedVersion(model.pyronaut().coreVersion()) != null
             || normalizedVersion(model.pyronaut().platformVersion()) != null;
-    }
-
-    // Whether the server of the Test Resources version is the thin one
-    private static boolean thinServerSelected(PyprojectModel model, Map<String, String> managedVersions) {
-        PyprojectModel.TestResources testResources = model.pyronaut() == null ? null : model.pyronaut().testResources();
-        return testResources != null && InstallScope.TEST_RESOURCES_SERVER_MODULE.equals(
-            InstallScope.testResourcesServerModule(defaultTestResourcesVersion(testResources, managedVersions)));
     }
 
     private static String defaultTestResourcesVersion(PyprojectModel.TestResources testResources,
@@ -1578,8 +1557,10 @@ final class MavenClasspathResolver {
         if (scope == InstallScope.TEST_RESOURCES_SERVER && TEST_RESOURCES_CONTROL_PANEL_MODULE.equals(module)) {
             values.add(NASHORN_MODULE);
         }
-        if (scope == InstallScope.TEST_RESOURCES_SERVER && thinServerSelected(model, managedVersions)) {
-            // a module that depends on the fat server would bring it in beside the thin one, under another artifact
+        PyprojectModel.TestResources testResources = model.pyronaut() == null ? null : model.pyronaut().testResources();
+        if (scope == InstallScope.TEST_RESOURCES_SERVER && testResources != null && InstallScope.TEST_RESOURCES_SERVER_MODULE.equals(
+            InstallScope.testResourcesServerModule(defaultTestResourcesVersion(testResources, managedVersions)))) {
+            // the server is the thin one: a module that depends on the fat server would bring it in beside it
             values.add(InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE);
         }
         if (model.pyronaut() == null || model.pyronaut().dependencies() == null) {
