@@ -49,7 +49,7 @@ import java.util.Set;
 public final class DirectSourceDependencyResolver {
     private static final String HASH_FILE = "direct-source-declarations.sha256";
     private static final String LAUNCH_METADATA_FILE = "direct-source-launch.properties";
-    private static final String LAUNCH_CACHE_VERSION = "4-complete-test-resources-server-classpath";
+    private static final String LAUNCH_CACHE_VERSION = "5-thin-test-resources-server";
     /** Micronaut's Python runtime, which Java direct sources never need. */
     private static final List<String> JAVA_SOURCE_EXCLUSIONS = List.of(
         "io.micronaut:micronaut-context-python",
