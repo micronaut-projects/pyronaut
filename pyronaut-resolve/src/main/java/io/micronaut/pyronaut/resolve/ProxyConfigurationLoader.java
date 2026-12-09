@@ -274,7 +274,7 @@ public final class ProxyConfigurationLoader {
         URI uri;
         try {
             uri = URI.create(value.contains("://") ? value : "http://" + value);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             throw new ProjectModelException("Invalid proxy URL in " + source + ": " + redactCredentials(value));
         }
         String protocol = normalizeProtocol(uri.getScheme());
