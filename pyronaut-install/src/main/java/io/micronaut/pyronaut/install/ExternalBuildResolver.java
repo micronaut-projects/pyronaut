@@ -44,6 +44,13 @@ import org.w3c.dom.NodeList;
 /** Resolves the root Java source layout exposed by Maven or Gradle. */
 @SuppressWarnings("checkstyle:InnerTypeLast")
 final class ExternalBuildResolver {
+    private static final String GROUP_ID = "groupId";
+    private static final String DEPENDENCY = "dependency";
+    private static final String DEPENDENCIES = "dependencies";
+    private static final String TEST_RESOURCES_SCOPE = "testResources";
+    private static final String BUILD_SCOPE = "build";
+    private static final String ANNOTATION_PROCESSOR_SCOPE = "annotationProcessor";
+    private static final String ARTIFACT_ID = "artifactId";
     private final MavenClasspathResolver managedResolver;
 
     ExternalBuildResolver() {
@@ -481,74 +488,100 @@ final class ExternalBuildResolver {
         return path.isAbsolute() ? path : root.resolve(path);
     }
 
-    private static List<Path> resolveClasspath(Path root, ProjectKind kind, String scope, boolean offline, Path localRepository) throws IOException {
+    static List<Path> resolveClasspath(Path root, ProjectKind kind, String scope, boolean offline, Path localRepository) throws IOException {
         Path cache = ExternalProjectLayout.outputDirectory(root);
         Files.createDirectories(cache);
         Path output = cache.resolve("external-" + scope + ".classpath");
         Files.deleteIfExists(output);
-        Path initScript = null;
-        Path temporaryPom = null;
+        List<Path> temporary = new ArrayList<>();
         try {
-            List<String> command = new ArrayList<>();
-            if (kind == ProjectKind.MAVEN) {
-                command.add(buildToolCommand(root, ProjectKind.MAVEN));
-                if ("testResources".equals(scope)) {
-                    temporaryPom = writeMavenTestResourcesPom(root, offline, localRepository);
-                    command.add("-f");
-                    command.add(temporaryPom.toString());
-                }
-                command.add("dependency:build-classpath");
-                command.add("-Dmdep.outputFile=" + output);
-                command.add("-DincludeScope=" + ("test".equals(scope) ? "test" : ("build".equals(scope) ? "compile" : "runtime")));
-            } else {
-                command.add(buildToolCommand(root, ProjectKind.GRADLE));
-                command.add("--no-daemon");
-                initScript = cache.resolve("external-" + scope + ".gradle");
-                Files.deleteIfExists(initScript);
-                String configuration = "test".equals(scope) ? "testRuntimeClasspath" : "testResources".equals(scope) ? "testResourcesService" : "build".equals(scope) ? "compileClasspath" : "annotationProcessor".equals(scope) ? "annotationProcessor" : "runtimeClasspath";
-                String outputPath = output.toString().replace("\\", "\\\\");
-                String testResourcesDefaults = "testResources".equals(scope)
-                    ? gradleTestResourcesDefaults()
-                    : "";
-                Files.writeString(initScript, "gradle.beforeProject { p -> if (p.parent == null) { p.tasks.register('__pyronautWriteClasspath') { doLast { def c = p.configurations.findByName('" + configuration + "'); if (c == null) { c = p.configurations.findByName('compileClasspath') }; " + testResourcesDefaults + " if (c != null) { p.file('" + outputPath + "').text = c.resolve().collect { it.absolutePath }.join(File.pathSeparator) } } } } }", StandardCharsets.UTF_8);
-                command.add("--init-script");
-                command.add(initScript.toString());
-                command.add("__pyronautWriteClasspath");
-            }
+            List<String> command = kind == ProjectKind.MAVEN
+                ? mavenClasspathCommand(root, scope, offline, localRepository, output, temporary)
+                : gradleClasspathCommand(root, cache, scope, output, temporary);
             if (offline) {
                 command.add(kind == ProjectKind.MAVEN ? "-o" : "--offline");
             }
             if (localRepository != null) {
                 command.add("-Dmaven.repo.local=" + localRepository.toAbsolutePath().normalize());
             }
-            Process process = new ProcessBuilder(command).directory(root.toFile()).inheritIO().start();
-            int exitCode = process.waitFor();
-            if (exitCode != 0) {
-                throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
-                    + " dependency resolution failed (exit code " + exitCode + ")");
-            }
-            if (!Files.isRegularFile(output)) {
-                throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
-                    + " dependency resolution produced no classpath for scope '" + scope + "'"
-                    + (kind == ProjectKind.GRADLE
-                        ? "; the root Gradle project must apply the 'java' plugin so that its configurations can be resolved"
-                        : ""));
-            }
-            String value = Files.readString(output, StandardCharsets.UTF_8);
-            return java.util.Arrays.stream(value.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
-                .filter(s -> !s.isBlank()).map(Path::of).filter(Files::exists).distinct().toList();
+            runBuildTool(root, kind, command);
+            return readClasspath(output, kind, scope);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted resolving external build classpath", e);
         } finally {
             Files.deleteIfExists(output);
-            if (initScript != null) {
-                Files.deleteIfExists(initScript);
-            }
-            if (temporaryPom != null) {
-                Files.deleteIfExists(temporaryPom);
+            for (Path file : temporary) {
+                Files.deleteIfExists(file);
             }
         }
+    }
+
+    // The Maven command that writes the classpath of a scope, and the POM it writes for the test-resources server
+    static List<String> mavenClasspathCommand(Path root, String scope, boolean offline, Path localRepository,
+                                                      Path output, List<Path> temporary) throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(buildToolCommand(root, ProjectKind.MAVEN));
+        if (TEST_RESOURCES_SCOPE.equals(scope)) {
+            Path temporaryPom = writeMavenTestResourcesPom(root, offline, localRepository);
+            temporary.add(temporaryPom);
+            command.add("-f");
+            command.add(temporaryPom.toString());
+        }
+        command.add("dependency:build-classpath");
+        command.add("-Dmdep.outputFile=" + output);
+        command.add("-DincludeScope=" + switch (scope) {
+            case "test" -> "test";
+            case BUILD_SCOPE -> "compile";
+            default -> "runtime";
+        });
+        return command;
+    }
+
+    // The Gradle command that writes the classpath of a scope, by way of an init script it writes
+    static List<String> gradleClasspathCommand(Path root, Path cache, String scope, Path output, List<Path> temporary) throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(buildToolCommand(root, ProjectKind.GRADLE));
+        command.add("--no-daemon");
+        Path initScript = cache.resolve("external-" + scope + ".gradle");
+        Files.deleteIfExists(initScript);
+        temporary.add(initScript);
+        String configuration = switch (scope) {
+            case "test" -> "testRuntimeClasspath";
+            case TEST_RESOURCES_SCOPE -> "testResourcesService";
+            case BUILD_SCOPE -> "compileClasspath";
+            case ANNOTATION_PROCESSOR_SCOPE -> ANNOTATION_PROCESSOR_SCOPE;
+            default -> "runtimeClasspath";
+        };
+        String outputPath = output.toString().replace("\\", "\\\\");
+        String testResourcesDefaults = TEST_RESOURCES_SCOPE.equals(scope) ? gradleTestResourcesDefaults() : "";
+        Files.writeString(initScript, "gradle.beforeProject { p -> if (p.parent == null) { p.tasks.register('__pyronautWriteClasspath') { doLast { def c = p.configurations.findByName('" + configuration + "'); if (c == null) { c = p.configurations.findByName('compileClasspath') }; " + testResourcesDefaults + " if (c != null) { p.file('" + outputPath + "').text = c.resolve().collect { it.absolutePath }.join(File.pathSeparator) } } } } }", StandardCharsets.UTF_8);
+        command.add("--init-script");
+        command.add(initScript.toString());
+        command.add("__pyronautWriteClasspath");
+        return command;
+    }
+
+    private static void runBuildTool(Path root, ProjectKind kind, List<String> command) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(command).directory(root.toFile()).inheritIO().start();
+        int exitCode = process.waitFor();
+        if (exitCode != 0) {
+            throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
+                + " dependency resolution failed (exit code " + exitCode + ")");
+        }
+    }
+
+    private static List<Path> readClasspath(Path output, ProjectKind kind, String scope) throws IOException {
+        if (!Files.isRegularFile(output)) {
+            throw new IOException("External " + kind.name().toLowerCase(java.util.Locale.ROOT)
+                + " dependency resolution produced no classpath for scope '" + scope + "'"
+                + (kind == ProjectKind.GRADLE
+                    ? "; the root Gradle project must apply the 'java' plugin so that its configurations can be resolved"
+                    : ""));
+        }
+        String value = Files.readString(output, StandardCharsets.UTF_8);
+        return java.util.Arrays.stream(value.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+            .filter(s -> !s.isBlank()).map(Path::of).filter(Files::exists).distinct().toList();
     }
 
     private static Path writeMavenTestResourcesPom(Path root,
@@ -571,7 +604,7 @@ final class ExternalBuildResolver {
         }
 
         List<MavenDependency> applicationDependencies = directMavenDependencies(dependencies);
-        String testResourcesVersion = testResourcesVersion(document);
+        String testResourcesVersion = testResourcesVersion(document, dependencies);
         if (testResourcesVersion == null || testResourcesVersion.isBlank()) {
             testResourcesVersion = VersionInfo.getVersion();
         }
@@ -585,7 +618,7 @@ final class ExternalBuildResolver {
             dependencies.removeChild(dependency);
         }
         Map<String, Element> existing = new LinkedHashMap<>();
-        for (String coordinate : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
+        for (String coordinate : InstallScope.testResourcesServerDefaults(testResourcesVersion)) {
             String[] parts = coordinate.split(":");
             String version = "io.micronaut.testresources".equals(parts[0]) ? testResourcesVersion : null;
             addMavenDependency(
@@ -599,6 +632,10 @@ final class ExternalBuildResolver {
             );
         }
         for (MavenDependency dependency : inferred) {
+            if (InstallScope.isTestResourcesServerModule(dependency.getGroup() + ":" + dependency.getArtifact())) {
+                // the server of the defaults, the one of the version, takes its place
+                continue;
+            }
             addMavenDependency(
                 document,
                 dependencies,
@@ -633,21 +670,42 @@ final class ExternalBuildResolver {
         return List.copyOf(result);
     }
 
-    private static String testResourcesVersion(org.w3c.dom.Document document) {
-        NodeList dependencies = document.getElementsByTagName("dependency");
-        for (int index = 0; index < dependencies.getLength(); index++) {
-            if (!(dependencies.item(index) instanceof Element dependency)) {
-                continue;
+    // The Test Resources version of the project: that of a server or client it depends on itself, then one its
+    // dependency management names, before one anything else in the effective model names, as a build plugin's
+    private static String testResourcesVersion(org.w3c.dom.Document document, Element directDependencies) {
+        String direct = testResourcesVersion(directDependencyElements(directDependencies));
+        if (direct != null) {
+            return direct;
+        }
+        Element management = directChild(document.getDocumentElement(), "dependencyManagement");
+        Element managedDependencies = management == null ? null : directChild(management, DEPENDENCIES);
+        String managed = managedDependencies == null ? null : testResourcesVersion(directDependencyElements(managedDependencies));
+        if (managed != null) {
+            return managed;
+        }
+        NodeList named = document.getElementsByTagName(DEPENDENCY);
+        List<Element> elements = new ArrayList<>();
+        for (int index = 0; index < named.getLength(); index++) {
+            if (named.item(index) instanceof Element dependency) {
+                elements.add(dependency);
             }
-            if ("io.micronaut.testresources".equals(childText(dependency, "groupId"))) {
-                String artifact = childText(dependency, "artifactId");
-                if ("micronaut-test-resources-server".equals(artifact)
-                    || "micronaut-test-resources-client".equals(artifact)) {
-                    String version = childText(dependency, "version");
-                    if (version != null && !version.isBlank()) {
-                        return version;
-                    }
-                }
+        }
+        return testResourcesVersion(elements);
+    }
+
+    // The version of a server comes before that of a client, whichever of them is declared first
+    private static String testResourcesVersion(List<Element> dependencies) {
+        String server = testResourcesVersion(dependencies, List.of("micronaut-test-resources-server", "micronaut-test-resources-server-thin"));
+        return server != null ? server : testResourcesVersion(dependencies, List.of("micronaut-test-resources-client"));
+    }
+
+    private static String testResourcesVersion(List<Element> dependencies, List<String> artifacts) {
+        for (Element dependency : dependencies) {
+            String version = childText(dependency, "version");
+            if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
+                && artifacts.contains(childText(dependency, ARTIFACT_ID))
+                && version != null && !version.isBlank()) {
+                return version;
             }
         }
         return null;
@@ -759,10 +817,23 @@ final class ExternalBuildResolver {
         String defaults = InstallScope.TEST_RESOURCES_SERVER.defaultDependencies().stream()
             .map(value -> "'" + value + "'")
             .collect(java.util.stream.Collectors.joining(", "));
+        // The plugin puts the fat server on the configuration. From the version with a thin server on, the thin one
+        // takes its place, and the fat one is excluded; before it, the fat one stays. A server named without a
+        // version, as one a platform manages, or with a version a platform or another request raises, is of the
+        // version a copy of the configuration resolves it to; the declared version is the one only if that fails.
         return "if (c != null) { "
-            + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && it.name == 'micronaut-test-resources-server' }; "
+            + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && (it.name == 'micronaut-test-resources-server' || it.name == 'micronaut-test-resources-server-thin') }; "
             + "def trVersion = trDependency?.version; "
+            + "if (trDependency != null) { try { trVersion = c.copyRecursive().incoming.resolutionResult.allComponents"
+            + ".collect { it.moduleVersion }.find { it != null && it.group == 'io.micronaut.testresources' && it.name == trDependency.name }?.version "
+            + "?: trVersion } catch (Exception ignored) { trVersion = trDependency.version } }; "
+            + "def trParts = (trVersion ?: '').tokenize('.-'); "
+            + "def trThin = !(trParts.size() > 0 && trParts[0].isInteger() && ((trParts[0] as int) < 4 "
+            + "|| ((trParts[0] as int) == 4 && trParts.size() > 1 && trParts[1].isInteger() && (trParts[1] as int) < 2))); "
+            + "if (trThin) { c.dependencies.removeIf { it.group == 'io.micronaut.testresources' && it.name == 'micronaut-test-resources-server' }; "
+            + "c.exclude(group: 'io.micronaut.testresources', module: 'micronaut-test-resources-server') }; "
             + "[" + defaults + "].each { notation -> "
+            + "if (notation == '" + InstallScope.TEST_RESOURCES_SERVER_MODULE + "' && !trThin) { notation = '" + InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE + "' }; "
             + "if (notation.startsWith('io.micronaut.testresources:') && trVersion) { notation = notation + ':' + trVersion }; "
             + "p.dependencies.add(c.name, notation) }; "
             + "c.exclude(group: 'org.openjdk.nashorn', module: 'nashorn-core') };";

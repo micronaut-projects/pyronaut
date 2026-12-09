@@ -36,7 +36,7 @@ import java.util.Map;
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "test-resources-server-classpath-v2";
+    private static final String INSTALL_CACHE_VERSION = "test-resources-server-classpath-v3-thin";
 
     private ResolutionCache() {
     }
@@ -84,9 +84,22 @@ final class ResolutionCache {
     }
 
     static String externalInstallHash(Path projectRoot, Path localRepositoryPath) throws IOException {
+        return externalInstallHash(projectRoot, localRepositoryPath, INSTALL_CACHE_VERSION);
+    }
+
+    /**
+     * The external install cache key. The version of the install cache is part of it, as it is of
+     * {@link #installHash}: what the server classpath is made of changes with it, so a Maven or Gradle project
+     * installed by an earlier Pyronaut resolves again.
+     */
+    static String externalInstallHash(Path projectRoot, Path localRepositoryPath, String installCacheVersion) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update("external-install-v5-sdk-versions".getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update("installCacheVersion=".getBytes(StandardCharsets.UTF_8));
+            digest.update(installCacheVersion.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
             digest.update(MavenRepositoryConfiguration.load().fingerprint().getBytes(StandardCharsets.UTF_8));
             for (String name : List.of("pyproject.toml", "pom.xml", "mvnw", "mvnw.cmd", "settings.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradlew", "gradlew.bat", "gradle.properties")) {
                 Path file = projectRoot.resolve(name);
