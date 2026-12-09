@@ -645,6 +645,11 @@ class PyronautTestResourcesServerMainTest {
                 {"application/json", "[\"datasources.default.url"},
                 {"application/json", "[\"a\", 1]"},
                 {"application/json", "[\"a\"] trailing"},
+                {"application/json", "[\"a\\q\"]"},
+                {"application/json", "[\"\\u12\"]"},
+                {"application/json", "[\"\\u12G4\"]"},
+                {"application/json", "[\"a\\"},
+                {"application/json", "[\"\u00ff\"]"},
                 {"text/html", "[\"a\"]"},
                 {"application/x-test-resources+binary", "TRB"},
                 {"application/x-test-resources+binary", "\u0000\u0001\u0002"},
@@ -656,6 +661,7 @@ class PyronautTestResourcesServerMainTest {
             for (String[] accepted : new String[][] {
                 {"application/json", " [ ] "},
                 {"application/json; charset=utf-8", "[\"a\", \"b \\\" ]\"]\n"},
+                {"application/json", "[\"\\u00e9\\n\\/\\\\\"]"},
                 {"application/x-test-resources+binary", "TRB1\u0000"},
             }) {
                 answer.set(accepted);
@@ -679,8 +685,14 @@ class PyronautTestResourcesServerMainTest {
         com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
             new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         try {
-            // a JSON array is what a server of an older version answers with
+            // a JSON array is what a server of an older version answers with, to a request that accepts JSON alone
             server.createContext("/requirements/entries", exchange -> {
+                String accept = exchange.getRequestHeaders().getFirst("Accept");
+                if (accept == null || !accept.contains("application/json")) {
+                    exchange.sendResponseHeaders(406, -1);
+                    exchange.close();
+                    return;
+                }
                 byte[] body = " [\"datasources.default.url\"]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
