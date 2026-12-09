@@ -94,7 +94,6 @@ import java.util.stream.Collectors;
 final class MavenClasspathResolver {
     private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
-    private static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
     private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
     private static final String POM_EXTENSION = "pom";
@@ -812,7 +811,7 @@ final class MavenClasspathResolver {
         String version = defaultTestResourcesVersion(testResources, managedVersions);
         LinkedHashSet<String> resolvedCoordinates = new LinkedHashSet<>();
         if (includeDefaultDependencies) {
-            addDefaultTestResourcesServerDependencies(resolvedCoordinates, version);
+            resolvedCoordinates.addAll(testResourcesServerDefaultCoordinates(version));
         }
         LinkedHashSet<MavenDependency> coordinates = new LinkedHashSet<>();
         List<MavenDependency> inferred = Boolean.FALSE.equals(testResources.inferClasspath())
@@ -821,30 +820,35 @@ final class MavenClasspathResolver {
                 ? TestResourcesClasspath.inferTestResourcesClasspath(appDependencies)
                 : TestResourcesClasspath.inferTestResourcesClasspath(appDependencies, version);
         coordinates.addAll(inferred);
+        coordinates.addAll(additionalTestResourcesModules(testResources, version, managedVersions));
 
-        List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
-        for (String additionalModule : additionalModules) {
-            MavenDependency normalized = normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions);
-            if (normalized != null) {
-                coordinates.add(normalized);
-            }
-        }
-
+        // the build tools name the fat server: the server of the version takes its place
+        String serverModule = InstallScope.testResourcesServerModule(version);
         coordinates.stream()
+            .map(dependency -> InstallScope.isTestResourcesServerModule(moduleKey(dependency))
+                ? new MavenDependency(TEST_RESOURCES_GROUP, serverModule.substring(serverModule.indexOf(':') + 1), dependency.getVersion())
+                : dependency)
             .filter(this::isDependencyAllowedOnServerClasspath)
             .map(MavenClasspathResolver::coordinate)
             .forEach(resolvedCoordinates::add);
         return List.copyOf(resolvedCoordinates);
     }
 
-    private static void addDefaultTestResourcesServerDependencies(Set<String> resolvedCoordinates, String version) {
-        for (String defaultDependency : InstallScope.TEST_RESOURCES_SERVER.defaultDependencies()) {
-            if (defaultDependency.startsWith("io.micronaut.testresources:") && version != null) {
-                resolvedCoordinates.add(defaultDependency + ":" + version);
-            } else {
-                resolvedCoordinates.add(defaultDependency);
-            }
-        }
+    // The default dependencies of the server, those of Test Resources at its version where it has one
+    private static List<String> testResourcesServerDefaultCoordinates(String version) {
+        return InstallScope.testResourcesServerDefaults(version).stream()
+            .map(dependency -> dependency.startsWith(TEST_RESOURCES_GROUP + ":") && version != null ? dependency + ":" + version : dependency)
+            .toList();
+    }
+
+    private List<MavenDependency> additionalTestResourcesModules(ProjectModel.TestResources testResources,
+                                                                 String version,
+                                                                 Map<String, String> managedVersions) {
+        List<String> additionalModules = testResources.additionalModules() == null ? List.of() : testResources.additionalModules();
+        return additionalModules.stream()
+            .map(additionalModule -> normalizeAdditionalModuleCoordinate(additionalModule, version, managedVersions))
+            .filter(Objects::nonNull)
+            .toList();
     }
 
     boolean resolvesTestResourcesServer(ProjectModel model) {
@@ -1216,15 +1220,24 @@ final class MavenClasspathResolver {
             || normalizedVersion(model.settings().platformVersion()) != null;
     }
 
+    // Whether the server of the Test Resources version is the thin one
+    private static boolean thinServerSelected(ProjectModel model, Map<String, String> managedVersions) {
+        ProjectModel.TestResources testResources = model.settings() == null ? null : model.settings().testResources();
+        return testResources != null && InstallScope.TEST_RESOURCES_SERVER_MODULE.equals(
+            InstallScope.testResourcesServerModule(defaultTestResourcesVersion(testResources, managedVersions)));
+    }
+
     private static String defaultTestResourcesVersion(ProjectModel.TestResources testResources,
                                                       Map<String, String> managedVersions) {
         String configured = normalizedVersion(testResources.version());
         if (configured != null) {
             return configured;
         }
-        String managedServer = normalizedVersion(managedVersions.get(TEST_RESOURCES_SERVER_MODULE));
-        if (managedServer != null) {
-            return managedServer;
+        for (String server : List.of(InstallScope.TEST_RESOURCES_SERVER_MODULE, InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE)) {
+            String managedServer = normalizedVersion(managedVersions.get(server));
+            if (managedServer != null) {
+                return managedServer;
+            }
         }
         String managedClient = normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
         if (managedClient != null) {
@@ -1515,7 +1528,7 @@ final class MavenClasspathResolver {
                                            Map<String, String> versionOverrides) {
         String effectiveCoordinate = overrideCoordinate(coordinate, versionOverrides);
         String[] parts = effectiveCoordinate.split(":");
-        List<Exclusion> exclusions = exclusions(model, scope, coordinate);
+        List<Exclusion> exclusions = exclusions(model, scope, coordinate, managedVersions);
         if (parts.length == 4 || parts.length == 5) {
             // group:artifact:extension:version, optionally with a classifier as
             // group:artifact:extension:classifier:version. Resolver's own parser
@@ -1558,11 +1571,15 @@ final class MavenClasspathResolver {
         return coordinate;
     }
 
-    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate) {
+    private static List<Exclusion> exclusions(ProjectModel model, InstallScope scope, String coordinate, Map<String, String> managedVersions) {
         String module = moduleKey(coordinate);
         LinkedHashSet<String> values = new LinkedHashSet<>();
         if (scope == InstallScope.TEST_RESOURCES_SERVER && TEST_RESOURCES_CONTROL_PANEL_MODULE.equals(module)) {
             values.add(NASHORN_MODULE);
+        }
+        if (scope == InstallScope.TEST_RESOURCES_SERVER && thinServerSelected(model, managedVersions)) {
+            // a module that depends on the fat server would bring it in beside the thin one, under another artifact
+            values.add(InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE);
         }
         if (model.settings() == null || model.settings().dependencies() == null) {
             return values.stream().map(value -> {
