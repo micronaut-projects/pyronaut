@@ -361,8 +361,7 @@ final class ToolClasspathInstaller {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
             }
-            return;
-        } catch (IOException | UnsupportedOperationException symlinkFailure) {
+        } catch (IOException | UnsupportedOperationException _) {
             Files.deleteIfExists(pending);
             Path target = versionRoot.resolve(layoutName);
             if (!isWindows() || !tryCreateJunction(pending, target)) {
@@ -385,9 +384,9 @@ final class ToolClasspathInstaller {
                 in.readAllBytes();
             }
             return process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
         }

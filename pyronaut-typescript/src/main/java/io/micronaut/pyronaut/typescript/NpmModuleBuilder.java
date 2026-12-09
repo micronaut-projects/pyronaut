@@ -63,7 +63,7 @@ final class NpmModuleBuilder {
         // and what one removes as well
         Files.createDirectories(stamp.getParent());
         try (FileChannel channel = FileChannel.open(stamp.resolveSibling(kind + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock _ = channel.lock()) {
             recoverInterruptedSwap(output);
             // a library of Micronaut is no package whose JavaScript is read here: its modules are among its classes
             Set<String> libraryNames = libraries.names();

@@ -190,7 +190,7 @@ final class DependencySync {
                 try {
                     Path artifact = Path.of(line);
                     artifacts.append(Files.size(artifact)).append(' ').append(Files.getLastModifiedTime(artifact).toMillis());
-                } catch (IOException | RuntimeException e) {
+                } catch (IOException | RuntimeException _) {
                     artifacts.append("missing");
                 }
                 artifacts.append('\n');

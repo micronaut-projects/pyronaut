@@ -260,7 +260,7 @@ final class JvmCommand {
             Files.writeString(temporary, text);
             try {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
@@ -314,7 +314,7 @@ final class JvmCommand {
             installed.append(file.getFileName()).append(' ');
             try {
                 installed.append(Files.size(file)).append(' ').append(Files.getLastModifiedTime(file).toMillis());
-            } catch (IOException e) {
+            } catch (IOException _) {
                 installed.append("missing");
             }
             installed.append('\n');
