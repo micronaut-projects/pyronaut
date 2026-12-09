@@ -648,9 +648,14 @@ class PyronautTestResourcesServerMainTest {
                 {"application/json", "[\"a\\q\"]"},
                 {"application/json", "[\"\\u12\"]"},
                 {"application/json", "[\"\\u12G4\"]"},
+                // an escape with fullwidth digits, sent in UTF-8
+                {"application/json", new String("[\"\\u\uFF10\uFF10\uFF14\uFF11\"]".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.charset.StandardCharsets.ISO_8859_1)},
                 {"application/json", "[\"a\\"},
                 {"application/json", "[\"\u00ff\"]"},
                 {"text/html", "[\"a\"]"},
+                {"application/json-patch+json", "[\"a\"]"},
+                {"application/x-test-resources+binaryx", "TRB1\u0000"},
                 {"application/x-test-resources+binary", "TRB"},
                 {"application/x-test-resources+binary", "\u0000\u0001\u0002"},
             }) {
@@ -663,6 +668,8 @@ class PyronautTestResourcesServerMainTest {
                 {"application/json; charset=utf-8", "[\"a\", \"b \\\" ]\"]\n"},
                 {"application/json", "[\"\\u00e9\\n\\/\\\\\"]"},
                 {"application/x-test-resources+binary", "TRB1\u0000"},
+                {"Application/JSON", "[\"a\"]"},
+                {" Application/X-Test-Resources+Binary ; v=1", "TRB1\u0000"},
             }) {
                 answer.set(accepted);
                 assertTrue(PyronautTestResourcesServerMain.DefaultServerManager.matchesServerIdentity(port, "token"),
