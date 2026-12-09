@@ -1011,7 +1011,7 @@ public final class MicronautMain {
             Set<NativeLogback.Include> otherRead = new HashSet<>(read);
             try {
                 readLogback(entry, classpath, named, directory, otherLogged, otherResources, otherRead);
-            } catch (IOException e) {
+            } catch (IOException _) {
                 continue;
             }
             logged.addAll(otherLogged);
