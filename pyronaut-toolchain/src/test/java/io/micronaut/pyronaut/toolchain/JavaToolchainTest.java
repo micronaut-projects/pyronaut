@@ -28,8 +28,10 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -439,6 +441,47 @@ class JavaToolchainTest {
             server.stop(0);
         }
     }
+    @Test
+    void aKeptJdkThatCannotBePutBackStaysReadableWhereTheFailureSaysEvenWhereTellingTheUserFails() throws Exception {
+        byte[] newer = createMockJdkZip("graalvm-jdk-25", "25.0.6", "25.6.5");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/graalvm.zip", exchange -> {
+            exchange.sendResponseHeaders(200, newer.length);
+            exchange.getResponseBody().write(newer);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path sdks = directory.resolve("sdks");
+            // a JDK kept under the name of the download that does not serve Java 25: it is set aside for the new one
+            Path kept = jdk("sdks/graalvm-jdk-25", "24.0.1", "24.2.1").toAbsolutePath().normalize();
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/graalvm.zip";
+            JavaToolchain toolchain = new JavaToolchain(name -> null, sdks, message -> {
+                if (message.contains("is kept in")) {
+                    throw new IllegalStateException("the terminal is gone");
+                }
+            }).directoryMove((from, to) -> {
+                // nothing can be put where the JDK was kept: neither the new JDK, nor the previous one back
+                if (to.toAbsolutePath().normalize().equals(kept)) {
+                    throw new IOException("refused: " + to);
+                }
+                Files.move(from, to);
+            });
+
+            IOException failure = assertThrows(IOException.class, () -> toolchain.require(25, url, false));
+            assertTrue(failure.getMessage().startsWith("refused"), failure.getMessage());
+            List<String> suppressed = Arrays.stream(failure.getSuppressed()).map(Throwable::getMessage).toList();
+            assertTrue(suppressed.contains("the terminal is gone"), suppressed.toString());
+            String recovery = suppressed.stream().filter(message -> message.contains("could not be put back")).findFirst().orElseThrow();
+            Path previous = Path.of(recovery.substring(recovery.indexOf(" is kept in ") + " is kept in ".length(), recovery.indexOf(": move it back")));
+            assertTrue(previous.getFileName().toString().equals("previous") && previous.getParent().getFileName().toString().startsWith(".download-"), previous.toString());
+            assertEquals("24.0.1", Jdk.read(previous).javaVersion());
+            assertFalse(Files.exists(kept, LinkOption.NOFOLLOW_LINKS));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void aProjectThatNeedsALaterJavaIsNotRunOnTheJdkKeptForAnEarlierOne() throws IOException {
         Path sdks = directory.resolve("sdks");
