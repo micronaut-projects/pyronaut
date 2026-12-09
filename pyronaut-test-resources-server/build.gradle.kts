@@ -21,8 +21,8 @@ dependencies {
         // panel UI.
         exclude(group = "org.openjdk.nashorn", module = "nashorn-core")
     }
-//    implementation(libs.micronaut.test.resources.server)
-    compileOnly(libs.micronaut.test.resources.server)
+    // The thin server: the fat micronaut-test-resources-server jar bundles a Micronaut core of its own.
+    compileOnly(libs.micronaut.test.resources.server.thin)
 //    implementation(mnSerde.micronaut.serde.jackson)
 //    implementation(mnLogging.logback.classic)
     compileOnly(mnLogging.logback.classic)
@@ -39,17 +39,10 @@ dependencies {
     testImplementation(libs.micronaut.test.resources.control.panel) {
         exclude(group = "org.openjdk.nashorn", module = "nashorn-core")
     }
-    testImplementation(libs.micronaut.test.resources.server)
+    testImplementation(libs.micronaut.test.resources.server.thin)
+    testImplementation(mnLogging.logback.classic)
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)
-}
-
-configurations.testRuntimeClasspath {
-    // micronaut-test-resources-server is a fat jar that embeds its own
-    // logback-classic and logback-core. A separate logback on the test
-    // classpath mixes classes from two logback versions (the build aligns
-    // logback to 1.6.x for CVE-2026-19880), so tests use the embedded copy.
-    exclude(group = "ch.qos.logback")
 }
 
 application {
@@ -63,6 +56,7 @@ val runtimeMetadataExclusion = providers.provider {
             val name = artifact.name
             group == "io.netty" ||
                 name == "micronaut-test-resources-server" ||
+                name == "micronaut-test-resources-server-thin" ||
                 name == "micronaut-test-resources-control-panel" ||
                 name == "micronaut-control-panel-core" ||
                 name == "micronaut-control-panel-ui" ||
