@@ -354,7 +354,7 @@ final class DependencyLock {
         Files.writeString(temporary, render(recorded.values()), StandardCharsets.UTF_8);
         try {
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
+        } catch (AtomicMoveNotSupportedException _) {
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
         }
     }

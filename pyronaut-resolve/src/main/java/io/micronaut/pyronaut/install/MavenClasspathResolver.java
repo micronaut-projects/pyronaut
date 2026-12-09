@@ -1367,7 +1367,7 @@ final class MavenClasspathResolver {
         try {
             addManagedDependenciesFromBom(bom(PYRONAUT_GROUP, PYRONAUT_BOM_ARTIFACT, toolVersion),
                 repositories, session, visitedBoms, managed);
-        } catch (PyprojectModelException ignored) {
+        } catch (PyprojectModelException _) {
             // Every Pyronaut module is published with the tool version. The
             // BOM is useful for custom management, but a source checkout or
             // an incomplete local repository must not make direct-source
@@ -1491,7 +1491,7 @@ final class MavenClasspathResolver {
                                                        Map<String, Dependency> managedDependencies) {
         try {
             addManagedDependenciesFromBom(bomArtifact, repositories, session, visitedBoms, managedDependencies);
-        } catch (PyprojectModelException ignored) {
+        } catch (PyprojectModelException _) {
             // Some managed artifacts use a *-bom name without being published as a Maven BOM.
         }
     }

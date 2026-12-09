@@ -60,7 +60,7 @@ public final class ProjectDependencies {
             : DependencyLock.open(root.resolve(request.lockFile()), false, request.lock() == Lock.LOCKED, null);
         // the lock is this request's alone, handed to each of its resolvers: another resolution of the process,
         // for another project, records in and checks against its own
-        try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
+        try (ChecksumWarningFilter _ = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {

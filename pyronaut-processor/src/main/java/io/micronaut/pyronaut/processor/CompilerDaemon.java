@@ -129,7 +129,7 @@ final class CompilerDaemon {
                     Socket socket;
                     try {
                         socket = server.accept();
-                    } catch (SocketTimeoutException ignored) {
+                    } catch (SocketTimeoutException _) {
                         // Poll the idle deadline.
                         continue;
                     }
@@ -347,7 +347,7 @@ final class CompilerDaemon {
             DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             requireHeader(input);
             return input.readByte() == PONG;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }
@@ -425,7 +425,7 @@ final class CompilerDaemon {
                 return null;
             }
             return new Endpoint(port, token, Long.parseLong(properties.getProperty("pid")), launchId);
-        } catch (Exception e) {
+        } catch (Exception _) {
             return null;
         }
     }
@@ -450,7 +450,7 @@ final class CompilerDaemon {
                     StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING
                 );
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(
                     temporary,
                     directory.resolve(METADATA_FILE),
@@ -489,7 +489,7 @@ final class CompilerDaemon {
     private static void invalidate(Path directory) {
         try {
             Files.deleteIfExists(directory.resolve(METADATA_FILE));
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // The startup lock will repair stale metadata on the next attempt.
         }
     }
@@ -608,7 +608,7 @@ final class CompilerDaemon {
         try {
             update(digest, Long.toString(Files.size(normalized)));
             update(digest, Long.toString(Files.getLastModifiedTime(normalized).toMillis()));
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             update(digest, "missing");
         }
     }
@@ -641,7 +641,7 @@ final class CompilerDaemon {
                 StandardOpenOption.CREATE,
                 StandardOpenOption.APPEND
             );
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // There is nowhere else useful for detached daemon diagnostics.
         }
     }
