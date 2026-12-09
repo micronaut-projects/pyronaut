@@ -26,7 +26,6 @@ import io.micronaut.testresources.buildtools.ServerUtils;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -117,7 +116,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         Files.createDirectories(settingsDirectory);
         try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock _ = channel.lock()) {
+                var _ = channel.lock()) {
             PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
             if (existing.running()) {
                 statusSink.accept("[test-resources] attach external server");
@@ -251,7 +250,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     // one another command started after it ended
     private void stopOwnedServer() {
         try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock _ = channel.lock()) {
+                var _ = channel.lock()) {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.isPresent() && !isThisSessionsServer(settings.get())) {
                 return;
