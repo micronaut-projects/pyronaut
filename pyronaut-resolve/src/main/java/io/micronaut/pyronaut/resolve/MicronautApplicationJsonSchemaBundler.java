@@ -187,7 +187,7 @@ public final class MicronautApplicationJsonSchemaBundler {
             } else if (Files.isRegularFile(path)) {
                 try {
                     merged += mergeJarSchemas(root, path);
-                } catch (ZipException ignored) {
+                } catch (ZipException _) {
                     // Not every test fixture jar is a real zip; ignore classpath entries that
                     // do not expose Micronaut schema resources.
                 }
@@ -204,7 +204,7 @@ public final class MicronautApplicationJsonSchemaBundler {
             if (!classpath.contains(jar.toString())) {
                 try {
                     merged += mergeJarSchemas(root, jar);
-                } catch (ZipException ignored) {
+                } catch (ZipException _) {
                     // Ignore an unreadable optional native-provided archive.
                 }
             }

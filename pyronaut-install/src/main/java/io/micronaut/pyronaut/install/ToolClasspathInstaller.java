@@ -345,7 +345,7 @@ final class ToolClasspathInstaller {
                 verification.verifyArtifact(entry.artifact().setPath(artifact));
             }
             return matches;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }
@@ -358,7 +358,7 @@ final class ToolClasspathInstaller {
             Files.createSymbolicLink(pending, layoutName);
             try {
                 Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException | UnsupportedOperationException _) {
@@ -594,10 +594,10 @@ final class ToolClasspathInstaller {
         Files.createDirectories(target.getParent());
         try {
             Files.createSymbolicLink(target, source.toAbsolutePath().normalize());
-        } catch (UnsupportedOperationException | IOException e) {
+        } catch (UnsupportedOperationException | IOException _) {
             try {
                 Files.createLink(target, source);
-            } catch (UnsupportedOperationException | IOException ignored) {
+            } catch (UnsupportedOperationException | IOException _) {
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
@@ -606,7 +606,7 @@ final class ToolClasspathInstaller {
     private static void moveAtomically(Path source, Path target) throws IOException {
         try {
             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
+        } catch (AtomicMoveNotSupportedException _) {
             Files.move(source, target);
         }
     }
@@ -670,7 +670,7 @@ final class ToolClasspathInstaller {
                 }
                 parent = parent.getParent();
             }
-        } catch (URISyntaxException | RuntimeException ignored) {
+        } catch (URISyntaxException | RuntimeException _) {
             // Development installDist layouts do not contain wheel descriptors.
         }
         return null;
