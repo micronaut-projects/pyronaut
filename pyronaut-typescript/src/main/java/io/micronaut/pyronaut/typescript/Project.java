@@ -63,7 +63,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     // the words after which a slash starts a regular expression rather than divides
     private static final Set<String> EXPRESSION_KEYWORDS = Set.of("return", "typeof", "instanceof", "in", "of", "new",
         "delete", "void", "throw", "case", "do", "else", "yield", "await");
-    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
+    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*(?:\\(\\s*)?|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
     // an import or an export of types, which loads nothing when the application runs
     private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
     private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
