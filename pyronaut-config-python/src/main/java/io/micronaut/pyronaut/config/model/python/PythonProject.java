@@ -291,7 +291,7 @@ public final class PythonProject {
         String normalized = engine.trim().toUpperCase(Locale.ROOT);
         try {
             return PythonSettings.TestEngine.valueOf(normalized);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             throw new ProjectModelException(
                 "Invalid value for '" + values.name(PYRONAUT_TEST_ENGINE)
                     + "': expected one of " + PYRONAUT_TEST_ENGINE.enumValues()

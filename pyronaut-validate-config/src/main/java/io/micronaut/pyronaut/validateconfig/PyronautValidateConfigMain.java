@@ -317,12 +317,12 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
     private ValidationSettings resolveExternalSettings(Path root, String normalizedScenario, ProjectModel model) throws IOException {
         ExternalProjectLayout layout = ExternalProjectLayout.read(root);
         Path output = ExternalProjectLayout.outputDirectory(root);
-        LinkedHashSet<String> classpath = externalClasspath(layout, output, normalizedScenario);
+        LinkedHashSet<String> validatorClasspath = externalClasspath(layout, output, normalizedScenario);
         List<Path> resources = externalResources(root, layout, normalizedScenario);
         // External build layouts keep resources separate from compiled classes. Include
         // them on the validator classpath so application.properties/yaml are actually
         // loaded during configuration validation.
-        resources.forEach(path -> classpath.add(path.toString()));
+        resources.forEach(path -> validatorClasspath.add(path.toString()));
 
         // Apply the same CLI-over-configuration precedence as pyproject projects, using an
         // empty configuration when the external project has no project.toml.
@@ -346,7 +346,7 @@ public final class PyronautValidateConfigMain implements Callable<Integer> {
             options.format(),
             outputDir, resolveProjectBaseDir(root, validation),
             effectiveEnvironments,
-            List.copyOf(classpath), List.copyOf(resources),
+            List.copyOf(validatorClasspath), List.copyOf(resources),
             List.copyOf(effectiveSuppressions),
             mergeSuppressInjectErrors(validation), normalizedScenario);
     }
