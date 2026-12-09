@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.toml.Parser;
 import org.eclipse.aether.repository.Authentication;
 import org.eclipse.aether.repository.AuthenticationSelector;
+import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.util.repository.DefaultMirrorSelector;
 
 import java.io.IOException;
@@ -106,6 +107,22 @@ public record MavenRepositoryConfiguration(List<String> repositories,
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable", e);
         }
+    }
+
+    /**
+     * @param repositories     the repositories a resolution searches, as the project and these settings name them
+     * @param projectDirectory the directory a repository named by a relative path is read from, or null
+     * @return the address each is searched at, as the resolver reads it: that of the mirror of these settings that
+     *     takes its place, where one does
+     */
+    public List<String> searchedUrls(List<String> repositories, Path projectDirectory) {
+        DefaultMirrorSelector selector = mirrorSelector();
+        return AetherSessionFactory.toRepositories(repositories, false, projectDirectory, false).stream()
+            .map(repository -> {
+                RemoteRepository mirror = selector.getMirror(repository);
+                return (mirror != null ? mirror : repository).getUrl();
+            })
+            .toList();
     }
 
     DefaultMirrorSelector mirrorSelector() {
