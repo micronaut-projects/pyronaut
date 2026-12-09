@@ -18,7 +18,6 @@ package io.micronaut.pyronaut.dev;
 import io.micronaut.dev.MicronautDevMain;
 import io.micronaut.dev.compile.SourceCompiler;
 import io.micronaut.dev.compile.SourceKind;
-import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyprojectModelException;
@@ -171,14 +170,6 @@ public final class PyronautTestReload extends MicronautDevMain {
             manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES));
     }
 
-    @Override
-    protected DevClassLoader createClassLoader(DevManifest manifest) {
-        // under the runtime's own lock of the processed classes: a pyronaut process that ran after prepare released
-        // the lock, and before the runtime took it, wrote its state again
-        DevReloadFiles.forgetProcessorStateUnchecked(manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), PASSES);
-        return super.createClassLoader(manifest);
-    }
-
     /**
      * Whether the CLI asked the native image's test command for test mode, {@code -Dpyronaut.test.reload=true}.
      *
@@ -205,7 +196,7 @@ public final class PyronautTestReload extends MicronautDevMain {
     }
 
     /**
-     * Takes the processed outputs over from {@code pyronaut process} and writes the manifest of test mode.
+     * Prepares the outputs of test mode beside those of {@code pyronaut process} and writes its manifest.
      *
      * @param layout The project's layout
      * @param tests The {@code --tests} selectors
@@ -221,9 +212,9 @@ public final class PyronautTestReload extends MicronautDevMain {
         // options, as pyronaut dev may run it for a launch of its own meanwhile, and of the tests' output, which the
         // runtime locks instead of the processed classes in a project of tests alone
         try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lockAll(List.of(layout.classes(), layout.testClasses()), () -> { })) {
-            // from here on the development runtime writes the processed classes and the tests': the next pyronaut
-            // process must not take them for its own output, by its source fingerprint or its incremental state
-            DevReloadFiles.forgetProcessorState(pyronautDir, PASSES);
+            // the processor's source fingerprints and incremental state still describe its outputs: the compilers
+            // forget them as they first write the processed classes, so that a launch that compiles only the tests,
+            // into an output of its own, leaves the next pyronaut process a cache hit
             // the development runtime compiles the tests alone, against the processed classes, into an output of its
             // own that no pyronaut process writes: the test pass compiles the application with the tests, and a copy in
             // the tests' output would hide a change of the application from them. The runtime compiles the tests

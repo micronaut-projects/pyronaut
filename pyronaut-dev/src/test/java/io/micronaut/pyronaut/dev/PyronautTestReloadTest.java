@@ -3,7 +3,6 @@ package io.micronaut.pyronaut.dev;
 import io.micronaut.dev.compile.IncrementalMode;
 import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.livereload.LiveReloadScript;
-import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.DevMode;
 import io.micronaut.dev.manifest.TestSettings;
@@ -24,7 +23,6 @@ import java.util.concurrent.TimeoutException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -157,7 +155,7 @@ class PyronautTestReloadTest {
     }
 
     @Test
-    void preparingTakesTheProcessedTestsOverFromThePyronautProcessor() throws Exception {
+    void preparingLeavesThePyronautProcessorItsOwnOutputsAndState() throws Exception {
         PyronautTestReload.Layout layout = layout("");
         Path pyronaut = project.resolve("__pyronaut__");
         // what an earlier run of test mode left in its own output
@@ -198,10 +196,13 @@ class PyronautTestReloadTest {
         // into an output of its own when it starts
         assertTrue(Files.exists(processorTests));
         assertFalse(layout.testClasses().startsWith(pyronaut.resolve("test-classes")));
-        assertFalse(Files.exists(pyronaut.resolve("processor-test.sha256")));
-        assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
-        assertFalse(Files.exists(pyronaut.resolve("incremental/test")));
-        assertFalse(Files.exists(pyronaut.resolve("incremental/main")));
+        // and its fingerprints and incremental state still describe them: only a compilation of the runtime into the
+        // processed classes forgets them, so that the next pyronaut process after a launch that compiled only the tests
+        // is a cache hit
+        assertTrue(Files.exists(pyronaut.resolve("processor-test.sha256")));
+        assertTrue(Files.exists(pyronaut.resolve("processor-main.sha256")));
+        assertTrue(Files.exists(pyronaut.resolve("incremental/test")));
+        assertTrue(Files.exists(pyronaut.resolve("incremental/main")));
         assertTrue(Files.isDirectory(pyronaut.resolve("reports/tests")));
         DevManifest manifest = DevManifest.load(file);
         // the application compiles with the bytecode setting pyronaut process compiled it with, so that both write the same files
@@ -249,26 +250,10 @@ class PyronautTestReloadTest {
                 }
             });
             assertThrows(TimeoutException.class, () -> prepared.get(300, TimeUnit.MILLISECONDS));
-            assertTrue(Files.exists(hash));
         }
-        prepared.get(10, TimeUnit.SECONDS);
-        assertFalse(Files.exists(hash));
-    }
-
-    @Test
-    void theRuntimeForgetsTheProcessorStateAgainUnderItsOwnLock() throws Exception {
-        PyronautTestReload.Layout layout = layout("");
-        Path pyronaut = project.resolve("__pyronaut__");
-        Path manifest = PyronautTestReload.prepare(layout, List.of());
-        // a pyronaut process run between prepare and the runtime's launch, as pyronaut dev's
-        Files.writeString(pyronaut.resolve("processor-main.sha256"), "x");
-        Files.createDirectories(pyronaut.resolve("incremental/main"));
-
-        DevClassLoader loader = new PyronautTestReload().createClassLoader(DevManifest.load(manifest));
-
-        assertNotNull(loader);
-        assertFalse(Files.exists(pyronaut.resolve("processor-main.sha256")));
-        assertFalse(Files.exists(pyronaut.resolve("incremental/main")));
+        Path manifest = prepared.get(10, TimeUnit.SECONDS);
+        assertTrue(Files.exists(manifest));
+        assertTrue(Files.exists(hash));
     }
 
     @Test
