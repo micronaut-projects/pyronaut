@@ -57,6 +57,9 @@ final class Project {
     private static final String WINDOWS = "win32";
     private static final String ARM64 = "arm64";
     // a name something is imported by: from "name", import "name", import("name") and require("name")
+    // the words after which a slash starts a regular expression rather than divides
+    private static final Set<String> EXPRESSION_KEYWORDS = Set.of("return", "typeof", "instanceof", "in", "of", "new",
+        "delete", "void", "throw", "case", "do", "else", "yield", "await");
     private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
     // an import or an export of types, which loads nothing when the application runs
     private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
@@ -310,7 +313,8 @@ final class Project {
     }
 
     // Copies what starts at the position: a string, a template as its interpolations, a comment as nothing, or a
-    // space where it stands between two words, and any other character as it is; returns where that ends
+    // space where it stands between two words, a regular expression as a space, and any other character as it is;
+    // returns where that ends
     private static int token(String source, int at, StringBuilder text) {
         char c = source.charAt(at);
         if (c == '"' || c == '\'') {
@@ -321,6 +325,12 @@ final class Project {
         }
         int commentEnd = commentEnd(source, at);
         if (commentEnd < 0) {
+            // what a regular expression holds is neither code nor an import: a brace in it closes no interpolation
+            int regexEnd = c == '/' ? regexEnd(source, at) : -1;
+            if (regexEnd > 0) {
+                text.append(' ');
+                return regexEnd;
+            }
             text.append(c);
             return at + 1;
         }
@@ -402,6 +412,63 @@ final class Project {
             return end < 0 ? source.length() : end + 2;
         }
         return -1;
+    }
+
+    // Where the regular expression that starts at the slash ends, past its flags; -1 where the slash divides, after
+    // a value, or where the line ends before the expression does
+    private static int regexEnd(String source, int at) {
+        if (!startsExpression(source, at)) {
+            return -1;
+        }
+        boolean inClass = false;
+        int end = at + 1;
+        while (end < source.length()) {
+            char c = source.charAt(end);
+            if (c == '\n') {
+                return -1;
+            }
+            if (c == '\\') {
+                end += 2;
+                continue;
+            }
+            if (c == '[') {
+                inClass = true;
+            } else if (c == ']') {
+                inClass = false;
+            } else if (c == '/' && !inClass) {
+                end++;
+                while (end < source.length() && Character.isLetter(source.charAt(end))) {
+                    end++;
+                }
+                return end;
+            }
+            end++;
+        }
+        return -1;
+    }
+
+    // Whether what is before the position leaves room for a value rather than follows one: an operator, an opening
+    // bracket, a separator, the start of the source, or a word such as return after which an expression comes
+    private static boolean startsExpression(String source, int at) {
+        int before = at - 1;
+        while (before >= 0 && Character.isWhitespace(source.charAt(before))) {
+            before--;
+        }
+        if (before < 0) {
+            return true;
+        }
+        char c = source.charAt(before);
+        if ("(,=:[!&|?{};+-*%<>~^".indexOf(c) >= 0) {
+            return true;
+        }
+        if (!Character.isJavaIdentifierPart(c)) {
+            return false;
+        }
+        int start = before;
+        while (start > 0 && Character.isJavaIdentifierPart(source.charAt(start - 1))) {
+            start--;
+        }
+        return EXPRESSION_KEYWORDS.contains(source.substring(start, before + 1));
     }
 
     // Where the string that starts at the quote ends: past its closing quote, at the end of its line where it is not
