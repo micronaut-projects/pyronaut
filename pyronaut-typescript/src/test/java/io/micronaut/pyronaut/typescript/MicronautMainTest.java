@@ -164,6 +164,14 @@ class MicronautMainTest {
         // comes first, and an artifact that is there in another version is not there twice
         assertEquals(List.of(modules, core, processor), MicronautMain.withBuildScope(List.of(modules, core), List.of(older, processor, modules)));
         assertEquals(List.of(core), MicronautMain.withBuildScope(List.of(core), List.of()));
+        // and one with a classifier of its own is another artifact, in the same version or another, as a snapshot too
+        Path example = repository.resolve("com/example/example/1.0/example-1.0.jar");
+        Path exampleProcessor = repository.resolve("com/example/example/1.0/example-1.0-processor.jar");
+        Path snapshot = repository.resolve("com/example/tool/1.1-SNAPSHOT/tool-1.1-20261209.101500-3.jar");
+        Path snapshotProcessor = repository.resolve("com/example/tool/1.1-SNAPSHOT/tool-1.1-20261209.101500-3-processor.jar");
+        Path olderSnapshot = repository.resolve("com/example/tool/1.0-SNAPSHOT/tool-1.0-SNAPSHOT.jar");
+        assertEquals(List.of(example, snapshot, exampleProcessor, snapshotProcessor),
+            MicronautMain.withBuildScope(List.of(example, snapshot), List.of(exampleProcessor, example, olderSnapshot, snapshotProcessor)));
     }
 
     @Test
@@ -180,6 +188,13 @@ class MicronautMainTest {
               "include": [".", "../src", "../.micronaut/work/test/.micronaut/types"]
             }
             """, MicronautMain.testConfiguration(project.resolve("test"), project.resolve("src"), project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+        // a directory may be named with what JSON escapes: the configuration is JSON still, and names it as it is
+        String sources = "src \"quoted\" \\ tab\t";
+        Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), project.resolve(sources),
+            project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+        assertEquals(List.of(".", "../" + sources), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+        assertEquals(List.of(".", "../" + sources, "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
+        assertEquals("../.micronaut/work/test/tsconfig.editor.json", ((Map<?, ?>) read).get("extends"));
     }
 
     @Test
