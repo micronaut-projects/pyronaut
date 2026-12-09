@@ -198,7 +198,7 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return 130;
         }
@@ -1381,7 +1381,7 @@ public final class MicronautMain {
     private static void forget(Thread ending) {
         try {
             Runtime.getRuntime().removeShutdownHook(ending);
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException _) {
             // the JVM is shutting down, and the hook runs
         }
     }

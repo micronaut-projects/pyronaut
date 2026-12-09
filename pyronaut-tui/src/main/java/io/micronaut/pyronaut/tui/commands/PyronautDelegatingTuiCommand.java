@@ -415,7 +415,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         } catch (IOException e) {
             controller.notify("Failed running command: " + e.getMessage(), UiModel.Severity.ERROR);
             return -1;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return -1;
         }
@@ -508,7 +508,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         } catch (IOException e) {
             controller.notify("Failed running command: " + e.getMessage(), UiModel.Severity.ERROR);
             return -1;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return -1;
         }
@@ -683,7 +683,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 process.destroyForcibly();
                 process.waitFor(3, TimeUnit.SECONDS);
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             descendants.forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
@@ -693,7 +693,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private int waitFor(Process process) {
         try {
             return process.waitFor();
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             destroyProcessTree(process);
             return -1;
