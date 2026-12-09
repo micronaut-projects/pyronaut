@@ -206,6 +206,7 @@ configurations.named("nativeImageClasspath") {
     exclude(group = "org.openrewrite", module = "rewrite-kotlin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-client")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server")
+    exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server-thin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-control-panel")
     exclude(group = "io.micronaut.controlpanel", module = "micronaut-control-panel-core")
     exclude(group = "io.micronaut.controlpanel", module = "micronaut-control-panel-management")
@@ -214,6 +215,7 @@ configurations.named("nativeImageClasspath") {
 
 configurations.named("runtimeClasspath") {
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server")
+    exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server-thin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-control-panel")
     // Control Panel is an optional development distribution.  It must not be
     // part of pyronaut-dev's native image runtime graph; the jars are bundled
@@ -384,6 +386,7 @@ val runtimeMetadataExclusion = providers.provider {
             val group = artifact.moduleVersion.id.group
             val name = artifact.name
             name == "micronaut-test-resources-server" ||
+                name == "micronaut-test-resources-server-thin" ||
                 name == "micronaut-test-resources-control-panel" ||
                 group == "io.micronaut.controlpanel"
         }
