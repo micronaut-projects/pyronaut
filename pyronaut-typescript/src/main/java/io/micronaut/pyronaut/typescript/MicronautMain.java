@@ -1739,7 +1739,7 @@ public final class MicronautMain {
         try (Stream<Path> files = Files.walk(normalizedSources)) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                 String path = normalizedProject.relativize(file).toString().replace(File.separatorChar, '/');
-                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !isTestFile(path) && !lcov.contains("SF:" + path + "\n")) {
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !isTestFile(path) && !coverage.loaded(path)) {
                     unloaded.add(path);
                 }
             }
