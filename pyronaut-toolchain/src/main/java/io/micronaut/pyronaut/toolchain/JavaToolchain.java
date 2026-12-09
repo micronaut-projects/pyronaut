@@ -95,6 +95,8 @@ public final class JavaToolchain {
     private final Function<String, String> environment;
     private final Path sdks;
     private final Consumer<String> messages;
+    // how a JDK is moved between the directory it is kept in and the download: a test makes a move fail with it
+    private DirectoryMove directoryMove = JavaToolchain::move;
 
     /**
      * @param environment reads an environment variable
@@ -105,6 +107,15 @@ public final class JavaToolchain {
         this.environment = environment;
         this.sdks = sdks;
         this.messages = messages;
+    }
+
+    /**
+     * @param directoryMove how the JDKs of a download are moved into and out of the directory they are kept in
+     * @return this toolchain
+     */
+    JavaToolchain directoryMove(DirectoryMove directoryMove) {
+        this.directoryMove = directoryMove;
+        return this;
     }
 
     /**
@@ -287,7 +298,7 @@ public final class JavaToolchain {
                 }
                 // set aside, and removed with the rest of the download only once the new one is in its place
                 previous = working.resolve("previous");
-                move(kept, previous);
+                directoryMove.move(kept, previous);
             }
             Jdk jdk;
             try {
@@ -379,8 +390,8 @@ public final class JavaToolchain {
         return top;
     }
 
-    private static Jdk moveIntoPlace(Path top, Path kept, String name) throws IOException {
-        move(top, kept);
+    private Jdk moveIntoPlace(Path top, Path kept, String name) throws IOException {
+        directoryMove.move(top, kept);
         Jdk jdk = Jdk.read(kept);
         if (jdk == null) {
             throw new IOException(name + " does not hold a JDK");
@@ -393,9 +404,9 @@ public final class JavaToolchain {
     private boolean putBack(Path previous, Path kept, Path working, Exception failure) {
         try {
             if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
-                move(kept, working.resolve("failed"));
+                directoryMove.move(kept, working.resolve("failed"));
             }
-            move(previous, kept);
+            directoryMove.move(previous, kept);
             return true;
         } catch (IOException restore) {
             failure.addSuppressed(restore);
@@ -853,5 +864,18 @@ public final class JavaToolchain {
         } catch (NumberFormatException _) {
             return -1;
         }
+    }
+
+    /**
+     * Moves a directory.
+     */
+    @FunctionalInterface
+    interface DirectoryMove {
+        /**
+         * @param from the directory moved
+         * @param to   where it is moved to
+         * @throws IOException if it is not moved
+         */
+        void move(Path from, Path to) throws IOException;
     }
 }
