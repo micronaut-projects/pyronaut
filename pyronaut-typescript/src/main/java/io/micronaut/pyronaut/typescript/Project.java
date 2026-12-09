@@ -886,7 +886,7 @@ final class Project {
                     break;
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // Best-effort pnpm sibling fallback.
         }
         return null;

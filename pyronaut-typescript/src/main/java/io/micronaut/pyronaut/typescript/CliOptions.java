@@ -228,7 +228,7 @@ record CliOptions(
         int port;
         try {
             port = Integer.parseInt(argument.substring(named + 1));
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException _) {
             throw new IllegalArgumentException(argument.substring(0, named) + " takes a port: " + argument);
         }
         if (port < 1 || port > MAX_PORT) {

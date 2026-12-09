@@ -64,7 +64,7 @@ final class TestResourcesManager implements AutoCloseable {
         if (shutdownHook != null) {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
+            } catch (IllegalStateException _) {
                 // Shutdown already in progress.
             }
             shutdownHook = null;
@@ -83,7 +83,7 @@ final class TestResourcesManager implements AutoCloseable {
         shutdownHook = new Thread(this::stop, "micronaut-test-resources");
         try {
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-        } catch (IllegalStateException ignored) {
+        } catch (IllegalStateException _) {
             shutdownHook = null;
         }
     }

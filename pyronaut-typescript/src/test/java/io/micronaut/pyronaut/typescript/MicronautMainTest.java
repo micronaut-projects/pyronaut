@@ -308,15 +308,15 @@ class MicronautMainTest {
         Path workedIndex = Files.writeString(workedTarget.resolve("index.js"), "v1");
         Files.writeString(workedTarget.resolve("package.json"), "{ \"name\": \"worked-pkg\", \"version\": \"1.0.0\" }");
         Files.createSymbolicLink(directory.resolve("node_modules/worked-pkg"), workedTarget);
-        String npm1 = NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg"));
-        assertEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        String npm1 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
+        assertEquals(npm1, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
         Files.writeString(workedIndex, "v2-updated");
-        assertNotEquals(npm1, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        assertNotEquals(npm1, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
         // what a worked package exports from its dist is part of it
         Path built = Files.writeString(Files.createDirectories(workedTarget.resolve("dist")).resolve("index.js"), "built v1");
-        String npm2 = NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg"));
+        String npm2 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
         Files.writeString(built, "built v2, rebuilt");
-        assertNotEquals(npm2, NpmModuleBuilder.installedPackages(project, libs, List.of("zod", "worked-pkg")));
+        assertNotEquals(npm2, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
         // what the package manager wrote is read in each node_modules it installed in, not in the joined one
         Path libraryModules = Files.createDirectories(directory.resolve("library/node_modules"));
         Path joined = Files.createDirectories(directory.resolve(".micronaut/npm/main-node_modules"));

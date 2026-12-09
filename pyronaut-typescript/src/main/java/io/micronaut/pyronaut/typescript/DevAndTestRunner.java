@@ -150,7 +150,7 @@ final class DevAndTestRunner {
                         pages.add(path.toString());
                         return true;
                     }
-                } catch (InvalidPathException ignored) {
+                } catch (InvalidPathException _) {
                     // Wildcard pattern (e.g. *foo* on Windows): leave for server test matcher.
                 }
                 return false;
@@ -273,7 +273,7 @@ final class DevAndTestRunner {
         Path given;
         try {
             given = Path.of(named);
-        } catch (InvalidPathException e) {
+        } catch (InvalidPathException _) {
             // Wildcards such as *foo* or a?b are invalid paths on Windows; such a name is a pattern
             return null;
         }
@@ -416,7 +416,7 @@ final class DevAndTestRunner {
     private static long modifiedMillis(Path file) {
         try {
             return Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1L;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return -1L;
         }
     }
