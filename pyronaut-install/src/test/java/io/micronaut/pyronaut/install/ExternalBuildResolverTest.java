@@ -291,6 +291,79 @@ class ExternalBuildResolverTest {
         assertTrue(names.stream().noneMatch(name -> name.startsWith("micronaut-test-resources-server-thin")), names.toString());
     }
 
+    @Test
+    void theServerTheProjectPinsIsPreparedWhicheverOfItAndAClientOfAnotherVersionComesFirst() throws Exception {
+        String server = "<dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId><version>4.1.0</version></dependency>";
+        String client = "<dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-client</artifactId><version>4.3.1</version></dependency>";
+        List<String> generated = new java.util.ArrayList<>();
+        for (String dependencies : List.of(client + server, server + client)) {
+            var effectivePom = Files.createTempDirectory("pyronaut-maven-test-resources-server-and-client").resolve("effective-pom.xml");
+            Files.writeString(effectivePom, """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>example</groupId><artifactId>application</artifactId><version>1.0</version>
+                  <dependencies>%s</dependencies>
+                </project>
+                """.formatted(dependencies));
+
+            ExternalBuildResolver.prepareMavenTestResourcesPom(effectivePom);
+
+            String pom = Files.readString(effectivePom);
+            String modules = serverDependencies(pom);
+            assertTrue(modules.contains("micronaut-test-resources-server:4.1.0"), pom);
+            assertFalse(modules.contains("micronaut-test-resources-server-thin"), pom);
+            generated.add(modules);
+        }
+        assertEquals(generated.get(0), generated.get(1));
+    }
+
+    // The server modules of a generated POM, in order
+    private static String serverDependencies(String pom) {
+        var matcher = java.util.regex.Pattern.compile("<artifactId>(micronaut-test-resources-[^<]+)</artifactId>\\s*<version>([^<]+)</version>").matcher(pom);
+        List<String> modules = new java.util.ArrayList<>();
+        while (matcher.find()) {
+            modules.add(matcher.group(1) + ":" + matcher.group(2));
+        }
+        return modules.stream().sorted().toList().toString();
+    }
+
+    @Test
+    void aServerAPlatformRaisesToAVersionWithAThinServerIsTheThinServerOfThatVersion(@TempDir Path directory) throws Exception {
+        // the project asks for the 4.1.0 server, and a platform at 4.3.1 raises it
+        Path repository = directory.resolve("repository");
+        StringBuilder management = new StringBuilder();
+        for (String module : InstallScope.testResourcesServerDefaults("4.3.1")) {
+            String[] parts = module.split(":");
+            String version = "io.micronaut.testresources".equals(parts[0]) ? "4.3.1" : "1.0.0";
+            management.append("<dependency><groupId>").append(parts[0]).append("</groupId><artifactId>").append(parts[1])
+                .append("</artifactId><version>").append(version).append("</version></dependency>");
+            artifact(repository, parts[0], parts[1], version, "jar", "");
+        }
+        management.append("<dependency><groupId>io.micronaut.testresources</groupId><artifactId>micronaut-test-resources-server</artifactId>")
+            .append("<version>4.3.1</version></dependency>");
+        artifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.3.1", "jar", "");
+        artifact(repository, "io.micronaut.testresources", "micronaut-test-resources-server", "4.1.0", "jar", "");
+        artifact(repository, "com.example", "platform", "1.0.0", "pom",
+            "<dependencyManagement><dependencies>" + management + "</dependencies></dependencyManagement>");
+        Path root = gradleProject("pyronaut-gradle-test-resources-platform-raises");
+        Files.writeString(root.resolve("settings.gradle"), "rootProject.name = 'application'\n");
+        Files.writeString(root.resolve("build.gradle"), """
+            plugins { id 'java' }
+            repositories { maven { url = uri('%s') } }
+            configurations { testResourcesService { canBeResolved = true; canBeConsumed = false } }
+            dependencies {
+                testResourcesService platform('com.example:platform:1.0.0')
+                testResourcesService 'io.micronaut.testresources:micronaut-test-resources-server:4.1.0'
+            }
+            """.formatted(repository.toUri()));
+
+        List<Path> classpath = ExternalBuildResolver.resolveClasspath(root, ProjectKind.GRADLE, "testResources", true, null);
+
+        List<String> names = classpath.stream().map(path -> path.getFileName().toString()).toList();
+        assertTrue(names.contains("micronaut-test-resources-server-thin-4.3.1.jar"), names.toString());
+        assertTrue(names.stream().noneMatch(name -> name.startsWith("micronaut-test-resources-server-4")), names.toString());
+    }
+
     // Writes an artifact to a Maven repository: a POM with the given content, and a jar where it is one
     private static void artifact(Path repository, String group, String artifact, String version, String packaging, String content) throws Exception {
         Path directory = Files.createDirectories(repository.resolve(group.replace('.', '/')).resolve(artifact).resolve(version));

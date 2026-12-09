@@ -684,14 +684,17 @@ final class ExternalBuildResolver {
         return testResourcesVersion(elements);
     }
 
+    // The version of a server comes before that of a client, whichever of them is declared first
     private static String testResourcesVersion(List<Element> dependencies) {
+        String server = testResourcesVersion(dependencies, List.of("micronaut-test-resources-server", "micronaut-test-resources-server-thin"));
+        return server != null ? server : testResourcesVersion(dependencies, List.of("micronaut-test-resources-client"));
+    }
+
+    private static String testResourcesVersion(List<Element> dependencies, List<String> artifacts) {
         for (Element dependency : dependencies) {
-            String artifact = childText(dependency, ARTIFACT_ID);
             String version = childText(dependency, "version");
             if ("io.micronaut.testresources".equals(childText(dependency, GROUP_ID))
-                && ("micronaut-test-resources-server".equals(artifact)
-                    || "micronaut-test-resources-server-thin".equals(artifact)
-                    || "micronaut-test-resources-client".equals(artifact))
+                && artifacts.contains(childText(dependency, ARTIFACT_ID))
                 && version != null && !version.isBlank()) {
                 return version;
             }
@@ -807,13 +810,14 @@ final class ExternalBuildResolver {
             .collect(java.util.stream.Collectors.joining(", "));
         // The plugin puts the fat server on the configuration. From the version with a thin server on, the thin one
         // takes its place, and the fat one is excluded; before it, the fat one stays. A server named without a
-        // version, as one a platform manages, is of the version a copy of the configuration resolves it to.
+        // version, as one a platform manages, or with a version a platform or another request raises, is of the
+        // version a copy of the configuration resolves it to; the declared version is the one only if that fails.
         return "if (c != null) { "
             + "def trDependency = c.allDependencies.find { it.group == 'io.micronaut.testresources' && (it.name == 'micronaut-test-resources-server' || it.name == 'micronaut-test-resources-server-thin') }; "
             + "def trVersion = trDependency?.version; "
-            + "if (!trVersion && trDependency != null) { try { trVersion = c.copyRecursive().incoming.resolutionResult.allComponents"
+            + "if (trDependency != null) { try { trVersion = c.copyRecursive().incoming.resolutionResult.allComponents"
             + ".collect { it.moduleVersion }.find { it != null && it.group == 'io.micronaut.testresources' && it.name == trDependency.name }?.version "
-            + "} catch (Exception ignored) { trVersion = null } }; "
+            + "?: trVersion } catch (Exception ignored) { trVersion = trDependency.version } }; "
             + "def trParts = (trVersion ?: '').tokenize('.-'); "
             + "def trThin = !(trParts.size() > 0 && trParts[0].isInteger() && ((trParts[0] as int) < 4 "
             + "|| ((trParts[0] as int) == 4 && trParts.size() > 1 && trParts[1].isInteger() && (trParts[1] as int) < 2))); "
