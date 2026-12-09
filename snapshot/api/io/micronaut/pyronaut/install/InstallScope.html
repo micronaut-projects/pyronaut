@@ -56,6 +56,7 @@ loadScripts(document, 'script');</script>
 <li><a href="#" tabindex="0">Description</a></li>
 <li><a href="#nested-class-summary" tabindex="0">Nested Class Summary</a></li>
 <li><a href="#enum-constant-summary" tabindex="0">Enum Constant Summary</a></li>
+<li><a href="#field-summary" tabindex="0">Field Summary</a></li>
 <li><a href="#method-summary" tabindex="0">Method Summary</a></li>
 <li><a href="#enum-constant-detail" tabindex="0">Enum Constant Details</a>
 <ol class="toc-list">
@@ -66,6 +67,12 @@ loadScripts(document, 'script');</script>
 <li><a href="#TEST_RESOURCES_SERVER" tabindex="0">TEST_RESOURCES_SERVER</a></li>
 </ol>
 </li>
+<li><a href="#field-detail" tabindex="0">Field Details</a>
+<ol class="toc-list">
+<li><a href="#TEST_RESOURCES_SERVER_MODULE" tabindex="0">TEST_RESOURCES_SERVER_MODULE</a></li>
+<li><a href="#BUNDLED_TEST_RESOURCES_SERVER_MODULE" tabindex="0">BUNDLED_TEST_RESOURCES_SERVER_MODULE</a></li>
+</ol>
+</li>
 <li><a href="#method-detail" tabindex="0">Method Details</a>
 <ol class="toc-list">
 <li><a href="#values()" tabindex="0">values()</a></li>
@@ -73,6 +80,9 @@ loadScripts(document, 'script');</script>
 <li><a href="#cliValue()" tabindex="0">cliValue()</a></li>
 <li><a href="#manifestFile()" tabindex="0">manifestFile()</a></li>
 <li><a href="#defaultDependencies()" tabindex="0">defaultDependencies()</a></li>
+<li><a href="#testResourcesServerModule(java.lang.String)" tabindex="0">testResourcesServerModule(String)</a></li>
+<li><a href="#isTestResourcesServerModule(java.lang.String)" tabindex="0">isTestResourcesServerModule(String)</a></li>
+<li><a href="#testResourcesServerDefaults(java.lang.String)" tabindex="0">testResourcesServerDefaults(String)</a></li>
 </ol>
 </li>
 </ol>
@@ -131,6 +141,29 @@ loadScripts(document, 'script');</script>
 </div>
 </section>
 </li>
+<!-- =========== FIELD SUMMARY =========== -->
+<li>
+<section class="field-summary" id="field-summary">
+<h2>Field Summary</h2>
+<div class="caption"><span>Fields</span></div>
+<div class="summary-table three-column-summary">
+<div class="table-header col-first">Modifier and Type</div>
+<div class="table-header col-second">Field</div>
+<div class="table-header col-last">Description</div>
+<div class="col-first even-row-color"><code>static final <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second even-row-color"><code><a href="#BUNDLED_TEST_RESOURCES_SERVER_MODULE" class="member-name-link">BUNDLED_TEST_RESOURCES_SERVER_MODULE</a></code></div>
+<div class="col-last even-row-color">
+<div class="block">The fat test-resources server jar.</div>
+</div>
+<div class="col-first odd-row-color"><code>static final <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color"><code><a href="#TEST_RESOURCES_SERVER_MODULE" class="member-name-link">TEST_RESOURCES_SERVER_MODULE</a></code></div>
+<div class="col-last odd-row-color">
+<div class="block">The test-resources server put on the server classpath: the thin jar, whose Micronaut modules are ordinary
+dependencies, so that they line up with the rest of the classpath.</div>
+</div>
+</div>
+</section>
+</li>
 <!-- ========== METHOD SUMMARY =========== -->
 <li>
 <section class="method-summary" id="method-summary">
@@ -150,17 +183,32 @@ loadScripts(document, 'script');</script>
 <div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Dependencies supplied by Pyronaut whenever this scope is resolved.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#manifestFile()" class="member-name-link">manifestFile</a>()</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
-<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></code></div>
-<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#valueOf(java.lang.String)" class="member-name-link">valueOf</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;name)</code></div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static boolean</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#isTestResourcesServerModule(java.lang.String)" class="member-name-link">isTestResourcesServerModule</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;module)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">Whether a module is a test-resources server, thin or fat.</div>
+</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#manifestFile()" class="member-name-link">manifestFile</a>()</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a><wbr>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#testResourcesServerDefaults(java.lang.String)" class="member-name-link">testResourcesServerDefaults</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testResourcesVersion)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">The default dependencies of the test-resources server for a Test Resources version.</div>
+</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#testResourcesServerModule(java.lang.String)" class="member-name-link">testResourcesServerModule</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testResourcesVersion)</code></div>
 <div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">The test-resources server module of a Test Resources version.</div>
+</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#valueOf(java.lang.String)" class="member-name-link">valueOf</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;name)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
 <div class="block">Returns the enum constant of this class with the specified name.</div>
 </div>
-<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a>[]</code></div>
-<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#values()" class="member-name-link">values</a>()</code></div>
-<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a>[]</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#values()" class="member-name-link">values</a>()</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
 <div class="block">Returns an array containing the constants of this enum class, in
 the order they are declared.</div>
 </div>
@@ -221,6 +269,50 @@ the order they are declared.</div>
 <h3>TEST_RESOURCES_SERVER</h3>
 <div class="horizontal-scroll">
 <div class="member-signature"><span class="modifiers">public static final</span>&nbsp;<span class="return-type"><a href="InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></span>&nbsp;<span class="element-name">TEST_RESOURCES_SERVER</span></div>
+</div>
+</section>
+</li>
+</ul>
+</section>
+</li>
+<!-- ============ FIELD DETAIL =========== -->
+<li>
+<section class="field-details" id="field-detail">
+<h2>Field Details</h2>
+<ul class="member-list">
+<li>
+<section class="detail" id="TEST_RESOURCES_SERVER_MODULE">
+<h3>TEST_RESOURCES_SERVER_MODULE</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static final</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">TEST_RESOURCES_SERVER_MODULE</span></div>
+<div class="block">The test-resources server put on the server classpath: the thin jar, whose Micronaut modules are ordinary
+dependencies, so that they line up with the rest of the classpath. Test Resources publishes it from 4.2.0.</div>
+<dl class="notes">
+<dt>See Also:</dt>
+<dd>
+<ul class="tag-list">
+<li><a href="../../../../constant-values.html#io.micronaut.pyronaut.install.InstallScope.TEST_RESOURCES_SERVER_MODULE">Constant Field Values</a></li>
+</ul>
+</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="BUNDLED_TEST_RESOURCES_SERVER_MODULE">
+<h3>BUNDLED_TEST_RESOURCES_SERVER_MODULE</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static final</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">BUNDLED_TEST_RESOURCES_SERVER_MODULE</span></div>
+<div class="block">The fat test-resources server jar. It bundles a Micronaut core of its own, which shadows the core the rest of
+the server classpath was compiled against, so it is used only for a Test Resources version without a thin jar.</div>
+<dl class="notes">
+<dt>See Also:</dt>
+<dd>
+<ul class="tag-list">
+<li><a href="../../../../constant-values.html#io.micronaut.pyronaut.install.InstallScope.BUNDLED_TEST_RESOURCES_SERVER_MODULE">Constant Field Values</a></li>
+</ul>
+</dd>
+</dl>
 </div>
 </section>
 </li>
@@ -292,6 +384,51 @@ not permitted.)</div>
 <dl class="notes">
 <dt>Returns:</dt>
 <dd>immutable default Maven coordinates</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="testResourcesServerModule(java.lang.String)">
+<h3>testResourcesServerModule</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">testResourcesServerModule</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testResourcesVersion)</span></div>
+<div class="block">The test-resources server module of a Test Resources version.</div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>testResourcesVersion</code> - the Test Resources version, or <code>null</code> where a BOM gives it</dd>
+<dt>Returns:</dt>
+<dd>the thin server, or the fat one for a version from before the thin server was published</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="isTestResourcesServerModule(java.lang.String)">
+<h3>isTestResourcesServerModule</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static</span>&nbsp;<span class="return-type">boolean</span>&nbsp;<span class="element-name">isTestResourcesServerModule</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;module)</span></div>
+<div class="block">Whether a module is a test-resources server, thin or fat.</div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>module</code> - the module as <code>group:artifact</code></dd>
+<dt>Returns:</dt>
+<dd>whether it is a test-resources server</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="testResourcesServerDefaults(java.lang.String)">
+<h3>testResourcesServerDefaults</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;</span>&nbsp;<span class="element-name">testResourcesServerDefaults</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testResourcesVersion)</span></div>
+<div class="block">The default dependencies of the test-resources server for a Test Resources version.</div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>testResourcesVersion</code> - the Test Resources version, or <code>null</code> where a BOM gives it</dd>
+<dt>Returns:</dt>
+<dd>the default Maven coordinates, with the server module of that version</dd>
 </dl>
 </div>
 </section>

@@ -464,6 +464,10 @@ loadScripts(document, 'script');</script>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/Glyphs.html#bullet()" class="member-name-link">bullet()</a> - Method in class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/Glyphs.html" title="class in io.micronaut.pyronaut.config.terminal">Glyphs</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/pyronaut/install/InstallScope.html#BUNDLED_TEST_RESOURCES_SERVER_MODULE" class="member-name-link">BUNDLED_TEST_RESOURCES_SERVER_MODULE</a> - Static variable in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
+<dd>
+<div class="block">The fat test-resources server jar.</div>
+</dd>
 </dl>
 <h2 class="title" id="I:C">C</h2>
 <dl class="index">
@@ -2648,6 +2652,10 @@ the editor stubs resolve them with.</div>
 <dt><a href="io/micronaut/python/cli/ui/UiController.html#isTesting()" class="member-name-link">isTesting()</a> - Method in class io.micronaut.python.cli.ui.<a href="io/micronaut/python/cli/ui/UiController.html" title="class in io.micronaut.python.cli.ui">UiController</a></dt>
 <dd>
 <div class="block">Returns whether testing is in progress.</div>
+</dd>
+<dt><a href="io/micronaut/pyronaut/install/InstallScope.html#isTestResourcesServerModule(java.lang.String)" class="member-name-link">isTestResourcesServerModule(String)</a> - Static method in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
+<dd>
+<div class="block">Whether a module is a test-resources server, thin or fat.</div>
 </dd>
 </dl>
 <h2 class="title" id="I:J">J</h2>
@@ -5345,6 +5353,11 @@ works offline.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/install/InstallScope.html#TEST_RESOURCES_SERVER" class="member-name-link">TEST_RESOURCES_SERVER</a> - Enum constant in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/pyronaut/install/InstallScope.html#TEST_RESOURCES_SERVER_MODULE" class="member-name-link">TEST_RESOURCES_SERVER_MODULE</a> - Static variable in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
+<dd>
+<div class="block">The test-resources server put on the server classpath: the thin jar, whose Micronaut modules are ordinary
+dependencies, so that they line up with the rest of the classpath.</div>
+</dd>
 <dt><a href="io/micronaut/python/cli/protocol/ProtocolConstants.html#TEST_RESULT" class="member-name-link">TEST_RESULT</a> - Static variable in class io.micronaut.python.cli.protocol.<a href="io/micronaut/python/cli/protocol/ProtocolConstants.html" title="class in io.micronaut.python.cli.protocol">ProtocolConstants</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/python/cli/protocol/ProtocolConstants.html#TEST_RUN_FINISHED" class="member-name-link">TEST_RUN_FINISHED</a> - Static variable in class io.micronaut.python.cli.protocol.<a href="io/micronaut/python/cli/protocol/ProtocolConstants.html" title="class in io.micronaut.python.cli.protocol">ProtocolConstants</a></dt>
@@ -5458,6 +5471,14 @@ a wait: image pulls, container creation, container startup and errors.</div>
 <dt><a href="io/micronaut/pyronaut/install/DirectSourceDependencyResolver.LaunchResult.html#testResourcesServer()" class="member-name-link">testResourcesServer()</a> - Method in record class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/DirectSourceDependencyResolver.LaunchResult.html" title="class in io.micronaut.pyronaut.install">DirectSourceDependencyResolver.LaunchResult</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/install/DirectSourceDependencyResolver.LaunchResult.html#param-testResourcesServer"><code>testResourcesServer</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/pyronaut/install/InstallScope.html#testResourcesServerDefaults(java.lang.String)" class="member-name-link">testResourcesServerDefaults(String)</a> - Static method in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
+<dd>
+<div class="block">The default dependencies of the test-resources server for a Test Resources version.</div>
+</dd>
+<dt><a href="io/micronaut/pyronaut/install/InstallScope.html#testResourcesServerModule(java.lang.String)" class="member-name-link">testResourcesServerModule(String)</a> - Static method in enum class io.micronaut.pyronaut.install.<a href="io/micronaut/pyronaut/install/InstallScope.html" title="enum class in io.micronaut.pyronaut.install">InstallScope</a></dt>
+<dd>
+<div class="block">The test-resources server module of a Test Resources version.</div>
 </dd>
 <dt><a href="io/micronaut/python/cli/ui/UiController.TestResourcesSnapshot.html#%3Cinit%3E(io.micronaut.python.cli.ui.UiController.TestResourcesStatus,java.lang.String,java.util.List,java.util.List,java.util.List,java.lang.String)" class="member-name-link">TestResourcesSnapshot(UiController.TestResourcesStatus, String, List, List, List, String)</a> - Constructor for record class io.micronaut.python.cli.ui.<a href="io/micronaut/python/cli/ui/UiController.TestResourcesSnapshot.html" title="class in io.micronaut.python.cli.ui">UiController.TestResourcesSnapshot</a></dt>
 <dd>
