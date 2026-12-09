@@ -289,7 +289,7 @@ public final class MicronautMain {
                 e.printStackTrace(System.err);
             }
             return 4;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return 130;
         }
@@ -318,7 +318,7 @@ public final class MicronautMain {
         } catch (IOException e) {
             System.err.println(ERROR_PREFIX + e.getMessage());
             return 1;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return 130;
         }
@@ -553,14 +553,6 @@ public final class MicronautMain {
     }
 
     /**
-     * Writes a file whole or not at all: a command that runs beside this one reads what was there or what is
-     * written, and a write that fails leaves what was there.
-     *
-     * @param file the file
-     * @param text what it holds
-     * @throws IOException if it cannot be written
-     */
-    /**
      * Writes a file whole where it does not hold the text already, and leaves it with the time it has otherwise.
      *
      * @param file the file
@@ -573,6 +565,14 @@ public final class MicronautMain {
         }
     }
 
+    /**
+     * Writes a file whole or not at all: a command that runs beside this one reads what was there or what is
+     * written, and a write that fails leaves what was there.
+     *
+     * @param file the file
+     * @param text what it holds
+     * @throws IOException if it cannot be written
+     */
     static void write(Path file, String text) throws IOException {
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
@@ -1384,7 +1384,7 @@ public final class MicronautMain {
             throw new IllegalStateException("The application has no GraalVM on its class path that " + described + " could be added for");
         }
         List<Path> entries = resolvedBeside(name + "-" + version, name, module + ":" + version, command);
-        Set<Path> has = new LinkedHashSet<>();
+        Set<String> has = new LinkedHashSet<>();
         classpath.forEach(entry -> has.add(artifact(entry)));
         return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
     }
@@ -1910,7 +1910,7 @@ public final class MicronautMain {
         Path given;
         try {
             given = Path.of(named);
-        } catch (InvalidPathException e) {
+        } catch (InvalidPathException _) {
             // what names no path of this system is a pattern
             return null;
         }
@@ -2113,7 +2113,7 @@ public final class MicronautMain {
             // what npm wrote where it installed: a joined node_modules has links to packages and none of that
             List<Path> installations = new ArrayList<>(NodeModules.installations(project.directory()));
             roots.stream().skip(1).filter(installation -> !installations.contains(installation)).forEach(installations::add);
-            return npmModules(kind, root, installations, packages, told, output, stamp, started);
+            return npmModules(root, installations, packages, told, output, stamp, started);
         }
     }
 
@@ -2138,7 +2138,7 @@ public final class MicronautMain {
             if (Json.parse(Files.readString(file)) instanceof Map<?, ?> described && described.get("dependencies") instanceof Map<?, ?> named) {
                 dependencies = named;
             }
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException _) {
             // no range is known: each package is then to be the version npm installed for the project
         }
         Map<String, String> ranges = new LinkedHashMap<>();
@@ -2206,7 +2206,7 @@ public final class MicronautMain {
         }
     }
 
-    private int npmModules(String kind, Path root, List<Path> installations, List<String> packages, List<String> told, Path output, Path stamp, long started)
+    private int npmModules(Path root, List<Path> installations, List<String> packages, List<String> told, Path output, Path stamp, long started)
         throws IOException, InterruptedException {
         String inputs = digest(installedPackages(root, packages, installations) + jarsState(project.classpathFile(BUILD)));
         // a package that is a link is one that is worked on beside the project: nothing here tells what changed in it
@@ -2333,7 +2333,7 @@ public final class MicronautMain {
         String version = packageVersion(selected);
         Optional<Boolean> accepted = NpmRange.parse(range).flatMap(parsed -> parsed.includes(version));
         if (accepted.isPresent()) {
-            if (!accepted.get()) {
+            if (Boolean.FALSE.equals(accepted.get())) {
                 throw new IllegalStateException("The npm package " + name + " is " + version + " in " + selected + ", and the library in " + library
                     + " depends on it in " + range + (own != null ? ", for which npm installed " + packageVersion(own) + " in " + own : "")
                     + ". The application runs with one copy of each package, and that one is not in the range of the library: install a version"
@@ -2354,7 +2354,7 @@ public final class MicronautMain {
     private static boolean sameCopy(Path selected, Path own) {
         try {
             return own != null && Files.isSameFile(selected, own);
-        } catch (IOException e) {
+        } catch (IOException _) {
             // read as two copies
             return false;
         }
@@ -2397,7 +2397,7 @@ public final class MicronautMain {
         try {
             return Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described
                 && described.get(key) instanceof String value ? value : null;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException _) {
             return null;
         }
     }
@@ -2420,7 +2420,7 @@ public final class MicronautMain {
         try {
             return Stream.iterate(installed.toRealPath(), path -> path != null, Path::getParent)
                 .noneMatch(path -> path.getFileName() != null && path.getFileName().toString().equals(NODE_MODULES));
-        } catch (IOException e) {
+        } catch (IOException _) {
             return true;
         }
     }
@@ -2792,7 +2792,7 @@ public final class MicronautMain {
     private static void forget(Thread ending) {
         try {
             Runtime.getRuntime().removeShutdownHook(ending);
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException _) {
             // the JVM is shutting down, and the hook runs
         }
     }
@@ -2950,7 +2950,7 @@ public final class MicronautMain {
             }
             try {
                 return Integer.parseInt(argument.substring(named + 1));
-            } catch (NumberFormatException e) {
+            } catch (NumberFormatException _) {
                 throw new IllegalArgumentException(argument.substring(0, named) + " takes a port: " + argument);
             }
         }
