@@ -81,6 +81,7 @@ import java.util.zip.ZipFile;
 public final class MicronautMain {
 
     private static final String NODE_MODULES = "node_modules";
+    private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String LOCK_FILE = "micronaut.lock";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
@@ -631,7 +632,7 @@ public final class MicronautMain {
         Path generated = project.work("main").resolve(EDITOR_CONFIGURATION);
         String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
-            Files.writeString(file, "{\n  \"extends\": \"" + extended + "\"\n}\n");
+            Files.writeString(file, "{\n  \"extends\": " + jsonString(extended) + "\n}\n");
         } else if (Files.isRegularFile(file) && Files.isRegularFile(generated) && !Files.readString(file).contains(generated.getFileName().toString())) {
             // the project's own file is left as it is, and is said to lack what an editor finds the Java API by
             System.err.println(LOG_PREFIX + "tsconfig.json does not extend " + extended + ": an editor finds the declarations of the Java API once it has \"extends\": \"" + extended + "\"");
@@ -675,8 +676,31 @@ public final class MicronautMain {
         String extended = relative(tests, generated);
         String application = relative(tests, sources);
         String declarations = relative(tests, generated.resolveSibling(".micronaut").resolve("types"));
-        return "{\n  \"extends\": \"" + extended + "\",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", \"" + application + "\"]\n  },\n"
-            + "  \"include\": [\".\", \"" + application + "\", \"" + declarations + "\"]\n}\n";
+        return "{\n  \"extends\": " + jsonString(extended) + ",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", " + jsonString(application)
+            + "]\n  },\n  \"include\": [\".\", " + jsonString(application) + ", " + jsonString(declarations) + "]\n}\n";
+    }
+
+    // A path as a string of JSON: a directory may be named with a quote, a backslash or a control character
+    static String jsonString(String text) {
+        StringBuilder json = new StringBuilder(text.length() + 2).append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> json.append("\\\"");
+                case '\\' -> json.append("\\\\");
+                case '\n' -> json.append("\\n");
+                case '\r' -> json.append("\\r");
+                case '\t' -> json.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        json.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        json.append(c);
+                    }
+                }
+            }
+        }
+        return json.append('"').toString();
     }
 
     private static String relative(Path from, Path to) {
@@ -2274,10 +2298,11 @@ public final class MicronautMain {
     // The class path of the launcher of development mode, which compiles there: the visitors and the annotation
     // processors of a compilation are those of the class path the compile tool runs with, so what the project names
     // for its build is on it too, as it is where a build runs the tool. What the application runs with comes first,
-    // and an artifact of the build scope that is there in another version is left out.
+    // and an artifact of the build scope that is there in another version is left out: one with a classifier of its
+    // own, such as example-1.0-processor.jar beside example-1.0.jar, is another artifact.
     static List<Path> withBuildScope(List<Path> classpath, List<Path> build) {
         List<Path> launched = new ArrayList<>(classpath);
-        Set<Path> artifacts = new LinkedHashSet<>();
+        Set<String> artifacts = new LinkedHashSet<>();
         classpath.forEach(entry -> artifacts.add(artifact(entry)));
         for (Path entry : build) {
             if (artifacts.add(artifact(entry))) {
@@ -2287,10 +2312,33 @@ public final class MicronautMain {
         return launched;
     }
 
-    // The directory of an artifact in a Maven repository, above that of its version, or the entry itself
-    private static Path artifact(Path entry) {
+    // The directory of an artifact in a Maven repository, above that of its version, with the classifier of the file,
+    // or the entry itself
+    private static String artifact(Path entry) {
         Path version = entry.getParent();
-        return version == null || version.getParent() == null || !entry.toString().endsWith(".jar") ? entry : version.getParent();
+        String name = entry.getFileName().toString();
+        if (version == null || version.getParent() == null || !name.endsWith(".jar")) {
+            return entry.toString();
+        }
+        Path artifact = version.getParent();
+        String rest = name.substring(0, name.length() - ".jar".length());
+        String artifactId = artifact.getFileName().toString();
+        if (rest.startsWith(artifactId + "-")) {
+            rest = rest.substring(artifactId.length() + 1);
+        }
+        String versionName = version.getFileName().toString();
+        if (rest.startsWith(versionName)) {
+            rest = rest.substring(versionName.length());
+        } else if (versionName.endsWith(SNAPSHOT_SUFFIX)) {
+            // a snapshot the repository keeps under its time stamp, as 1.0-20261209.101500-3
+            java.util.regex.Matcher stamped = java.util.regex.Pattern.compile(
+                java.util.regex.Pattern.quote(versionName.substring(0, versionName.length() - SNAPSHOT_SUFFIX.length()))
+                    + "-\\d{8}\\.\\d{6}-\\d+").matcher(rest);
+            if (stamped.lookingAt()) {
+                rest = rest.substring(stamped.end());
+            }
+        }
+        return artifact + File.pathSeparator + rest;
     }
 
     // The class path of a scope: what was resolved for it, and before that, where the application or its tests
