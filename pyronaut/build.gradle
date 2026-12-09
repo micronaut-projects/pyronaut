@@ -983,6 +983,9 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
     if (micronautCoreCheckout != null) {
         // the applications resolve the core built from source, not the snapshot Central publishes
         dependsOn(tasks.named("seedE2eLocalRepository"))
+        // a direct source resolves from the test home's repository: without the core there, its BOM is not found and
+        // the platform's older core takes its place, which the Pyronaut modules compiled against this core cannot run on
+        dependsOn(tasks.named("publishMicronautCoreToTestHomeRepository"))
         environment("PYRONAUT_SONATYPE_SNAPSHOTS", "false")
     }
     dependsOn(project(":micronaut-pyronaut-install").tasks.named("installDist"))
