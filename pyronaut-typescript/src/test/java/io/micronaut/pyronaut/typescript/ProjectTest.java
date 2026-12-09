@@ -334,6 +334,11 @@ class ProjectTest {
         // as it does after an increment or a decrement of a value, and what is between two such slashes is code
         assertEquals(Set.of("scale"), Project.imports("const r = count++ / require(\"scale\").factor / 2;"));
         assertEquals(Set.of("scale"), Project.imports("const r = count-- / require(\"scale\").factor / 2;"));
+        // but an increment followed by a plus is an operator, and the brace of the regular expression after it ends
+        // no interpolation
+        assertEquals(Set.of("scale"), Project.imports("const t = `${count+++/[}]/.source.length + require(\"scale\").factor}`;"));
+        assertEquals(Set.of("scale"), Project.imports("const t = `${count---/[}]/.source.length + require(\"scale\").factor}`;"));
+        assertEquals(Set.of("scale"), Project.imports("const r = count++++ / require(\"scale\").factor / 2;"));
         // and after a single plus or minus it starts a regular expression
         assertEquals(Set.of("e"), Project.imports("const r = 1 + /require(\"x\")/.source.length; import \"e\";"));
     }
