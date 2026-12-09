@@ -110,14 +110,20 @@ public record MavenRepositoryConfiguration(List<String> repositories,
     }
 
     /**
-     * @param repositories     the repositories a resolution searches, as the project and these settings name them
+     * The repositories a resolution of a project searches where no snapshot repository is asked for, put together as
+     * the resolver puts them together: those these settings put first, then those the project names, or, where it
+     * names none, those these settings name, or Maven Central.
+     *
+     * @param declared         the repositories the project names, empty where it names none
      * @param projectDirectory the directory a repository named by a relative path is read from, or null
-     * @return the address each is searched at, as the resolver reads it: that of the mirror of these settings that
-     *     takes its place, where one does
+     * @return the address each is searched at: that of the mirror of these settings that takes its place, where one
+     *     does
      */
-    public List<String> searchedUrls(List<String> repositories, Path projectDirectory) {
+    public List<String> searchedUrls(List<String> declared, Path projectDirectory) {
         DefaultMirrorSelector selector = mirrorSelector();
-        return AetherSessionFactory.toRepositories(repositories, false, projectDirectory, false).stream()
+        List<RemoteRepository> project = AetherSessionFactory.toRepositories(
+            AetherSessionFactory.baseRepositories(declared, this), false, projectDirectory, false);
+        return AetherSessionFactory.withPrepended(project, this, false).stream()
             .map(repository -> {
                 RemoteRepository mirror = selector.getMirror(repository);
                 return (mirror != null ? mirror : repository).getUrl();

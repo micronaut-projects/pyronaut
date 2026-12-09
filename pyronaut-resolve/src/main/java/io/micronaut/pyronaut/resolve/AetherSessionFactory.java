@@ -195,6 +195,14 @@ final class AetherSessionFactory {
         boolean fromUserSettings = declared.isEmpty() && !configuration.repositories().isEmpty();
         List<String> base = effectiveRepositoryList(model, declared, configuration, snapshotRequired);
         List<RemoteRepository> projectRepositories = toRepositories(base, forceUpdates, projectDirectory, !fromUserSettings);
+        return withPrepended(projectRepositories, configuration, forceUpdates);
+    }
+
+    // The repositories of a project after those the user's settings put before every project's: each that is not one
+    // of the project's under an id of its own, prepend-0 and on, which the mirrors of the settings are selected by
+    static List<RemoteRepository> withPrepended(List<RemoteRepository> projectRepositories,
+                                                MavenRepositoryConfiguration configuration,
+                                                boolean forceUpdates) {
         if (configuration.prependRepositories().isEmpty()) {
             return projectRepositories;
         }
@@ -218,13 +226,7 @@ final class AetherSessionFactory {
                                                         List<String> declared,
                                                         MavenRepositoryConfiguration configuration,
                                                         boolean snapshotRequired) {
-        List<String> repositories = declared;
-        if (repositories.isEmpty() && !configuration.repositories().isEmpty()) {
-            repositories = configuration.repositories();
-        }
-        if (repositories.isEmpty()) {
-            repositories = List.of(MAVEN_CENTRAL);
-        }
+        List<String> repositories = baseRepositories(declared, configuration);
         if (model.settings() == null || !snapshotRequired || !snapshotRepositoryEnabled()) {
             return repositories;
         }
@@ -237,6 +239,14 @@ final class AetherSessionFactory {
         }
         withSnapshots.add(SONATYPE_SNAPSHOTS_REPOSITORY);
         return withSnapshots;
+    }
+
+    // The repositories a project names, or, where it names none, those the user's settings name, or Maven Central
+    static List<String> baseRepositories(List<String> declared, MavenRepositoryConfiguration configuration) {
+        if (!declared.isEmpty()) {
+            return declared;
+        }
+        return configuration.repositories().isEmpty() ? List.of(MAVEN_CENTRAL) : configuration.repositories();
     }
 
     static List<RemoteRepository> toRepositories(List<String> configuredRepositories,

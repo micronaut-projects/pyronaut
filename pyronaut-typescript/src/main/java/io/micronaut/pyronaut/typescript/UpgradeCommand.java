@@ -337,7 +337,7 @@ final class UpgradeCommand {
             return null;
         }
         MavenRepositoryConfiguration configured = settings.get();
-        if (configured.searchedUrls(searched(after, configured), null).stream().anyMatch(url -> !isMavenCentral(url))) {
+        if (configured.searchedUrls(declared(after), null).stream().anyMatch(url -> !isMavenCentral(url))) {
             return null;
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
@@ -367,19 +367,14 @@ final class UpgradeCommand {
         return value instanceof Map<?, ?> described && described.get("version") instanceof String version ? version : null;
     }
 
-    // The repositories sync searches, as the resolver puts them together: those the user's settings put first, then
-    // those the project names, or those the user's settings name where the project names none, or Maven Central
-    private static List<String> searched(Map<?, ?> micronaut, MavenRepositoryConfiguration settings) {
-        List<String> searched = new ArrayList<>(settings.prependRepositories());
-        if (micronaut.get("repositories") instanceof List<?> named && !named.isEmpty()) {
-            // a repository that is not named as a string is read as one that could hold the snapshot
-            named.forEach(repository -> searched.add(repository instanceof String name ? name : String.valueOf(repository)));
-        } else if (!settings.repositories().isEmpty()) {
-            searched.addAll(settings.repositories());
-        } else {
-            searched.add("mavenCentral");
+    // The repositories the project names, empty where it names none: a repository that is not named as a string is
+    // read as one that could hold the snapshot
+    private static List<String> declared(Map<?, ?> micronaut) {
+        List<String> declared = new ArrayList<>();
+        if (micronaut.get("repositories") instanceof List<?> named) {
+            named.forEach(repository -> declared.add(repository instanceof String name ? name : String.valueOf(repository)));
         }
-        return searched;
+        return declared;
     }
 
     private static Map<?, ?> micronautObject(String description) {
