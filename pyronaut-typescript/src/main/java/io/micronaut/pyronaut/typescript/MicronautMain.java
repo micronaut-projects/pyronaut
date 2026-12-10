@@ -2600,16 +2600,13 @@ public final class MicronautMain {
             return owner != null && packages.contains(owner);
         }
 
-        // The package a directory is in: the deepest name, or scope and name, after a node_modules in its path; none
-        // for a directory that is a node_modules or a scope
+        // The package a directory is in, by its path from the copy's node_modules: npm installs a package only in the
+        // node_modules right in the directory of another, so a node_modules elsewhere in a package, as under its
+        // dist, is a directory of that package like any other. None for a directory that is a node_modules or a scope.
         private static Path owner(Path path) {
             Path owner = null;
             int i = 0;
-            while (i < path.getNameCount()) {
-                if (!path.getName(i).toString().equals(NODE_MODULES)) {
-                    i++;
-                    continue;
-                }
+            while (i < path.getNameCount() && path.getName(i).toString().equals(NODE_MODULES)) {
                 int end = i + 1 < path.getNameCount() && path.getName(i + 1).toString().startsWith("@") ? i + 3 : i + 2;
                 if (end > path.getNameCount()) {
                     return null;
