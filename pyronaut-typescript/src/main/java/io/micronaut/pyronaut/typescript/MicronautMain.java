@@ -37,12 +37,15 @@ import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -1761,6 +1764,10 @@ public final class MicronautMain {
     // holds is none: it is not what Node.js finds from this library.
     private static void selectPackage(Path own, Path library, String name, String range, List<Path> roots,
                                       Map<String, Path> selected) {
+        if (!NodeModules.isPackageName(name)) {
+            // npm installs no package under it, and the name is not to lead out of a node_modules
+            return;
+        }
         Path given = Files.isDirectory(own.resolve(name)) ? own.resolve(name) : selected.get(name);
         Installed installed = installedFor(library, name);
         if (given != null) {
@@ -1806,14 +1813,27 @@ public final class MicronautMain {
                     + ". The application runs with one copy of each package, and that one is not in the range of the library: install a version"
                     + " of " + name + " that the application and its libraries all accept");
             }
-            return;
+        } else {
+            String theirs = own != null ? packageVersion(own) : null;
+            if (own != null && (version == null || !version.equals(theirs))) {
+                throw new IllegalStateException("The npm package " + name + " is installed twice: " + version + " in " + selected + ", and " + theirs
+                    + " in " + own + " for the library in " + library + ", which depends on it as " + described(range)
+                    + ". The application runs with one copy of each package, and where the range of the library does not tell whether it accepts"
+                    + " the version it is given, that is the version npm installed for it: install the same version of " + name + " for both");
+            }
         }
-        String theirs = own != null ? packageVersion(own) : null;
-        if (own != null && (version == null || !version.equals(theirs))) {
-            throw new IllegalStateException("The npm package " + name + " is installed twice: " + version + " in " + selected + ", and " + theirs + " in "
-                + own + " for the library in " + library + ", which depends on it as " + described(range)
-                + ". The application runs with one copy of each package, and where the range of the library does not tell whether it accepts the"
-                + " version it is given, that is the version npm installed for it: install the same version of " + name + " for both");
+        checkSameContents(name, range, library, selected, own);
+    }
+
+    // A package installed from a file, a link, a repository or an address: two archives, or two of any source, can
+    // give the same name and version and hold other code, so the copy a library is given is to hold the files of the
+    // one npm installed for it
+    private static void checkSameContents(String name, String range, Path library, Path selected, Path own) {
+        if (fromSource(range) && own != null && !sameContents(selected, own)) {
+            throw new IllegalStateException("The npm package " + name + " is installed twice: from " + selected + ", and from " + own
+                + " for the library in " + library + ", which depends on it as " + range + ". The two copies hold other files, though they may"
+                + " give the same name and version. The application runs with one copy of each package: install " + name
+                + " from the same source for the application and its libraries");
         }
     }
 
@@ -1843,9 +1863,56 @@ public final class MicronautMain {
         }
     }
 
-    // Whether a dependency is installed from a file, a link, a repository or an address rather than from the registry
+    // Whether a dependency is installed from a file, a link, a repository or an address rather than from the registry:
+    // npm reads a name of an archive alone, as codec-core-1.0.0.tgz, as a file too
     private static boolean fromSource(String range) {
-        return range != null && !range.startsWith("npm:") && (range.contains(":") || range.contains("/"));
+        if (range == null || range.startsWith("npm:")) {
+            return false;
+        }
+        String lower = range.strip().toLowerCase(Locale.ROOT);
+        return range.contains(":") || range.contains("/") || lower.endsWith(".tgz") || lower.endsWith(".tar.gz") || lower.endsWith(".tar");
+    }
+
+    // Whether two copies of a package hold the same files, byte for byte, the packages installed in a node_modules of
+    // their own left out: two archives can give the same name and version and hold other code
+    private static boolean sameContents(Path selected, Path own) {
+        try {
+            Path selectedRoot = selected.toRealPath();
+            Path ownRoot = own.toRealPath();
+            List<Path> files = packageFiles(selectedRoot);
+            if (!files.equals(packageFiles(ownRoot))) {
+                return false;
+            }
+            for (Path file : files) {
+                if (Files.mismatch(selectedRoot.resolve(file), ownRoot.resolve(file)) != -1) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException _) {
+            // read as copies that differ
+            return false;
+        }
+    }
+
+    // The files of a copy of a package, by their path in it
+    private static List<Path> packageFiles(Path root) throws IOException {
+        List<Path> files = new ArrayList<>();
+        Path installed = root.resolve(NODE_MODULES);
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
+                return directory.equals(installed) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                files.add(root.relativize(file));
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        files.sort(null);
+        return files;
     }
 
     private static String described(String range) {

@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -41,6 +42,9 @@ import java.util.stream.Stream;
  * that of the project's own directory before that of the workspace, as Node.js finds it.</p>
  */
 final class NodeModules {
+
+    // A name, or a scope and a name, neither of which starts with a dot or holds a separator or a drive's colon
+    private static final Pattern PACKAGE_NAME = Pattern.compile("(@[^/\\\\:.][^/\\\\:]*/)?[^/\\\\:.@][^/\\\\:]*");
 
     private static final String DIRECTORY = "node_modules";
     private static final Map<Path, String> JOINED = new ConcurrentHashMap<>();
@@ -154,7 +158,12 @@ final class NodeModules {
     // before those of the others
     static void join(Path joined, List<Path> roots, Map<String, Path> chosen) throws IOException {
         Map<String, Path> packages = packages(roots.subList(0, Math.min(1, roots.size())));
-        chosen.forEach(packages::putIfAbsent);
+        for (Map.Entry<String, Path> copy : chosen.entrySet()) {
+            if (!isPackageName(copy.getKey())) {
+                throw new IllegalArgumentException("No npm package is installed under the name " + copy.getKey());
+            }
+            packages.putIfAbsent(copy.getKey(), copy.getValue());
+        }
         packages(roots.subList(Math.min(1, roots.size()), roots.size())).forEach(packages::putIfAbsent);
         Files.createDirectories(joined);
         // what is there and is not wanted: a link to another place, and the link of a package that is gone
@@ -189,6 +198,15 @@ final class NodeModules {
             }
         }
         return packages;
+    }
+
+    /**
+     * @param name a name a package is depended on by
+     * @return whether npm could install a package under it: a name, or a scope and a name, that is a directory in a
+     *     node_modules and leads nowhere else
+     */
+    static boolean isPackageName(String name) {
+        return name != null && PACKAGE_NAME.matcher(name).matches();
     }
 
     private static boolean isScope(String name) {
