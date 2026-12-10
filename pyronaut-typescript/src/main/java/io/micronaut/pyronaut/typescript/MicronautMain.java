@@ -2189,7 +2189,8 @@ public final class MicronautMain {
     }
 
     // The files of a copy of a package, by their path in it: of what is in its node_modules, only the packages it
-    // bundles, which came in its archive and are its code as much as its own files; npm installed the others for it
+    // bundles and what they load from there, which came in its archive and are its code as much as its own files;
+    // npm installed the others for it
     private static List<Path> packageFiles(Path root) throws IOException {
         List<Path> files = new ArrayList<>();
         Path installed = root.resolve(NODE_MODULES);
@@ -2197,13 +2198,13 @@ public final class MicronautMain {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                return !directory.startsWith(installed) || bundled.holds(installed.relativize(directory), true)
+                return !directory.startsWith(installed) || bundled.holds(root.relativize(directory), true)
                     ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                if (!file.startsWith(installed) || bundled.holds(installed.relativize(file), false)) {
+                if (!file.startsWith(installed) || bundled.holds(root.relativize(file), false)) {
                     files.add(root.relativize(file));
                 }
                 return FileVisitResult.CONTINUE;
@@ -2884,12 +2885,13 @@ public final class MicronautMain {
     }
 
     /**
-     * The packages a copy of a package bundles, as its description names them.
+     * The packages a copy of a package bundles, as its description names them, and those they load from within the
+     * copy, as Node.js finds them: npm puts all of them in its archive.
      *
-     * @param all   whether it bundles every package it depends on
-     * @param names the packages it names
+     * @param all      whether it bundles every package it depends on
+     * @param packages the directories of the packages, by their path in the copy
      */
-    private record Bundled(boolean all, Set<String> names) {
+    private record Bundled(boolean all, Set<Path> packages) {
 
         // what bundledDependencies, or bundleDependencies, names: true for all, or a list of names
         static Bundled of(Path copy) {
@@ -2904,24 +2906,41 @@ public final class MicronautMain {
             if (Boolean.TRUE.equals(named)) {
                 return new Bundled(true, Set.of());
             }
-            Deque<String> pending = new ArrayDeque<>();
+            Deque<Path> pending = new ArrayDeque<>();
             if (named instanceof List<?> listed) {
-                listed.forEach(name -> pending.add(String.valueOf(name)));
+                listed.stream().map(String::valueOf).filter(NodeModules::isPackageName)
+                    .map(name -> copy.resolve(NODE_MODULES).resolve(name))
+                    .filter(Files::isDirectory)
+                    .forEach(pending::add);
             }
-            // and what each package it bundles depends on and finds beside it, not in a node_modules of its own: npm
-            // puts that in the archive too, and it is code the bundled package loads
-            Path installed = copy.resolve(NODE_MODULES);
-            Set<String> names = new LinkedHashSet<>();
+            Set<Path> packages = new LinkedHashSet<>();
             while (!pending.isEmpty()) {
-                String name = pending.pop();
-                if (NodeModules.isPackageName(name) && names.add(name)) {
-                    Path bundled = installed.resolve(name);
-                    dependencies(bundled).stream()
-                        .filter(dependency -> !Files.isDirectory(bundled.resolve(NODE_MODULES).resolve(dependency)))
-                        .forEach(pending::add);
+                Path bundled = pending.pop();
+                if (packages.add(copy.relativize(bundled))) {
+                    for (String dependency : dependencies(bundled)) {
+                        Path found = foundWithin(copy, bundled, dependency);
+                        if (found != null) {
+                            pending.add(found);
+                        }
+                    }
                 }
             }
-            return new Bundled(false, Set.copyOf(names));
+            return new Bundled(false, Set.copyOf(packages));
+        }
+
+        // Where Node.js finds a package a package in the copy loads: in the node_modules of its directory or of the
+        // nearest one above it that has the package, as long as that is in the copy
+        private static Path foundWithin(Path copy, Path from, String name) {
+            for (Path directory = from; directory != null && directory.startsWith(copy); directory = directory.getParent()) {
+                if (directory.getFileName() != null && directory.getFileName().toString().equals(NODE_MODULES)) {
+                    continue;
+                }
+                Path found = directory.resolve(NODE_MODULES).resolve(name);
+                if (Files.isDirectory(found)) {
+                    return found;
+                }
+            }
+            return null;
         }
 
         // The packages a package depends on and loads when it runs, as its description names them
@@ -2941,21 +2960,34 @@ public final class MicronautMain {
             return names;
         }
 
-        // Whether a directory or a file of the node_modules of the copy, by its path there, is of a package the copy
-        // bundles, or, for a directory, leads to one: the node_modules itself, or a scope
+        // Whether a directory or a file of the copy's node_modules, by its path in the copy, is of a package that is
+        // bundled, or, for a directory, leads to one
         boolean holds(Path path, boolean directory) {
-            if (all) {
+            if (all || directory && packages.stream().anyMatch(bundled -> bundled.startsWith(path))) {
                 return true;
             }
-            String first = path.getName(0).toString();
-            if (first.isEmpty()) {
-                return directory;
+            Path owner = owner(directory ? path : path.getParent());
+            return owner != null && packages.contains(owner);
+        }
+
+        // The package a directory is in: the deepest name, or scope and name, after a node_modules in its path; none
+        // for a directory that is a node_modules or a scope
+        private static Path owner(Path path) {
+            Path owner = null;
+            int i = 0;
+            while (i < path.getNameCount()) {
+                if (!path.getName(i).toString().equals(NODE_MODULES)) {
+                    i++;
+                    continue;
+                }
+                int end = i + 1 < path.getNameCount() && path.getName(i + 1).toString().startsWith("@") ? i + 3 : i + 2;
+                if (end > path.getNameCount()) {
+                    return null;
+                }
+                owner = path.subpath(0, end);
+                i = end;
             }
-            int depth = first.startsWith("@") ? 2 : 1;
-            if (path.getNameCount() < depth || path.getNameCount() == depth && !directory) {
-                return directory;
-            }
-            return names.contains(depth == 2 ? first + "/" + path.getName(1) : first);
+            return owner;
         }
     }
 }
