@@ -30,7 +30,7 @@ Use the await behavior shown in the table. For example, an async client returnin
 from pyronaut import http
 
 
-@http.Get("/first-headline")
+@http.get("/first-headline")
 async def first_headline() -> str:
     headline = await headline_client.latest()   # client method returns Mono[Headline]
     return headline.title
@@ -40,7 +40,7 @@ To await every item from a `Flux`, collect the stream first:
 
 [source,python]
 ----
-@http.Get("/all-headlines")
+@http.get("/all-headlines")
 async def all_headlines() -> list[str]:
     headlines = await headline_client.stream().collectList()
     return [h.title for h in headlines]
@@ -61,9 +61,9 @@ Mono = java.type("reactor.core.publisher.Mono")
 Publisher = java.type("org.reactivestreams.Publisher")
 
 
-@http.Controller("/reactive")
+@http.controller("/reactive")
 class ReactiveController:
-    @http.Get("/message")
+    @http.get("/message")
     @SingleResult
     def message(self) -> Publisher[str]:
         return Mono.just("hello")
@@ -86,13 +86,13 @@ Flux = java.type("reactor.core.publisher.Flux")
 Publisher = java.type("org.reactivestreams.Publisher")
 
 
-@http.Controller("/headlines")
+@http.controller("/headlines")
 class HeadlineController:
-    @http.Get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
+    @http.get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
     def stream(self) -> Publisher[Headline]:
         return Flux.fromIterable([Headline("one"), Headline("two")]).delayElements(Duration.ofSeconds(1))
 
-    @http.Get(value="/events", produces=http.TEXT_EVENT_STREAM)
+    @http.get(value="/events", produces=http.TEXT_EVENT_STREAM)
     def events(self) -> Publisher:
         return Flux.fromIterable([http.Event.of(Headline("one")), http.Event.of(Headline("two"))])
 ----

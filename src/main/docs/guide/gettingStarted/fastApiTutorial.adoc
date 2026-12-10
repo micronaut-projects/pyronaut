@@ -19,7 +19,7 @@ include::src/main/docs/examples/gettingStarted/fastapi/initial/main.py[]
 ----
 
 `from pyronaut import http` imports the `pyronaut.http` facade, which gathers Micronaut's HTTP annotations and types in
-one module (see <<facades,Pyronaut Facades>>). The `@http.Get` decorators declare two HTTP `GET` operations. The `item_id: int` type hint tells Pyronaut to convert and
+one module (see <<facades,Pyronaut Facades>>). The `@http.get` decorators declare two HTTP `GET` operations. The `item_id: int` type hint tells Pyronaut to convert and
 validate the path value as an integer. Because `q` defaults to `None`, it is optional.
 
 == Step 2: Start the development server
@@ -102,10 +102,10 @@ Replace `main.py` with the following version to accept an `Item` request body:
 include::src/main/docs/examples/gettingStarted/fastapi/upgraded/main.py[]
 ----
 
-`Item` is a standard Python dataclass. `@serde.Serdeable` enables generated JSON serialization, while `validation.Valid`,
+`Item` is a standard Python dataclass. `@serde.serdeable` enables generated JSON serialization, while `validation.Valid`,
 `validation.NotBlank`, and `validation.Positive` apply Micronaut Validation to the request body.
 The HTTP operations remain module-level functions. `validation.Valid` enables validation for the request body, so an explicit
-`@validation.Validated` declaration is not needed. This example does not require reflection or a Pydantic model.
+`@validation.validated` declaration is not needed. This example does not require reflection or a Pydantic model.
 
 The development server reloads the application automatically. Verify the new `PUT` operation:
 
@@ -229,7 +229,7 @@ include::src/main/docs/examples/gettingStarted/fastapi/project/config/applicatio
 include::src/main/docs/examples/gettingStarted/fastapi/project/src/hello_pyronaut/main.py[]
 ----
 
-`controllers.py` groups the item routes in a `@Controller` class, which puts them under a common `/items` prefix. A
+`controllers.py` groups the item routes in a `@http.controller` class, which puts them under a common `/items` prefix. A
 controller class is also where you would receive services through `__init__`; see
 <<dependencyInjection,Dependency Injection>>.
 

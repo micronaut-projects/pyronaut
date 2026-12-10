@@ -84,12 +84,12 @@ from bookstore import PriceCalculator
 from pyronaut import http
 
 
-@http.Controller("/orders")
+@http.controller("/orders")
 class OrderController:
     def __init__(self, calculator: PriceCalculator):
         self.calculator = calculator
 
-    @http.Get("/{order_id}/total")
+    @http.get("/{order_id}/total")
     def total(self, order_id: int) -> float:
         prices = load_prices(order_id)
         return self.calculator.total(prices, 0.2)

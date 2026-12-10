@@ -15,7 +15,7 @@ A Pyronaut application can start from a single file. Create `app.py`:
 from pyronaut import http
 
 
-@http.Get("/")
+@http.get("/")
 def index() -> dict[str, str]:
     return {"Hello": "World"}
 ----

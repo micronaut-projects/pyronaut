@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from pyronaut import serde
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Message:
     message: str

@@ -25,7 +25,7 @@ Micronaut has its own vocabulary. Words such as _bean_, _dependency injection_, 
 |A value read from `application.toml`, an environment variable or the command line. Configuration injection delivers these values to your beans as typed Python attributes.
 
 |Aspect-oriented programming (AOP)
-|Behaviour that wraps a method call, such as retrying on failure, validating arguments or running the method on another thread. Pyronaut expresses this behaviour with decorators like `@Retryable`, `@Validated` and `@ExecuteOn`.
+|Behaviour that wraps a method call, such as retrying on failure, validating arguments or running the method on another thread. Pyronaut expresses this behaviour with decorators like `@retry.retryable`, `@validation.validated` and `@scheduling.execute_on`.
 
 |Executor
 |A named thread pool. Pyronaut decides which executor runs each request based on whether your function is `def` or `async def` and on decorators such as `@ExecuteOn`.

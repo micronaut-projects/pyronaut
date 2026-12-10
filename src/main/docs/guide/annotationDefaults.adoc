@@ -13,9 +13,9 @@ mark it with `Annotated[...]` instead:
 from pyronaut import context, http, validation
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
-    @http.Get("/search")
+    @http.get("/search")
     def search(self,
                q: str = validation.NotBlank() & validation.Size(max=50),
                trace: str = http.Header("X-Trace")) -> str:
@@ -26,7 +26,7 @@ This is equivalent to:
 
 [source,python]
 ----
-    @http.Get("/search")
+    @http.get("/search")
     def search(self,
                q: Annotated[str, validation.NotBlank, validation.Size(max=50)],
                trace: Annotated[str, http.Header("X-Trace")]) -> str:
@@ -51,7 +51,7 @@ request:
 from pyronaut import context, http
 
 
-@http.Get("/status")
+@http.get("/status")
 def status(ctx: context.ApplicationContext = context.Inject()) -> str:
     return str(ctx.isRunning())
 ----
@@ -91,7 +91,7 @@ type PersonName = Annotated[str, validation.NotBlank(), validation.Size(min=1, m
 Nickname: TypeAlias = Annotated[str | None, validation.Size(max=10)]
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Person:
     name: PersonName
@@ -105,7 +105,7 @@ annotation: Pyronaut does not look inside a union that contains it, so put `| No
 == Type checking
 
 The annotation stubs that `pyronaut install` writes (see <<ideSetup,IDE Setup for VS Code and PyCharm>>) type an
-annotation call by the type expected of it. As a decorator, `@http.Get("/x")` returns the function it decorates with its
+annotation call by the type expected of it. As a decorator, `@http.get("/x")` returns the function it decorates with its
 signature intact. As the default of `trace: str`, `http.Header("X-Trace")` takes the type `str`, so Pylance and
 Pyright accept the marker in their standard and strict modes, and completion and hover on `trace` show a `str`. Wrong arguments to the method are still reported:
 
