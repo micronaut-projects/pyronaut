@@ -369,6 +369,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                 }
             }
         } catch (IOException _) {
+            // The server has stopped: settings left behind name a server that no longer runs, and are only tidied away
         }
     }
 
