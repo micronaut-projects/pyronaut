@@ -564,6 +564,39 @@ class MicronautMainTest {
     }
 
     @Test
+    void aPackageABundledPackageFindsBesideItIsBundledToo() throws IOException {
+        // npm puts what a bundled package depends on beside it in the archive: here only that differs
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules/inner"));
+            Files.createDirectories(copy.resolve("node_modules/leaf"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
+            Files.writeString(copy.resolve("node_modules/inner/package.json"),
+                "{ \"name\": \"inner\", \"version\": \"1.0.0\", \"dependencies\": { \"leaf\": \"1.0.0\" } }");
+            Files.writeString(copy.resolve("node_modules/inner/index.js"), "export * from 'leaf';");
+        }
+        Files.writeString(own.resolve("codec/node_modules/leaf/index.js"), "export const leaf = 'application';");
+        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'library';");
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // the same leaf is the same package
+        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'application';");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // and where the bundled package has a leaf of its own, the one beside it is not what it loads
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules/inner/node_modules/leaf"));
+            Files.writeString(copy.resolve("node_modules/inner/node_modules/leaf/index.js"), "export const leaf = 'its own';");
+        }
+        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'npm installed it for the copy';");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
