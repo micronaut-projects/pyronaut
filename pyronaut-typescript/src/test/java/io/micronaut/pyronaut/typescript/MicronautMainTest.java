@@ -443,6 +443,34 @@ class MicronautMainTest {
     }
 
     @Test
+    void aPackageANestedBundledPackageLoadsFromTheTopOfTheCopyIsBundledToo() throws IOException {
+        // inner has middle in its own node_modules, and middle loads leaf from the top of the copy's
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Path middle = Files.createDirectories(copy.resolve("node_modules/inner/node_modules/middle"));
+            Files.createDirectories(copy.resolve("node_modules/leaf"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
+            Files.writeString(copy.resolve("node_modules/inner/package.json"),
+                "{ \"name\": \"inner\", \"version\": \"1.0.0\", \"dependencies\": { \"middle\": \"1.0.0\" } }");
+            Files.writeString(middle.resolve("package.json"), "{ \"name\": \"middle\", \"version\": \"1.0.0\", \"dependencies\": { \"leaf\": \"1.0.0\" } }");
+            Files.writeString(middle.resolve("index.js"), "export * from 'leaf';");
+        }
+        Files.writeString(own.resolve("codec/node_modules/leaf/index.js"), "export const leaf = 'application';");
+        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'library';");
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // the same leaf is the same package, and a package no bundled one loads is left out
+        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'application';");
+        installed(theirs.resolve("node_modules/inner/node_modules"), "unused", "1.0.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
