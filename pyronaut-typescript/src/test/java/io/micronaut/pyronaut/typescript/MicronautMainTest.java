@@ -349,11 +349,47 @@ class MicronautMainTest {
         installedAs(library.resolve("node_modules"), "codec", "codec-core", "1.0.0");
 
         assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "file:../codec-core-1.0.0.tgz"))).roots());
+        // npm reads the name of an archive alone as a file too
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
         // one from another file is another package
         installedAs(library.resolve("node_modules"), "codec", "codec-other", "1.0.0");
         IllegalStateException refused = assertThrows(IllegalStateException.class,
             () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "file:../codec-other-1.0.0.tgz"))));
         assertTrue(refused.getMessage().contains("codec is codec-core in " + own.resolve("codec")), refused.getMessage());
+    }
+
+    @Test
+    void twoArchivesThatGiveTheSameNameAndVersionAndHoldOtherFilesAreTwoPackages() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installedAs(own, "codec", "codec-core", "1.0.0");
+        Files.writeString(own.resolve("codec/index.js"), "export const codec = 'application';");
+        Path library = directory.resolve("library");
+        installedAs(library.resolve("node_modules"), "codec", "codec-core", "1.0.0");
+        Files.writeString(library.resolve("node_modules/codec/index.js"), "export const codec = 'library';");
+
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // the same files are the same package, what each copy has installed for itself left out
+        Files.writeString(library.resolve("node_modules/codec/index.js"), "export const codec = 'application';");
+        installed(library.resolve("node_modules/codec/node_modules"), "inner", "1.0.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+    }
+
+    @Test
+    void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "4.1.0");
+        // a directory a name of a library's description would lead to from its node_modules
+        installed(directory, "outside", "1.0.0");
+        for (String name : List.of("../../outside", "..", "@scope/../../../outside", "C:outside")) {
+            MicronautMain.NpmRoots found = MicronautMain.npmRoots(own, Map.of(library, ranges(name, "^1.0.0")));
+            assertEquals(List.of(own), found.roots(), name);
+            assertTrue(found.selected().isEmpty(), name);
+        }
     }
 
     @Test

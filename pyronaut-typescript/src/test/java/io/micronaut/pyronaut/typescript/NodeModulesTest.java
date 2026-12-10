@@ -25,10 +25,12 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -113,5 +115,20 @@ class NodeModulesTest {
         assertEquals(workspace.resolve("@acme/kit").toRealPath(), joined.resolve("@acme/kit").toRealPath());
         assertTrue(Files.isSymbolicLink(joined.resolve("zod")));
         assertEquals(own.resolve("zod").toRealPath(), joined.resolve("zod").toRealPath());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void aCopyIsLinkedOnlyUnderTheNameOfAPackage() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("own"));
+        Path copy = Files.createDirectories(directory.resolve("copy"));
+        Path joined = directory.resolve("joined/node_modules");
+        for (String name : List.of("../../escaped", "..", "@scope/../../../escaped", "a/b", "a\\b", "C:escaped")) {
+            assertThrows(IllegalArgumentException.class, () -> NodeModules.join(joined, List.of(own), Map.of(name, copy)), name);
+        }
+        assertFalse(Files.exists(directory.resolve("escaped"), LinkOption.NOFOLLOW_LINKS));
+        NodeModules.join(joined, List.of(own), Map.of("@scope/codec", copy, "codec", copy));
+        assertTrue(Files.isSymbolicLink(joined.resolve("@scope/codec")));
+        assertTrue(Files.isSymbolicLink(joined.resolve("codec")));
     }
 }
