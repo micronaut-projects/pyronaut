@@ -476,6 +476,33 @@ class MicronautMainTest {
     }
 
     @Test
+    void aNodeModulesABundledPackageShipsInItsOwnFilesIsItsCode() throws IOException {
+        // inner ships helper in its dist, in a node_modules npm installed nothing in: only that differs
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules/inner/dist/node_modules/helper"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
+            Files.writeString(copy.resolve("node_modules/inner/package.json"), "{ \"name\": \"inner\", \"version\": \"1.0.0\" }");
+            Files.writeString(copy.resolve("node_modules/inner/dist/index.js"), "export * from './node_modules/helper/index.js';");
+        }
+        Files.writeString(own.resolve("codec/node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'application';");
+        Files.writeString(theirs.resolve("node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'library';");
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // and the copy's own dist is its code as well
+        Files.writeString(theirs.resolve("node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'application';");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        Files.createDirectories(theirs.resolve("dist/node_modules/helper"));
+        Files.writeString(theirs.resolve("dist/node_modules/helper/index.js"), "export const helper = 'library';");
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
