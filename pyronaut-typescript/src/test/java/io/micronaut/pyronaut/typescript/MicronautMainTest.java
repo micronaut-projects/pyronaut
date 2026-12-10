@@ -521,133 +521,42 @@ class MicronautMainTest {
                 () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
             assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
         }
-        // the same files are the same package, what each copy has installed for itself left out
+        // the same files are the same package
         Files.writeString(library.resolve("node_modules/codec/index.js"), "export const codec = 'application';");
-        installed(library.resolve("node_modules/codec/node_modules"), "inner", "1.0.0");
         assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
     }
 
     @Test
-    void twoArchivesThatBundleOtherCodeAreTwoPackages() throws IOException {
-        // the same files of their own, and a package each bundles that holds other code
+    void twoCopiesFromASourceAreOnePackageOnlyWhereAllTheyHoldIsTheSame() throws IOException {
+        // an archive can bring code anywhere in the copy: in a package it bundles, in what that one loads from the
+        // top of the copy or from further down, under a dist, under a scope; and what npm installed beside it cannot
+        // be told from that, so all a copy holds is held to
         Path own = directory.resolve("app/node_modules");
         Path library = directory.resolve("library");
         Path theirs = library.resolve("node_modules/codec");
+        List<String> places = List.of("index.js", "node_modules/inner/index.js", "node_modules/leaf/index.js",
+            "node_modules/inner/node_modules/middle/index.js", "node_modules/inner/dist/node_modules/helper/index.js",
+            "node_modules/@acme/deep/index.js", "dist/node_modules/helper/index.js");
         for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Files.createDirectories(copy.resolve("node_modules/inner"));
-            Files.createDirectories(copy.resolve("node_modules/@acme/deep"));
-            Files.writeString(copy.resolve("package.json"),
-                "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\", \"@acme/deep\"] }");
-            Files.writeString(copy.resolve("index.js"), "export * from 'inner';");
-            Files.writeString(copy.resolve("node_modules/@acme/deep/index.js"), "export const deep = 1;");
+            Files.createDirectories(copy);
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
+            for (String place : places) {
+                Files.createDirectories(copy.resolve(place).getParent());
+                Files.writeString(copy.resolve(place), "export const value = 'the same';");
+            }
         }
-        Files.writeString(own.resolve("codec/node_modules/inner/index.js"), "export const codec = 'application';");
-        Files.writeString(theirs.resolve("node_modules/inner/index.js"), "export const codec = 'library';");
-        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
-            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        for (String place : places) {
+            Files.writeString(theirs.resolve(place), "export const value = 'the library\u2019s';");
+            for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+                IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), place + " " + range);
+                assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+            }
+            Files.writeString(theirs.resolve(place), "export const value = 'the same';");
         }
-        // the same bundled code is the same package, what npm installed beside it for each copy left out
-        Files.writeString(theirs.resolve("node_modules/inner/index.js"), "export const codec = 'application';");
+        // a package one copy has and the other has not is another copy too
         installed(theirs.resolve("node_modules"), "installed-for-it", "1.0.0");
-        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
-        // a scoped package it bundles is held to as well
-        Files.writeString(theirs.resolve("node_modules/@acme/deep/index.js"), "export const deep = 2;");
-        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
-        // and one that bundles all it depends on is held to all it has
-        for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundleDependencies\": true }");
-            Files.writeString(copy.resolve("node_modules/@acme/deep/index.js"), "export const deep = 1;");
-        }
-        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
-    }
-
-    @Test
-    void aPackageABundledPackageFindsBesideItIsBundledToo() throws IOException {
-        // npm puts what a bundled package depends on beside it in the archive: here only that differs
-        Path own = directory.resolve("app/node_modules");
-        Path library = directory.resolve("library");
-        Path theirs = library.resolve("node_modules/codec");
-        for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Files.createDirectories(copy.resolve("node_modules/inner"));
-            Files.createDirectories(copy.resolve("node_modules/leaf"));
-            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
-            Files.writeString(copy.resolve("node_modules/inner/package.json"),
-                "{ \"name\": \"inner\", \"version\": \"1.0.0\", \"dependencies\": { \"leaf\": \"1.0.0\" } }");
-            Files.writeString(copy.resolve("node_modules/inner/index.js"), "export * from 'leaf';");
-        }
-        Files.writeString(own.resolve("codec/node_modules/leaf/index.js"), "export const leaf = 'application';");
-        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'library';");
-        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
-            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
-        }
-        // the same leaf is the same package
-        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'application';");
-        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
-        // and where the bundled package has a leaf of its own, the one beside it is not what it loads
-        for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Files.createDirectories(copy.resolve("node_modules/inner/node_modules/leaf"));
-            Files.writeString(copy.resolve("node_modules/inner/node_modules/leaf/index.js"), "export const leaf = 'its own';");
-        }
-        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'npm installed it for the copy';");
-        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
-    }
-
-    @Test
-    void aPackageANestedBundledPackageLoadsFromTheTopOfTheCopyIsBundledToo() throws IOException {
-        // inner has middle in its own node_modules, and middle loads leaf from the top of the copy's
-        Path own = directory.resolve("app/node_modules");
-        Path library = directory.resolve("library");
-        Path theirs = library.resolve("node_modules/codec");
-        for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Path middle = Files.createDirectories(copy.resolve("node_modules/inner/node_modules/middle"));
-            Files.createDirectories(copy.resolve("node_modules/leaf"));
-            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
-            Files.writeString(copy.resolve("node_modules/inner/package.json"),
-                "{ \"name\": \"inner\", \"version\": \"1.0.0\", \"dependencies\": { \"middle\": \"1.0.0\" } }");
-            Files.writeString(middle.resolve("package.json"), "{ \"name\": \"middle\", \"version\": \"1.0.0\", \"dependencies\": { \"leaf\": \"1.0.0\" } }");
-            Files.writeString(middle.resolve("index.js"), "export * from 'leaf';");
-        }
-        Files.writeString(own.resolve("codec/node_modules/leaf/index.js"), "export const leaf = 'application';");
-        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'library';");
-        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
-            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
-        }
-        // the same leaf is the same package, and a package no bundled one loads is left out
-        Files.writeString(theirs.resolve("node_modules/leaf/index.js"), "export const leaf = 'application';");
-        installed(theirs.resolve("node_modules/inner/node_modules"), "unused", "1.0.0");
-        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
-    }
-
-    @Test
-    void aNodeModulesABundledPackageShipsInItsOwnFilesIsItsCode() throws IOException {
-        // inner ships helper in its dist, in a node_modules npm installed nothing in: only that differs
-        Path own = directory.resolve("app/node_modules");
-        Path library = directory.resolve("library");
-        Path theirs = library.resolve("node_modules/codec");
-        for (Path copy : List.of(own.resolve("codec"), theirs)) {
-            Files.createDirectories(copy.resolve("node_modules/inner/dist/node_modules/helper"));
-            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
-            Files.writeString(copy.resolve("node_modules/inner/package.json"), "{ \"name\": \"inner\", \"version\": \"1.0.0\" }");
-            Files.writeString(copy.resolve("node_modules/inner/dist/index.js"), "export * from './node_modules/helper/index.js';");
-        }
-        Files.writeString(own.resolve("codec/node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'application';");
-        Files.writeString(theirs.resolve("node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'library';");
-        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
-            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
-        }
-        // and the copy's own dist is its code as well
-        Files.writeString(theirs.resolve("node_modules/inner/dist/node_modules/helper/index.js"), "export const helper = 'application';");
-        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
-        Files.createDirectories(theirs.resolve("dist/node_modules/helper"));
-        Files.writeString(theirs.resolve("dist/node_modules/helper/index.js"), "export const helper = 'library';");
         assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
     }
 
