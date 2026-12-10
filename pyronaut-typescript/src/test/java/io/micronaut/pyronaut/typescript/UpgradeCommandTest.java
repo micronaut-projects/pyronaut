@@ -229,13 +229,16 @@ class UpgradeCommandTest {
 
     @Test
     void aRepositoryOfTheProjectIsReadFromTheProjectWhereverTheCommandRuns() throws IOException {
-        // the project names repo, the settings put the same directory first by its full path, and the mirror sync
-        // selects by the project's id, repo-0, is Maven Central: sync searches Central alone, from any directory
-        Path project = Files.createDirectories(directory.resolve("project"));
+        // the project names repo, the settings put the same directory first by a path read from the settings'
+        // directory, and the mirror sync selects by the project's id, repo-0, is Maven Central: sync searches Central
+        // alone, from any directory
+        // the settings are read from their real directory, so the project is put under the real path of a temporary
+        // directory that a link may lead to, as /var is on macOS
+        Path project = Files.createDirectories(directory.toRealPath().resolve("project"));
         Files.createDirectories(project.resolve("repo"));
         String named = "{ \"micronaut\": { \"core\": \"5.3.0\", \"repositories\": [\"repo\"] } }";
-        Supplier<MavenRepositoryConfiguration> sameDirectory = settings("prepend-repositories = [\"" + project.resolve("repo") + "\"]\n"
-            + """
+        Supplier<MavenRepositoryConfiguration> sameDirectory = settings("""
+            prepend-repositories = ["../project/repo"]
             [[maven.mirrors]]
             id = "central"
             url = "https://repo1.maven.org/maven2/"
