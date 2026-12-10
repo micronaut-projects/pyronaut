@@ -362,6 +362,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 }
             }
         } catch (IOException _) {
+            // The server has started either way: its log lines are only copied to the user, and the log keeps them
         }
     }
 
