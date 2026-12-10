@@ -239,7 +239,7 @@ final class AddCommand {
      * @return whether the file and every directory on its way are in the project and none is a link, so that what is
      *     written stays in the project
      */
-    static boolean writableInProject(Path project, Path target) throws IOException {
+    static boolean writableInProject(Path project, Path target) {
         Path root = project.toAbsolutePath().normalize();
         Path file = target.toAbsolutePath().normalize();
         if (!file.startsWith(root) || file.equals(root)) {
