@@ -193,25 +193,26 @@ final class NpmModuleBuilder {
     static NpmRoots npmRoots(Path own, Map<Path, Map<String, String>> libraries) {
         List<Path> roots = new ArrayList<>(List.of(own));
         Map<String, Path> selected = new LinkedHashMap<>();
-        libraries.forEach((directory, packages) -> {
-            for (Map.Entry<String, String> declared : packages.entrySet()) {
-                String name = declared.getKey();
-                // The copy the application runs with: its own, or the one a library before this one that depends on
-                // the package was given. What else a node_modules a library's package was found in holds is none:
-                // it is not what Node.js finds from this library.
-                Path given = Files.isDirectory(own.resolve(name)) ? own.resolve(name) : selected.get(name);
-                Installed installed = installedFor(directory, name);
-                if (given != null) {
-                    checkCompatible(name, declared.getValue(), directory, given, installed == null ? null : installed.copy());
-                } else if (installed != null) {
-                    selected.put(name, installed.copy());
-                    if (!roots.contains(installed.nodeModules())) {
-                        roots.add(installed.nodeModules());
-                    }
-                }
-            }
-        });
+        libraries.forEach((directory, packages) -> packages.forEach((name, range) ->
+            selectPackage(own, directory, name, range, roots, selected)));
         return new NpmRoots(List.copyOf(roots), Collections.unmodifiableMap(selected));
+    }
+
+    // One package a library depends on: the copy the application runs with is its own, or the one a library before
+    // this one that depends on the package was given. What else a node_modules a library's package was found in
+    // holds is none: it is not what Node.js finds from this library.
+    private static void selectPackage(Path own, Path library, String name, String range, List<Path> roots,
+                                      Map<String, Path> selected) {
+        Path given = Files.isDirectory(own.resolve(name)) ? own.resolve(name) : selected.get(name);
+        Installed installed = installedFor(library, name);
+        if (given != null) {
+            checkCompatible(name, range, library, given, installed == null ? null : installed.copy());
+        } else if (installed != null) {
+            selected.put(name, installed.copy());
+            if (!roots.contains(installed.nodeModules())) {
+                roots.add(installed.nodeModules());
+            }
+        }
     }
 
     // The copy of a package that Node.js finds from a library: in the node_modules of its directory or of the
