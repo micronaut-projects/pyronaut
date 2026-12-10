@@ -3146,11 +3146,41 @@ public final class MicronautMain {
             if (Boolean.TRUE.equals(named)) {
                 return new Bundled(true, Set.of());
             }
-            Set<String> names = new LinkedHashSet<>();
+            Deque<String> pending = new ArrayDeque<>();
             if (named instanceof List<?> listed) {
-                listed.forEach(name -> names.add(String.valueOf(name)));
+                listed.forEach(name -> pending.add(String.valueOf(name)));
+            }
+            // and what each package it bundles depends on and finds beside it, not in a node_modules of its own: npm
+            // puts that in the archive too, and it is code the bundled package loads
+            Path installed = copy.resolve(NODE_MODULES);
+            Set<String> names = new LinkedHashSet<>();
+            while (!pending.isEmpty()) {
+                String name = pending.pop();
+                if (NodeModules.isPackageName(name) && names.add(name)) {
+                    Path bundled = installed.resolve(name);
+                    dependencies(bundled).stream()
+                        .filter(dependency -> !Files.isDirectory(bundled.resolve(NODE_MODULES).resolve(dependency)))
+                        .forEach(pending::add);
+                }
             }
             return new Bundled(false, Set.copyOf(names));
+        }
+
+        // The packages a package depends on and loads when it runs, as its description names them
+        private static List<String> dependencies(Path copy) {
+            List<String> names = new ArrayList<>();
+            try {
+                if (Json.parse(Files.readString(copy.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described) {
+                    for (String kind : List.of("dependencies", "optionalDependencies")) {
+                        if (described.get(kind) instanceof Map<?, ?> named) {
+                            named.keySet().stream().map(String::valueOf).filter(NodeModules::isPackageName).forEach(names::add);
+                        }
+                    }
+                }
+            } catch (IOException | IllegalArgumentException _) {
+                // a package without a description that can be read depends on nothing that is known
+            }
+            return names;
         }
 
         // Whether a directory or a file of the node_modules of the copy, by its path there, is of a package the copy
