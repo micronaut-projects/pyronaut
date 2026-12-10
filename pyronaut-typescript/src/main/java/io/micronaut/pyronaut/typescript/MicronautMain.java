@@ -37,21 +37,16 @@ import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -1877,8 +1872,8 @@ public final class MicronautMain {
         return range.contains(":") || range.contains("/") || lower.endsWith(".tgz") || lower.endsWith(".tar.gz") || lower.endsWith(".tar");
     }
 
-    // Whether two copies of a package hold the same files, byte for byte, the packages installed in a node_modules of
-    // their own left out: two archives can give the same name and version and hold other code
+    // Whether two copies of a package hold the same files, byte for byte, all that is in a node_modules of theirs
+    // among them: two archives can give the same name and version and hold other code, anywhere in them
     private static boolean sameContents(Path selected, Path own) {
         try {
             Path selectedRoot = selected.toRealPath();
@@ -1899,30 +1894,12 @@ public final class MicronautMain {
         }
     }
 
-    // The files of a copy of a package, by their path in it: of what is in its node_modules, only the packages it
-    // bundles and what they load from there, which came in its archive and are its code as much as its own files;
-    // npm installed the others for it
+    // The files of a copy of a package, by their path in it, those of the packages in a node_modules of its own
+    // among them: what npm put there from the archive cannot be told from what it installed beside it
     private static List<Path> packageFiles(Path root) throws IOException {
-        List<Path> files = new ArrayList<>();
-        Path installed = root.resolve(NODE_MODULES);
-        Bundled bundled = Bundled.of(root);
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                return !directory.startsWith(installed) || bundled.holds(root.relativize(directory), true)
-                    ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                if (!file.startsWith(installed) || bundled.holds(root.relativize(file), false)) {
-                    files.add(root.relativize(file));
-                }
-                return FileVisitResult.CONTINUE;
-            }
-        });
-        files.sort(null);
-        return files;
+        try (Stream<Path> walked = Files.walk(root)) {
+            return walked.filter(Files::isRegularFile).map(root::relativize).sorted().toList();
+        }
     }
 
     private static String described(String range) {
@@ -2512,109 +2489,5 @@ public final class MicronautMain {
     // A copy of a package, and the node_modules it was found in, which is the directory above it only where the
     // package has no scope
     private record Installed(Path nodeModules, Path copy) {
-    }
-
-    /**
-     * The packages a copy of a package bundles, as its description names them, and those they load from within the
-     * copy, as Node.js finds them: npm puts all of them in its archive.
-     *
-     * @param all      whether it bundles every package it depends on
-     * @param packages the directories of the packages, by their path in the copy
-     */
-    private record Bundled(boolean all, Set<Path> packages) {
-
-        // what bundledDependencies, or bundleDependencies, names: true for all, or a list of names
-        static Bundled of(Path copy) {
-            Map<?, ?> described;
-            try {
-                described = Json.parse(Files.readString(copy.resolve(Project.FILE_NAME))) instanceof Map<?, ?> read ? read : Map.of();
-            } catch (IOException | IllegalArgumentException _) {
-                // a copy whose description cannot be read is held to all it has
-                return new Bundled(true, Set.of());
-            }
-            Object named = described.containsKey("bundledDependencies") ? described.get("bundledDependencies") : described.get("bundleDependencies");
-            if (Boolean.TRUE.equals(named)) {
-                return new Bundled(true, Set.of());
-            }
-            Deque<Path> pending = new ArrayDeque<>();
-            if (named instanceof List<?> listed) {
-                listed.stream().map(String::valueOf).filter(NodeModules::isPackageName)
-                    .map(name -> copy.resolve(NODE_MODULES).resolve(name))
-                    .filter(Files::isDirectory)
-                    .forEach(pending::add);
-            }
-            Set<Path> packages = new LinkedHashSet<>();
-            while (!pending.isEmpty()) {
-                Path bundled = pending.pop();
-                if (packages.add(copy.relativize(bundled))) {
-                    for (String dependency : dependencies(bundled)) {
-                        Path found = foundWithin(copy, bundled, dependency);
-                        if (found != null) {
-                            pending.add(found);
-                        }
-                    }
-                }
-            }
-            return new Bundled(false, Set.copyOf(packages));
-        }
-
-        // Where Node.js finds a package a package in the copy loads: in the node_modules of its directory or of the
-        // nearest one above it that has the package, as long as that is in the copy
-        private static Path foundWithin(Path copy, Path from, String name) {
-            for (Path directory = from; directory != null && directory.startsWith(copy); directory = directory.getParent()) {
-                if (directory.getFileName() != null && directory.getFileName().toString().equals(NODE_MODULES)) {
-                    continue;
-                }
-                Path found = directory.resolve(NODE_MODULES).resolve(name);
-                if (Files.isDirectory(found)) {
-                    return found;
-                }
-            }
-            return null;
-        }
-
-        // The packages a package depends on and loads when it runs, as its description names them
-        private static List<String> dependencies(Path copy) {
-            List<String> names = new ArrayList<>();
-            try {
-                if (Json.parse(Files.readString(copy.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described) {
-                    for (String kind : List.of("dependencies", "optionalDependencies")) {
-                        if (described.get(kind) instanceof Map<?, ?> named) {
-                            named.keySet().stream().map(String::valueOf).filter(NodeModules::isPackageName).forEach(names::add);
-                        }
-                    }
-                }
-            } catch (IOException | IllegalArgumentException _) {
-                // a package without a description that can be read depends on nothing that is known
-            }
-            return names;
-        }
-
-        // Whether a directory or a file of the copy's node_modules, by its path in the copy, is of a package that is
-        // bundled, or, for a directory, leads to one
-        boolean holds(Path path, boolean directory) {
-            if (all || directory && packages.stream().anyMatch(bundled -> bundled.startsWith(path))) {
-                return true;
-            }
-            Path owner = owner(directory ? path : path.getParent());
-            return owner != null && packages.contains(owner);
-        }
-
-        // The package a directory is in, by its path from the copy's node_modules: npm installs a package only in the
-        // node_modules right in the directory of another, so a node_modules elsewhere in a package, as under its
-        // dist, is a directory of that package like any other. None for a directory that is a node_modules or a scope.
-        private static Path owner(Path path) {
-            Path owner = null;
-            int i = 0;
-            while (i < path.getNameCount() && path.getName(i).toString().equals(NODE_MODULES)) {
-                int end = i + 1 < path.getNameCount() && path.getName(i + 1).toString().startsWith("@") ? i + 3 : i + 2;
-                if (end > path.getNameCount()) {
-                    return null;
-                }
-                owner = path.subpath(0, end);
-                i = end;
-            }
-            return owner;
-        }
     }
 }
