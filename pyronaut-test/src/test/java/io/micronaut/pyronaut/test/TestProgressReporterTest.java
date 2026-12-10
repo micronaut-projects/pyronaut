@@ -143,7 +143,7 @@ class TestProgressReporterTest {
 
     @Test
     void failureLinesOfPythonFailuresPointAtThePythonCode() {
-        PythonAssertionError failure = new PythonAssertionError("assert (6 + 1) == (3 * 2)\n +  where 6 = sum([1, 2, 3])", List.of(
+        PythonAssertionError failure = PythonAssertionError.fromPython("assert (6 + 1) == (3 * 2)\n +  where 6 = sum([1, 2, 3])", List.of(
             new PythonAssertionError.PythonFrame("test_app", "test_sum", "tests/test_app.py", 9),
             new PythonAssertionError.PythonFrame("app.util", "total", "src/app/util.py", 3)
         ));
@@ -165,7 +165,7 @@ class TestProgressReporterTest {
             frames.add(new PythonAssertionError.PythonFrame("app", "f" + i, "src/app.py", i));
         }
 
-        List<String> lines = TestProgressReporter.failureLines(new PythonAssertionError("RecursionError: too deep", frames));
+        List<String> lines = TestProgressReporter.failureLines(PythonAssertionError.fromPython("RecursionError: too deep", frames));
 
         assertEquals(List.of(
             "RecursionError: too deep",
@@ -177,5 +177,20 @@ class TestProgressReporterTest {
             "  at src/app.py:5 in f5",
             "  ..."
         ), lines);
+    }
+
+    @Test
+    void failureLinesOfALongPythonMessageKeepTheFailingLocation() {
+        String message = "assert response.status == 200\n" + "server traceback line\n".repeat(40);
+        PythonAssertionError failure = PythonAssertionError.fromPython(message, List.of(
+            new PythonAssertionError.PythonFrame("test_app", "test_index", "tests/test_app.py", 12)
+        ));
+
+        List<String> lines = TestProgressReporter.failureLines(failure);
+
+        assertEquals(31, lines.size(), lines.toString());
+        assertEquals("assert response.status == 200", lines.getFirst());
+        assertEquals("  ... (12 more lines in the report)", lines.get(29));
+        assertEquals("  at tests/test_app.py:12 in test_index", lines.getLast());
     }
 }

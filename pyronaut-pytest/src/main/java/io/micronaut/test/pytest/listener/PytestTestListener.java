@@ -166,7 +166,7 @@ public interface PytestTestListener {
                 ));
             }
         }
-        return TestExecutionResult.failed(new PythonAssertionError(message, pythonFrames));
+        return TestExecutionResult.failed(PythonAssertionError.fromPython(message, pythonFrames));
     }
 
     /**

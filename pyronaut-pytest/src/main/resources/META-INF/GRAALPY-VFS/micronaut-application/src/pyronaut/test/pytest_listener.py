@@ -61,7 +61,7 @@ def _foreign_exception_failure(outcome):
     if message is not None:
         return message
     name = getattr(getattr(exc, '__class__', type(exc)), '__name__', '')
-    text = f"{exc}"
+    text = _safe_str(exc)
     if name == 'TypeError' and 'ForeignException' in text:
         return f"Java exception raised during pytest execution: {text}"
     return None
@@ -73,7 +73,7 @@ def _foreign_exception_message(exc):
     name = getattr(getattr(exc, '__class__', type(exc)), '__name__', '')
     module = getattr(getattr(exc, '__class__', type(exc)), '__module__', '')
     if name == 'ForeignException' or 'Foreign' in name or module == 'polyglot':
-        message = f"{exc}"
+        message = _safe_str(exc)
         return message if message else "Java exception raised during pytest execution"
     return None
 
@@ -167,16 +167,20 @@ def _crash_statement(entry) -> Optional[str]:
     return statement if statement.startswith("assert") else None
 
 
-def _python_failure(item, excinfo):
-    """The message and the traceback frames of an exception Python code raised during a test phase.
+def _safe_str(exc) -> str:
+    """``str(exc)``, or pytest's placeholder when the exception's ``__str__`` raises."""
+    try:
+        return f"{exc}"
+    except Exception as error:
+        try:
+            reason = f"{type(error).__name__}"
+        except Exception:
+            reason = "exception"
+        return f"<unprintable {type(exc).__name__} object ({reason} raised in __str__)>"
 
-    The message is the one pytest shows in its short summary: a rewritten assertion's explanation
-    and diff. Without assertion rewriting a bare ``AssertionError`` says nothing, so the failing
-    ``assert`` statement stands in for it. Returns None for pytest's own outcomes.
-    """
-    exc = getattr(excinfo, "value", None)
-    if exc is None or _is_pytest_outcome(exc):
-        return None
+
+def _python_frames(item, excinfo):
+    """The frames of the traceback of ``excinfo``, outermost first, as (module, function, path, line)."""
     try:
         traceback = item._traceback_filter(excinfo)
     except Exception:
@@ -194,7 +198,13 @@ def _python_failure(item, excinfo):
             frames.append((module, entry.name, _display_path(path), entry.lineno + 1))
         except Exception:
             continue
-    detail = f"{exc}"
+    return traceback, frames
+
+
+def _exception_message(excinfo, traceback) -> str:
+    """The failure as pytest's short summary gives it, with the failing ``assert`` when it says nothing."""
+    exc = excinfo.value
+    detail = _safe_str(exc)
     try:
         message = excinfo.exconly(tryshort=True)
     except Exception:
@@ -210,6 +220,51 @@ def _python_failure(item, excinfo):
             statement = _crash_statement(crash)
             if statement:
                 message = f"{statement}\n{type(exc).__name__}: {detail}" if detail else statement
+    return message
+
+
+def _group_members(exc):
+    """The exceptions an exception group holds, such as the errors of several failing fixture finalizers."""
+    members = getattr(exc, "exceptions", None)
+    if not isinstance(exc, BaseException) or not isinstance(members, (tuple, list)):
+        return None
+    if not all(isinstance(member, BaseException) for member in members):
+        return None
+    return list(members)
+
+
+def _python_failure(item, excinfo):
+    """The message and the traceback frames of an exception Python code raised during a test phase.
+
+    The message is the one pytest shows in its short summary: a rewritten assertion's explanation
+    and diff. Without assertion rewriting a bare ``AssertionError`` says nothing, so the failing
+    ``assert`` statement stands in for it. An exception group, such as the errors of several
+    failing fixture finalizers, lists each member's message and location, and its frames are those
+    of the first member. Returns None for pytest's own outcomes.
+    """
+    exc = getattr(excinfo, "value", None)
+    if exc is None or _is_pytest_outcome(exc):
+        return None
+    members = _group_members(exc)
+    if members:
+        sections = [f"{type(exc).__name__}: {_safe_str(exc)}" if _safe_str(exc) else type(exc).__name__]
+        first_frames = None
+        for index, member in enumerate(members, start=1):
+            member_info = pytest.ExceptionInfo.from_exception(member)
+            member_failure = _python_failure(item, member_info)
+            if member_failure is None:
+                sections.append(f"[{index}] {type(member).__name__}: {_safe_str(member)}")
+                continue
+            member_message, member_frames = member_failure
+            location = f"\n  at {member_frames[-1][2]}:{member_frames[-1][3]} in {member_frames[-1][1]}" if member_frames else ""
+            sections.append(f"[{index}] {member_message}{location}")
+            if first_frames is None and member_frames:
+                first_frames = member_frames
+        if first_frames is None:
+            _, first_frames = _python_frames(item, excinfo)
+        return _filter_internal_traceback_frames("\n\n".join(sections)), first_frames
+    traceback, frames = _python_frames(item, excinfo)
+    message = _exception_message(excinfo, traceback)
     # A message that quotes a Java exception keeps only its frames outside the runtime
     return _filter_internal_traceback_frames(message), frames
 
@@ -535,7 +590,11 @@ class MicronautPytestPlugin:
                 # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
                 result = f"XPASS(strict): {was_xfail}"
             elif call.excinfo is not None:
-                failure = _python_failure(item, call.excinfo) if item is not None else None
+                try:
+                    failure = _python_failure(item, call.excinfo) if item is not None else None
+                except Exception:
+                    # Reporting must never stop the session: fall back to the exception itself
+                    failure = None
                 if failure is not None:
                     message, frames = failure
                     if server_errors:
@@ -666,7 +725,7 @@ class MicronautPytestPlugin:
             result = self.listener.failedPythonResult(exception.message, exception.frames)
         elif exception is not None:
             result = self.listener.failedAssertionResult(
-                self.failure_messages.get(test_id) or f"{exception}"
+                self.failure_messages.get(test_id) or _safe_str(exception)
             )
         else:
             result = self.listener.successfulResult()

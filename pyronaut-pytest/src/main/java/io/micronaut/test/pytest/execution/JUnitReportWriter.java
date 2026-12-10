@@ -16,6 +16,7 @@
 package io.micronaut.test.pytest.execution;
 
 import io.micronaut.test.pytest.FailureDiagnostics;
+import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.launcher.listeners.TestExecutionSummary;
 
 import java.io.IOException;
@@ -120,6 +121,20 @@ public final class JUnitReportWriter {
      */
     public static String details(Throwable failure) {
         return FailureDiagnostics.render(failure);
+    }
+
+    /**
+     * The details of a test result for the report: a failure's stack trace, or the short reason a test
+     * was skipped or aborted.
+     *
+     * @param result The result
+     * @return The details, empty when the result carries no throwable
+     * @since 0.2.0
+     */
+    public static String details(TestExecutionResult result) {
+        return result.getThrowable()
+            .map(throwable -> result.getStatus() == TestExecutionResult.Status.FAILED ? details(throwable) : throwable.toString())
+            .orElse("");
     }
 
     /**

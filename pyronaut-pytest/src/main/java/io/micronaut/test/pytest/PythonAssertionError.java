@@ -47,14 +47,7 @@ public class PythonAssertionError extends AssertionError {
         this.pythonFrames = List.of();
     }
 
-    /**
-     * A failure raised by Python code.
-     *
-     * @param message The failure as pytest reports it: for an assertion, the assertion and its explanation
-     * @param pythonFrames The frames of the Python traceback, outermost first as Python prints them
-     * @since 0.2.0
-     */
-    public PythonAssertionError(String message, List<PythonFrame> pythonFrames) {
+    private PythonAssertionError(String message, List<PythonFrame> pythonFrames, boolean ignored) {
         super(message, null);
         this.pythonFrames = List.copyOf(pythonFrames);
         if (!this.pythonFrames.isEmpty()) {
@@ -64,6 +57,18 @@ public class PythonAssertionError extends AssertionError {
             }
             setStackTrace(stackTrace.toArray(StackTraceElement[]::new));
         }
+    }
+
+    /**
+     * A failure raised by Python code, with the frames of its traceback as its stack trace.
+     *
+     * @param message The failure as pytest reports it: for an assertion, the assertion and its explanation
+     * @param pythonFrames The frames of the Python traceback, outermost first as Python prints them
+     * @return The failure
+     * @since 0.2.0
+     */
+    public static PythonAssertionError fromPython(String message, List<PythonFrame> pythonFrames) {
+        return new PythonAssertionError(message, pythonFrames, true);
     }
 
     /**

@@ -30,6 +30,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,7 +70,9 @@ class PhaseOutcomePrecedenceTest {
 
         // The body's failure is published, not the finalizer's later skip.
         assertTrue(finished.contains("\"status\":\"FAILED\""), finished);
-        assertTrue(finished.contains("\"failure\":\"RuntimeError: body failed 1717\\n\\tat test_body_fails.test_body_fails(test_body_fails.py:9)"), finished);
+        // The frames are separated by the platform's line separator
+        assertEquals(List.of("RuntimeError: body failed 1717", "\tat test_body_fails.test_body_fails(test_body_fails.py:9)"),
+            failure(finished).lines().limit(2).toList(), finished);
         assertFalse(finished.contains("finalizer skipped"), finished);
     }
 
@@ -149,5 +153,32 @@ class PhaseOutcomePrecedenceTest {
             assertEquals(1, finished.size(), events);
             return finished.get(0);
         }
+    }
+
+    private static final Pattern FAILURE_FIELD = Pattern.compile("\"failure\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+
+    /**
+     * The failure field of a finished event, unescaped.
+     */
+    private static String failure(String finished) {
+        Matcher matcher = FAILURE_FIELD.matcher(finished);
+        assertTrue(matcher.find(), finished);
+        String escaped = matcher.group(1);
+        StringBuilder text = new StringBuilder(escaped.length());
+        for (int i = 0; i < escaped.length(); i++) {
+            char c = escaped.charAt(i);
+            if (c != '\\' || i + 1 == escaped.length()) {
+                text.append(c);
+                continue;
+            }
+            char next = escaped.charAt(++i);
+            switch (next) {
+                case 'n' -> text.append('\n');
+                case 'r' -> text.append('\r');
+                case 't' -> text.append('\t');
+                default -> text.append(next);
+            }
+        }
+        return text.toString();
     }
 }

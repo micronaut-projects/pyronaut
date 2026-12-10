@@ -312,20 +312,26 @@ public final class TestProgressReporter implements TestExecutionListener, AutoCl
     }
 
     static List<String> failureLines(Throwable throwable) {
-        List<String> lines = new ArrayList<>();
+        List<String> messageLines = new ArrayList<>();
         boolean python = isPythonFailure(throwable);
-        addMessageLines(lines, throwable, python);
+        addMessageLines(messageLines, throwable, python);
+        List<String> frameLines = new ArrayList<>();
         if (throwable instanceof PythonAssertionError pythonFailure) {
-            addPythonFrameLines(lines, pythonFailure.pythonFrames());
+            addPythonFrameLines(frameLines, pythonFailure.pythonFrames());
         }
         if (!python) {
-            addJavaFrameLines(lines, throwable.getStackTrace());
+            addJavaFrameLines(frameLines, throwable.getStackTrace());
         }
-        if (lines.size() > MAX_FAILURE_LINES) {
-            List<String> trimmed = new ArrayList<>(lines.subList(0, MAX_FAILURE_LINES));
-            trimmed.add("  ... (" + (lines.size() - MAX_FAILURE_LINES) + " more lines in the report)");
-            return trimmed;
+        // A long message, or the server-side exceptions attached to it, never hides where the test failed
+        int messageBudget = MAX_FAILURE_LINES - frameLines.size();
+        List<String> lines = new ArrayList<>(MAX_FAILURE_LINES + 1);
+        if (messageLines.size() > messageBudget) {
+            lines.addAll(messageLines.subList(0, messageBudget));
+            lines.add("  ... (" + (messageLines.size() - messageBudget) + " more lines in the report)");
+        } else {
+            lines.addAll(messageLines);
         }
+        lines.addAll(frameLines);
         return lines;
     }
 

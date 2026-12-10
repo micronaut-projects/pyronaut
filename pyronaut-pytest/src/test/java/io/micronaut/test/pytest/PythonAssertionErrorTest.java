@@ -1,6 +1,9 @@
 package io.micronaut.test.pytest;
 
+import io.micronaut.test.pytest.execution.JUnitReportWriter;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.engine.TestExecutionResult;
+import org.opentest4j.TestAbortedException;
 
 import java.util.Arrays;
 import java.util.List;
@@ -45,7 +48,7 @@ class PythonAssertionErrorTest {
 
     @Test
     void pythonFramesBecomeTheStackTraceInnermostFirst() {
-        PythonAssertionError failure = new PythonAssertionError("assert 1 == 2", List.of(
+        PythonAssertionError failure = PythonAssertionError.fromPython("assert 1 == 2", List.of(
             new PythonAssertionError.PythonFrame("tests.test_demo", "test_failure", "tests/test_demo.py", 12),
             new PythonAssertionError.PythonFrame(null, "helper", "/app/src/demo/helpers.py", 4)
         ));
@@ -73,5 +76,26 @@ class PythonAssertionErrorTest {
 
         assertTrue(failure.pythonFrames().isEmpty());
         assertEquals("io.micronaut.test.pytest.PythonAssertionError: Collection failed", failure.toString());
+    }
+
+    @Test
+    void theMessageAndCauseConstructorAcceptsANullCause() {
+        PythonAssertionError failure = new PythonAssertionError("Collection failed", null);
+
+        assertEquals("Collection failed", failure.getMessage());
+        assertTrue(failure.pythonFrames().isEmpty());
+    }
+
+    @Test
+    void reportDetailsKeepTheShortReasonOfAnAbortedTest() {
+        TestExecutionResult skipped = TestExecutionResult.aborted(new TestAbortedException("needs a database"));
+        TestExecutionResult failed = TestExecutionResult.failed(PythonAssertionError.fromPython("assert 1 == 2", List.of(
+            new PythonAssertionError.PythonFrame("test_demo", "test_failure", "tests/test_demo.py", 12)
+        )));
+
+        assertEquals("org.opentest4j.TestAbortedException: needs a database", JUnitReportWriter.details(skipped));
+        assertTrue(JUnitReportWriter.details(failed).contains("\tat test_demo.test_failure(test_demo.py:12)"),
+            JUnitReportWriter.details(failed));
+        assertEquals("", JUnitReportWriter.details(TestExecutionResult.successful()));
     }
 }

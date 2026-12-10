@@ -73,6 +73,44 @@ class PythonFailureReportingTest {
             {}["missing"]
         """;
 
+    private static final String FIXTURE_SOURCE = """
+        import pytest
+
+
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+
+        @pytest.fixture
+        def broken():
+            raise Unprintable()
+
+
+        @pytest.fixture
+        def first_cleanup():
+            yield
+            raise ValueError("first cleanup failed")
+
+
+        @pytest.fixture
+        def second_cleanup():
+            yield
+            raise KeyError("second cleanup failed")
+
+
+        def test_unprintable_fixture_error(broken):
+            pass
+
+
+        def test_after_the_broken_fixture():
+            assert True
+
+
+        def test_two_finalizers_fail(first_cleanup, second_cleanup):
+            pass
+        """;
+
     @TempDir
     Path tempDir;
 
@@ -157,6 +195,32 @@ class PythonFailureReportingTest {
         assertFalse(details.contains("PythonAssertionError"), details);
     }
 
+    @Test
+    void unprintableFixtureErrorFailsOnlyItsTest() throws Exception {
+        List<Finished> results = run(FIXTURE_SOURCE, false, 3);
+
+        PythonAssertionError failure = failure(results, "test_unprintable_fixture_error");
+        assertTrue(failure.getMessage().contains("Unprintable"), failure.getMessage());
+        assertEquals("broken", failure.getStackTrace()[0].getMethodName());
+        Finished after = results.stream()
+            .filter(result -> result.testId().endsWith("::test_after_the_broken_fixture"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("The session stopped after the broken fixture: " + results));
+        assertEquals(TestExecutionResult.Status.SUCCESSFUL, after.result().getStatus(), after.toString());
+    }
+
+    @Test
+    void everyFailingFinalizerIsReported() throws Exception {
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 3), "test_two_finalizers_fail");
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("ValueError: first cleanup failed"), message);
+        assertTrue(message.contains("KeyError: 'second cleanup failed'"), message);
+        assertTrue(message.contains("test_failures.py:17 in first_cleanup"), message);
+        assertTrue(message.contains("test_failures.py:23 in second_cleanup"), message);
+        assertTrue(failure.getStackTrace().length > 0, message);
+    }
+
     private static PythonAssertionError failure(List<Finished> results, String testName) {
         Finished finished = results.stream()
             .filter(result -> result.testId().endsWith("::" + testName))
@@ -167,8 +231,12 @@ class PythonFailureReportingTest {
     }
 
     private List<Finished> run(boolean rewriteAssertions) throws Exception {
+        return run(SOURCE, rewriteAssertions, 4);
+    }
+
+    private List<Finished> run(String source, boolean rewriteAssertions, int expectedResults) throws Exception {
         Path testFile = tempDir.resolve("test_failures.py");
-        Files.writeString(testFile, SOURCE, StandardCharsets.UTF_8);
+        Files.writeString(testFile, source, StandardCharsets.UTF_8);
         List<Finished> results = new ArrayList<>();
         try (Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
             JUnitPytestTestListener listener = new JUnitPytestTestListener(
@@ -200,7 +268,7 @@ class PythonFailureReportingTest {
             Value exitCode = runner.execute(new String[]{testFile.toString()}, listener, tempDir.resolve("junit.xml").toString());
             assertEquals(1, exitCode.asInt(), results.toString());
         }
-        assertEquals(4, results.size(), results.toString());
+        assertEquals(expectedResults, results.size(), results.toString());
         return results;
     }
 
