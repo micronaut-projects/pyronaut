@@ -193,10 +193,12 @@ final class Project {
         return value instanceof String text && !text.isBlank() ? text : otherwise;
     }
 
+    // The names of the packages a description depends on: a name npm installs no package under is none, and is not
+    // to lead out of a node_modules
     private static List<String> names(Object dependencies) {
         List<String> names = new ArrayList<>();
         if (dependencies instanceof Map<?, ?> named) {
-            named.keySet().forEach(name -> names.add(String.valueOf(name)));
+            named.keySet().stream().map(String::valueOf).filter(NodeModules::isPackageName).forEach(names::add);
         }
         return List.copyOf(names);
     }
