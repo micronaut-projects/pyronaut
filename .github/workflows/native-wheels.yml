@@ -3,6 +3,7 @@ name: Linux native wheels
 on:
   pull_request:
     branches: [master, '[0-9]+.[0-9]+.x']
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master, '[0-9]+.[0-9]+.x']
   workflow_dispatch:
@@ -17,6 +18,13 @@ permissions:
 jobs:
   startup:
     name: Wheel startup (${{ matrix.mode }})
+    # Not on drafts, and in a stack only on the lowest unmerged pull request (it targets the stack's base) and the top
+    # one (all the changes): GitHub runs every pull request of a native stack as if it targeted the stack's base.
+    if: >-
+      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+        (github.event.pull_request.stack == null ||
+          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
     runs-on: ubuntu-latest
     # GraalPy native-image generation can exceed an hour on the hosted runner.
     timeout-minutes: 180
