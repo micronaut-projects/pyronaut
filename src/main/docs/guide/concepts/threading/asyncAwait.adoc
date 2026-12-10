@@ -71,7 +71,7 @@ class DemoController:
         return "exchange: " + response.body()
 ----
 
-A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with `except` on the Java type, for example `except http.client.HttpClientResponseException as e:`. As with a blocking Java call, `except Exception` does not catch a Java exception; use the Java type, a Java superclass such as `java.lang.RuntimeException`, or `BaseException`.
+A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with `except` on the Java type, for example `except http.client.HttpClientResponseException as e:`. As with a blocking Java call, `except Exception` catches it too, because a Java exception is a Python `Exception`; see <<javaExceptions,Handle exceptions thrown by Java code>>.
 
 Any `CompletionStage` (such as a `CompletableFuture`) or Reactive Streams `Publisher` returned by a Java call is awaitable. A publisher awaits to its first item, so `await Mono.from_(publisher)` and `await Mono.from_(publisher).toFuture()` both work.
 
