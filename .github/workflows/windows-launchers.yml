@@ -2,6 +2,7 @@ name: Windows launchers
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [master, '[0-9]+.[0-9]+.x']
     paths:
       - 'pyronaut/src/main/python/**'
@@ -17,8 +18,20 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run, freeing the shared runner pool. Branch pushes never cancel a
+# run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   launcher:
+    # Not on drafts, and in a stack only on the lowest unmerged pull request (it targets the stack's base) and the top
+    # one (all the changes): GitHub runs every pull request of a native stack as if it targeted the stack's base.
+    if: >-
+      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+        (github.event.pull_request.stack == null ||
+          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
     runs-on: windows-latest
     timeout-minutes: 10
     env:
