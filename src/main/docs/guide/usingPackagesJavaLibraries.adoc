@@ -162,7 +162,7 @@ from micronaut.rabbitmq.connect import ChannelInitializer
 class ChannelPoolListener(ChannelInitializer):
 
     def initialize(self, channel: Channel, name: str) -> None:
-        channel.queueDeclare("inventory", True, False, False, None)
+        channel.queue_declare("inventory", True, False, False, None)
 ----
 
 A class defined inside a function, such as a pytest test function or a factory function, gets no generated Java class.
@@ -186,7 +186,7 @@ def parse_port(value: str) -> int:
     try:
         return Integer.parseInt(value)
     except Exception as e:
-        # e is the java.lang.NumberFormatException: e.getMessage(), str(e) and e.__cause__ chaining all work
+        # e is the java.lang.NumberFormatException: e.message, str(e) and e.__cause__ chaining all work
         raise ValueError(f"invalid port: {value}") from e
 ----
 
@@ -202,7 +202,7 @@ def read_settings(location: str) -> str:
     try:
         return Files.readString(Path.of(location))
     except IOException as e:
-        return f"unavailable: {e.getMessage()}"
+        return f"unavailable: {e.message}"
 ----
 
 Keep the following in mind:

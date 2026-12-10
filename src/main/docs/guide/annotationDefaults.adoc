@@ -53,7 +53,7 @@ from pyronaut import context, http
 
 @http.get("/status")
 def status(ctx: context.ApplicationContext = context.Inject()) -> str:
-    return str(ctx.isRunning())
+    return str(ctx.running)
 ----
 
 Pyronaut injects the bean when it creates the controller and passes it on each call, so the route signature Micronaut

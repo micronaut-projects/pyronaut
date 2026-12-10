@@ -131,10 +131,34 @@ timeout = Duration.ofSeconds(5)
 examples use it for reactive types such as `Mono` and `Publisher`. It is also useful when a Java package name would
 shadow a Python module.
 
-Use Java objects from Python by calling Java-named methods such as `response.getHeaders()`, indexing Java lists and maps,
-and iterating over Java collections. Python `str`, `int`, `float`, `bool`, `list`, `dict`, `datetime`, and `uuid.UUID`
-values convert to matching Java types when passed to Java code. See
-<<usingPackagesJavaLibraries,Using Python Packages and Java Libraries>> to declare dependencies.
+Use Java objects from Python by calling their methods, indexing Java lists and maps, and iterating over Java
+collections. Python `str`, `int`, `float`, `bool`, `list`, `dict`, `datetime`, and `uuid.UUID` values convert to
+matching Java types when passed to Java code. See <<usingPackagesJavaLibraries,Using Python Packages and Java Libraries>>
+to declare dependencies.
+
+[[javaMembers]]
+=== Java members in Python style
+
+The methods of a Java object also answer to their snake_case names, and its getters read as properties:
+
+[source,python]
+----
+port = server.port                         # server.getPort()
+names = environment.active_names           # environment.getActiveNames()
+running = context.running                  # context.isRunning()
+request.basic_auth("user", "password")     # request.basicAuth("user", "password")
+----
+
+A public instance method `getX()` or boolean `isX()` without arguments becomes the read-only property `x`. Every other
+instance method gets a snake_case name that calls the same Java method, with the same overloads. The Java names keep
+working, and this guide uses the Python names.
+
+These names are registered when the compiler sees the Java type: through an `import` (directly or through a facade), a
+type hint or a Java base class, and for the types the methods of those types return. A type obtained only with
+`java.type(...)` keeps its Java member names, so prefer `from reactor.core.publisher import Flux` to
+`java.type("reactor.core.publisher.Flux")`. Static methods keep their Java names, as in `Duration.ofSeconds(5)` and
+`http.notFound()`. A name is left out when it would be ambiguous, for example when a type declares both `getURL()` and
+`getUrl()`.
 
 == What happens during processing
 
@@ -204,6 +228,10 @@ class Person:
 <1> `@serde.serdeable` asks Micronaut Serialization to generate a JSON encoder and decoder for the class.
 <2> Micronaut checks the `jakarta.validation` constraints whenever it validates a `Person`, for example as a request body annotated with `validation.Valid`.
 <3> `serde.JsonProperty` (Jackson's `JsonProperty`) renames the attribute in JSON to `person_age`.
+
+The compiler introspects every dataclass, so validation and the other Micronaut features that read a class's properties
+work without an explicit `@context.introspected`. `ClassVar` attributes are not properties and are left out.
+Introspection does not make a class serializable: JSON still needs `@serde.serdeable`.
 
 Processing produces a serializer that writes `{"name": ..., "person_age": ...}`, a validator that enforces the
 constraints, and a Python-to-Java bridge that lets a controller return a `Person` directly. The application does not

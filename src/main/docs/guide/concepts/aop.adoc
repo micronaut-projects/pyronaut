@@ -139,7 +139,7 @@ class TimedInterceptor(MethodInterceptor):
             return context.proceed()
         finally:
             elapsed = time.perf_counter() - started
-            print(f"{context.getMethodName()} took {elapsed:.3f}s")
+            print(f"{context.method_name} took {elapsed:.3f}s")
 ----
 
 Finally apply the decorator to any bean method:

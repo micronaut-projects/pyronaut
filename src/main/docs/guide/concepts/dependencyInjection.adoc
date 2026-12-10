@@ -359,7 +359,7 @@ class OrderService:
     events: Annotated[context.ApplicationEventPublisher[OrderPlaced], context.Inject]
 
     def place(self, order_id: int) -> None:
-        self.events.publishEvent(OrderPlaced(order_id))
+        self.events.publish_event(OrderPlaced(order_id))
 ----
 
 Add `@scheduling.Async` (`from pyronaut import scheduling`) to a listener method to run it on a background thread instead of blocking the publisher.
