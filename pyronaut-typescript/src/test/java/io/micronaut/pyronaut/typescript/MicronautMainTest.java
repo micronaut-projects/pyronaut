@@ -528,6 +528,42 @@ class MicronautMainTest {
     }
 
     @Test
+    void twoArchivesThatBundleOtherCodeAreTwoPackages() throws IOException {
+        // the same files of their own, and a package each bundles that holds other code
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules/inner"));
+            Files.createDirectories(copy.resolve("node_modules/@acme/deep"));
+            Files.writeString(copy.resolve("package.json"),
+                "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\", \"@acme/deep\"] }");
+            Files.writeString(copy.resolve("index.js"), "export * from 'inner';");
+            Files.writeString(copy.resolve("node_modules/@acme/deep/index.js"), "export const deep = 1;");
+        }
+        Files.writeString(own.resolve("codec/node_modules/inner/index.js"), "export const codec = 'application';");
+        Files.writeString(theirs.resolve("node_modules/inner/index.js"), "export const codec = 'library';");
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // the same bundled code is the same package, what npm installed beside it for each copy left out
+        Files.writeString(theirs.resolve("node_modules/inner/index.js"), "export const codec = 'application';");
+        installed(theirs.resolve("node_modules"), "installed-for-it", "1.0.0");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // a scoped package it bundles is held to as well
+        Files.writeString(theirs.resolve("node_modules/@acme/deep/index.js"), "export const deep = 2;");
+        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+        // and one that bundles all it depends on is held to all it has
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundleDependencies\": true }");
+            Files.writeString(copy.resolve("node_modules/@acme/deep/index.js"), "export const deep = 1;");
+        }
+        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
