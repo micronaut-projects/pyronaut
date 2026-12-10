@@ -1864,7 +1864,9 @@ public final class MicronautMain {
             NpmRoots found = npmRoots(project.nodeModules(), declaredNpmDependencies(libraries));
             List<Path> roots = found.roots();
             Path root = npmRoot(kind, found);
-            libraries.npmDependencies().stream().filter(name -> Files.isDirectory(root.resolve(name))).forEach(wanted::add);
+            libraries.npmDependencies().stream()
+                .filter(name -> NodeModules.isPackageName(name) && Files.isDirectory(root.resolve(name)))
+                .forEach(wanted::add);
             List<String> packages = List.copyOf(wanted);
             if (packages.isEmpty() || !Files.isDirectory(root)) {
                 deleteRecursively(output);
@@ -2186,19 +2188,24 @@ public final class MicronautMain {
         }
     }
 
-    // The files of a copy of a package, by their path in it
+    // The files of a copy of a package, by their path in it: of what is in its node_modules, only the packages it
+    // bundles, which came in its archive and are its code as much as its own files; npm installed the others for it
     private static List<Path> packageFiles(Path root) throws IOException {
         List<Path> files = new ArrayList<>();
         Path installed = root.resolve(NODE_MODULES);
+        Bundled bundled = Bundled.of(root);
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                return directory.equals(installed) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                return !directory.startsWith(installed) || bundled.holds(installed.relativize(directory), true)
+                    ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                files.add(root.relativize(file));
+                if (!file.startsWith(installed) || bundled.holds(installed.relativize(file), false)) {
+                    files.add(root.relativize(file));
+                }
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -2874,5 +2881,51 @@ public final class MicronautMain {
     // A copy of a package, and the node_modules it was found in, which is the directory above it only where the
     // package has no scope
     private record Installed(Path nodeModules, Path copy) {
+    }
+
+    /**
+     * The packages a copy of a package bundles, as its description names them.
+     *
+     * @param all   whether it bundles every package it depends on
+     * @param names the packages it names
+     */
+    private record Bundled(boolean all, Set<String> names) {
+
+        // what bundledDependencies, or bundleDependencies, names: true for all, or a list of names
+        static Bundled of(Path copy) {
+            Map<?, ?> described;
+            try {
+                described = Json.parse(Files.readString(copy.resolve(Project.FILE_NAME))) instanceof Map<?, ?> read ? read : Map.of();
+            } catch (IOException | IllegalArgumentException _) {
+                // a copy whose description cannot be read is held to all it has
+                return new Bundled(true, Set.of());
+            }
+            Object named = described.containsKey("bundledDependencies") ? described.get("bundledDependencies") : described.get("bundleDependencies");
+            if (Boolean.TRUE.equals(named)) {
+                return new Bundled(true, Set.of());
+            }
+            Set<String> names = new LinkedHashSet<>();
+            if (named instanceof List<?> listed) {
+                listed.forEach(name -> names.add(String.valueOf(name)));
+            }
+            return new Bundled(false, Set.copyOf(names));
+        }
+
+        // Whether a directory or a file of the node_modules of the copy, by its path there, is of a package the copy
+        // bundles, or, for a directory, leads to one: the node_modules itself, or a scope
+        boolean holds(Path path, boolean directory) {
+            if (all) {
+                return true;
+            }
+            String first = path.getName(0).toString();
+            if (first.isEmpty()) {
+                return directory;
+            }
+            int depth = first.startsWith("@") ? 2 : 1;
+            if (path.getNameCount() < depth || path.getNameCount() == depth && !directory) {
+                return directory;
+            }
+            return names.contains(depth == 2 ? first + "/" + path.getName(1) : first);
+        }
     }
 }
