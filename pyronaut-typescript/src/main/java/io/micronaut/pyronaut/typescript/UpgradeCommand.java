@@ -125,7 +125,7 @@ final class UpgradeCommand {
             return 0;
         }
         upgrade.changes().forEach(change -> System.out.println(PREFIX + change));
-        String unresolvable = unresolvable(written, upgrade.description(), snapshots, settings);
+        String unresolvable = unresolvable(written, upgrade.description(), snapshots, settings, file.getParent());
         if (unresolvable != null) {
             System.err.println(COMMAND + unresolvable);
             return 1;
@@ -313,13 +313,16 @@ final class UpgradeCommand {
      * @param upgraded  that file after the upgrade
      * @param snapshots whether the snapshot repository is asked for, as the setting or the environment says, or null
      * @param settings  the Maven settings of the user, read only where the upgrade writes a snapshot
+     * @param projectDirectory the directory of the project, which a repository it names by a path is read from, as sync
+     *     reads it, wherever the command runs
      * @return why the project could not resolve a snapshot the upgrade writes, or null where it could: sync searches
      *     no snapshot repository unless the environment asks for it, so only a repository it searches at another address
      *     than Maven Central's could hold one: one the user's settings put before the project's, one the project names,
      *     or, where it names none, one the user's settings name for every project, each at the address of the mirror
      *     that takes its place, where one does
      */
-    static String unresolvable(String written, String upgraded, String snapshots, Supplier<MavenRepositoryConfiguration> settings) {
+    static String unresolvable(String written, String upgraded, String snapshots, Supplier<MavenRepositoryConfiguration> settings,
+                               Path projectDirectory) {
         if (snapshots != null && Boolean.parseBoolean(snapshots.strip())) {
             return null;
         }
@@ -337,7 +340,7 @@ final class UpgradeCommand {
             return null;
         }
         MavenRepositoryConfiguration configured = settings.get();
-        if (configured.searchedUrls(declared(after), null).stream().anyMatch(url -> !isMavenCentral(url))) {
+        if (configured.searchedUrls(declared(after), projectDirectory).stream().anyMatch(url -> !isMavenCentral(url))) {
             return null;
         }
         return "this command is a development build that names " + snapshot + ", which is published only to a snapshot"
