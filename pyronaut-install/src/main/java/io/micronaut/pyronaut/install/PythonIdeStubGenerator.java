@@ -108,6 +108,14 @@ final class PythonIdeStubGenerator {
      */
     private static final String ELLIPSIS_BODY = ": ...\n";
     /**
+     * Starts a class statement.
+     */
+    private static final String CLASS_KEYWORD = "class ";
+    /**
+     * The body of a class that declares nothing.
+     */
+    private static final String EMPTY_CLASS_BODY = "    ...\n";
+    /**
      * Declares the {@code _M} return type variable of an annotation call and its default, the protocol of an applied
      * annotation, which joins another with {@code &} ({@code NotBlank() & Size(max=50)}), from any package: each stub
      * declares its own protocol, so the other side is not typed by it.
@@ -771,7 +779,7 @@ final class PythonIdeStubGenerator {
                                                            String annotationDocumentation,
                                                            String receiverName) {
         String holder = "_" + simpleName + "Annotation";
-        StringBuilder annotationStub = new StringBuilder("class ").append(holder).append("(Protocol):\n");
+        StringBuilder annotationStub = new StringBuilder(CLASS_KEYWORD).append(holder).append("(Protocol):\n");
         appendDocstring(annotationStub, annotationDocumentation, "    ");
         annotationStub.append(nested.text());
         annotationStub.append("    @overload\n    def __call__(").append(receiverName);
@@ -792,7 +800,7 @@ final class PythonIdeStubGenerator {
                                                     Set<String> declaredNames) {
         ClassModel model = type.model();
         SourceDocumentationParser.ParsedSourceDocumentation documentation = type.documentation();
-        StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
+        StringBuilder enumStub = new StringBuilder(CLASS_KEYWORD).append(simpleName).append("(Enum):\n");
         appendDocstring(enumStub, documentation.classDocumentation(), "    ");
         enumStub.append(nested.text());
         List<FieldModel> constants = model.fields().stream()
@@ -803,7 +811,7 @@ final class PythonIdeStubGenerator {
             appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
         }
         if (nested.isEmpty() && constants.isEmpty()) {
-            enumStub.append("    ...\n");
+            enumStub.append(EMPTY_CLASS_BODY);
         }
         return new TypeDescriptor(type.module(), simpleName, enumStub.toString(),
             Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), nested.annotations(), true);
@@ -820,7 +828,7 @@ final class PythonIdeStubGenerator {
         List<Signature.TypeParam> classTypeParameters = classSignature == null ? List.of() : classSignature.typeParameters();
         Map<String, String> classTypeVariables = typeVariables(classTypeParameters, "_" + simpleName);
         Set<TypeVarBinding> typeVarBindings = typeVarBindings(classTypeParameters, classTypeVariables, Map.of());
-        StringBuilder stub = new StringBuilder("class ").append(simpleName)
+        StringBuilder stub = new StringBuilder(CLASS_KEYWORD).append(simpleName)
             .append(classBaseList(model, classSignature, classTypeVariables)).append(":\n");
         appendDocstring(stub, documentation.classDocumentation(), "    ");
         stub.append(nested.text());
@@ -834,7 +842,7 @@ final class PythonIdeStubGenerator {
             members = true;
         }
         if (!members) {
-            stub.append("    ...\n");
+            stub.append(EMPTY_CLASS_BODY);
         }
         Set<ImportRef> imports = new LinkedHashSet<>(classModelImports(model, type.module()));
         imports.addAll(nested.imports());
@@ -1664,11 +1672,11 @@ final class PythonIdeStubGenerator {
 
     private static String renderEnum(Class<?> type, String documentation) {
         StringBuilder builder = new StringBuilder();
-        builder.append("class ").append(type.getSimpleName()).append("(Enum):\n");
+        builder.append(CLASS_KEYWORD).append(type.getSimpleName()).append("(Enum):\n");
         appendDocstring(builder, documentation, "    ");
         Object[] constants = type.getEnumConstants();
         if (constants == null || constants.length == 0) {
-            builder.append("    ...\n");
+            builder.append(EMPTY_CLASS_BODY);
             return builder.toString();
         }
         for (Object constant : constants) {
@@ -1688,7 +1696,7 @@ final class PythonIdeStubGenerator {
         GenericTypeContext classGenericContext = classTypeContext(type, currentModule, symbolRegistry);
         Set<TypeVarBinding> typeVarBindings = new LinkedHashSet<>(classGenericContext.bindings().values());
         classGenericContext.bindings().values().forEach(binding -> imports.addAll(binding.imports()));
-        builder.append("class ").append(type.getSimpleName());
+        builder.append(CLASS_KEYWORD).append(type.getSimpleName());
         List<String> classBases = classBases(type, currentModule, symbolRegistry, imports, classGenericContext);
         if (!classBases.isEmpty()) {
             builder.append("(").append(String.join(", ", classBases)).append(")");
@@ -1702,7 +1710,7 @@ final class PythonIdeStubGenerator {
         }
         hasMembers |= renderMethods(builder, type, currentModule, symbolRegistry, imports, classGenericContext, typeVarBindings, documentation);
         if (!hasMembers) {
-            builder.append("    ...\n");
+            builder.append(EMPTY_CLASS_BODY);
         }
         return new TypeDescriptor(currentModule, type.getSimpleName(), builder.toString(), Set.copyOf(imports), Set.copyOf(typeVarBindings), false, false);
     }
@@ -2797,7 +2805,7 @@ final class PythonIdeStubGenerator {
         }
         builder.append(":\n");
         appendDocstring(builder, documentation, indent + "    ");
-        builder.append(indent).append("    ...\n");
+        builder.append(indent).append(EMPTY_CLASS_BODY);
     }
 
     private record ResolvedArtifact(Path binaryJar, Path sourceJar, String groupId, String artifactId, String version) {
