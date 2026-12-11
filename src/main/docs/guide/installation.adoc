@@ -31,21 +31,25 @@ pipx install pyronaut
 pyronaut --version
 ----
 
-Alternatively, install the CLI with `pip` into a virtual environment of your own:
+Alternatively, install the CLI with `pip` into a virtual environment of your own, and activate it:
 
 [source,bash,subs="attributes"]
 ----
 python3 -m venv ~/.venvs/pyronaut
-~/.venvs/pyronaut/bin/python -m pip install --upgrade 'pyronaut=={projectVersion}'
-~/.venvs/pyronaut/bin/pyronaut --version
+source ~/.venvs/pyronaut/bin/activate
+python -m pip install --upgrade 'pyronaut=={projectVersion}'
+pyronaut --version
 ----
+
+Run later `pyronaut` commands, such as `pyronaut setup` below, with the environment activated, or add
+`~/.venvs/pyronaut/bin` to your `PATH`.
 
 A `pip install` into the system Python fails with `error: externally-managed-environment` on Homebrew and on most
 Linux distributions, which mark their Python as managed by the system package manager
 (https://peps.python.org/pep-0668/[PEP 668]). That is why uv, pipx, or a virtual environment is needed.
 
 The same wheel is also attached to its https://github.com/{githubSlug}/releases[GitHub release]. To install it
-directly from the release instead of PyPI, point `pip` at the release assets:
+directly from the release instead of PyPI, point `pip` at the release assets, in the activated virtual environment:
 
 [source,bash,subs="attributes"]
 ----
@@ -117,9 +121,14 @@ pyronaut update
 
 The command also removes the launchers and cached artifacts of older versions. See <<pyronautCliV2,Pyronaut CLI Reference>> for its options.
 
-`pyronaut update` installs the new wheel with the installer that manages the CLI's environment: uv for a
-`uv tool install`, pipx for a `pipx install`, and `pip` otherwise. When that installer is not on the `PATH`, it prints
-the command to run instead. Upgrading with the installer directly works as well, followed by `pyronaut setup`:
+`pyronaut update` installs the new wheel with the installer that manages the CLI's environment:
+
+* for a `uv tool install`, or a virtual environment uv created, uv;
+* for a `pipx install`, the pip that pipx shares with the environment, and `pipx runpip` only when that pip is not
+available, so an update works even when the `pipx` executable is not on the `PATH`;
+* otherwise, the `pip` of the CLI's own interpreter, or uv when that interpreter has no pip.
+
+When none of these is available, it prints the command to run instead. Upgrading with the installer directly works as well, followed by `pyronaut setup`:
 
 [source,bash]
 ----
@@ -212,15 +221,22 @@ artifacts on every run. In the review of Pyronaut 0.1.2 a cold job took about si
 and a restored cache saved about four of those minutes.
 
 On GitHub Actions, the https://github.com/micronaut-projects/setup-pyronaut[setup-pyronaut] action installs the CLI,
-a GraalVM JDK and GraalPy, creates the project's `.venv` with `pytest`, runs `pyronaut setup`, and caches all of it:
+a GraalVM JDK and GraalPy, creates the project's `.venv` with `pytest` and runs `pyronaut setup`. It installs the CLI
+on every job, and caches the GraalPy installation with the project's `.venv`, the Pyronaut SDK state (the native
+launchers in a cache of their own) and the local Maven repository:
 
-[source,yaml]
+[source,yaml,subs="attributes"]
 ----
 - uses: actions/checkout@v5
 - uses: micronaut-projects/setup-pyronaut@v1
+  with:
+    pyronaut-version: '{projectVersion}'
 - run: pyronaut install
 - run: pyronaut test
 ----
+
+`@v1` selects the version of the action, not of Pyronaut. Set `pyronaut-version` to the Pyronaut release the project
+uses, so that CI tests the same CLI and SDK as development; without it the job gets the action's default version.
 
 On other CI systems, install the CLI with uv or pipx, run `pyronaut setup`, and cache these directories between jobs,
 keyed on the Pyronaut version and on `pyproject.toml`:
