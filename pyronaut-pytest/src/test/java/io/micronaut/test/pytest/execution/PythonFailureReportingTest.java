@@ -145,6 +145,14 @@ class PythonFailureReportingTest {
 
         def test_group_raising_finalizer(first_cleanup, group_cleanup):
             pass
+
+
+        def test_raised_group_is_the_only_located_member():
+            try:
+                raise ExceptionGroup("inner", [KeyError("a")])
+            except ExceptionGroup as raised:
+                caught = raised
+            raise ExceptionGroup("outer", [KeyError("b"), caught])
         """;
 
     @TempDir
@@ -236,7 +244,7 @@ class PythonFailureReportingTest {
 
     @Test
     void unprintableFixtureErrorFailsOnlyItsTest() throws Exception {
-        List<Finished> results = run(FIXTURE_SOURCE, false, 7);
+        List<Finished> results = run(FIXTURE_SOURCE, false, 8);
 
         PythonAssertionError failure = failure(results, "test_unprintable_fixture_error");
         assertTrue(failure.getMessage().contains("Unprintable"), failure.getMessage());
@@ -250,7 +258,7 @@ class PythonFailureReportingTest {
 
     @Test
     void everyFailingFinalizerIsReported() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_two_finalizers_fail");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_two_finalizers_fail");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ValueError: first cleanup failed"), message);
@@ -262,7 +270,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aFinalizerCallingPytestFailKeepsItsLocation() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_fail_and_raise_finalizers");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_fail_and_raise_finalizers");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ValueError: first cleanup failed"), message);
@@ -273,7 +281,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aGroupMemberThatWasNeverRaisedIsReportedWithItsSiblings() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_group_with_a_constructed_member");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_group_with_a_constructed_member");
 
         String message = failure.getMessage();
         assertTrue(message.contains("[1] ValueError: raised first\n  at "), message);
@@ -285,7 +293,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aNestedGroupThatWasNeverRaisedListsItsMembers() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_nested_group_that_was_never_raised");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_nested_group_that_was_never_raised");
 
         String message = failure.getMessage();
         assertTrue(message.contains("[1] ExceptionGroup: inner"), message);
@@ -298,7 +306,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aGroupRaisedByAFinalizerKeepsWhereItWasRaised() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_group_raising_finalizer");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_group_raising_finalizer");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ExceptionGroup: cleanup group"), message);
@@ -306,6 +314,17 @@ class PythonFailureReportingTest {
         assertTrue(message.contains("KeyError: 'a'"), message);
         assertTrue(message.contains("KeyError: 'b'"), message);
         assertTrue(message.contains("test_failures.py:17 in first_cleanup"), message);
+    }
+
+    @Test
+    void aRaisedNestedGroupLocatesTheFailureWhenNoOtherMemberCan() throws Exception {
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 8), "test_raised_group_is_the_only_located_member");
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("test_failures.py:76 in test_raised_group_is_the_only_located_member"), message);
+        StackTraceElement top = failure.getStackTrace()[0];
+        assertEquals("test_raised_group_is_the_only_located_member", top.getMethodName());
+        assertEquals(76, top.getLineNumber());
     }
 
     private static PythonAssertionError failure(List<Finished> results, String testName) {
