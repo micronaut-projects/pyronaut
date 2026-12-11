@@ -32,14 +32,19 @@ For CPU-bound Python code, start with the default and increase the size towards 
 
 == Memory
 
-Each context holds its own interpreter, its own copy of every module the application imports and the objects those modules create, so the pool's memory grows with its size and with the application. Measure your own application, because the cost depends on what it imports. As an indication, in one review of a small web application on the JVM, the process used 791 MB idle and 857 MB after load without the pool, and 1,041 MB idle and 2,188 MB after load with the default pool: roughly 150 MB for each context in use.
+Each context holds its own interpreter, its own copy of every module the application imports and the objects those modules create, so the pool's memory grows with its size and with the application. Measure your own application, because the cost depends on what it imports. As an indication, in one review of a small web application on the JVM, the process used 791 MB idle and 857 MB after load without the pool, and 1,041 MB idle and 2,188 MB after load with the default pool. These are totals for the whole process, heap and non-heap memory included; the review did not record how many contexts were in use.
 
 Contexts beyond the pool add to that:
 
 * Each Netty event loop that runs `async def` routes gets a context of its own for its asyncio loop. `micronaut.python.pool.max-event-loop-contexts` caps how many event loops get one; `0`, the default, gives every event loop one.
 * The primary context, which the application starts with, exists whether or not the pool is enabled.
 
-Size the heap for the contexts that load can bring into use: the pool `size` plus the event-loop contexts, times the cost of one context, plus what the application needs without the pool. Set the maximum heap with `-Xmx`: `JAVA_TOOL_OPTIONS=-Xmx3g` for a JVM process, or `-Xmx3g` as an argument of a native executable, and check the memory under load before going to production. Contexts are created on demand, so a heap sized only for an idle application fails under load, not at startup. With `prestart` equal to `size`, the whole pool is created right after startup, so the memory it needs is in use, and any shortfall shows, before traffic arrives.
+A context uses both the managed heap and memory outside it, such as native memory and compiled code, so measure two things under representative load, with as many contexts in use as that load brings (the pool `size` plus the event-loop contexts):
+
+* the total memory of the process, which is what to size the container or host for;
+* the heap the process uses, which is what to base the maximum heap on, with headroom. `-Xmx` limits only the heap, not the non-heap memory the contexts also need, so leave room for that below the container limit.
+
+Set the maximum heap with `-Xmx`: `JAVA_TOOL_OPTIONS=-Xmx3g` for a JVM process, or `-Xmx3g` as an argument of a native executable. Contexts are created on demand, so memory sized only for an idle application can run out under load, not at startup. A `prestart` equal to `size` creates the pool's contexts on a background thread after startup, so their memory is in use soon after the application starts. Requests can arrive while they are still being created, and event-loop contexts, the application's imports and the requests themselves still add memory under load, so measure under load rather than at startup.
 
 Disable the pool for applications that deliberately keep everything in one context, for example when a Python library holds process-wide state:
 
