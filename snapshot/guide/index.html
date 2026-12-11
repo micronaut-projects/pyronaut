@@ -5027,7 +5027,7 @@ prestart = 1</code></pre>
 </dd>
 <dt class="hdlist1"><code>size</code></dt>
 <dd>
-<p>The number of additional contexts. <code>0</code> selects the default of twice the number of available processors. The runtime creates contexts lazily, and each one costs memory and start-up work.</p>
+<p>The number of additional contexts. <code>0</code> selects the default: half the number of available processors, at least 2 and at most 8. The runtime creates contexts lazily, and each one costs memory and start-up work.</p>
 </dd>
 <dt class="hdlist1"><code>warn-wait</code></dt>
 <dd>
@@ -5040,7 +5040,44 @@ prestart = 1</code></pre>
 </dl>
 </div>
 <div class="paragraph">
-<p>For CPU-bound Python code, start with a size close to the number of processors and increase it only when the wait warnings show that requests are queuing. For I/O-heavy code a larger pool can raise throughput, but keep it bounded by the concurrency the downstream systems can sustain.</p>
+<p>For CPU-bound Python code, start with the default and increase the size towards the number of processors only when the wait warnings show that requests are queuing. For I/O-heavy code a larger pool can raise throughput, but keep it bounded by the concurrency the downstream systems can sustain.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_memory">Memory</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Each context holds its own interpreter, its own copy of every module the application imports and the objects those modules create, so the pool&#8217;s memory grows with its size and with the application. Measure your own application, because the cost depends on what it imports. As an indication, in one review of a small web application on the JVM, the process used 791 MB idle and 857 MB after load without the pool, and 1,041 MB idle and 2,188 MB after load with the default pool. These are totals for the whole process, heap and non-heap memory included; the review did not record how many contexts were in use.</p>
+</div>
+<div class="paragraph">
+<p>Contexts beyond the pool add to that:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Each Netty event loop that runs <code>async def</code> routes gets a context of its own for its asyncio loop. <code>micronaut.python.pool.max-event-loop-contexts</code> caps how many event loops get one; <code>0</code>, the default, gives every event loop one.</p>
+</li>
+<li>
+<p>The primary context, which the application starts with, exists whether or not the pool is enabled.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>A context uses both the managed heap and memory outside it, such as native memory and compiled code, so measure two things under representative load, with as many contexts in use as that load brings (the pool <code>size</code> plus the event-loop contexts):</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>the total memory of the process, which is what to size the container or host for;</p>
+</li>
+<li>
+<p>the heap the process uses, which is what to base the maximum heap on, with headroom. <code>-Xmx</code> limits only the heap, not the non-heap memory the contexts also need, so leave room for that below the container limit.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Set the maximum heap with <code>-Xmx</code>: <code>JAVA_TOOL_OPTIONS=-Xmx3g</code> for a JVM process, or <code>-Xmx3g</code> as an argument of a native executable. Contexts are created on demand, so memory sized only for an idle application can run out under load, not at startup. A <code>prestart</code> equal to <code>size</code> creates the pool&#8217;s contexts on a background thread after startup, so their memory is in use soon after the application starts. Requests can arrive while they are still being created, and event-loop contexts, the application&#8217;s imports and the requests themselves still add memory under load, so measure under load rather than at startup.</p>
 </div>
 <div class="paragraph">
 <p>Disable the pool for applications that deliberately keep everything in one context, for example when a Python library holds process-wide state:</p>
