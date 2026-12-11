@@ -972,6 +972,56 @@ class DoctorChecksTest(unittest.TestCase):
                     self.assertIsNotNone(cli._test_resources_start_problem(session))
                     serve(404, "application/json", "{}")
                     self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    # a server that stops partway through its answer: a failed probe, so the Docker check applies
+                    class Truncating(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", "100")
+                            self.end_headers()
+                            self.wfile.write(b'["datasources')
+                            self.wfile.flush()
+                            self.close_connection = True
+
+                        def log_message(self, *args):
+                            pass
+
+                    truncating = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Truncating)
+                    threading.Thread(target=truncating.serve_forever, daemon=True).start()
+                    self.addCleanup(truncating.server_close)
+                    self.addCleanup(truncating.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{truncating.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
+                    # a redirect is not followed: the access token never reaches the address it names
+                    elsewhere = serve(200, "application/json", '["datasources.default.url"]')
+                    elsewhere_port = int(shared_settings.read_text(encoding="utf-8").split("\\:")[-1].split()[0])
+
+                    class Redirecting(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(307)
+                            self.send_header("Location", f"http://127.0.0.1:{elsewhere_port}/requirements/entries")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+
+                        def log_message(self, *args):
+                            pass
+
+                    redirecting = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+                    threading.Thread(target=redirecting.serve_forever, daemon=True).start()
+                    self.addCleanup(redirecting.server_close)
+                    self.addCleanup(redirecting.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{redirecting.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertEqual([], elsewhere)
+
                     # a test-resources server the launcher reuses, asked with the settings' access token
                     tokens = serve(200, "application/json", '["datasources.default.url"]')
                     self.assertTrue(session.attaches_to_running_server())

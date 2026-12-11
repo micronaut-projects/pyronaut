@@ -6,6 +6,7 @@ import filecmp
 import fnmatch
 from functools import lru_cache
 import hashlib
+import http.client
 import importlib.metadata
 import importlib.util
 import json
@@ -15983,6 +15984,13 @@ def _json_loads(data: str):
     return json.loads(data)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects: the request fails with the redirect's status instead of following it with its headers."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
 def _test_resources_server_reusable(settings_path: Path) -> bool:
     """Whether the server ``settings_path`` names is one the server launcher reuses rather than starting another.
 
@@ -16004,8 +16012,9 @@ def _test_resources_server_reusable(settings_path: Path) -> bool:
     token = settings.get("server.access.token")
     if token:
         request.add_header("Access-Token", token)
-    # localhost directly: a configured proxy must not answer for the server
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # localhost directly, and never anywhere else: a configured proxy must not answer for the server, and a redirect,
+    # which urllib would follow with the access token, is not a test-resources server answering
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     try:
         with opener.open(request, timeout=1) as response:
             if response.status != 200 or "application/json" not in (response.headers.get("Content-Type") or "").lower():
@@ -16014,7 +16023,8 @@ def _test_resources_server_reusable(settings_path: Path) -> bool:
     except urllib.error.HTTPError as error:
         error.close()
         return False
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
+        # a server stopping partway through its answer (IncompleteRead) is no server to reuse either
         return False
     return isinstance(entries, list) and all(isinstance(entry, str) for entry in entries)
 
