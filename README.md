@@ -246,7 +246,7 @@ Create `src/controllers.py`:
 from pyronaut import http
 
 
-@http.Get(value="/", produces=http.TEXT_PLAIN)
+@http.get(value="/", produces=http.TEXT_PLAIN)
 def index() -> str:
     return "Hello from Pyronaut"
 ```

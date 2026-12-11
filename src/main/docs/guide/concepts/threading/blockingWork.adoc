@@ -9,7 +9,7 @@ Blocking code is any code that makes the current thread wait: a database query, 
 |It already runs on the `io` executor.
 
 |Slow work that needs its own pool
-|`@scheduling.ExecuteOn(scheduling.BLOCKING)` or `@scheduling.ExecuteOn("my-pool")`
+|`@scheduling.execute_on(scheduling.BLOCKING)` or `@scheduling.execute_on("my-pool")`
 |Isolates the work from the shared `io` executor.
 
 |Blocking work in an `async def` route
@@ -34,29 +34,29 @@ Synchronous Python routes already run on the `io` executor, so this is the usual
 from pyronaut import http
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
     def __init__(self, repository: BookRepository):
         self.repository = repository
 
-    @http.Get("/{isbn}")
+    @http.get("/{isbn}")
     def find(self, isbn: str) -> Book | None:
         return self.repository.findByIsbn(isbn)   # blocking JDBC call is fine here
 ----
 
 == Choosing a different pool with `@ExecuteOn`
 
-Use `@scheduling.ExecuteOn` (`micronaut.scheduling.annotation.ExecuteOn`) to isolate slow work on the blocking executor or a custom pool. The `pyronaut.scheduling` facade also exports the executor names of `TaskExecutors` as constants, such as `scheduling.BLOCKING` and `scheduling.IO`:
+Use `@scheduling.execute_on` (`micronaut.scheduling.annotation.ExecuteOn`) to isolate slow work on the blocking executor or a custom pool. The `pyronaut.scheduling` facade also exports the executor names of `TaskExecutors` as constants, such as `scheduling.BLOCKING` and `scheduling.IO`:
 
 [source,python]
 ----
 from pyronaut import http, scheduling
 
 
-@http.Controller("/reports")
-@scheduling.ExecuteOn(scheduling.BLOCKING)
+@http.controller("/reports")
+@scheduling.execute_on(scheduling.BLOCKING)
 class ReportController:
-    @http.Get("/{year}")
+    @http.get("/{year}")
     def yearly(self, year: int) -> Report:
         return build_report(year)   # slow, runs on the blocking executor
 ----
@@ -72,7 +72,7 @@ n-threads = 4
 
 [source,python]
 ----
-@scheduling.ExecuteOn("reports")
+@scheduling.execute_on("reports")
 def yearly(self, year: int) -> Report:
     ...
 ----
@@ -90,7 +90,7 @@ import asyncio
 from pyronaut import http
 
 
-@http.Get("/report")
+@http.get("/report")
 async def report() -> Report:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, build_report)
@@ -114,7 +114,7 @@ Decorate a bean method with `@scheduling.Async` to start work and return immedia
 from pyronaut import context, scheduling
 
 
-@context.Singleton
+@context.singleton
 class Mailer:
     @scheduling.Async
     def send_welcome(self, address: str) -> None:

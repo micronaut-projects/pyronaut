@@ -13,13 +13,13 @@ import asyncio
 from pyronaut import http
 
 
-@http.Get("/slow-hello")
+@http.get("/slow-hello")
 async def slow_hello() -> str:
     await asyncio.sleep(0.5)   # does not block the event loop
     return "hello"
 ----
 
-The same works for controller methods and for methods of any `@context.Singleton` bean.
+The same works for controller methods and for methods of any `@context.singleton` bean.
 
 == Async HTTP clients
 
@@ -33,9 +33,9 @@ from typing import Annotated
 from pyronaut import context, http
 
 
-@http.client.Client("https://api.example.com")
+@http.client.client("https://api.example.com")
 class BackendClient(ABC):
-    @http.Get("/message")
+    @http.get("/message")
     @abstractmethod
     async def message(self) -> str:
         ...
@@ -44,7 +44,7 @@ class BackendClient(ABC):
 backend: Annotated[BackendClient, context.Inject]
 
 
-@http.Get("/proxy-message")
+@http.get("/proxy-message")
 async def proxy_message() -> str:
     return "proxied: " + await backend.message()
 ----
@@ -61,17 +61,17 @@ from pyronaut import context, http
 String = java.type("java.lang.String")
 
 
-@http.Controller("/demo")
+@http.controller("/demo")
 class DemoController:
     http_client: Annotated[http.client.HttpClient, context.Inject, http.client.Client("/")]
 
-    @http.Get("/exchange")
+    @http.get("/exchange")
     async def exchange(self) -> str:
         response = await self.http_client.exchange(http.HttpRequest.GET("/backend/message"), String)
         return "exchange: " + response.body()
 ----
 
-A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with `except` on the Java type, for example `except http.client.HttpClientResponseException as e:`. As with a blocking Java call, `except Exception` does not catch a Java exception; use the Java type, a Java superclass such as `java.lang.RuntimeException`, or `BaseException`.
+A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with `except` on the Java type, for example `except http.client.HttpClientResponseException as e:`. As with a blocking Java call, `except Exception` catches it too, because a Java exception is a Python `Exception`; see <<javaExceptions,Handle exceptions thrown by Java code>>.
 
 Any `CompletionStage` (such as a `CompletableFuture`) or Reactive Streams `Publisher` returned by a Java call is awaitable. A publisher awaits to its first item, so `await Mono.from_(publisher)` and `await Mono.from_(publisher).toFuture()` both work.
 
@@ -86,7 +86,7 @@ import asyncio
 from pyronaut import http
 
 
-@http.Get("/dashboard")
+@http.get("/dashboard")
 async def dashboard() -> dict:
     async with asyncio.TaskGroup() as group:
         orders = group.create_task(orders_client.recent())
