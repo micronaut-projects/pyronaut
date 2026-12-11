@@ -5291,6 +5291,8 @@ def _native_build_notices(*, docker_build: bool) -> list[str]:
 # failure, such as a daemon that is not running, a permission error or a timeout, says nothing about the image.
 _DOCKER_IMAGE_MISSING = re.compile(r"no such image|image not known", re.IGNORECASE)
 _NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAGE", "${PYRONAUT_NATIVE_BUILDER_IMAGE}"})
+# the parser directives Docker reads (https://docs.docker.com/reference/dockerfile/#parser-directives)
+_DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
 
 
 def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
@@ -5306,11 +5308,12 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
     except OSError:
         return False
     lines = text.splitlines()
-    # parser directives (# escape=`) come first, before any comment, blank line or instruction
+    # parser directives (# escape=`) come first, before any comment, blank line or instruction; a directive Docker
+    # does not know is a comment, so none after it is read
     escape = "\\"
     for line in lines:
         directive = re.match(r"\s*#\s*([A-Za-z]+)\s*=\s*(\S*)\s*$", line)
-        if directive is None:
+        if directive is None or directive.group(1).lower() not in _DOCKERFILE_PARSER_DIRECTIVES:
             break
         if directive.group(1).lower() == "escape" and directive.group(2) in {"\\", "`"}:
             escape = directive.group(2)

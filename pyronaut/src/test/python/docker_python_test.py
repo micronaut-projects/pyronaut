@@ -96,6 +96,11 @@ class DockerPythonTest(unittest.TestCase):
         self.assertEqual(expected, notice(f"# escape=\\\nFROM {image} AS builder\n", missing))
         # a backtick escape character continues the instruction instead
         self.assertEqual(expected, notice(f"# escape=`\nFROM --platform=linux/amd64 `\n    {image} AS builder\n", missing))
+        # after a directive Docker does not know, which is a comment, an escape directive is a comment too: the
+        # backslash still continues the instruction
+        self.assertEqual(expected, notice(f"# owner=platform\n# escape=`\nFROM --platform=linux/amd64 \\\n    {image} AS builder\n", missing))
+        # a known directive before it leaves it a directive
+        self.assertEqual(expected, notice(f"# syntax=docker/dockerfile:1\n# escape=`\nFROM --platform=linux/amd64 `\n    {image} AS builder\n", missing))
         # bytes that are not UTF-8, here a Latin-1 comment, do not stop the probe
         dockerfile.write_bytes(f"# Gr\xe9goire's builder\nFROM {image} AS builder\n".encode("latin-1"))
         with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
