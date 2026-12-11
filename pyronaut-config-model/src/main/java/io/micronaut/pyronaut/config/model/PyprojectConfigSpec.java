@@ -181,6 +181,13 @@ public final class PyprojectConfigSpec {
         List.of(),
         List.of()
     );
+    public static final FieldSpec PYRONAUT_BUILD_NATIVE_IMAGE_ARGS = stringArray(
+        "tool.pyronaut.build.native-image-args",
+        "Extra native-image arguments for every native build of the project; arguments after -- on the pyronaut build command line follow them.",
+        null,
+        List.of(),
+        List.of("tool.pyronaut.build.nativeImageArgs")
+    );
     public static final FieldSpec PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED = bool(
         "tool.pyronaut.build.python-bytecode.enabled",
         "Whether generated Python resources should include GraalPy bytecode caches.",
@@ -897,6 +904,7 @@ public final class PyprojectConfigSpec {
         PYRONAUT_DEPENDENCIES_ARTIFACT_EXCLUSIONS,
         PYRONAUT_PACKAGING_FORMAT,
         PYRONAUT_BUILD_NATIVE_BASE,
+        PYRONAUT_BUILD_NATIVE_IMAGE_ARGS,
         PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED,
         PYRONAUT_PROCESSOR_MODE,
         PYRONAUT_PROCESSOR_INCREMENTAL,

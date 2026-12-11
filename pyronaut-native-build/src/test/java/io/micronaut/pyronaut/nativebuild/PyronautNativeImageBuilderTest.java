@@ -73,6 +73,21 @@ class PyronautNativeImageBuilderTest {
     }
 
     @Test
+    void preservesTheHikariConnectionPoolAndItsMicronautConfiguration() throws Exception {
+        Path classpathEntry = tempDir.resolve("jdbc-hikari");
+        Files.createDirectories(classpathEntry.resolve("com/zaxxer/hikari"));
+        Files.createFile(classpathEntry.resolve("com/zaxxer/hikari/HikariConfig.class"));
+        Files.createDirectories(classpathEntry.resolve("io/micronaut/configuration/jdbc/hikari"));
+        Files.createFile(classpathEntry.resolve("io/micronaut/configuration/jdbc/hikari/DatasourceConfiguration.class"));
+
+        List<String> command = build(classpathEntry, false, false);
+
+        assertTrue(command.contains("-H:Preserve=package=com.zaxxer.hikari.*"));
+        assertTrue(command.contains("-H:Preserve=package=io.micronaut.configuration.jdbc.*"));
+        assertFalse(command.contains("-H:Preserve=package=io.micronaut.sql.*"));
+    }
+
+    @Test
     void preservesOnlyPackagesPresentOnTheEffectiveClasspath() throws Exception {
         Path classpathEntry = tempDir.resolve("jackson-core.jar");
         try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(classpathEntry))) {
