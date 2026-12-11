@@ -2892,6 +2892,104 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsUseOnlyNamesPythonAccepts() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-python-names");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.Source", """
+                package io.micronaut.http;
+
+                public class Source {
+                    public String $anchor;
+                    public String name;
+
+                    public Object $unbox() {
+                        return null;
+                    }
+
+                    public String value() {
+                        return name;
+                    }
+
+                    /**
+                     * Its constructor takes the enclosing instance, named by the compiler, and it has no generic signature.
+                     */
+                    public class Message {
+                        public Message(String text) {
+                        }
+                    }
+                }
+                """,
+            "io.micronaut.http.Kind", """
+                package io.micronaut.http;
+
+                public enum Kind {
+                    PLAIN, None, $SPECIAL
+                }
+                """,
+            "io.micronaut.core.async.Signal", """
+                package io.micronaut.core.async;
+
+                public class Signal {
+                }
+                """,
+            "io.micronaut.http.Emitter", """
+                package io.micronaut.http;
+
+                public class Emitter {
+                    public io.micronaut.core.async.Signal signal() {
+                        return null;
+                    }
+                }
+                """,
+            "io.micronaut.http.Only", """
+                package io.micronaut.http;
+
+                public enum Only {
+                    $ONLY
+                }
+                """,
+            "io.micronaut.http.annotation.Schema", """
+                package io.micronaut.http.annotation;
+
+                public @interface Schema {
+                    String $anchor() default "";
+                    String title() default "";
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-python-names");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(httpStub.contains("def __init__(self, arg0: Source, text: str) -> None"), httpStub);
+        assertTrue(httpStub.contains("    name: str"), httpStub);
+        assertTrue(httpStub.contains("def value(self) -> str"), httpStub);
+        assertTrue(httpStub.contains("    PLAIN = ..."), httpStub);
+        assertTrue(httpStub.contains("    None_ = ..."), httpStub);
+        // a type in a package whose name is a Python keyword is imported from the escaped module
+        assertTrue(httpStub.contains("from micronaut.core.async_ import Signal"), httpStub);
+        assertTrue(Files.exists(stubs.resolve("micronaut/core/async_/__init__.pyi")));
+        assertTrue(httpStub.contains("class Only(Enum):\n    ...\n"), httpStub);
+        String annotationStub = Files.readString(stubs.resolve("micronaut/http/annotation/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(annotationStub.contains("title: str = ..."), annotationStub);
+        try (var files = Files.walk(stubs)) {
+            for (Path stub : files.filter(file -> file.toString().endsWith(".pyi")).toList()) {
+                String text = Files.readString(stub, StandardCharsets.UTF_8);
+                assertFalse(text.contains("$"), () -> stub + " names a member Python cannot parse:\n" + text);
+            }
+        }
+    }
+
+    @Test
     void installGeneratesPythonIdeStubsAndVsCodeSettings() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.ofEntries(

@@ -80,7 +80,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "15";
+    private static final String GENERATOR_VERSION = "16";
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -749,11 +749,14 @@ final class PythonIdeStubGenerator {
             StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
             appendDocstring(enumStub, documentation.classDocumentation(), "    ");
             enumStub.append(nested);
-            model.fields().stream().filter(field -> field.flags().has(AccessFlag.ENUM)).forEach(field -> {
-                enumStub.append("    ").append(field.fieldName().stringValue()).append(" = ...\n");
+            model.fields().stream()
+                .filter(field -> field.flags().has(AccessFlag.ENUM) && isPythonIdentifier(field.fieldName().stringValue()))
+                .forEach(field -> {
+                enumStub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(" = ...\n");
                 appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
             });
-            if (!hasNested && model.fields().stream().noneMatch(field -> field.flags().has(AccessFlag.ENUM))) {
+            if (!hasNested && model.fields().stream()
+                .noneMatch(field -> field.flags().has(AccessFlag.ENUM) && isPythonIdentifier(field.fieldName().stringValue()))) {
                 enumStub.append("    ...\n");
             }
             return new TypeDescriptor(module, simpleName, enumStub.toString(),
@@ -785,10 +788,11 @@ final class PythonIdeStubGenerator {
         stub.append(nested);
         boolean members = hasNested;
         for (FieldModel field : model.fields().stream().sorted(Comparator.comparing(f -> f.fieldName().stringValue())).toList()) {
-            if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)) {
+            if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)
+                || !isPythonIdentifier(field.fieldName().stringValue())) {
                 continue;
             }
-            stub.append("    ").append(field.fieldName().stringValue()).append(": ");
+            stub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(": ");
             if (field.flags().has(AccessFlag.STATIC)) {
                 stub.append("ClassVar[");
             }
@@ -837,6 +841,7 @@ final class PythonIdeStubGenerator {
         model.methods().stream()
             .filter(method -> !method.methodName().equalsString("<init>") && !method.methodName().equalsString("<clinit>"))
             .filter(method -> method.flags().has(AccessFlag.PUBLIC) && !method.flags().has(AccessFlag.SYNTHETIC) && !method.flags().has(AccessFlag.BRIDGE))
+            .filter(method -> isPythonIdentifier(method.methodName().stringValue()))
             .sorted(Comparator.comparing((MethodModel method) -> method.methodName().stringValue()).thenComparing(method -> method.methodType().stringValue()))
             .forEach(method -> methodGroups.computeIfAbsent(
                 new MethodGroupKey(method.methodName().stringValue(), method.flags().has(AccessFlag.STATIC)),
@@ -940,9 +945,10 @@ final class PythonIdeStubGenerator {
         if (!(packageName.startsWith("io.micronaut") || packageName.startsWith("jakarta"))) {
             return;
         }
-        String mappedPackage = packageName.startsWith("io.micronaut")
+        // the module a stub is written to escapes keywords (io.micronaut.core.async is micronaut.core.async_)
+        String mappedPackage = escapePackageKeywords(packageName.startsWith("io.micronaut")
             ? "micronaut" + packageName.substring("io.micronaut".length())
-            : packageName;
+            : packageName);
         if (!mappedPackage.equals(module)) {
             imports.add(new ImportRef(mappedPackage, symbolName));
         }
@@ -979,6 +985,8 @@ final class PythonIdeStubGenerator {
             .filter(candidate -> candidate.flags().has(AccessFlag.PUBLIC))
             .filter(candidate -> candidate.methodTypeSymbol().parameterCount() == 0)
             .filter(candidate -> !candidate.methodName().equalsString("<init>") && !candidate.methodName().equalsString("<clinit>"))
+            // a member Python cannot name as a keyword argument ($anchor) is left out
+            .filter(candidate -> isPythonIdentifier(candidate.methodName().stringValue()))
             .sorted(Comparator
                 .comparing((MethodModel candidate) -> !candidate.methodName().equalsString("value"))
                 .thenComparing(candidate -> candidate.methodName().stringValue()))
@@ -1023,6 +1031,9 @@ final class PythonIdeStubGenerator {
             .toList();
         for (int index = 0; index < annotationMembers.size(); index++) {
             String memberName = annotationMembers.get(index).methodName().stringValue();
+            if (!isPythonIdentifier(memberName)) {
+                continue;
+            }
             String memberDocumentation = annotationMemberDocumentation(
                 documentation.methodDocumentation(memberName, 0, List.of()));
             if (memberDocumentation == null) {
@@ -1441,7 +1452,8 @@ final class PythonIdeStubGenerator {
         List<String> keywordArguments = new ArrayList<>();
         String positional = null;
         for (Method member : members) {
-            if (!Modifier.isPublic(member.getModifiers()) || member.isSynthetic() || member.getParameterCount() != 0) {
+            if (!Modifier.isPublic(member.getModifiers()) || member.isSynthetic() || member.getParameterCount() != 0
+                || !isPythonIdentifier(member.getName())) {
                 continue;
             }
             MappedType mappedType = mapAnnotationMemberType(member.getGenericReturnType(), currentModule, symbolRegistry);
@@ -1514,14 +1526,16 @@ final class PythonIdeStubGenerator {
         builder.append("class ").append(type.getSimpleName()).append("(Enum):\n");
         appendDocstring(builder, documentation, "    ");
         Object[] constants = type.getEnumConstants();
-        if (constants == null || constants.length == 0) {
+        List<String> names = constants == null ? List.of() : Arrays.stream(constants)
+            .map(constant -> ((Enum<?>) constant).name())
+            .filter(PythonIdeStubGenerator::isPythonIdentifier)
+            .toList();
+        if (names.isEmpty()) {
             builder.append("    ...\n");
             return builder.toString();
         }
-        for (Object constant : constants) {
-            builder.append("    ")
-                .append(((Enum<?>) constant).name())
-                .append(" = ...\n");
+        for (String name : names) {
+            builder.append("    ").append(escapeKeyword(name)).append(" = ...\n");
         }
         return builder.toString();
     }
@@ -1610,14 +1624,14 @@ final class PythonIdeStubGenerator {
         Arrays.sort(fields, Comparator.comparing(Field::getName));
         boolean emittedAny = false;
         for (Field field : fields) {
-            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic()) {
+            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic() || !isPythonIdentifier(field.getName())) {
                 continue;
             }
             MappedType mappedType = mapType(field.getGenericType(), currentModule, symbolRegistry, genericContext);
             imports.addAll(mappedType.imports());
             appendIndentedComment(builder, documentation.fieldDocumentation(field.getName()), "    ");
             builder.append("    ")
-                .append(field.getName())
+                .append(escapeKeyword(field.getName()))
                 .append(": ");
             if (Modifier.isStatic(field.getModifiers())) {
                 builder.append("ClassVar[").append(mappedType.rendered()).append("]");
@@ -1700,7 +1714,7 @@ final class PythonIdeStubGenerator {
             .thenComparing(method -> erasedDescriptor(method.getParameterTypes(), method.getReturnType())));
         Map<MethodGroupKey, List<Method>> grouped = new LinkedHashMap<>();
         for (Method method : methods) {
-            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge()) {
+            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge() || !isPythonIdentifier(method.getName())) {
                 continue;
             }
             grouped.computeIfAbsent(
@@ -1866,20 +1880,17 @@ final class PythonIdeStubGenerator {
         return String.join(", ", rendered);
     }
 
+    /**
+     * A parameter name Python accepts. A name that is no Python identifier is a compiler's
+     * ({@code this$0}, the enclosing instance) or one only Java can spell, so the parameter is
+     * positional and named by its index.
+     */
     private static String sanitizeParameterName(String candidate, int index) {
-        if (candidate == null || candidate.isBlank() || SYNTHETIC_PARAMETER_NAME.matcher(candidate).matches()) {
+        if (candidate == null || candidate.isBlank() || SYNTHETIC_PARAMETER_NAME.matcher(candidate).matches()
+            || !isPythonIdentifier(candidate)) {
             return "arg" + index;
         }
-        StringBuilder builder = new StringBuilder();
-        for (int i = 0; i < candidate.length(); i++) {
-            char ch = candidate.charAt(i);
-            if ((i == 0 && Character.isJavaIdentifierStart(ch)) || (i > 0 && Character.isJavaIdentifierPart(ch))) {
-                builder.append(ch);
-            } else {
-                builder.append('_');
-            }
-        }
-        String sanitized = builder.isEmpty() ? "arg" + index : builder.toString();
+        String sanitized = candidate;
         return switch (sanitized) {
             case "class", "def", "lambda", "from", "global", "nonlocal", "pass", "raise", "import", "return",
                 "in", "is", "or", "and", "not", "as", "if", "else", "elif", "while", "for", "with", "try",
@@ -2217,6 +2228,32 @@ final class PythonIdeStubGenerator {
         return Arrays.stream(module.split("\\."))
             .map(PythonIdeStubGenerator::escapeKeyword)
             .collect(Collectors.joining("."));
+    }
+
+    /**
+     * Whether {@code name} is a Python identifier: a letter or underscore, then letters, digits or
+     * underscores. Java also accepts {@code $}, which the compiler uses for synthetic names
+     * ({@code this$0}) and which some APIs use for members Python cannot name ({@code $anchor}).
+     *
+     * @param name The name
+     * @return Whether Python accepts it as an identifier
+     */
+    static boolean isPythonIdentifier(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        int first = name.codePointAt(0);
+        if (first != '_' && !Character.isUnicodeIdentifierStart(first)) {
+            return false;
+        }
+        for (int i = Character.charCount(first); i < name.length(); ) {
+            int codePoint = name.codePointAt(i);
+            if (codePoint != '_' && (!Character.isUnicodeIdentifierPart(codePoint) || Character.isIdentifierIgnorable(codePoint))) {
+                return false;
+            }
+            i += Character.charCount(codePoint);
+        }
+        return true;
     }
 
     static String escapeKeyword(String name) {
