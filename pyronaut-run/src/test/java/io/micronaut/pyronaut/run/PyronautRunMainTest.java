@@ -22,6 +22,38 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 class PyronautRunMainTest {
 
+    @Test
+    void readsTheTestResourcesClientSettingsFromTheEnvironmentWithoutOverridingSystemProperties() {
+        String uri = "micronaut.test.resources.server.uri";
+        String token = "micronaut.test.resources.server.access.token";
+        String timeout = "micronaut.test.resources.server.client.read.timeout";
+        Map<String, String> previous = new java.util.HashMap<>();
+        for (String name : List.of(uri, token, timeout)) {
+            previous.put(name, System.getProperty(name));
+            System.clearProperty(name);
+        }
+        try {
+            System.setProperty(uri, "http://from-the-command-line:1");
+            PyronautRunMain.applyTestResourcesClientProperties(Map.of(
+                "MICRONAUT_TEST_RESOURCES_SERVER_URI", "http://from-the-environment:2",
+                "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "secret",
+                "MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT", " "
+            ));
+            // the CLI keeps the token off the command line, so the launcher reads it from the environment
+            assertEquals("secret", System.getProperty(token));
+            assertEquals("http://from-the-command-line:1", System.getProperty(uri));
+            assertNull(System.getProperty(timeout));
+        } finally {
+            previous.forEach((name, value) -> {
+                if (value == null) {
+                    System.clearProperty(name);
+                } else {
+                    System.setProperty(name, value);
+                }
+            });
+        }
+    }
+
     @TempDir
     Path tempDir;
 

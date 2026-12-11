@@ -3665,6 +3665,9 @@ mode = "jvm"
                 self.assertNotIn(disabled, launch_text)
                 self.assertEqual("http://tr.example:8765", client_uri(launch_text, env))
                 self.assertIn("-Duser.timezone=UTC", env.get("JAVA_TOOL_OPTIONS", ""))
+                # the access token travels in the launcher's environment, never on its command line or in the trace
+                self.assertNotIn("secret", launch_text)
+                self.assertEqual("secret", env.get("MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN"))
 
                 # a malformed settings file, probed for real, counts as no server and does not stop the launch
                 settings = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
@@ -3678,6 +3681,34 @@ mode = "jvm"
                 launch_text, env = launch(project_dir)
                 self.assertNotIn(disabled, launch_text)
                 self.assertEqual(live_uri, client_uri(launch_text, env))
+                self.assertNotIn("project-token", launch_text)
+                self.assertEqual("project-token", env.get("MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN"))
+
+                # the probe and the launch use one reading of the file: rewriting it afterwards changes nothing
+                real_parse = cli._parse_properties_file
+                reads = []
+
+                def parse_then_replace(path):
+                    parsed = real_parse(path)
+                    reads.append(Path(path).resolve())
+                    if Path(path).resolve() == settings.resolve():
+                        settings.write_text("server.uri=http\\://unchecked.example\\:9\n", encoding="utf-8")
+                    return parsed
+
+                with patch.object(cli, "_parse_properties_file", side_effect=parse_then_replace):
+                    launch_text, env = launch(project_dir)
+                self.assertEqual(live_uri, client_uri(launch_text, env))
+                self.assertEqual(1, reads.count(settings.resolve()))
+                settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
+
+                # a Gradle build with shared-server = true still uses the project's settings, as the server does
+                (project_dir / "pyproject.toml").write_text(
+                    "[tool.pyronaut.test-resources]\nenabled = true\nshared-server = true\n", encoding="utf-8"
+                )
+                (project_dir / "build.gradle.kts").write_text("", encoding="utf-8")
+                self.assertEqual([settings, home / ".micronaut" / "test-resources" / "test-resources.properties"],
+                                 cli._test_resources_settings_candidates(project_dir))
+                (project_dir / "build.gradle.kts").unlink()
                 settings.unlink()
 
                 # a namespaced shared server: its settings live in ~/.micronaut/test-resources-<namespace>

@@ -1691,7 +1691,8 @@ def _build_java_delegate_invocation(
     jvm_args = _build_delegate_jvm_args(debug_vm, short_lived=short_lived)
     if (environment := _default_environment(command, args)) is not None:
         jvm_args.append(f"-Dmicronaut.environments={environment}")
-    jvm_args.extend(_build_test_resources_jvm_args(env_overrides))
+    # PyronautRunMain reads the access token from the environment, which carries env_overrides
+    jvm_args.extend(_build_test_resources_jvm_args(env_overrides, include_access_token=command != "run"))
     jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides))
 
     forwarded_args = _strip_orchestrator_only_args(
@@ -6167,7 +6168,11 @@ def _unescape_properties_value(value: str) -> str:
 
 
 def _test_resources_client_env_from_settings(path: Path) -> dict[str, str] | None:
-    settings = _parse_properties_file(path)
+    return _test_resources_client_env(_parse_properties_file(path))
+
+
+def _test_resources_client_env(settings: dict[str, str]) -> dict[str, str] | None:
+    """The client variables that parsed test-resources ``settings`` name, or ``None``."""
     if not settings:
         return None
 
@@ -8510,11 +8515,23 @@ def _with_launcher_jvm_options(
     return updated
 
 
-def _build_test_resources_jvm_args(env_overrides: dict[str, str] | None) -> list[str]:
+def _build_test_resources_jvm_args(
+    env_overrides: dict[str, str] | None,
+    *,
+    include_access_token: bool = True,
+) -> list[str]:
+    """The test-resources client settings as ``-D`` options.
+
+    Without ``include_access_token`` the access token is left out: the launcher reads it from
+    ``MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN`` in its environment instead, so it appears neither in the
+    process's command line, which other users of the machine can list, nor in the delegation trace.
+    """
     if not env_overrides:
         return []
     jvm_args: list[str] = []
     for env_name, property_name in _TEST_RESOURCES_ENV_TO_PROPERTY.items():
+        if not include_access_token and env_name == "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN":
+            continue
         value = env_overrides.get(env_name)
         if value is None:
             continue
@@ -11839,11 +11856,17 @@ def _test_resources_settings_candidates(project_dir: Path) -> list[Path]:
     A project with ``shared-server = true`` reads the settings where ``PyronautTestResourcesServerMain`` writes
     them: ``~/.micronaut/test-resources`` or, with ``shared-server-namespace``,
     ``~/.micronaut/test-resources-<namespace>``. Otherwise the project's own ``.micronaut/test-resources``
-    comes first, then the default shared directory.
+    comes first, then the default shared directory. As in ``PyronautTestResourcesServerMain``, a Gradle or Maven
+    build, or a project without ``pyproject.toml``, uses the project's own settings whatever ``pyproject.toml``
+    says about a shared server.
     """
     shared_default = Path.home() / ".micronaut" / "test-resources" / "test-resources.properties"
     project_settings = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
-    if not _read_pyproject_test_resources_shared(project_dir):
+    if (
+        _is_external_build_project(project_dir)
+        or not (project_dir / "pyproject.toml").is_file()
+        or not _read_pyproject_test_resources_shared(project_dir)
+    ):
         return [project_settings, shared_default]
     test_resources = _read_pyproject_test_resources_table(project_dir)
     namespace = None
@@ -11879,8 +11902,13 @@ def _run_test_resources_env_overrides(
         client = {name: os.environ[name] for name in _TEST_RESOURCES_ENV_TO_PROPERTY if (os.environ.get(name) or "").strip()}
     else:
         for settings_file in _test_resources_settings_candidates(project_dir):
-            if settings_file.is_file() and _test_resources_server_available(settings_file):
-                client = _test_resources_client_env_from_settings(settings_file)
+            # parsed once: the probe and the launch use the same values, even if the server rewrites the file
+            try:
+                settings = _parse_properties_file(settings_file)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if _test_resources_server_reachable(settings):
+                client = _test_resources_client_env(settings)
                 if client and client.get("MICRONAUT_TEST_RESOURCES_SERVER_URI"):
                     break
                 client = None
@@ -15965,6 +15993,11 @@ def _test_resources_server_available(settings_path: Path) -> bool:
         settings = _parse_properties_file(settings_path)
     except (OSError, UnicodeDecodeError, ValueError):
         return False
+    return _test_resources_server_reachable(settings)
+
+
+def _test_resources_server_reachable(settings: dict[str, str]) -> bool:
+    """Whether the server that parsed test-resources ``settings`` name accepts connections."""
     server_uri = settings.get("server.uri")
     if not server_uri:
         return False

@@ -56,6 +56,11 @@ public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
+    private static final Map<String, String> TEST_RESOURCES_CLIENT_PROPERTIES = Map.of(
+        "MICRONAUT_TEST_RESOURCES_SERVER_URI", "micronaut.test.resources.server.uri",
+        "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "micronaut.test.resources.server.access.token",
+        "MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT", "micronaut.test.resources.server.client.read.timeout"
+    );
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
     private static final String DEFAULT_CONFIG_DIR = "config";
     private static final String MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER = "micronaut.introspections.use.context.classloader";
@@ -161,6 +166,7 @@ public class PyronautRunMain implements Callable<Integer> {
         ResolvedProjectLayout layout;
         PyprojectModel model;
         try {
+            applyTestResourcesClientProperties(System.getenv());
             configureEnv(System.getenv());
             ResolvedProject project = resolveProject(root);
             model = project.model();
@@ -364,6 +370,26 @@ public class PyronautRunMain implements Callable<Integer> {
 
     protected void configureEnv(Map<String, String> env) {
 
+    }
+
+    /**
+     * Sets the test-resources client's system properties from the {@code MICRONAUT_TEST_RESOURCES_SERVER_*}
+     * variables of the environment, unless they are set already. The client reads only system properties, and
+     * the CLI passes the access token this way so that it stays out of the process's command line, which other
+     * users of the machine can list (#511).
+     *
+     * @param environment The process environment
+     */
+    static void applyTestResourcesClientProperties(Map<String, String> environment) {
+        for (Map.Entry<String, String> property : TEST_RESOURCES_CLIENT_PROPERTIES.entrySet()) {
+            if (System.getProperty(property.getValue()) != null) {
+                continue;
+            }
+            String value = environment.get(property.getKey());
+            if (value != null && !value.isBlank()) {
+                System.setProperty(property.getValue(), value.strip());
+            }
+        }
     }
 
     protected void resolveDefaultConfiguration(Path root, Path configDir) {
