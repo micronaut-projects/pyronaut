@@ -1102,7 +1102,7 @@ Example `pyproject.toml` test resources settings:
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds

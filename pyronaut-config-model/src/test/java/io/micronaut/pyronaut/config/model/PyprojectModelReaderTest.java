@@ -86,7 +86,7 @@ class PyprojectModelReaderTest {
         assertEquals(false, model.pyronaut().testResources().configured());
         assertEquals(Boolean.TRUE, model.pyronaut().testResources().enabled());
         assertEquals(Boolean.TRUE, model.pyronaut().testResources().inferClasspath());
-        assertEquals(Integer.valueOf(60), model.pyronaut().testResources().clientTimeout());
+        assertEquals(Integer.valueOf(600), model.pyronaut().testResources().clientTimeout());
         assertEquals(Boolean.FALSE, model.pyronaut().testResources().sharedServer());
         assertEquals("none", model.pyronaut().testResources().startupOptimization());
     }
