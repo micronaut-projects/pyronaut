@@ -467,18 +467,6 @@ def run(
                 f"{DEBUG_PYTHON_FLAG} runs the application on the JVM, whose launcher holds GraalPy's debug adapter; "
                 "remove --native"
             )
-        port_ok, error = _check_port_available(debug_python_port)
-        if not port_ok:
-            print(
-                f"Cannot enable {DEBUG_PYTHON_FLAG} because port {debug_python_port} is already in use."
-                + (f" ({error})" if error else ""),
-                file=sys.stderr,
-            )
-            return PRECONDITION_FAILED
-        forwarded_args = [
-            *_debug_python_args(debug_python_port, _debug_python_source_roots(forwarded_args)),
-            *forwarded_args,
-        ]
     # --type-check and --compile-static (and their negations) are processor
     # settings: they reach processing, not the application, the test runner or
     # the packager. Take them out before anything reads the arguments, so a
@@ -541,6 +529,20 @@ def run(
                 file=sys.stderr,
             )
             return PRECONDITION_FAILED
+
+    if debug_python_port is not None:
+        port_ok, error = _check_port_available(debug_python_port)
+        if not port_ok:
+            print(
+                f"Cannot enable {DEBUG_PYTHON_FLAG} because port {debug_python_port} is already in use."
+                + (f" ({error})" if error else ""),
+                file=sys.stderr,
+            )
+            return PRECONDITION_FAILED
+        # the roots come from the arguments the launcher dispatches on: processor flags are out of them
+        debug_args = _debug_python_args(debug_python_port, _debug_python_source_roots(forwarded_args))
+        forwarded_args = [*debug_args, *forwarded_args]
+        direct_source_args = [*debug_args, *direct_source_args]
 
     if command == "dev" and not _looks_like_direct_source_invocation(forwarded_args):
         default_source = _default_dev_source(forwarded_args)
@@ -5793,6 +5795,8 @@ def _resolve_packaging_format(project_dir: Path, args: Sequence[str]) -> str:
 
 
 def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
+    # after --, --mode, --jvm and --native are the application's arguments
+    args = _orchestrator_args(args)
     selected: str | None = None
     index = 0
     while index < len(args):
@@ -10179,16 +10183,32 @@ def _debug_python_source_roots(args: Sequence[str]) -> list[Path]:
         for token in _orchestrator_args(args):
             if token.startswith("-"):
                 continue
-            path = Path(token)
-            if path.suffix.lower() == ".py" and path.is_file():
-                candidates.append(path.parent)
-            elif path.is_dir():
-                candidates.append(path)
+            for path in _expand_source_selector(token):
+                if path.suffix.lower() == ".py" and path.is_file():
+                    candidates.append(path.parent)
+                elif path.is_dir():
+                    candidates.append(path)
     for candidate in candidates:
         resolved = candidate.resolve()
         if resolved.is_dir() and resolved not in roots:
             roots.append(resolved)
     return roots
+
+
+def _expand_source_selector(token: str) -> list[Path]:
+    """The paths a source selector names, matched as ``PyronautDevMain.addSourceSelector`` does.
+
+    A selector with ``*``, ``?`` or ``[`` is a pattern on the file names of its directory, which the
+    launcher expands when the shell did not, as for a quoted ``'../scripts/*.py'``.
+    """
+    selector = Path(token)
+    if not any(character in token for character in "*?["):
+        return [selector]
+    parent = selector.parent
+    if not parent.is_dir():
+        return [selector]
+    matches = sorted(path for path in parent.iterdir() if fnmatch.fnmatchcase(path.name, selector.name))
+    return matches or [selector]
 
 
 def _remove_debug_vm(args: list[str]) -> list[str]:

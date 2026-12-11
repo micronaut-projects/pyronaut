@@ -44,7 +44,7 @@ NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` sys
 }
 ----
 
-`debugServer` tells VS Code to connect to a debug adapter that is already running rather than start one, as the https://www.graalvm.org/latest/tools/dap/[GraalVM documentation of the debug adapter] shows. Start the application with `pyronaut dev --debug-python`, then run the configuration. If you chose another port, change `debugServer` to match.
+`debugServer` tells VS Code to connect to a debug adapter that is already running rather than start one, as the https://www.graalvm.org/latest/tools/dap/[GraalVM documentation of the debug adapter] shows. Start the application with `pyronaut dev --debug-python`, then run the configuration. If you chose another port, change `debugServer` to match: a later `pyronaut install` keeps the port you set.
 
 [[debugPythonPaths]]
 == Source paths and `breakpoint()`

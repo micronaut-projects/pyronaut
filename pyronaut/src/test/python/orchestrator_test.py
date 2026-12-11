@@ -6829,6 +6829,83 @@ additional-test-resources = ["test-fixtures"]
                 os.chdir(previous)
         self.assertEqual([work, work / "api"], roots)
 
+    def test_debug_python_expands_a_source_pattern_the_shell_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            (work / "scripts").mkdir()
+            (work / "scripts" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                roots = cli._debug_python_source_roots(["../scripts/*.py"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([work / "app", work / "scripts"], roots)
+
+    def _debug_python_direct_launch(self, argv, cwd):
+        """Runs ``pyronaut dev`` on direct sources from cwd and returns the launcher's arguments."""
+        started = []
+        native_dev = Path(cwd) / "pyronaut-dev"
+        native_dev.write_text("", encoding="utf-8")
+        native_dev.chmod(0o755)
+
+        def auto_restart(executable_path, command, args, env, *rest, **kwargs):
+            started.append(list(args))
+            return 0
+
+        previous = Path.cwd()
+        os.chdir(cwd)
+        try:
+            with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+            ), patch.object(cli, "_run_direct_source_with_auto_restart", side_effect=auto_restart):
+                exit_code = cli.run(
+                    argv,
+                    runner_with_env=lambda command_line, env=None: 0,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/java-home",
+                )
+        finally:
+            os.chdir(previous)
+        self.assertEqual(0, exit_code)
+        return started[0]
+
+    def test_debug_python_leaves_the_application_arguments_alone(self):
+        self.assertIsNone(cli._extract_build_mode_flag(["app.py", "--", "--mode=preview"]))  # noqa: SLF001
+        self.assertIsNone(cli._extract_build_mode_flag(["app.py", "--", "--native"]))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            args = self._debug_python_direct_launch(["dev", "--debug-python", "app.py", "--", "--mode=preview"], work)
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
+        self.assertEqual(["app.py", "--", "--mode=preview"], args[-3:])
+
+    def test_debug_python_names_the_script_directory_when_processor_flags_precede_it(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            project = work / "project"
+            (project / "src").mkdir(parents=True)
+            (project / "tests").mkdir()
+            (project / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+            (work / "scripts").mkdir()
+            (work / "scripts" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            args = self._debug_python_direct_launch(
+                ["dev", "--debug-python", "--type-check=error", "../scripts/hello.py"], project
+            )
+        self.assertIn(f"-Dgraalpy.context.source-roots={project},{work / 'scripts'}", args)
+        self.assertEqual("../scripts/hello.py", args[-1])
+
+    def test_debug_python_help_does_not_need_its_port(self):
+        with patch.object(cli, "_check_port_available", return_value=(False, "already in use")) as check, \
+                redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()):
+            exit_code = cli.run(["dev", "--debug-python", "--help"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="linux")
+
+        self.assertEqual(cli.SUCCESS, exit_code)
+        check.assert_not_called()
+        self.assertIn("--debug-python", stdout.getvalue())
+
     def test_debug_python_is_refused_outside_dev_and_with_the_native_toolchain(self):
         for argv, expected in (
             (["run", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),

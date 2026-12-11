@@ -36,7 +36,7 @@ class VsCodeLaunchWriterTest {
               "version": "0.2.0",
               "configurations": [
                 {"name": "User Launch", "type": "node-terminal", "request": "launch", "command": "user-command"},
-                {"name": "Pyronaut: Attach to Python", "type": "node", "request": "attach", "debugServer": 9999}
+                {"name": "Pyronaut: Attach to Python", "type": "python", "request": "launch"}
               ]
             }
             """);
@@ -48,9 +48,42 @@ class VsCodeLaunchWriterTest {
         assertTrue(launch.contains("\"name\":\"User Launch\""));
         assertTrue(launch.contains(
             "{\"name\":\"Pyronaut: Attach to Python\",\"type\":\"node\",\"request\":\"attach\",\"debugServer\":4711}"));
-        assertFalse(launch.contains("9999"));
+        assertFalse(launch.contains("\"type\":\"python\""));
 
         writer.ensureAttachPythonWritten(project);
         assertEquals(launch, Files.readString(launchFile));
+    }
+
+    @Test
+    void attachToPythonKeepsThePortSetForDebugPython(@TempDir Path project) throws Exception {
+        Path launchFile = project.resolve(".vscode/launch.json");
+        VsCodeLaunchWriter writer = new VsCodeLaunchWriter();
+        writer.ensureAttachPythonWritten(project);
+        // the user follows the guide for --debug-python=5678
+        Files.writeString(launchFile, Files.readString(launchFile).replace("\"debugServer\":4711", "\"debugServer\":5678"));
+
+        writer.ensureAttachPythonWritten(project);
+
+        assertTrue(Files.readString(launchFile).contains("\"debugServer\":5678"), Files.readString(launchFile));
+        // a value that is not a port is replaced by the default
+        Files.writeString(launchFile, Files.readString(launchFile).replace("\"debugServer\":5678", "\"debugServer\":true"));
+        writer.ensureAttachPythonWritten(project);
+        assertTrue(Files.readString(launchFile).contains("\"debugServer\":4711"), Files.readString(launchFile));
+    }
+
+    @Test
+    void attachToPythonKeepsAnEntryWithoutAName(@TempDir Path project) throws Exception {
+        Path launchFile = project.resolve(".vscode/launch.json");
+        Files.createDirectories(launchFile.getParent());
+        Files.writeString(launchFile, """
+            {"version": "0.2.0", "configurations": [{"type": "node"}, {"name": 7, "type": "node"}]}
+            """);
+
+        new VsCodeLaunchWriter().ensureAttachPythonWritten(project);
+
+        String launch = Files.readString(launchFile);
+        assertTrue(launch.contains("{\"type\":\"node\"}"), launch);
+        assertTrue(launch.contains("{\"name\":7,\"type\":\"node\"}"), launch);
+        assertTrue(launch.contains("\"debugServer\":4711"), launch);
     }
 }

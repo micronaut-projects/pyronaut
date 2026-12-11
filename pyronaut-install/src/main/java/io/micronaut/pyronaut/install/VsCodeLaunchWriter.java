@@ -76,8 +76,8 @@ final class VsCodeLaunchWriter {
     /**
      * Writes the configuration that attaches VS Code to GraalPy's Debug Adapter Protocol server, which
      * {@code pyronaut dev --debug-python} starts. VS Code connects to the running server through
-     * {@code debugServer}, as the GraalVM documentation of the debug adapter shows. Other configurations
-     * are kept.
+     * {@code debugServer}, as the GraalVM documentation of the debug adapter shows. A port set in an earlier
+     * configuration, for {@code --debug-python=<port>}, is kept, and so are other configurations.
      *
      * @param projectDir The project directory
      * @throws IOException If the file cannot be written
@@ -92,12 +92,19 @@ final class VsCodeLaunchWriter {
         if (configurations == null) {
             return;
         }
+        Object port = DEBUG_PYTHON_PORT;
+        for (Object candidate : configurations) {
+            if (isNamed(candidate, Set.of(ATTACH_PYTHON_NAME)) && candidate instanceof Map<?, ?> existing
+                && isPort(existing.get("debugServer"))) {
+                port = existing.get("debugServer");
+            }
+        }
         configurations.removeIf(candidate -> isNamed(candidate, Set.of(ATTACH_PYTHON_NAME)));
         Map<String, Object> attach = new LinkedHashMap<>();
         attach.put("name", ATTACH_PYTHON_NAME);
         attach.put("type", "node");
         attach.put("request", "attach");
-        attach.put("debugServer", DEBUG_PYTHON_PORT);
+        attach.put("debugServer", port);
         configurations.add(attach);
         write(launchFile, launch, configurations);
     }
@@ -143,7 +150,16 @@ final class VsCodeLaunchWriter {
     }
 
     private static boolean isNamed(Object candidate, Set<String> names) {
-        return candidate instanceof Map<?, ?> map && names.contains(map.get("name"));
+        // an entry the user has not finished may have no name; Set.of rejects contains(null)
+        return candidate instanceof Map<?, ?> map && map.get("name") instanceof String name && names.contains(name);
+    }
+
+    private static boolean isPort(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue() == number.intValue() && number.intValue() > 0 && number.intValue() < 65536;
+        }
+        // VS Code also accepts a variable such as ${input:port}
+        return value instanceof String text && !text.isBlank();
     }
 
     private static Map<String, Object> configuration(String name, String command) {
