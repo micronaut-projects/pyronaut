@@ -3,7 +3,9 @@ less of the operating system than a standalone interpreter does, so some package
 work in `graalpy` or CPython fail inside an application. This page lists the known limits and what to use instead.
 
 TIP: Check a package in the application, through a route or a `pyronaut test` test, not only in the `graalpy` of the
-virtual environment. The standalone interpreter has none of these limits.
+virtual environment. The limits on sockets, threads, subprocesses and native code come from the application's contexts,
+and the standalone interpreter does not have them. Some failures below, such as the SQLAlchemy import
+(https://github.com/micronaut-projects/pyronaut/issues/518[#518]), happen in standalone GraalPy as well.
 
 == Standard library
 
@@ -13,17 +15,27 @@ virtual environment. The standalone interpreter has none of these limits.
 |Sockets: `socket`, `select`, `ssl`, DNS lookups, and the clients built on them, such as `urllib.request`,
 `http.client`, `requests`, `httpx` and `aiohttp`
 |Not available. The context has no network access of its own (https://github.com/micronaut-projects/micronaut-core/issues/14725[micronaut-core#14725]).
-|`from pyronaut import requests` (see <<pyronautRequests,Pyronaut Requests>>), a declarative Micronaut HTTP client
-(`@http.client.client`), and Micronaut Data for databases.
+|`from pyronaut import requests` (see <<pyronautRequests,Pyronaut Requests>>) or a declarative Micronaut HTTP client
+(`@http.client.client`) for HTTP, Micronaut Data for databases, and for other TCP protocols `asyncio.open_connection()`
+in an `async def` route, which runs on the Netty-backed event loop and supports TLS; see
+<<asyncioApis,Supported asyncio APIs>>.
 
 |Threads: `threading.Thread`, `concurrent.futures.ThreadPoolExecutor`
 |Refused by default: starting a thread fails with an error that thread creation is not allowed. Set
 `graalpy.context.allow-create-thread = true` to allow it.
-|Micronaut executors and `@scheduling.executeOn`; see <<blockingWork,Running Blocking Code>>.
+|Micronaut executors and `@scheduling.execute_on(scheduling.BLOCKING)`; see <<blockingWork,Running Blocking Code>>.
 
 |`asyncio.run()` and starting your own event loop
-|Not needed, and it fails in a coroutine, as in CPython, because the application already runs an event loop.
-|`async def` routes and methods; see <<asyncAwait,Using async/await>>.
+|Fails both ways. In a coroutine it fails as in CPython, because the application already runs an event loop. In a
+synchronous route, with no loop running, the default selector loop it creates needs a socket pair, which the context
+cannot open.
+|`async def` routes and methods, which run on the application's event loop; see <<asyncAwait,Using async/await>>.
+
+|Subprocesses: `subprocess.run()`, `os.system()`, `asyncio.create_subprocess_exec()` and `_shell()`
+|Not available: starting a process fails in the context
+(https://github.com/micronaut-projects/micronaut-core/issues/14725[micronaut-core#14725]), and the event loop does
+not implement `subprocess_exec` or `subprocess_shell`.
+|Run the command outside the application, or start it from Java code in the project.
 
 |C extensions such as NumPy
 |Need `allow-native-access = true` under `[graalpy.context]`. GraalPy loads a native module in one context per
@@ -33,7 +45,8 @@ process unless native module isolation is enabled, which limits the context pool
 
 == Packages
 
-The table records what was observed with GraalPy 25.4.4. Check the
+The table records what was observed with GraalPy 25.4.4. Pyronaut now provisions GraalPy 25.6.5, and the packages have
+not all been retested with it. Check the
 https://www.graalvm.org/python/compatibility/[GraalPy package compatibility checker] for newer versions.
 
 |===

@@ -104,7 +104,8 @@ checked when the source is processed, before the server starts.
 |Add-on packages such as SQLAlchemy
 |Add-on packages such as SQLAlchemy or SQLModel
 |Micronaut Data repositories or JDBC from Python. Connection pools and transactions come from configuration.
-SQLAlchemy does not work yet; see <<pythonCompatibility,What Works Inside an Application>>.
+SQLAlchemy failed to import with GraalPy 25.4.4 and has not been retested with 25.6; see
+<<pythonCompatibility,What Works Inside an Application>>.
 
 |Testing
 |pytest with the Flask test client
