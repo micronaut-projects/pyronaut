@@ -1266,11 +1266,13 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             def hint(self, message):
                 self.lines.append(("hint", message))
 
-        def launch_messages(environments=()):
+        def launch_messages(command="run", args=()):
             console = Console()
             with patch.object(cli, "_progress_console", return_value=console):
-                cli._warn_native_extensions_without_native_access(self.project, environments)
+                cli._warn_native_extensions_without_native_access(self.project, command, args)
             return console.lines
+
+        docs = "(see https://pyronaut.io/docs/#packagesWithCExtensions)"
 
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GRAALPY_CONTEXT_")}
         with patch.dict(os.environ, clean_env, clear=True):
@@ -1289,9 +1291,27 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self._write_config("[graalpy.context]\nallow-native-access = true\n")
             self.assertEqual([], launch_messages())
 
-            # the environment variable overrides the file, as Micronaut orders them
+            # the environment variable overrides the file, as Micronaut orders them, and the fix names it
             with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
-                self.assertEqual(2, len(launch_messages()))
+                messages = launch_messages()
+                self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", messages[0][1])
+                self.assertEqual(("hint", f"fix: unset GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS or set it to true {docs}"), messages[1])
+                # a system property of the launch overrides the variable
+                self.assertEqual([], launch_messages("test", ["-Dgraalpy.context.allow-native-access=true"]))
+
+            # a system property of the launch overrides a file that disables native access
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            self.assertEqual([], launch_messages("test", ["-t", "-Dgraalpy.context.allow-native-access=true"]))
+            self.assertEqual(
+                ("hint", f"fix: set [graalpy.context] allow-native-access = true in config/application.toml {docs}"),
+                launch_messages()[1],
+            )
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            messages = launch_messages("run", ["-Dgraalpy.context.allow-native-access=false"])
+            self.assertEqual(
+                ("hint", f"fix: pass -Dgraalpy.context.allow-native-access=true instead of -Dgraalpy.context.allow-native-access=false {docs}"),
+                messages[1],
+            )
 
             # allow-all-access applies only where allow-native-access is set nowhere
             self._write_config("[graalpy.context]\nallow-all-access = true\nallow-native-access = false\n")
@@ -1299,16 +1319,42 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self._write_config("[graalpy.context]\nallow-all-access = true\n")
             self.assertEqual([], launch_messages())
 
-            # a file of an environment the launch activates, later environments first
+            # a file of an environment the launch activates, later environments first; a test runs in test first
             self._write_config("[micronaut.application]\nname = 'demo'\n")
             (self.project / "config" / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
             self.assertEqual(2, len(launch_messages()))
-            self.assertEqual([], launch_messages(("test",)))
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual([], launch_messages("test", ["-Dmicronaut.environments=integration"]))
             (self.project / "config" / "application-ci.properties").write_text("graalpy.context.allow-native-access=false\n", encoding="utf-8")
-            self.assertEqual(2, len(launch_messages(("test", "ci"))))
-            self.assertEqual([], launch_messages(("ci", "test")))
+            messages = launch_messages("test", ["-Dmicronaut.environments=ci"])
+            self.assertIn("but config/application-ci.properties disables graalpy.context.allow-native-access", messages[0][1])
+            self.assertEqual(
+                ("hint", f"fix: set graalpy.context.allow-native-access=true in config/application-ci.properties {docs}"),
+                messages[1],
+            )
+            self.assertEqual([], launch_messages("dev", ["-Dmicronaut.environments=ci,test"]))
             (self.project / "config" / "application-test.toml").unlink()
             (self.project / "config" / "application-ci.properties").unlink()
+
+            # the test resources are on the test classpath, after the application's
+            test_resources = cli._launch_resource_roots(self.project, "test")[-1]
+            self.assertNotEqual(self.project / "config", test_resources)
+            test_resources.mkdir(parents=True, exist_ok=True)
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(2, len(launch_messages("run")))
+            # the first file of a name on the classpath is the one Micronaut reads
+            (self.project / "config" / "application-test.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertEqual(2, len(launch_messages("test")))
+            (self.project / "config" / "application-test.toml").unlink()
+            (test_resources / "application-test.toml").unlink()
+
+            # a file the CLI cannot parse above the setting could change it, so nothing is predicted
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            (test_resources / "application-test.yml").write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(2, len(launch_messages("run")))
+            (test_resources / "application-test.yml").unlink()
 
             # the fix is given in the format of the file it names
             (self.project / "config" / "application.toml").unlink()
@@ -1325,7 +1371,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self.assertEqual(("test",), cli._launch_environments("test", []))
             self.assertEqual(("dev",), cli._launch_environments("dev", []))
             self.assertEqual((), cli._launch_environments("run", []))
-            self.assertEqual(("integration",), cli._launch_environments("test", ["-Dmicronaut.environments=integration"]))
+            self.assertEqual(("test", "integration"), cli._launch_environments("test", ["-Dmicronaut.environments=integration"]))
             self.assertEqual(("test", "ci"), cli._launch_environments("test", [], {"MICRONAUT_ENVIRONMENTS": "ci, test"}))
             with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
                 self.assertEqual(("prod",), cli._launch_environments("run", []))

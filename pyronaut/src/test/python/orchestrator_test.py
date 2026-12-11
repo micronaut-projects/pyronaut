@@ -13068,7 +13068,9 @@ java-version = 25
         patcher = patch.object(
             cli,
             "_warn_native_extensions_without_native_access",
-            side_effect=lambda project_dir, environments=(): checks.append((project_dir, tuple(environments))),
+            side_effect=lambda project_dir, command, args=(), env_overrides=None: checks.append(
+                (project_dir, cli._launch_environments(command, args, env_overrides))
+            ),
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -13106,7 +13108,7 @@ java-version = 25
                         platform_name="linux",
                         input_reader=lambda _timeout: "q",
                     )
-                self.assertEqual([(project_dir.resolve(), ("integration",))], checks)
+                self.assertEqual([(project_dir.resolve(), ("test", "integration"))], checks)
 
             # an external build, which installs through its own build
             checks = self._native_access_checks()
