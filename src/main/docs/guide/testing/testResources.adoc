@@ -15,6 +15,10 @@ enabled = true
 When enabled in a project, `pyronaut install` resolves a test-resources-server classpath and `pyronaut dev` or `pyronaut test` starts a server when needed.
 The CLI propagates test resources client settings to delegated JVM processes.
 
+The Test Resources client is only on the classpaths of `pyronaut dev` and `pyronaut test`, the commands that own a server.
+`pyronaut install` adds it to the development runtime and test classpaths, never to the runtime classpath that `pyronaut run` and packaged applications use.
+A client the project declares as a runtime dependency, as projects generated with test resources do, is moved to those classpaths too.
+
 For direct-source execution without a `pyproject.toml`, Pyronaut resolves the server and client only when runtime dependencies and inline runtime `@AppConfig` declarations identify a missing property supported by an inferred provider. This applies to direct `dev` and `test` only.
 
 == Lifecycle

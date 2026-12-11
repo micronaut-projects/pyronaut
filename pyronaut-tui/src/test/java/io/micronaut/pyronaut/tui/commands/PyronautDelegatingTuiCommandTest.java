@@ -584,12 +584,8 @@ class PyronautDelegatingTuiCommandTest {
         assertTrue(classpath.contains(viewsJar.toString()));
         assertFalse(classpath.contains(testResourcesClientJar.toString()));
         assertTrue(classpath.contains(project.resolve("__pyronaut__/classes").toAbsolutePath().normalize().toString()));
-        String testResourcesClientClasspath = commandLine.stream()
-            .filter(arg -> arg.startsWith("-Dpyronaut.dev.test.resources.client.classpath="))
-            .findFirst()
-            .orElseThrow()
-            .substring("-Dpyronaut.dev.test.resources.client.classpath=".length());
-        assertTrue(testResourcesClientClasspath.contains(testResourcesClientJar.toString()));
+        // run never loads the Test Resources client, which serves the server a dev or test session owns
+        assertTrue(commandLine.stream().noneMatch(arg -> arg.startsWith("-Dpyronaut.dev.test.resources.client.classpath=")), commandLine::toString);
     }
 
     @Test

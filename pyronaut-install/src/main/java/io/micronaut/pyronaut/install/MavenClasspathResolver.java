@@ -261,7 +261,23 @@ final class MavenClasspathResolver {
                                              boolean forceUpdates,
                                              DependencyProgressListener progressListener,
                                              Path projectDirectory) {
-        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true);
+        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true, false);
+    }
+
+    /**
+     * Resolves the runtime scope together with the Test Resources client, for a launch that uses Test Resources
+     * but has no development runtime of its own: a direct-source {@code dev} or {@code test}. The runtime scope
+     * itself never carries the client, which belongs to the development and test scopes only.
+     *
+     * @param model the launch model, with Test Resources enabled
+     * @param localRepositoryPath the local Maven repository
+     * @param progressListener the resolution progress listener, or {@code null}
+     * @return the runtime classpath with the client
+     */
+    ResolvedScopeDetails resolveRuntimeWithTestResourcesClientDetails(PyprojectModel model,
+                                                                     Path localRepositoryPath,
+                                                                     DependencyProgressListener progressListener) {
+        return resolveScopeDetails(model, InstallScope.RUNTIME, localRepositoryPath, false, false, progressListener, null, true, true);
     }
 
     ResolvedScopeDetails resolveTestResourcesProviderDetails(PyprojectModel model,
@@ -284,6 +300,7 @@ final class MavenClasspathResolver {
             forceUpdates,
             progressListener,
             null,
+            false,
             false
         );
     }
@@ -382,7 +399,8 @@ final class MavenClasspathResolver {
                                                      boolean forceUpdates,
                                                      DependencyProgressListener progressListener,
                                                      Path projectDirectory,
-                                                     boolean includeDefaultDependencies) {
+                                                     boolean includeDefaultDependencies,
+                                                     boolean withTestResourcesClient) {
         // Pass the configured repositories unchanged, also in offline mode. Maven
         // Resolver's enhanced local repository manager only serves artifacts whose
         // recorded origin repository (_remote.repositories) is part of the request,
@@ -427,6 +445,11 @@ final class MavenClasspathResolver {
                 );
             } else {
                 scopeCoordinates = coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
+                if (withTestResourcesClient) {
+                    LinkedHashSet<String> withClient = new LinkedHashSet<>(scopeCoordinates);
+                    addTestResourcesClient(withClient, model, managedVersions);
+                    scopeCoordinates = List.copyOf(withClient);
+                }
             }
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
@@ -684,15 +707,16 @@ final class MavenClasspathResolver {
         if (scope == InstallScope.RUNTIME) {
             LinkedHashSet<String> runtime = new LinkedHashSet<>();
             if (dependencies.runtime() != null) {
-                runtime.addAll(dependencies.runtime());
+                // The Test Resources client only works against a server that pyronaut dev or test owns, so it belongs
+                // to their scopes, not to the runtime of pyronaut run or a packaged application. Projects generated
+                // with test resources declare it as a runtime dependency; it moves to those scopes.
+                dependencies.runtime().stream()
+                    .filter(coordinate -> !isTestResourcesClientCoordinate(coordinate))
+                    .forEach(runtime::add);
             }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
-            String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
-            if (testResourcesClient != null) {
-                runtime.add(testResourcesClient);
-            }
             if (controlPanelProductionEnabled(model)) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
                 addDefaultCacheImplementationIfMissing(runtime, managedVersions);
@@ -706,6 +730,7 @@ final class MavenClasspathResolver {
             if (dependencies.developmentRuntime() != null) {
                 runtime.addAll(dependencies.developmentRuntime());
             }
+            addTestResourcesClient(runtime, model, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
             if (isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
@@ -723,6 +748,7 @@ final class MavenClasspathResolver {
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
         }
+        addTestResourcesClient(merged, model, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
         return List.copyOf(merged);
@@ -1127,6 +1153,35 @@ final class MavenClasspathResolver {
             }
         }
         return false;
+    }
+
+    /**
+     * Add the Test Resources client to the coordinates of a development or test scope, unless they already hold
+     * one: the client the runtime dependencies declare, which the runtime scope leaves out, or else the default
+     * client of a project with Test Resources enabled.
+     */
+    private void addTestResourcesClient(Set<String> coordinates,
+                                        PyprojectModel model,
+                                        Map<String, String> managedVersions) {
+        if (coordinates.stream().anyMatch(MavenClasspathResolver::isTestResourcesClientCoordinate)) {
+            return;
+        }
+        PyprojectModel.Dependencies dependencies = model.pyronaut() == null ? null : model.pyronaut().dependencies();
+        List<String> declared = dependencies == null || dependencies.runtime() == null
+            ? List.of()
+            : dependencies.runtime().stream().filter(MavenClasspathResolver::isTestResourcesClientCoordinate).toList();
+        if (!declared.isEmpty()) {
+            coordinates.addAll(declared);
+            return;
+        }
+        String client = testResourcesClientCoordinate(model, managedVersions);
+        if (client != null) {
+            coordinates.add(client);
+        }
+    }
+
+    private static boolean isTestResourcesClientCoordinate(String coordinate) {
+        return TEST_RESOURCES_CLIENT_MODULE.equals(moduleKey(coordinate));
     }
 
     private String testResourcesClientCoordinate(PyprojectModel model,

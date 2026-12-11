@@ -21,68 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 class PyronautRunMainTest {
+
     @TempDir
     Path tempDir;
-
-
-    @Test
-    void readsTheTestResourcesClientSettingsFromTheEnvironmentOnlyForTheServerItNames() {
-        String uri = "micronaut.test.resources.server.uri";
-        String token = "micronaut.test.resources.server.access.token";
-        String timeout = "micronaut.test.resources.server.client.read.timeout";
-        Map<String, String> previous = new java.util.HashMap<>();
-        for (String name : List.of(uri, token, timeout)) {
-            previous.put(name, System.getProperty(name));
-        }
-        Runnable clear = () -> List.of(uri, token, timeout).forEach(System::clearProperty);
-        try {
-            // the CLI keeps the token off the command line, so the launcher reads it from the environment
-            clear.run();
-            PyronautRunMain.applyTestResourcesClientProperties(Map.of(
-                "MICRONAUT_TEST_RESOURCES_SERVER_URI", "http://selected:2",
-                "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "secret",
-                "MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT", " "
-            ));
-            assertEquals("http://selected:2", System.getProperty(uri));
-            assertEquals("secret", System.getProperty(token));
-            assertNull(System.getProperty(timeout));
-
-            // the same server named on the command line: the environment completes its settings
-            clear.run();
-            System.setProperty(uri, "http://selected:2");
-            PyronautRunMain.applyTestResourcesClientProperties(Map.of(
-                "MICRONAUT_TEST_RESOURCES_SERVER_URI", "http://selected:2",
-                "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "secret"
-            ));
-            assertEquals("secret", System.getProperty(token));
-
-            // another server named on the command line: an inherited token is not sent to it
-            clear.run();
-            System.setProperty(uri, "http://other:3");
-            PyronautRunMain.applyTestResourcesClientProperties(Map.of(
-                "MICRONAUT_TEST_RESOURCES_SERVER_URI", "http://inherited:4",
-                "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "inherited-secret"
-            ));
-            assertEquals("http://other:3", System.getProperty(uri));
-            assertNull(System.getProperty(token));
-
-            // a token without the server it belongs to is not used either
-            clear.run();
-            System.setProperty(uri, "http://other:3");
-            PyronautRunMain.applyTestResourcesClientProperties(Map.of(
-                "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "inherited-secret"
-            ));
-            assertNull(System.getProperty(token));
-        } finally {
-            previous.forEach((name, value) -> {
-                if (value == null) {
-                    System.clearProperty(name);
-                } else {
-                    System.setProperty(name, value);
-                }
-            });
-        }
-    }
 
     @Test
     void externalPythonDefaultHonorsMarkerAndExplicitConfiguration() throws Exception {
