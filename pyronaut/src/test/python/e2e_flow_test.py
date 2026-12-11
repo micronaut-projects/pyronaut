@@ -184,6 +184,7 @@ class ReloadController:
             environment = {"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}
             install = self._run_cli("install", "--project-dir", str(project), extra_env=environment)
             self.assertEqual(0, install.returncode, install.stdout + install.stderr)
+            self._assert_ide_stubs_parse(project)
             port = self._allocate_port()
             process = subprocess.Popen(
                 self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
@@ -910,6 +911,22 @@ class ReloadController:
             "    assert True\n",
             encoding="utf-8",
         )
+
+    def _assert_ide_stubs_parse(self, project_dir: Path) -> None:
+        """Every editor stub generated from the application's real dependencies compiles as Python (#506).
+
+        Compiling also rejects what parsing accepts, such as a repeated parameter name.
+        """
+        stubs = sorted((project_dir / "__pyronaut__" / "ide-stubs").rglob("*.pyi"))
+        self.assertTrue(stubs, "install generated no editor stubs")
+        failures = []
+        for stub in stubs:
+            try:
+                compile(stub.read_text(encoding="utf-8"), str(stub), "exec", dont_inherit=True)
+            except SyntaxError as error:
+                failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
+        self.assertEqual([], failures)
+
     def _wait_for_http(self, url: str, timeout_seconds: int = 720) -> str:
         deadline = time.time() + timeout_seconds
         last_error: Exception | None = None

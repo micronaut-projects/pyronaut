@@ -2892,6 +2892,221 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsUseOnlyNamesPythonAccepts() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-python-names");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.Source", """
+                package io.micronaut.http;
+
+                public class Source {
+                    public String $anchor;
+                    public String name;
+                    public String \u037Avalue;
+
+                    public void set(String None, boolean True, boolean False) {
+                    }
+
+                    public void pair(String None, String None_, String self) {
+                    }
+
+                    public String __debug__;
+
+                    public void debug(boolean __debug__) {
+                    }
+
+                    public boolean __debug__() {
+                        return false;
+                    }
+
+                    public Object $unbox() {
+                        return null;
+                    }
+
+                    public String value() {
+                        return name;
+                    }
+
+                    /**
+                     * Its constructor takes the enclosing instance, named by the compiler, and it has no generic signature.
+                     */
+                    public class Message {
+                        public Message(String text) {
+                        }
+                    }
+                }
+                """,
+            "io.micronaut.http.Kind", """
+                package io.micronaut.http;
+
+                public enum Kind {
+                    PLAIN, None, None_, $SPECIAL
+                }
+                """,
+            "io.micronaut.core.async.Signal", """
+                package io.micronaut.core.async;
+
+                public class Signal {
+                }
+                """,
+            "io.micronaut.http.Emitter", """
+                package io.micronaut.http;
+
+                public class Emitter {
+                    public io.micronaut.core.async.Signal signal() {
+                        return null;
+                    }
+                }
+                """,
+            "io.micronaut.http.Flag", """
+                package io.micronaut.http;
+
+                public enum Flag {
+                    None
+                }
+                """,
+            "io.micronaut.http.Holder", """
+                package io.micronaut.http;
+
+                public class Holder {
+                    public String None;
+
+                    public static class None_ {
+                    }
+
+                    public @interface Tag {
+                        boolean self() default false;
+                    }
+                }
+                """,
+            "io.micronaut.http.Only", """
+                package io.micronaut.http;
+
+                public enum Only {
+                    $ONLY
+                }
+                """,
+            "io.micronaut.http.annotation.Schema", """
+                package io.micronaut.http.annotation;
+
+                public @interface Schema {
+                    String $anchor() default "";
+                    String title() default "";
+                }
+                """,
+            "io.micronaut.http.annotation.Marked", """
+                package io.micronaut.http.annotation;
+
+                public @interface Marked {
+                    boolean self();
+
+                    String None() default "";
+
+                    boolean __debug__() default false;
+
+                    String arg1() default "";
+
+                    String arg2() default "";
+
+                    /**
+                     * The literal member.
+                     */
+                    String None_() default "";
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-python-names");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(httpStub.contains("def __init__(self, arg0: Source, text: str) -> None"), httpStub);
+        assertTrue(httpStub.contains("    name: str"), httpStub);
+        assertTrue(httpStub.contains("def value(self) -> str"), httpStub);
+        assertTrue(httpStub.contains("    PLAIN = ..."), httpStub);
+        assertTrue(httpStub.contains("def set(self, None_: str, True_: bool, False_: bool) -> None"), httpStub);
+        // a signature never repeats a name, nor takes the receiver's
+        assertTrue(httpStub.contains("def pair(self, None_: str, arg1: str, arg2: str) -> None"), httpStub);
+        // Python never lets a stub bind __debug__: the parameter falls back to its position, the members are left out
+        assertTrue(httpStub.contains("def debug(self, arg0: bool) -> None"), httpStub);
+        assertFalse(httpStub.contains("__debug__"), httpStub);
+        // the nested type keeps its name; the field None has no free alias
+        assertTrue(httpStub.contains("class Holder:\n    class None_:"), httpStub);
+        assertFalse(httpStub.contains("    None_: str"), httpStub);
+        assertFalse(httpStub.contains("value: str"), httpStub);
+        // Kind declares None_ itself, so its None has no free alias; Flag.None_ resolves to Flag.None at runtime
+        assertTrue(httpStub.contains("class Kind(Enum):\n    PLAIN = ...\n    None_ = ...\n\n"), httpStub);
+        assertTrue(httpStub.contains("class Flag(Enum):\n    None_ = ...\n"), httpStub);
+        // a type in a package whose name is a Python keyword is imported from the escaped module
+        assertTrue(httpStub.contains("from micronaut.core.async_ import Signal"), httpStub);
+        assertTrue(Files.exists(stubs.resolve("micronaut/core/async_/__init__.pyi")));
+        assertTrue(httpStub.contains("class Only(Enum):\n    ...\n"), httpStub);
+        String annotationStub = Files.readString(stubs.resolve("micronaut/http/annotation/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(annotationStub.contains("title: str = ..."), annotationStub);
+        // members keep their own names; None has no free alias next to None_, and its docs go to None_
+        assertTrue(annotationStub.contains("def Marked(*, None_: str = ..., arg1: str = ..., arg2: str = ..., self: bool = ...)"), annotationStub);
+        assertTrue(annotationStub.contains(":param None_: The literal member."), annotationStub);
+        assertFalse(annotationStub.contains("__debug__"), annotationStub);
+        // a nested annotation's receiver takes a name its members leave free
+        assertTrue(httpStub.contains("def Tag(_self, *, self: bool = ...)"), httpStub);
+        try (var files = Files.walk(stubs)) {
+            for (Path stub : files.filter(file -> file.toString().endsWith(".pyi")).toList()) {
+                String text = Files.readString(stub, StandardCharsets.UTF_8);
+                assertFalse(text.contains("$"), () -> stub + " names a member Python cannot parse:\n" + text);
+            }
+        }
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    /**
+     * Compile every stub with Python, when a {@code python3} is on the path, which also rejects what
+     * parsing accepts, such as a repeated parameter name; the orchestrator e2e suite checks the stubs
+     * of real dependencies in any case.
+     */
+    private static void assertStubsParseWherePythonIsAvailable(Path stubs) throws Exception {
+        String script = """
+            import pathlib, sys
+            failures = []
+            for stub in sorted(pathlib.Path(sys.argv[1]).rglob("*.pyi")):
+                try:
+                    compile(stub.read_text(encoding="utf-8"), str(stub), "exec", dont_inherit=True)
+                except SyntaxError as error:
+                    failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
+            print("\\n".join(failures))
+            sys.exit(1 if failures else 0)
+            """;
+        // output goes to a file, so a stalled interpreter cannot block a read before the timeout applies
+        Path outputFile = Files.createTempFile("pyronaut-stub-compile", ".log");
+        try {
+            Process process;
+            try {
+                process = new ProcessBuilder("python3", "-I", "-c", script, stubs.toString())
+                    .redirectErrorStream(true)
+                    .redirectOutput(outputFile.toFile())
+                    .start();
+            } catch (IOException noPython) {
+                return;
+            }
+            boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue(finished, () -> "python3 did not compile the stubs within two minutes:\n" + output);
+            assertEquals(0, process.exitValue(), output);
+        } finally {
+            Files.deleteIfExists(outputFile);
+        }
+    }
+
+    @Test
     void installGeneratesPythonIdeStubsAndVsCodeSettings() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.ofEntries(
