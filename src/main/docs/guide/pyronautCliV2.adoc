@@ -17,7 +17,7 @@ This separation keeps dependency resolution, processing, run/test execution, and
 == Platform support
 
 Phase 1 supports macOS and Linux for the Pyronaut runtime commands. The
-`pyronaut create` command additionally supports Windows x64 and ARM64, through the
+`pyronaut create` command additionally supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
 published Micronaut Launch SDK.
 
 == Command syntax
@@ -254,7 +254,8 @@ runs the JVM distribution of Micronaut Launch (`micronaut-cli-<version>.zip`)
 instead. It runs on the JDK that `pyronaut setup` installs, as `JAVA_HOME`, so run
 `pyronaut setup` first. The JVM distribution is kept apart from a native one, in
 `~/.pyronaut/sdks/micronaut/<version>-jvm`, after the same SDKMAN lookup.
-Windows on ARM64 runs the Windows x64 native `mn.exe` under its x64 emulation.
+Windows on ARM64 runs the Windows x64 native `mn.exe` under x64 emulation, which needs Windows 11 on Arm or later:
+Windows 10 on Arm emulates only x86 applications.
 
 Downloads use the same proxy settings, retry behavior, and progress indicator
 as the rest of the CLI. The first download prints `Project Creation Tooling is
