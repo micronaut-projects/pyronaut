@@ -49,7 +49,7 @@ NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` sys
 [[debugPythonPaths]]
 == Source paths and `breakpoint()`
 
-The debugger reports each Python file at its path in GraalPy's virtual file system, under `/graalpy_vfs/src/`, rather than at its path on disk. A controller in `hello.py` is `/graalpy_vfs/src/hello.py`. A breakpoint that an editor sets on the file on disk therefore stays unverified and is never hit, and the editor cannot open the source of a paused frame. Reporting the files at their real paths is https://github.com/micronaut-projects/micronaut-core/issues/14721[micronaut-core#14721].
+The debugger reports each Python file at its path in GraalPy's virtual file system, under `/graalpy_vfs/src/`, rather than at its path on disk. A controller in `hello.py` is `/graalpy_vfs/src/hello.py`. A breakpoint that an editor sets on the file on disk therefore stays unverified and is never hit, and the editor cannot open the source of a paused frame. Reporting the files at their real paths is https://github.com/micronaut-projects/micronaut-core/issues/14721[micronaut-core#14721]: `pyronaut dev --debug-python` already passes the project's Python source and test directories (for direct sources, the working directory and the directories of the sources) as `graalpy.context.source-roots`, which a Micronaut runtime with that change uses to name each module after its file on disk. Runtimes without it ignore the setting.
 
 Until then, pause the code with a `breakpoint()` call:
 

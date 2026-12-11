@@ -141,6 +141,8 @@ _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
 DEBUG_PYTHON_FLAG = "--debug-python"
 # The port of GraalPy's Debug Adapter Protocol server, as in the GraalVM documentation.
 DEFAULT_DEBUG_PYTHON_PORT = 4711
+# Names Python modules after their files on disk (micronaut-projects/micronaut-core#14721).
+DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY = "graalpy.context.source-roots"
 _TEST_RESOURCES_ENV_TO_PROPERTY = {
     "MICRONAUT_TEST_RESOURCES_SERVER_URI": "micronaut.test.resources.server.uri",
     "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN": "micronaut.test.resources.server.access.token",
@@ -473,7 +475,10 @@ def run(
                 file=sys.stderr,
             )
             return PRECONDITION_FAILED
-        forwarded_args = [*_debug_python_args(debug_python_port), *forwarded_args]
+        forwarded_args = [
+            *_debug_python_args(debug_python_port, _debug_python_source_roots(forwarded_args)),
+            *forwarded_args,
+        ]
     # --type-check and --compile-static (and their negations) are processor
     # settings: they reach processing, not the application, the test runner or
     # the packager. Take them out before anything reads the arguments, so a
@@ -10133,7 +10138,7 @@ def _remove_debug_python(args: list[str]) -> list[str]:
     return normalized + application_args
 
 
-def _debug_python_args(port: int) -> list[str]:
+def _debug_python_args(port: int, source_roots: Sequence[Path] = ()) -> list[str]:
     """The arguments that start GraalPy's debug adapter in the application on the JVM.
 
     The adapter is an engine option of the application's own GraalPy engine,
@@ -10141,12 +10146,49 @@ def _debug_python_args(port: int) -> list[str]:
     property, which every engine in the process would read: the compiler's
     engine would then start a second server on the same port. The application
     does not wait for a debugger to attach.
+
+    The source roots let a Micronaut runtime that supports
+    graalpy.context.source-roots name each module after its file on disk
+    rather than its path in GraalPy's virtual file system, so a breakpoint an
+    editor sets on the file binds. A runtime without the setting ignores it.
     """
-    return [
+    args = [
         "--jvm",
         f"-Dgraalpy.engine.options.dap=127.0.0.1:{port}",
         "-Dgraalpy.engine.options.dap.Suspend=false",
     ]
+    if source_roots:
+        args.append(f"-D{DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY}={','.join(str(root) for root in source_roots)}")
+    return args
+
+
+def _debug_python_source_roots(args: Sequence[str]) -> list[Path]:
+    """The directories that hold the application's Python sources on disk.
+
+    A project names them in pyproject.toml; direct sources are read from the
+    working directory or the directories they are given in. Only existing
+    directories are returned, without duplicates.
+    """
+    roots: list[Path] = []
+    project_dir = Path(_extract_project_dir(args)).resolve()
+    if (project_dir / "pyproject.toml").is_file() and not _looks_like_direct_source_invocation(args):
+        layout = _read_pyproject_sources(project_dir)
+        candidates = [project_dir / layout.python_source_dir, project_dir / layout.python_test_dir]
+    else:
+        candidates = [Path.cwd()]
+        for token in _orchestrator_args(args):
+            if token.startswith("-"):
+                continue
+            path = Path(token)
+            if path.suffix.lower() == ".py" and path.is_file():
+                candidates.append(path.parent)
+            elif path.is_dir():
+                candidates.append(path)
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.is_dir() and resolved not in roots:
+            roots.append(resolved)
+    return roots
 
 
 def _remove_debug_vm(args: list[str]) -> list[str]:

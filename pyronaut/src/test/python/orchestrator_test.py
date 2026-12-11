@@ -6799,6 +6799,36 @@ additional-test-resources = ["test-fixtures"]
         # a polyglot.* system property would reach the compiler's engine too
         self.assertFalse(any("polyglot." in value for value in args))
 
+    def test_debug_python_names_the_python_source_roots_of_a_project(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir).resolve() / "demo"
+            (project_dir / "app").mkdir(parents=True)
+            (project_dir / "checks").mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                "[project]\nname = 'demo'\nversion = '1.0'\n\n"
+                "[tool.pyronaut.sources]\npython = 'app'\npython-test = 'checks'\n",
+                encoding="utf-8",
+            )
+            roots = cli._debug_python_source_roots(["--project-dir", str(project_dir)])  # noqa: SLF001
+            self.assertEqual([project_dir / "app", project_dir / "checks"], roots)
+            self.assertEqual(
+                f"-Dgraalpy.context.source-roots={project_dir / 'app'},{project_dir / 'checks'}",
+                cli._debug_python_args(4711, roots)[-1],  # noqa: SLF001
+            )
+
+    def test_debug_python_names_the_directories_of_direct_sources(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "api").mkdir()
+            (work / "api" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                roots = cli._debug_python_source_roots(["api/hello.py"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([work, work / "api"], roots)
+
     def test_debug_python_is_refused_outside_dev_and_with_the_native_toolchain(self):
         for argv, expected in (
             (["run", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),
@@ -6859,6 +6889,8 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(str(self._fake_dev_delegate_root / "bin" / "pyronaut-dev"), executable_path)
         self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
         self.assertIn("-Dgraalpy.engine.options.dap.Suspend=false", args)
+        # the working directory, then the directory of the source
+        self.assertIn(f"-Dgraalpy.context.source-roots={Path.cwd().resolve()},{Path(temp_dir).resolve()}", args)
         self.assertNotIn("--debug-python", args)
         self.assertEqual(str(source), args[-1])
 
