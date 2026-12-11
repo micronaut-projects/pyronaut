@@ -10134,6 +10134,120 @@ def _remove_debug_python(args: list[str]) -> list[str]:
     return normalized + application_args
 
 
+def _expand_source_selector(token: str) -> list[Path]:
+    """The paths a source selector names, expanded as ``PyronautDevMain.addSourceSelector`` expands them.
+
+    A selector with ``*``, ``?`` or ``[`` is a pattern, in the syntax of Java's ``glob:`` path matcher, on the
+    names in the directory it names.
+    """
+    selector = Path(token)
+    if not any(character in token for character in "*?["):
+        return [selector]
+    parent = selector.parent
+    pattern = _java_glob_regex(selector.name)
+    if pattern is None or not parent.is_dir():
+        return [selector]
+    try:
+        matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(path.name))
+    except OSError:
+        return [selector]
+    return matches or [selector]
+
+
+def _java_glob_regex(glob: str) -> re.Pattern[str] | None:
+    """A file name pattern of Java's ``glob:`` path matcher as a regular expression, or None when Java rejects it.
+
+    A port of the JDK's ``sun.nio.fs.Globs.toRegexPattern`` for a single name: ``{a,b}`` is a group of
+    alternatives, ``[!a]`` negates a class while ``^`` in one is literal, ``**`` crosses separators, and ``\\``
+    escapes the next character.
+    """
+    regex: list[str] = []
+    in_group = False
+    index = 0
+    length = len(glob)
+
+    def peek(position: int) -> str:
+        return glob[position] if position < length else ""
+
+    while index < length:
+        character = glob[index]
+        index += 1
+        if character == "\\":
+            if index == length:
+                return None
+            regex.append(re.escape(glob[index]))
+            index += 1
+        elif character == "[":
+            class_body: list[str] = []
+            if peek(index) == "^":
+                class_body.append("\\^")
+                index += 1
+            else:
+                if peek(index) == "!":
+                    class_body.append("^")
+                    index += 1
+                if peek(index) == "-":
+                    class_body.append("\\-")
+                    index += 1
+            has_range_start = False
+            last = ""
+            closed = False
+            while index < length:
+                character = glob[index]
+                index += 1
+                if character == "]":
+                    closed = True
+                    break
+                if character == "/":
+                    return None
+                if character == "-":
+                    if not has_range_start:
+                        return None
+                    end = peek(index)
+                    index += 1
+                    if end in ("", "]"):
+                        class_body.append("\\-")
+                        closed = end == "]"
+                        break
+                    if end < last:
+                        return None
+                    class_body.append("-" + re.escape(end))
+                    has_range_start = False
+                else:
+                    class_body.append(re.escape(character))
+                    has_range_start = True
+                    last = character
+            if not closed:
+                return None
+            regex.append("(?!/)[" + "".join(class_body) + "]")
+        elif character == "{":
+            if in_group:
+                return None
+            regex.append("(?:(?:")
+            in_group = True
+        elif character == "}" and in_group:
+            regex.append("))")
+            in_group = False
+        elif character == "," and in_group:
+            regex.append(")|(?:")
+        elif character == "*":
+            if peek(index) == "*":
+                regex.append(".*")
+                index += 1
+            else:
+                regex.append("[^/]*")
+        elif character == "?":
+            regex.append("[^/]")
+        else:
+            regex.append(re.escape(character))
+    if in_group:
+        return None
+    try:
+        return re.compile("".join(regex), re.DOTALL)
+    except re.error:
+        return None
+
+
 def _debug_python_args(port: int, source_roots: Sequence[Path] = ()) -> list[str]:
     """The arguments that start GraalPy's debug adapter in the application on the JVM.
 
@@ -10182,14 +10296,13 @@ def _debug_python_source_roots(args: Sequence[str]) -> list[Path]:
                 if token in _DIRECT_SOURCE_VALUE_OPTIONS or token == "--mode":
                     index += 1
                 continue
-            selector = Path(token)
-            if any(character in token for character in "*?[{"):
-                # a pattern the shell left alone, which the launcher expands in the directory it names
-                candidates.append(selector.parent)
-            elif selector.suffix.lower() == ".py" and selector.is_file():
-                candidates.append(selector.parent)
-            elif selector.is_dir():
-                candidates.append(selector)
+            # a pattern the shell left alone is expanded as the launcher expands it: a matched directory is a
+            # root of its own, as the launcher stages its files relative to it, and a matched file's is its parent
+            for path in _expand_source_selector(token):
+                if path.suffix.lower() == ".py" and path.is_file():
+                    candidates.append(path.parent)
+                elif path.is_dir():
+                    candidates.append(path)
     for candidate in candidates:
         resolved = candidate.resolve()
         if resolved.is_dir() and resolved not in roots:

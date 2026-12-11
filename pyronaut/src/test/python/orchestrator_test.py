@@ -6839,8 +6839,8 @@ additional-test-resources = ["test-fixtures"]
             os.chdir(work / "app")
             try:
                 roots = cli._debug_python_source_roots(["../scripts/*.py"])  # noqa: SLF001
-                # whatever the pattern's syntax, the root is the directory it names: in Java's glob syntax
-                # braces are alternatives, and [^a] is a class of ^ and a, which selects a.py
+                # in Java's glob syntax, which the launcher uses, braces are alternatives, and [^a] is a class
+                # of ^ and a, which selects a.py
                 braced = cli._debug_python_source_roots(["../scripts/{hello,world}*.py"])  # noqa: SLF001
                 (work / "scripts" / "hello.py").rename(work / "scripts" / "a.py")
                 caret = cli._debug_python_source_roots(["../scripts/[^a].py"])  # noqa: SLF001
@@ -6849,6 +6849,42 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual([work / "app", work / "scripts"], roots)
         self.assertEqual([work / "app", work / "scripts"], braced)
         self.assertEqual([work / "app", work / "scripts"], caret)
+
+    def test_debug_python_roots_a_directory_a_source_pattern_selects_at_that_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            for service in ("api-one", "api-two", "web"):
+                (work / "services" / service).mkdir(parents=True)
+                (work / "services" / service / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                roots = cli._debug_python_source_roots(["../services/api-*"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        # the launcher stages api-one/handler.py as handler.py: the debugger finds it under api-one
+        self.assertEqual([work / "app", work / "services" / "api-one", work / "services" / "api-two"], roots)
+
+    def test_source_patterns_match_as_the_java_glob_matcher_does(self):
+        names = ["a.py", "b.py", "^.py", "-.py", "a*.py", "ab.py", "*.py", ".py", "api-one", "web-x"]
+        # what java.nio's glob: path matcher selects, and None where it rejects the pattern
+        for glob, expected in (
+            ("[^a].py", ["a.py", "^.py"]),
+            ("[!a].py", ["b.py", "^.py", "-.py", "*.py"]),
+            ("[-a].py", ["a.py", "-.py"]),
+            ("{api,web}-*", ["api-one", "web-x"]),
+            ("a\\*.py", ["a*.py"]),
+            ("[*].py", ["*.py"]),
+            ("[.]py", [".py"]),
+            ("[]].py", None),
+            ("[c-a].py", None),
+            ("[^-].py", None),
+            ("{a,b", None),
+        ):
+            with self.subTest(glob=glob):
+                pattern = cli._java_glob_regex(glob)  # noqa: SLF001
+                self.assertEqual(expected, None if pattern is None else [name for name in names if pattern.fullmatch(name)])
 
     def test_debug_python_does_not_read_option_values_as_sources(self):
         with tempfile.TemporaryDirectory() as temp_dir:
