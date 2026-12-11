@@ -1055,7 +1055,7 @@ def _delegate(
                 return PRECONDITION_FAILED
             env = _merge_env_overrides(env, env_overrides)
             env = _apply_project_virtualenv(env, project_dir)
-            env = _apply_test_resources_disabled_java_tool_options(env, project_dir, args, env_overrides)
+            env = _apply_test_resources_disabled_java_tool_options(env, project_dir, args, env_overrides, command=command)
             if command == "test":
                 env = _with_launcher_jvm_options(env, executable_path, _SHORT_LIVED_JVM_FLAGS)
             forwarded_args = _strip_orchestrator_only_args(
@@ -1085,7 +1085,7 @@ def _delegate(
             env = _merge_env_overrides(env, env_overrides)
             project_dir = Path(_extract_project_dir(args)).resolve()
             env = _apply_project_virtualenv(env, project_dir)
-            env = _apply_test_resources_disabled_java_tool_options(env, project_dir, args, env_overrides)
+            env = _apply_test_resources_disabled_java_tool_options(env, project_dir, args, env_overrides, command=command)
             env = _with_launcher_jvm_options(env, executable_path, _SHORT_LIVED_JVM_FLAGS)
             return runner(command_line, env) or SUCCESS
 
@@ -1690,7 +1690,7 @@ def _build_java_delegate_invocation(
     if (environment := _default_environment(command, args)) is not None:
         jvm_args.append(f"-Dmicronaut.environments={environment}")
     jvm_args.extend(_build_test_resources_jvm_args(env_overrides))
-    jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides))
+    jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides, command=command))
 
     forwarded_args = _strip_orchestrator_only_args(
         [value for value in args if value not in {"--jvm", "--native"}]
@@ -11553,7 +11553,7 @@ def _pyronaut_run_native_command_line(
     command_line = [
         executable_path,
         control_panel_property,
-        *_test_resources_disabled_jvm_args(project_dir, args, env_overrides),
+        *_test_resources_disabled_jvm_args(project_dir, args, env_overrides, command=command),
         f"-Djava.class.path={classpath}",
         *_strip_orchestrator_only_args([value for value in args if value not in {"--jvm", "--native"}]),
     ]
@@ -11825,10 +11825,33 @@ def _test_resources_disabled_jvm_args(
     project_dir: Path,
     args: Sequence[str] = (),
     env_overrides: dict[str, str] | None = None,
+    *,
+    command: str | None = None,
 ) -> list[str]:
-    if not _test_resources_client_disabled(project_dir, args, env_overrides):
-        return []
-    return list(_TEST_RESOURCES_DISABLED_JVM_ARGS)
+    if _test_resources_client_disabled(project_dir, args, env_overrides):
+        return list(_TEST_RESOURCES_DISABLED_JVM_ARGS)
+    if command == "run" and not _test_resources_server_configured(project_dir, env_overrides):
+        return list(_TEST_RESOURCES_DISABLED_JVM_ARGS)
+    return []
+
+
+def _test_resources_server_configured(project_dir: Path, env_overrides: dict[str, str] | None = None) -> bool:
+    """Whether ``pyronaut run`` has a test-resources server to talk to.
+
+    ``run`` starts no test-resources session, so the client would otherwise fall back to a settings file
+    that may name a server that has long since exited, and fail with "Test resource service is not
+    available" (#511). A server named by ``MICRONAUT_TEST_RESOURCES_SERVER_URI`` counts as configured; one
+    named by the settings of the project, or of the user's shared server, counts only while it accepts
+    connections.
+    """
+    for source in (env_overrides or {}, os.environ):
+        if (source.get("MICRONAUT_TEST_RESOURCES_SERVER_URI") or "").strip():
+            return True
+    settings_files = (
+        project_dir / ".micronaut" / "test-resources" / "test-resources.properties",
+        Path.home() / ".micronaut" / "test-resources" / "test-resources.properties",
+    )
+    return any(path.is_file() and _test_resources_server_available(path) for path in settings_files)
 
 
 def _apply_test_resources_disabled_java_tool_options(
@@ -11836,9 +11859,11 @@ def _apply_test_resources_disabled_java_tool_options(
     project_dir: Path,
     args: Sequence[str],
     env_overrides: dict[str, str] | None,
+    *,
+    command: str | None = None,
 ) -> dict[str, str] | None:
     """Disable the client for delegates launched without explicit JVM arguments."""
-    disabled_args = _test_resources_disabled_jvm_args(project_dir, args, env_overrides)
+    disabled_args = _test_resources_disabled_jvm_args(project_dir, args, env_overrides, command=command)
     if not disabled_args:
         return env
     updated = dict(env or os.environ)

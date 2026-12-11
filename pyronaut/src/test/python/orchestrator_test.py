@@ -3609,6 +3609,36 @@ mode = "jvm"
         self.assertFalse(any(cmd[:2] == ["/tmp/pyronaut-test-resources-server", "start"] for cmd in executed))
         self.assertFalse(any(cmd[:2] == ["/tmp/pyronaut-test-resources-server", "stop"] for cmd in executed))
 
+    def test_run_disables_the_test_resources_client_unless_a_server_is_reachable(self):
+        disabled = "-Dmicronaut.test.resources.enabled=false"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "enabled"
+            project_dir.mkdir()
+            self._write_test_resources_enabled(project_dir, enabled=True)
+            home = Path(temp_dir) / "home"
+            home.mkdir()
+            environment = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+            with patch.dict(os.environ, environment, clear=True), patch.object(Path, "home", return_value=home):
+                # no server: run starts none, so a stale settings file must not be followed
+                self.assertIn(disabled, cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
+                # dev and test own a session, so they keep the client
+                self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="dev"))  # noqa: SLF001
+                self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="test"))  # noqa: SLF001
+                # an explicit server URI is used as configured
+                self.assertEqual([], cli._test_resources_disabled_jvm_args(  # noqa: SLF001
+                    project_dir, env_overrides={"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:1234"}, command="run"))
+                with patch.dict(os.environ, {"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:1234"}):
+                    self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
+                # a settings file counts only while its server accepts connections
+                for settings_dir in (project_dir / ".micronaut" / "test-resources", home / ".micronaut" / "test-resources"):
+                    settings_dir.mkdir(parents=True)
+                    (settings_dir / "test-resources.properties").write_text("server.uri=http://localhost:1\n", encoding="utf-8")
+                    with patch.object(cli, "_test_resources_server_available", return_value=False):
+                        self.assertIn(disabled, cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
+                    with patch.object(cli, "_test_resources_server_available", return_value=True):
+                        self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
+                    (settings_dir / "test-resources.properties").unlink()
+
     _TEST_RESOURCES_CLIENT_JARS = (
         "micronaut-test-resources-client-4.1.0.jar",
         "micronaut-test-resources-core-4.1.0.jar",
