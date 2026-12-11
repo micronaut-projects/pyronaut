@@ -1095,7 +1095,7 @@ def _delegate(
             if command == "test":
                 env = _with_launcher_jvm_options(env, executable_path, _SHORT_LIVED_JVM_FLAGS)
             forwarded_args = _strip_orchestrator_only_args(
-                [value for value in args if value not in {"--jvm", "--native"}]
+                _without_mode_flags(args)
             )
             command_line = [executable_path, *forwarded_args]
             if _delegation_trace_enabled():
@@ -1126,7 +1126,7 @@ def _delegate(
             return runner(command_line, env) or SUCCESS
 
     if command in {"dev", "run", "test"}:
-        launcher_args = [value for value in args if value not in {"--jvm", "--native"}]
+        launcher_args = _without_mode_flags(args)
         return _delegate_via_java(
             command,
             launcher_args,
@@ -1192,7 +1192,7 @@ def _delegate_direct_source(
     debug_vm: bool = False,
 ) -> int:
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
     try:
         # Select the launcher from the original arguments: forwarded_args no
@@ -1226,11 +1226,7 @@ def _delegate_direct_source(
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
-    forwarded_args = [
-        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
-        for value in forwarded_args
-        if value not in {"--jvm", "--native"}
-    ]
+    forwarded_args = _direct_source_forwarded_args(forwarded_args)
     command_line = _direct_source_command_line(executable_path, jvm_args, forwarded_args)
     if _delegation_trace_enabled():
         print(shlex.join(command_line), file=sys.stderr)
@@ -1472,11 +1468,7 @@ def _run_direct_source_with_auto_restart(
         watch_debounce_seconds = 0.0
 
     direct_args = _strip_orchestrator_only_args(args)
-    forwarded_args = [
-        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
-        for value in direct_args
-        if value not in {"--jvm", "--native"}
-    ]
+    forwarded_args = _direct_source_forwarded_args(direct_args)
     try:
         command_line = _direct_source_command_line(
             executable_path,
@@ -1729,7 +1721,7 @@ def _build_java_delegate_invocation(
     jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides))
 
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
     command_line = [java_exec, *jvm_args, "-cp", classpath, JAVA_MAIN_BY_COMMAND[command], *forwarded_args]
     if debug_vm:
@@ -7271,7 +7263,7 @@ def _build_test_reload_invocation(
         return command_line, env
     command_line, env = _build_java_delegate_invocation(
         "test",
-        [value for value in args if value not in {"--jvm", "--native"}],
+        _without_mode_flags(args),
         resolver,
         debug_vm=debug_vm,
         env_overrides=env_overrides,
@@ -7496,7 +7488,7 @@ def _build_dev_delegate_invocation(
         java_home_provider=java_home_provider,
     )
     if dev_command_line is not None:
-        dev_command_line = [value for value in dev_command_line if value not in {"--jvm", "--native"}]
+        dev_command_line = _without_mode_flags(dev_command_line)
         # _pyronaut_dev_native_command_line adds the selected Control Panel
         # modules for the "dev" classpath command.
         command_index = dev_command_line.index("run")
@@ -10207,8 +10199,49 @@ def _expand_source_selector(token: str) -> list[Path]:
     parent = selector.parent
     if not parent.is_dir():
         return [selector]
-    matches = sorted(path for path in parent.iterdir() if fnmatch.fnmatchcase(path.name, selector.name))
+    pattern = _java_glob_pattern(selector.name)
+    matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(path.name))
     return matches or [selector]
+
+
+def _java_glob_pattern(glob: str) -> re.Pattern[str]:
+    """A file name glob in the syntax of Java's ``glob:`` path matcher, which the launcher uses.
+
+    Unlike ``fnmatch``: ``{a,b}`` is a group of alternatives, ``[!a]`` negates a class, and ``\\`` escapes
+    the next character.
+    """
+    regex: list[str] = []
+    index = 0
+    in_group = False
+    while index < len(glob):
+        character = glob[index]
+        if character == "\\" and index + 1 < len(glob):
+            regex.append(re.escape(glob[index + 1]))
+            index += 2
+            continue
+        if character == "*":
+            regex.append("[^/]*")
+        elif character == "?":
+            regex.append("[^/]")
+        elif character == "[" and (end := glob.find("]", index + 2)) > index:
+            body = glob[index + 1:end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            regex.append("[" + body.replace("\\", "\\\\") + "]")
+            index = end + 1
+            continue
+        elif character == "{" and not in_group:
+            regex.append("(?:")
+            in_group = True
+        elif character == "}" and in_group:
+            regex.append(")")
+            in_group = False
+        elif character == "," and in_group:
+            regex.append("|")
+        else:
+            regex.append(re.escape(character))
+        index += 1
+    return re.compile("".join(regex))
 
 
 def _remove_debug_vm(args: list[str]) -> list[str]:
@@ -10476,6 +10509,22 @@ def _split_application_args(args: Sequence[str]) -> tuple[list[str], list[str]]:
 
 def _orchestrator_args(args: Sequence[str]) -> list[str]:
     return _split_application_args(args)[0]
+
+
+def _without_mode_flags(args: Sequence[str]) -> list[str]:
+    """Remove ``--jvm`` and ``--native`` from the options; after ``--`` they belong to the application."""
+    option_args, application_args = _split_application_args(args)
+    return [value for value in option_args if value not in {"--jvm", "--native"}] + application_args
+
+
+def _direct_source_forwarded_args(args: Sequence[str]) -> list[str]:
+    """The launcher arguments of a direct-source run: toolchain flags removed and ``--control-panel`` as its
+    property, both only among the options, so the application's arguments after ``--`` reach it unchanged."""
+    option_args, application_args = _split_application_args(_without_mode_flags(args))
+    return [
+        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
+        for value in option_args
+    ] + application_args
 
 
 def _usage_error(message: str) -> int:
@@ -11607,7 +11656,7 @@ def _pyronaut_dev_native_command_line(
     # do not understand those orchestration-only flags and must receive the
     # filtered form instead.
     forwarded_args = args if command == "install" else _strip_orchestrator_only_args(args)
-    command_args = [value for value in forwarded_args if value not in {"--jvm", "--native"}]
+    command_args = _without_mode_flags(forwarded_args)
     if command == "test" and _is_external_build_project(project_dir) and not any(
         value == "--select-class" or value.startswith("--select-class=") for value in command_args
     ):
@@ -11686,7 +11735,7 @@ def _pyronaut_run_native_command_line(
         control_panel_property,
         *_test_resources_disabled_jvm_args(project_dir, args, env_overrides),
         f"-Djava.class.path={classpath}",
-        *_strip_orchestrator_only_args([value for value in args if value not in {"--jvm", "--native"}]),
+        *_strip_orchestrator_only_args(_without_mode_flags(args)),
     ]
     return command_line
 

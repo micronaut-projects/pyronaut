@@ -6839,9 +6839,27 @@ additional-test-resources = ["test-fixtures"]
             os.chdir(work / "app")
             try:
                 roots = cli._debug_python_source_roots(["../scripts/*.py"])  # noqa: SLF001
+                # the launcher's glob syntax: a group of alternatives
+                braced = cli._debug_python_source_roots(["../scripts/{hello,world}*.py"])  # noqa: SLF001
             finally:
                 os.chdir(previous)
         self.assertEqual([work / "app", work / "scripts"], roots)
+        self.assertEqual([work / "app", work / "scripts"], braced)
+
+    def test_source_selectors_match_with_the_java_glob_syntax(self):
+        for glob, name, matches in (
+            ("{hello,world}*.py", "hello.py", True),
+            ("{hello,world}*.py", "worldwide.py", True),
+            ("{hello,world}*.py", "other.py", False),
+            ("*.py", "a.py", True),
+            ("?.py", "ab.py", False),
+            ("[!a]*.py", "b.py", True),
+            ("[!a]*.py", "a.py", False),
+            ("a\\*.py", "a*.py", True),
+            ("a\\*.py", "ab.py", False),
+        ):
+            with self.subTest(glob=glob, name=name):
+                self.assertEqual(matches, cli._java_glob_pattern(glob).fullmatch(name) is not None)  # noqa: SLF001
 
     def _debug_python_direct_launch(self, argv, cwd):
         """Runs ``pyronaut dev`` on direct sources from cwd and returns the launcher's arguments."""
@@ -6881,6 +6899,43 @@ additional-test-resources = ["test-fixtures"]
             args = self._debug_python_direct_launch(["dev", "--debug-python", "app.py", "--", "--mode=preview"], work)
         self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
         self.assertEqual(["app.py", "--", "--mode=preview"], args[-3:])
+
+    def test_debug_python_passes_toolchain_flags_after_the_separator_to_the_application(self):
+        launched = []
+
+        class ExitedProcess:
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            native_dev = work / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                    cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+                ), patch.object(cli, "_stop_direct_source_test_resources_server"):
+                    exit_code = cli.run(
+                        ["dev", "--debug-python", "app.py", "--", "--native", "--jvm", "--control-panel"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        process_runner=lambda command_line, env=None: launched.append(list(command_line)) or ExitedProcess(),
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        java_home_provider=lambda: "/tmp/java-home",
+                    )
+            finally:
+                os.chdir(previous)
+
+        self.assertEqual(0, exit_code)
+        child = launched[0]
+        # the child's own command line: the application's arguments arrive unchanged
+        self.assertEqual(["app.py", "--", "--native", "--jvm", "--control-panel"], child[-5:])
+        self.assertNotIn("--native", child[:-3])
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", child)
 
     def test_debug_python_names_the_script_directory_when_processor_flags_precede_it(self):
         with tempfile.TemporaryDirectory() as temp_dir:
