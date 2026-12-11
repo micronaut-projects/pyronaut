@@ -6839,27 +6839,34 @@ additional-test-resources = ["test-fixtures"]
             os.chdir(work / "app")
             try:
                 roots = cli._debug_python_source_roots(["../scripts/*.py"])  # noqa: SLF001
-                # the launcher's glob syntax: a group of alternatives
+                # whatever the pattern's syntax, the root is the directory it names: in Java's glob syntax
+                # braces are alternatives, and [^a] is a class of ^ and a, which selects a.py
                 braced = cli._debug_python_source_roots(["../scripts/{hello,world}*.py"])  # noqa: SLF001
+                (work / "scripts" / "hello.py").rename(work / "scripts" / "a.py")
+                caret = cli._debug_python_source_roots(["../scripts/[^a].py"])  # noqa: SLF001
             finally:
                 os.chdir(previous)
         self.assertEqual([work / "app", work / "scripts"], roots)
         self.assertEqual([work / "app", work / "scripts"], braced)
+        self.assertEqual([work / "app", work / "scripts"], caret)
 
-    def test_source_selectors_match_with_the_java_glob_syntax(self):
-        for glob, name, matches in (
-            ("{hello,world}*.py", "hello.py", True),
-            ("{hello,world}*.py", "worldwide.py", True),
-            ("{hello,world}*.py", "other.py", False),
-            ("*.py", "a.py", True),
-            ("?.py", "ab.py", False),
-            ("[!a]*.py", "b.py", True),
-            ("[!a]*.py", "a.py", False),
-            ("a\\*.py", "a*.py", True),
-            ("a\\*.py", "ab.py", False),
-        ):
-            with self.subTest(glob=glob, name=name):
-                self.assertEqual(matches, cli._java_glob_pattern(glob).fullmatch(name) is not None)  # noqa: SLF001
+    def test_debug_python_does_not_read_option_values_as_sources(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            (work / "config").mkdir()
+            args = self._debug_python_direct_launch(
+                ["dev", "--debug-python", "app.py", "--property", "example.literal=[z-a]", "--config", "config"], work
+            )
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                roots = cli._debug_python_source_roots(["app.py", "--config", "config"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        # the property reaches the launcher unchanged, and a directory given as a value is not a source root
+        self.assertEqual(["--property", "example.literal=[z-a]"], args[args.index("--property"):args.index("--property") + 2])
+        self.assertEqual([work], roots)
 
     def _debug_python_direct_launch(self, argv, cwd):
         """Runs ``pyronaut dev`` on direct sources from cwd and returns the launcher's arguments."""

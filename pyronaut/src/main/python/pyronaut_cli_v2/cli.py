@@ -10172,76 +10172,29 @@ def _debug_python_source_roots(args: Sequence[str]) -> list[Path]:
         candidates = [project_dir / layout.python_source_dir, project_dir / layout.python_test_dir]
     else:
         candidates = [Path.cwd()]
-        for token in _orchestrator_args(args):
+        options = _orchestrator_args(args)
+        index = 0
+        while index < len(options):
+            token = options[index]
+            index += 1
             if token.startswith("-"):
+                # the value of an option, such as a property's, is not a source
+                if token in _DIRECT_SOURCE_VALUE_OPTIONS or token == "--mode":
+                    index += 1
                 continue
-            for path in _expand_source_selector(token):
-                if path.suffix.lower() == ".py" and path.is_file():
-                    candidates.append(path.parent)
-                elif path.is_dir():
-                    candidates.append(path)
+            selector = Path(token)
+            if any(character in token for character in "*?[{"):
+                # a pattern the shell left alone, which the launcher expands in the directory it names
+                candidates.append(selector.parent)
+            elif selector.suffix.lower() == ".py" and selector.is_file():
+                candidates.append(selector.parent)
+            elif selector.is_dir():
+                candidates.append(selector)
     for candidate in candidates:
         resolved = candidate.resolve()
         if resolved.is_dir() and resolved not in roots:
             roots.append(resolved)
     return roots
-
-
-def _expand_source_selector(token: str) -> list[Path]:
-    """The paths a source selector names, matched as ``PyronautDevMain.addSourceSelector`` does.
-
-    A selector with ``*``, ``?`` or ``[`` is a pattern on the file names of its directory, which the
-    launcher expands when the shell did not, as for a quoted ``'../scripts/*.py'``.
-    """
-    selector = Path(token)
-    if not any(character in token for character in "*?["):
-        return [selector]
-    parent = selector.parent
-    if not parent.is_dir():
-        return [selector]
-    pattern = _java_glob_pattern(selector.name)
-    matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(path.name))
-    return matches or [selector]
-
-
-def _java_glob_pattern(glob: str) -> re.Pattern[str]:
-    """A file name glob in the syntax of Java's ``glob:`` path matcher, which the launcher uses.
-
-    Unlike ``fnmatch``: ``{a,b}`` is a group of alternatives, ``[!a]`` negates a class, and ``\\`` escapes
-    the next character.
-    """
-    regex: list[str] = []
-    index = 0
-    in_group = False
-    while index < len(glob):
-        character = glob[index]
-        if character == "\\" and index + 1 < len(glob):
-            regex.append(re.escape(glob[index + 1]))
-            index += 2
-            continue
-        if character == "*":
-            regex.append("[^/]*")
-        elif character == "?":
-            regex.append("[^/]")
-        elif character == "[" and (end := glob.find("]", index + 2)) > index:
-            body = glob[index + 1:end]
-            if body.startswith("!"):
-                body = "^" + body[1:]
-            regex.append("[" + body.replace("\\", "\\\\") + "]")
-            index = end + 1
-            continue
-        elif character == "{" and not in_group:
-            regex.append("(?:")
-            in_group = True
-        elif character == "}" and in_group:
-            regex.append(")")
-            in_group = False
-        elif character == "," and in_group:
-            regex.append("|")
-        else:
-            regex.append(re.escape(character))
-        index += 1
-    return re.compile("".join(regex))
 
 
 def _remove_debug_vm(args: list[str]) -> list[str]:
@@ -11791,6 +11744,13 @@ def _use_pyronaut_dev_native_toolchain(
     return True
 
 
+# The options of a direct-source run that take the next argument as their value
+_DIRECT_SOURCE_VALUE_OPTIONS = frozenset({
+    "--port", "--property", "-D", "--config", "--setup", "--progress",
+    "--color", "--local-repository", "--local-repo",
+})
+
+
 def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
     if not argv:
         return False
@@ -11801,10 +11761,7 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
         "--color", "--local-repository", "--local-repo", "--offline", "--refresh",
         "--no-cache",
     }
-    value_options = {
-        "--port", "--property", "-D", "--config", "--setup", "--progress",
-        "--color", "--local-repository", "--local-repo",
-    }
+    value_options = _DIRECT_SOURCE_VALUE_OPTIONS
     index = 0
     while index < len(argv):
         arg = argv[index]
