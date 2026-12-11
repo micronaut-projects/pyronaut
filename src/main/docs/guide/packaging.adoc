@@ -210,7 +210,9 @@ for the shared behavior of all generated Docker formats.
 
 The generated `docker-jvm` image starts from a JVM AOT cache. During the image build, the application is started once,
 sent one request and stopped. From that training run the JVM writes a cache of the classes it loaded and linked, which
-the container then starts from. The application must be able to start during `docker build`. One that cannot, for
+the container then starts from. The training run has a build stage of its own: only the cache reaches the image, not
+files the application writes as it starts. It uses the `JDK_JAVA_OPTIONS` of the base image, as the container does. An
+application that does not stop within two minutes of the training run is stopped, and the image has no cache. The application must be able to start during `docker build`. One that cannot, for
 example because it needs a database at startup, builds as before and starts without a cache: the build log says why
 training made none.
 

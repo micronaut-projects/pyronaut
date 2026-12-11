@@ -90,6 +90,36 @@ class PyprojectJsonSchemaGeneratorTest {
     }
 
     @Test
+    void acceptsTheCamelCaseSpellingOfTheDockerAotCache() {
+        // tool.pyronaut.build.docker, the only docker object of the schema
+        String docker = objectBlock(generator.generate(), "docker");
+
+        // the Docker section is strict, so the spelling the CLI reads must be a property of it
+        assertTrue(docker.contains("\"additionalProperties\": false"), docker);
+        assertTrue(docker.contains("\"aot-cache\""), docker);
+        assertTrue(docker.contains("\"aotCache\""), docker);
+    }
+
+    /**
+     * The JSON object of the first property with the given name, read by matching braces.
+     */
+    private static String objectBlock(String json, String name) {
+        int key = json.indexOf("\"" + name + "\": {");
+        assertTrue(key >= 0, "No object " + name);
+        int start = json.indexOf('{', key);
+        int depth = 0;
+        for (int i = start; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return json.substring(start, i + 1);
+            }
+        }
+        throw new AssertionError("Unbalanced object " + name);
+    }
+
+    @Test
     void generatesProjectSchemaDescription() {
         String schema = generator.generateProject();
         assertTrue(schema.contains("Pyronaut project.toml schema"));
