@@ -28,7 +28,6 @@ When you declare a declarative client method as `async def`, it returns an await
 [source,python]
 ----
 from abc import ABC, abstractmethod
-from typing import Annotated
 
 from pyronaut import context, http
 
@@ -41,7 +40,7 @@ class BackendClient(ABC):
         ...
 
 
-backend: Annotated[BackendClient, context.Inject]
+backend: BackendClient = context.Inject()
 
 
 @http.get("/proxy-message")
