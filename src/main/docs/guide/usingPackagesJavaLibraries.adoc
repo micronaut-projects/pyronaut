@@ -76,7 +76,7 @@ allow-native-access = true
 +
 `allow-all-access = true` implies it, and the `GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true` environment variable sets it without editing the file.
 . Run `pyronaut doctor`. It warns when an installed package ships C extensions and the configuration leaves native access off, and prints the snippet above. `pyronaut dev`, `pyronaut run`, and `pyronaut test` print the same warning before they start the application.
-. Check the context pool. GraalPy loads C extensions in only one context per process, while the context pool (see <<contextPool,The GIL and the Context Pool>>) creates several contexts. A C extension imported in a second pooled context fails, often only under concurrent load. Disable the pool with `micronaut.python.pool.enabled = false` for applications that depend on C extensions. GraalPy's experimental native module isolation (the `python.IsolateNativeModules` context option), which gives each context its own copy of the extensions, works on Linux only.
+. Check the context pool. GraalPy loads C extensions in only one context per process, while the context pool creates several, so a C extension imported in a second pooled context fails, often only under concurrent load. Disable the pool or enable native module isolation, as described in <<pooled-c-extensions,C extensions such as NumPy>>.
 . Run the tests. `pyronaut test` builds the GraalPy context that collects and runs pytest modules from the same `graalpy.context` settings, so a test module that imports NumPy needs `allow-native-access` too. When a route fails in a test, the server error is in `__pyronaut__/reports/tests/console.log`.
 
 == Optimise hot paths in Java
