@@ -5047,6 +5047,9 @@ def _additional_resource_docker_copy_lines(context_dir: Path, *, destination_roo
 _DOCKER_AOT_DIR = "/app/__pyronaut__/aot"
 _DOCKER_AOT_CACHE = f"{_DOCKER_AOT_DIR}/app.aot"
 _DOCKER_AOT_TRAIN_SCRIPT = "pyronaut-aot-train.sh"
+# Where training leaves the cache for the image: under /tmp, which a non-root user of the base image can
+# write to even when /app is owned by root. It exists, empty, when training made no cache.
+_DOCKER_AOT_STAGING_DIR = "/tmp/pyronaut-aot/cache"
 # GraalVM logs a module mismatch at error level whenever it opens an AOT cache, even one it uses
 _DOCKER_AOT_JAVA_OPTIONS = "-Xlog:aot*=off,cds*=off"
 # How long the application may take to stop, and the JVM to write the cache as it exits
@@ -5057,17 +5060,19 @@ def _docker_aot_train_script(runner: str) -> str:
     """
     Starts the application once, waits until it serves or logs its startup,
     sends it a request, and stops it: on exit the JVM writes the AOT cache.
-    The cache is written to /tmp and moved into place only when the JVM exits
-    by itself in time, so a run that hangs or is killed leaves no partial one.
+    The cache is written to /tmp and moved to the staging directory, which the
+    image copies it from, only when the JVM exits by itself in time, so a run
+    that hangs or is killed leaves no partial one.
     The build never fails here; without a cache the image starts as before.
     """
     return f"""\
 #!/bin/sh
-cache={_DOCKER_AOT_CACHE}
+staging={_DOCKER_AOT_STAGING_DIR}
 training=/tmp/pyronaut-aot/app.aot
 log=/tmp/pyronaut-aot/training.log
 timed_out=/tmp/pyronaut-aot/timed-out
-mkdir -p "$(dirname "$cache")" "$(dirname "$training")"
+# first: the image copies this directory whether or not training makes a cache
+mkdir -p "$staging"
 # the options of the base image apply as they do when the container starts
 JDK_JAVA_OPTIONS="-XX:AOTCacheOutput=$training {_DOCKER_AOT_JAVA_OPTIONS} ${{JDK_JAVA_OPTIONS:-}}" {runner} --project-dir /app >"$log" 2>&1 &
 pid=$!
@@ -5096,7 +5101,7 @@ if [ -f "$timed_out" ]; then
     echo "Pyronaut: no JVM AOT cache, the application did not stop within {_DOCKER_AOT_STOP_SECONDS}s of the training run. It logged:"
     tail -n 20 "$log"
 elif [ -f "$training" ]; then
-    mv "$training" "$cache"
+    mv "$training" "$staging/app.aot"
     echo "Pyronaut: created the JVM AOT cache of the image"
 else
     echo "Pyronaut: no JVM AOT cache, the image starts without one. The training run ended with:"
@@ -5132,14 +5137,14 @@ COPY app/__pyronaut__/tools/{runner_name} /app/__pyronaut__/tools/{runner_name}
         f'exec {runner} --project-dir /app "$@"'
     )
     # the training run starts the application in a stage of its own: what it writes at startup stays
-    # there, and only the cache directory, empty when training made no cache, reaches the image
+    # there, and only the staged cache directory, empty when training made no cache, reaches the image
     dockerfile = application + f"""\
 FROM pyronaut-application AS pyronaut-aot-training
 COPY {_DOCKER_AOT_TRAIN_SCRIPT} /tmp/{_DOCKER_AOT_TRAIN_SCRIPT}
 RUN sh /tmp/{_DOCKER_AOT_TRAIN_SCRIPT}
 
 FROM pyronaut-application
-COPY --from=pyronaut-aot-training {_DOCKER_AOT_DIR}/ {_DOCKER_AOT_DIR}/
+COPY --from=pyronaut-aot-training {_DOCKER_AOT_STAGING_DIR}/ {_DOCKER_AOT_DIR}/
 ENTRYPOINT {json.dumps(["/bin/sh", "-c", launch, "sh"])}
 """
     target.write_text(dockerfile, encoding="utf-8")

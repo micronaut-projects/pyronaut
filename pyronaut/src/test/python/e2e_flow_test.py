@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import IO
 
@@ -264,6 +265,75 @@ class ReloadController:
             self.assertIn("1 test passed", combined_output)
             self.assertNotIn("A restricted method in java.lang.System has been called", combined_output)
             self.assertNotIn("A terminally deprecated method in sun.misc.Unsafe has been called", combined_output)
+
+    @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
+    def test_docker_jvm_image_trained_as_a_non_root_user_serves_from_its_aot_cache(self):
+        docker = self._require_docker()
+        from pyronaut_cli_v2 import cli
+
+        fixture_dir = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+        suffix = uuid.uuid4().hex[:12]
+        # the default base image, but its user is not root, and /app, which the image copies as root, is not theirs.
+        # Like a base image that creates a user, it gives them a home, where GraalPy installs its resources.
+        java_options = "-Duser.home=/tmp"
+        base_image = f"pyronaut-e2e-non-root-jdk:{suffix}"
+        image_name = f"pyronaut-e2e-docker-jvm-aot-{suffix}"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base_context = Path(temp_dir) / "base"
+            base_context.mkdir()
+            (base_context / "Dockerfile").write_text(
+                f"FROM {cli._DEFAULT_DOCKER_JVM_BASE_IMAGE}\nUSER 1000:1000\n"
+                f'ENV HOME=/tmp JDK_JAVA_OPTIONS="{java_options}"\n',
+                encoding="utf-8",
+            )
+            self.addCleanup(subprocess.run, [docker, "image", "rm", "-f", base_image], check=False, capture_output=True)
+            base = subprocess.run([docker, "build", "-t", base_image, str(base_context)],
+                                  capture_output=True, text=True, timeout=1200)
+            self.assertEqual(0, base.returncode, base.stdout + base.stderr)
+
+            project_dir = Path(temp_dir) / "app"
+            shutil.copytree(fixture_dir, project_dir)
+            # the port the training run sends its request to and the image exposes
+            self._write_project_sources(project_dir, 8080)
+            with (project_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+                pyproject.write(
+                    "\n[tool.pyronaut.build.docker]\n"
+                    f'image-name = "{image_name}"\n'
+                    f'jvm-base-image = "{base_image}"\n'
+                )
+            # the launchers as the SDK installs them: each tool beside tools/shared, which the image copies
+            tools = Path(temp_dir) / "tools"
+            (tools / "shared").mkdir(parents=True)
+            launchers: dict[str, str] = {}
+            for variable in ("PYRONAUT_RUN_EXECUTABLE", "PYRONAUT_RUN_PYTHON_EXECUTABLE"):
+                installed = Path(os.environ[variable]).resolve()
+                shutil.copytree(installed.parent.parent, tools / installed.name)
+                launchers[variable] = str(tools / installed.name / "bin" / installed.name)
+            self.addCleanup(subprocess.run, [docker, "image", "rm", "-f", f"{image_name}:1.0.0"],
+                            check=False, capture_output=True)
+            build = self._run_cli("build", "--project-dir", str(project_dir), "--docker", "--verbose",
+                                  extra_env=launchers, timeout_seconds=2400)
+            build_output = build.stdout + build.stderr
+            self.assertEqual(0, build.returncode, build_output)
+            self.assertIn("Pyronaut: created the JVM AOT cache of the image", build_output)
+
+        # the production launcher builds the application's class loader from the packaged application:
+        # AOTMode=on refuses to start unless that class path can use the cache
+        port = self._allocate_port()
+        container = f"pyronaut-e2e-docker-jvm-aot-{suffix}"
+        self.addCleanup(subprocess.run, [docker, "rm", "-f", container], check=False, capture_output=True)
+        started = subprocess.run(
+            [docker, "run", "-d", "--name", container, "-p", f"{port}:8080",
+             "-e", f"JDK_JAVA_OPTIONS=-XX:AOTMode=on {java_options}", f"{image_name}:1.0.0"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(0, started.returncode, started.stdout + started.stderr)
+        try:
+            body = self._wait_for_http(f"http://localhost:{port}/", timeout_seconds=180)
+        except AssertionError:
+            logs = subprocess.run([docker, "logs", container], capture_output=True, text=True, timeout=60)
+            raise AssertionError(logs.stdout + logs.stderr)
+        self.assertEqual("Hello from pyronaut e2e", body)
 
     @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
     def test_run_and_test_delegate_validation_and_process_without_reinstalling(self):
@@ -778,6 +848,9 @@ class ReloadController:
         if os.environ.get("PYRONAUT_E2E_MYSQL", "false").lower() != "true":
             self.skipTest("Set PYRONAUT_E2E_MYSQL=true to run MySQL test-resources e2e")
 
+        self._require_docker()
+
+    def _require_docker(self) -> str:
         docker = shutil.which("docker")
         if docker is None:
             self.skipTest("Docker CLI is not available")
@@ -792,6 +865,7 @@ class ReloadController:
         if probe.returncode != 0:
             reason = (probe.stderr or probe.stdout or "docker info failed").strip().splitlines()[0]
             self.skipTest(f"Docker daemon unavailable: {reason}")
+        return docker
 
     @staticmethod
     def _external_build_tool_available(command: str) -> bool:

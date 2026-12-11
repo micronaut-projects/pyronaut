@@ -132,7 +132,8 @@ class DockerPythonTest(unittest.TestCase):
         self.assertTrue(training.startswith("pyronaut-application AS pyronaut-aot-training\n"), training)
         self.assertIn("RUN sh /tmp/pyronaut-aot-train.sh", training)
         self.assertTrue(runtime.startswith("pyronaut-application\n"), runtime)
-        self.assertIn("COPY --from=pyronaut-aot-training /app/__pyronaut__/aot/ /app/__pyronaut__/aot/\n", runtime)
+        # from /tmp, where a non-root user of the base image can write the cache when /app belongs to root
+        self.assertIn("COPY --from=pyronaut-aot-training /tmp/pyronaut-aot/cache/ /app/__pyronaut__/aot/\n", runtime)
         self.assertNotIn("RUN", runtime)
         entrypoint = json.loads(dockerfile.split("ENTRYPOINT ", 1)[1].strip())
         self.assertEqual(["/bin/sh", "-c"], entrypoint[:2])
@@ -153,7 +154,9 @@ class DockerPythonTest(unittest.TestCase):
         # a shutdown that hangs is killed, and its partial cache never reaches the image
         self.assertIn('kill -KILL "$pid"', script)
         self.assertIn("training=/tmp/pyronaut-aot/app.aot", script)
-        self.assertIn('mv "$training" "$cache"', script)
+        self.assertIn('mv "$training" "$staging/app.aot"', script)
+        # the directory the image copies exists, empty, when training makes no cache
+        self.assertLess(script.index('mkdir -p "$staging"'), script.index("JDK_JAVA_OPTIONS="))
         # a training run that fails never fails the image build
         self.assertTrue(script.rstrip().endswith("exit 0"))
 
