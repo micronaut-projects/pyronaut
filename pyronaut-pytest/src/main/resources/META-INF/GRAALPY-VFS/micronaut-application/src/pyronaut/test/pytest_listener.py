@@ -308,6 +308,11 @@ class MicronautPytestPlugin:
     def pytest_collection_finish(self, session):
         files = vars(sys).setdefault("_pyronaut_collected_test_files", set())
         files.update(str(item.path) for item in session.items)
+        # every test pytest is to run, after deselection: those it does not run, as when -x stops it, are skipped
+        collected = getattr(self.listener, "collected", None)
+        if collected is not None:
+            for item in session.items:
+                collected(self._get_test_id(item))
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):

@@ -402,6 +402,16 @@ public final class PyronautTestMain implements Callable<Integer> {
                         }
 
                         @Override
+                        public void executionSkipped(TestIdentifier identifier, String reason) {
+                            // a skipped test never finishes: the reports name it all the same, such as a pytest
+                            // case the pytest arguments deselected
+                            if (identifier.isTest()) {
+                                testResults.add(new JUnitReportWriter.TestResult(TestProgressReporter.name(identifier),
+                                    JUnitReportWriter.Status.SKIPPED, reason == null ? "" : reason, "", ""));
+                            }
+                        }
+
+                        @Override
                         public void executionFinished(TestIdentifier identifier,
                                                        org.junit.platform.engine.TestExecutionResult result) {
                             if (!identifier.isTest()) {

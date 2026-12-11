@@ -296,6 +296,12 @@ abstract class AbstractPyronautTestSmokeTest {
         assertTrue(mixed.output().contains("PASSED GeneratedPassingTest.pass()")
             && mixed.output().contains("FAILED __pyronaut__/test-sources/test_books.py::test_delete_book")
             && mixed.output().contains("1 of 2 tests failed, 1 skipped"), mixed.output());
+        // the final reports, which the launcher writes over pytest's, name the test -k deselected too
+        Path reports = pyronautDir.resolve("reports/tests");
+        String junitXml = Files.readString(reports.resolve("junit.xml"), StandardCharsets.UTF_8);
+        String html = Files.readString(reports.resolve("index.html"), StandardCharsets.UTF_8);
+        assertTrue(junitXml.contains("test_create_book") && junitXml.contains("<skipped"), junitXml);
+        assertTrue(html.contains("test_create_book"), "index.html names the skipped test");
     }
 
     protected void assertPytestLoadsProjectTypeConverterRegistrars() throws Exception {

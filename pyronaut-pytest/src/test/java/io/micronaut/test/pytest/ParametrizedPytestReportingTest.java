@@ -327,8 +327,8 @@ class ParametrizedPytestReportingTest {
                 for (Run run : List.of(
                     new Run(List.of("-k", "keep"), 1, 1, "0"),
                     new Run(List.of("-k", "no_such_case"), 0, 2, "5"),
-                    // collects without running: pytest succeeds, and the test it did not run is skipped
-                    new Run(List.of("--collect-only"), 0, 1, "0"))) {
+                    // collects without running: pytest succeeds, and each case it did not run is skipped
+                    new Run(List.of("--collect-only"), 0, 2, "0"))) {
                     String name = String.join("-", run.arguments()).replace("-", "");
                     UniqueId engineId = UniqueId.forEngine("pytest-engine");
                     var cases = new PytestTestDescriptor(
@@ -389,6 +389,53 @@ class ParametrizedPytestReportingTest {
                             run.passed() + " passed, 0 failed, " + run.skipped() + " skipped"), "HTML totals")
                     );
                 }
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
+    void aCaseAnEarlyStopLeftUnrunIsASkippedTestOfItsOwn() throws Exception {
+        Path file = tempDir.resolve("test_stop.py");
+        Files.writeString(file, """
+            import pytest
+
+            @pytest.mark.parametrize("name", ["first", "second"])
+            def test_case(name):
+                assert name != "first"
+            """);
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                var cases = new PytestTestDescriptor(
+                    engineId.append("source", file.getFileName().toString()).append("test", "test_case"),
+                    file + "::test_case", MethodSource.from(file.toString(), "test_case"), file, 3, 5, 0, 0);
+                var root = new EngineDescriptor(engineId, "pytest");
+                root.addChild(cases);
+                Map<String, TestExecutionResult.Status> finished = new HashMap<>();
+                Map<String, String> skipped = new HashMap<>();
+                var events = new EngineExecutionListener() {
+                    @Override
+                    public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                        if (descriptor.getType() == TestDescriptor.Type.TEST) {
+                            finished.put(descriptor.getDisplayName(), result.getStatus());
+                        }
+                    }
+
+                    @Override
+                    public void executionSkipped(TestDescriptor descriptor, String reason) {
+                        skipped.put(descriptor.getDisplayName(), reason);
+                    }
+                };
+                // -x: pytest stops at the first case's failure, before the second runs
+                new PytestTestExecutor(context, events, tempDir.resolve("stop.xml").toString(), null, null, null, List.of("-x"))
+                    .execute(root);
+
+                assertEquals(Map.of("test_stop.py::test_case[first]", TestExecutionResult.Status.FAILED), finished);
+                assertEquals(Set.of("test_stop.py::test_case[second]"), skipped.keySet(), skipped.toString());
             } finally {
                 PythonContextRuntime.resetContext();
             }
