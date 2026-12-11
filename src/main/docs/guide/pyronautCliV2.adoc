@@ -775,7 +775,7 @@ Common options:
 On a terminal every stage of a build is shown as a live row that collapses into a stamped summary line:
 configuration validation and the install/process preflight, `Packaging FAT JAR · n/m dependencies`,
 `Downloading reachability metadata`, `Building native image · [3/8] Performing analysis` (native-image's
-own output flows above the row), `Building wheel` (pip's output is shown only when it fails) and
+own output flows above the row), `Building wheel` (the output of pip or uv is shown only when it fails) and
 `Building Docker image <tag>` (Docker keeps the terminal while it builds). The final
 The `✓ … build complete` line names the artifact, and the CLI follows it with an `Install with:` or `Run it with:` hint.
 Without a terminal the CLI prints the same information as plain lines. See <<progressOutput,Progress output>>.
@@ -783,7 +783,10 @@ Without a terminal the CLI prints the same information as plain lines. See <<pro
 JVM mode:
 
 - Runs `pyronaut-validate-config --scenario production` by default.
-- Builds a wheel using `pip wheel`.
+- Builds a wheel with `pip wheel` from the Python interpreter that runs the build. When that interpreter has no
+  pip, as in an installation made with `uv tool install pyronaut`, it uses `uv build --wheel` instead, which needs
+  `uv` on the `PATH`; with neither, the build stops and says how to add one. The `Install with:` hint that follows
+  uses the same tool.
 - Outputs artifacts to `dist/`.
 
 FAT JAR (`pyronaut build --jar`):
