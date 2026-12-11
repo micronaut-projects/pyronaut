@@ -151,6 +151,18 @@ from the artifact and does not extract them to disk.
 GraalPy may extract native Python extensions to temporary files when loading
 them; this is separate from the JAR launcher's handling of Java dependencies.
 
+A runnable JAR reads its configuration only from the files packaged inside it, such as `application.toml` and
+`application-<environment>.toml`. Unlike `pyronaut run` and `pyronaut dev`, it does not read a `config/` directory
+in the directory you start it from, so the same JAR behaves the same wherever it runs. To add or override
+configuration at deployment time, name external files explicitly, or use environment variables and system
+properties:
+
+[source,bash]
+----
+java -Dmicronaut.config.files=/etc/hello/application.toml -jar dist/hello-pyronaut-0.1.0.jar
+MICRONAUT_CONFIG_FILES=/etc/hello/application.toml java -jar dist/hello-pyronaut-0.1.0.jar
+----
+
 The packager produces reproducible artifacts by using deterministic entry ordering and timestamps and omitting source
 paths. Repackaging invalidates dependency signature files and stale JAR indexes, so Pyronaut omits them. Sign the completed FAT JAR if
 you require artifact signing.
