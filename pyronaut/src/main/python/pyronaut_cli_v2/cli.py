@@ -14957,6 +14957,9 @@ def _properties_to_nested(values: dict[str, str]) -> dict[str, object]:
 
 
 def _application_resources_dir(project_dir: Path) -> Path:
+    external = _read_external_layout(project_dir)
+    if external is not None and external.get("mainResources"):
+        return Path(external["mainResources"][0])
     try:
         layout = _read_pyproject_sources(project_dir)
         return _resolve_layout_dir(project_dir, layout.resources_dir)
@@ -14975,7 +14978,7 @@ def _read_application_config(project_dir: Path, name: str = "application") -> tu
         return (data if isinstance(data, dict) else {}), toml_file, unparsed
     properties_file = resources_dir / f"{name}.properties"
     if properties_file.is_file():
-        return _properties_to_nested(_parse_properties_file(properties_file)), properties_file, unparsed
+        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="utf-8"))), properties_file, unparsed
     for suffix in (".yml", ".yaml", ".json"):
         if (resources_dir / f"{name}{suffix}").is_file():
             unparsed.append(str(resources_dir / f"{name}{suffix}"))
@@ -15024,7 +15027,14 @@ class _ConfigSource(NamedTuple):
 
 
 def _launch_resource_roots(project_dir: Path, command: str) -> list[Path]:
-    """The resource directories on the classpath of ``command``, in classpath order."""
+    """The resource directories on the classpath of ``command``, in classpath order.
+
+    A Gradle or Maven project's come from the layout its build records, as the launcher's classpath does.
+    """
+    external = _read_external_layout(project_dir)
+    if external is not None:
+        names = ["mainResources", *(["testResources"] if command in {"dev", "test"} else [])]
+        return [Path(entry) for name in names for entry in external.get(name, [])]
     try:
         layout = _read_pyproject_sources(project_dir)
     except (RuntimeError, ValueError, TypeError):
@@ -15051,7 +15061,7 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
                 data = _toml_parser(found.name).load(handle)
             sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
         elif suffix == ".properties":
-            sources.append(_ConfigSource(label, _properties_to_nested(_parse_properties_file(found)), found))
+            sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(found.read_text(encoding="utf-8"))), found))
         else:
             sources.append(_ConfigSource(label, None, found))
     return sources
@@ -15595,7 +15605,7 @@ def _warn_native_extensions_without_native_access(
         elif source.label.startswith("-D"):
             fix = f"pass -Dgraalpy.context.allow-native-access=true instead of {source.label}"
         else:
-            fix = f"unset {source.label.split('=', 1)[0]} or set it to true"
+            fix = f"set {source.label.split('=', 1)[0]}=true"
         console.hint(f"fix: {fix} (see {_C_EXTENSIONS_DOCS})")
         return
     try:

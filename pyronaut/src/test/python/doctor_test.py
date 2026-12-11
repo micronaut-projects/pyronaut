@@ -1295,7 +1295,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
                 messages = launch_messages()
                 self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", messages[0][1])
-                self.assertEqual(("hint", f"fix: unset GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS or set it to true {docs}"), messages[1])
+                self.assertEqual(("hint", f"fix: set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true {docs}"), messages[1])
                 # a system property of the launch overrides the variable
                 self.assertEqual([], launch_messages("test", ["-Dgraalpy.context.allow-native-access=true"]))
 
@@ -1364,6 +1364,26 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
                          "(see https://pyronaut.io/docs/#packagesWithCExtensions)"),
                 launch_messages()[1],
             )
+            # read as java.util.Properties reads it, with any separator it accepts
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages())
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access false\n", encoding="utf-8")
+            self.assertEqual(2, len(launch_messages()))
+
+            # a Gradle build records its resource directories in the layout the launcher's classpath uses
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            main_resources = self.project / "gradle-main-resources"
+            test_resources = self.project / "gradle-test-resources"
+            main_resources.mkdir()
+            test_resources.mkdir()
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={main_resources}\ntestResources={test_resources}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            messages = launch_messages("run")
+            self.assertIn("but gradle-main-resources/application.toml does not set graalpy.context.allow-native-access = true", messages[0][1])
 
     def test_launch_environments_follow_the_command_property_and_variable(self):
         clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
