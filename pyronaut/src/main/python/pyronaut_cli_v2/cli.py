@@ -3359,7 +3359,7 @@ def _run_build(
         return PRECONDITION_FAILED
 
     if check_build_resources and (packaging_format in {"wheel-native", "docker-native"} or custom_native_base_build):
-        for notice in _native_build_notices(project_dir, docker_build=docker_build, static_native=static_native):
+        for notice in _native_build_notices(docker_build=docker_build):
             print(notice, file=sys.stderr)
 
     if custom_native_base_build and not docker_build:
@@ -3396,6 +3396,7 @@ def _run_build(
             default_native_base=default_native_base,
             selected_native_base=selected_native_base,
             additional_native_binaries=additional_native_binaries,
+            announce_builder_pull=check_build_resources,
         )
 
     try:
@@ -5256,10 +5257,12 @@ def _host_memory_bytes() -> int | None:
         return None
 
 
-def _native_build_notices(project_dir: Path, *, docker_build: bool, static_native: bool) -> list[str]:
-    """What to tell the user before a build that runs native-image: too little memory, an image to pull.
+def _native_build_notices(*, docker_build: bool) -> list[str]:
+    """What to tell the user before a build that runs native-image: too little memory.
 
-    The checks only inform. They never stop the build, and a probe that fails says nothing.
+    The check only informs. It never stops the build, and a probe that fails says nothing. Whether the
+    builder image has to be downloaded is told later, by :func:`_native_builder_pull_notice`, once the
+    Dockerfile the build uses is known.
     """
     notices: list[str] = []
     docker = shutil.which("docker") if docker_build else None
@@ -5281,15 +5284,51 @@ def _native_build_notices(project_dir: Path, *, docker_build: bool, static_nativ
             f"Warning: a native build usually needs at least 16 GB of memory, and {where} "
             f"{memory / 1024 ** 3:.1f} GB. native-image may fail with an out-of-memory error or run very slowly. {fix}"
         )
-    if docker is not None:
-        image = _docker_native_builder_image(_read_pyproject_build_docker_config(project_dir), static_native)
-        code, _, _ = _doctor_capture([docker, "image", "inspect", image])
-        if code != 0:
-            notices.append(
-                f"Pulling the native builder image {image}. It is large, so the first native build waits for the "
-                "download before native-image starts."
-            )
     return notices
+
+
+# What `docker image inspect` (Docker, then Podman) prints for an image the local store does not have. Any other
+# failure, such as a daemon that is not running, a permission error or a timeout, says nothing about the image.
+_DOCKER_IMAGE_MISSING = re.compile(r"no such image|image not known", re.IGNORECASE)
+_NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAGE", "${PYRONAUT_NATIVE_BUILDER_IMAGE}"})
+
+
+def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
+    """Whether a ``FROM`` line of ``dockerfile`` names ``image``, or the build argument Pyronaut passes it in."""
+    try:
+        text = dockerfile.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].upper() != "FROM":
+            continue
+        references = [word for word in words[1:] if not word.startswith("--")]
+        if references and (references[0] == image or references[0] in _NATIVE_BUILDER_IMAGE_ARG_REFERENCES):
+            return True
+    return False
+
+
+def _native_builder_pull_notice(dockerfile: Path, image: str) -> str | None:
+    """A note that the build may download the native builder image first, or ``None``.
+
+    Only for a Dockerfile that builds from that image, and only when Docker confirms the image is not in its
+    local store. That store is not the whole story: a BuildKit builder with a cache of its own, such as one
+    using the ``docker-container`` driver, may hold the layers already, so the note says the download may
+    happen rather than that it will.
+    """
+    if not _dockerfile_uses_builder_image(dockerfile, image):
+        return None
+    docker = shutil.which("docker")
+    if docker is None:
+        return None
+    code, out, err = _doctor_capture([docker, "image", "inspect", image])
+    if code == 0 or not _DOCKER_IMAGE_MISSING.search(f"{err}\n{out}"):
+        return None
+    return (
+        f"The native builder image {image} is not among Docker's local images, so this build may first download it. "
+        "It is several gigabytes, and native-image starts once the download completes."
+    )
 
 
 def _build_docker_command(
@@ -5331,8 +5370,20 @@ def _run_docker_build(
     default_native_base: bool = False,
     selected_native_base: str | None = None,
     additional_native_binaries: Sequence[str] = (),
+    announce_builder_pull: bool = False,
 ) -> int:
     docker_config = _read_pyproject_build_docker_config(project_dir)
+    builder_pull_checked = not announce_builder_pull
+
+    def announce_builder_image(dockerfile: Path, image: str) -> None:
+        nonlocal builder_pull_checked
+        if builder_pull_checked:
+            return
+        builder_pull_checked = True
+        notice = _native_builder_pull_notice(dockerfile, image)
+        if notice is not None:
+            print(notice, file=sys.stderr)
+
     image_name = docker_config.get("image_name") or _default_docker_image_name(project_name)
     image_tag = f"{image_name}:{project_version}"
     if mode == "native":
@@ -5387,6 +5438,7 @@ def _run_docker_build(
                     resource_copies=_additional_resource_docker_copy_lines(context_dir),
                     bundled_only=False,
                 )
+                announce_builder_image(dockerfile, builder_image)
                 base_command = _build_docker_command(
                     dockerfile=dockerfile,
                     image_tag=base_image,
@@ -5545,6 +5597,8 @@ def _run_docker_build(
                 print(str(exc), file=sys.stderr)
                 return PRECONDITION_FAILED
 
+        if mode == "native":
+            announce_builder_image(dockerfile, build_args["PYRONAUT_NATIVE_BUILDER_IMAGE"])
         command = _build_docker_command(
             dockerfile=dockerfile,
             image_tag=image_tag,
