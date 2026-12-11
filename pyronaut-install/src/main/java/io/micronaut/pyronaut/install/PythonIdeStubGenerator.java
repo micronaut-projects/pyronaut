@@ -81,7 +81,53 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "16";
+    private static final String GENERATOR_VERSION = "17";
+    private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
+    private static final String JAVA_UTIL_MODULE = "java.util";
+    private static final String JAVA_MODULE_STUB = """
+        from __future__ import annotations
+
+        from typing import Any
+
+        def type(name: str) -> Any: ...
+        def instanceof(value: Any, java_type: Any) -> bool: ...
+        def is_type(value: Any) -> bool: ...
+        def is_function(value: Any) -> bool: ...
+        def is_object(value: Any) -> bool: ...
+        def is_symbol(value: Any) -> bool: ...
+        def add_to_classpath(*paths: str) -> None: ...
+        def __getattr__(name: str) -> Any: ...
+        """;
+    // java.util.Optional as Python receives it: an object, never None, whose value the Java methods return
+    private static final String JAVA_UTIL_MODULE_STUB = """
+        from __future__ import annotations
+
+        from typing import Any, Callable, Generic, TypeVar
+
+        _T = TypeVar("_T")
+        _U = TypeVar("_U")
+
+        class Optional(Generic[_T]):
+            @staticmethod
+            def empty() -> Optional[Any]: ...
+            @staticmethod
+            def of(value: _U) -> Optional[_U]: ...
+            @staticmethod
+            def ofNullable(value: _U | None) -> Optional[_U]: ...
+            def get(self) -> _T: ...
+            def orElseThrow(self, exception_supplier: Callable[[], BaseException] = ...) -> _T: ...
+            def orElse(self, other: _U) -> _T | _U: ...
+            def orElseGet(self, supplier: Callable[[], _U]) -> _T | _U: ...
+            def isPresent(self) -> bool: ...
+            def isEmpty(self) -> bool: ...
+            def ifPresent(self, action: Callable[[_T], Any]) -> None: ...
+            def ifPresentOrElse(self, action: Callable[[_T], Any], empty_action: Callable[[], Any]) -> None: ...
+            def map(self, mapper: Callable[[_T], _U | None]) -> Optional[_U]: ...
+            def flatMap(self, mapper: Callable[[_T], Optional[_U]]) -> Optional[_U]: ...
+            def filter(self, predicate: Callable[[_T], bool]) -> Optional[_T]: ...
+
+        def __getattr__(name: str) -> Any: ...
+        """;
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -184,6 +230,7 @@ final class PythonIdeStubGenerator {
             ));
         }
         ensureParentPackages(sharedOutputDir, packageFiles);
+        writeJavaModuleStubs(sharedOutputDir);
         Files.writeString(sharedOutputDir.resolve(".generated"), "generated\n", StandardCharsets.UTF_8);
         Files.writeString(sharedStateFile, state, StandardCharsets.UTF_8);
         replaceDirectory(outputDir, sharedOutputDir);
@@ -2391,7 +2438,13 @@ final class PythonIdeStubGenerator {
 
         StringBuilder builder = new StringBuilder();
         builder.append("from __future__ import annotations\n\n");
-        builder.append("from typing import Any, Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+        builder.append("from typing import Any, Callable, ClassVar, Generic, Protocol, TypeVar, overload\n");
+        // Optional[T] in a signature is java.util.Optional, which Python receives as is: typing's Optional
+        // would tell a type checker the value is T or None (#505)
+        if (!JAVA_UTIL_MODULE.equals(moduleName)
+            && symbols.values().stream().anyMatch(descriptor -> descriptor.renderedStub().contains("Optional["))) {
+            builder.append("from java.util import Optional\n");
+        }
         if (hasAnnotations) {
             builder.append("from typing_extensions import TypeVar as _TypeVarWithDefault\n");
         }
@@ -2540,19 +2593,37 @@ final class PythonIdeStubGenerator {
         return builder.isEmpty() ? "T" : builder.toString();
     }
 
+    /**
+     * Writes the stubs of GraalPy's {@code java} module, and of {@code java.util} with the {@code Optional}
+     * that the generated signatures refer to, unless the configured packages generated them. A placeholder
+     * {@code java/__init__.pyi}, written for a generated {@code java.*} package, is replaced.
+     */
+    private static void writeJavaModuleStubs(Path outputDir) throws IOException {
+        Path javaInit = outputDir.resolve("java/__init__.pyi");
+        if (!Files.exists(javaInit) || Files.readString(javaInit, StandardCharsets.UTF_8).equals(PACKAGE_PLACEHOLDER)) {
+            Files.createDirectories(javaInit.getParent());
+            Files.writeString(javaInit, JAVA_MODULE_STUB, StandardCharsets.UTF_8);
+        }
+        Path javaUtilInit = outputDir.resolve("java/util/__init__.pyi");
+        if (!Files.exists(javaUtilInit)) {
+            Files.createDirectories(javaUtilInit.getParent());
+            Files.writeString(javaUtilInit, JAVA_UTIL_MODULE_STUB, StandardCharsets.UTF_8);
+        }
+    }
+
     private static void ensureParentPackages(Path outputDir, Set<Path> packageFiles) throws IOException {
         for (Path packageFile : packageFiles) {
             Path current = packageFile.getParent();
             while (current != null && !current.equals(outputDir.getParent()) && !current.equals(outputDir)) {
                 Path parentInit = current.resolve("__init__.pyi");
                 if (!Files.exists(parentInit)) {
-                    Files.writeString(parentInit, "from __future__ import annotations\n", StandardCharsets.UTF_8);
+                    Files.writeString(parentInit, PACKAGE_PLACEHOLDER, StandardCharsets.UTF_8);
                 }
                 current = current.getParent();
             }
             Path rootInit = outputDir.resolve("__init__.pyi");
             if (!Files.exists(rootInit)) {
-                Files.writeString(rootInit, "from __future__ import annotations\n", StandardCharsets.UTF_8);
+                Files.writeString(rootInit, PACKAGE_PLACEHOLDER, StandardCharsets.UTF_8);
             }
         }
     }

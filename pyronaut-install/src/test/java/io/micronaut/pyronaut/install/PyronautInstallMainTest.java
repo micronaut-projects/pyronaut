@@ -2892,6 +2892,48 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsTypeJavaOptionalAsTheJavaObjectPythonReceives() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-optional");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.Books", """
+                package io.micronaut.http;
+
+                import java.util.Optional;
+
+                public interface Books<E> {
+                    Optional<E> findById(Long id);
+
+                    Optional<String> title();
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-optional");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        // Optional is java.util's, not typing's, which a type checker would read as "the value or None"
+        assertTrue(httpStub.contains("from java.util import Optional\n"), httpStub);
+        assertFalse(httpStub.contains("from typing import Any, Callable, ClassVar, Generic, Optional"), httpStub);
+        assertTrue(httpStub.contains("-> Optional[str]"), httpStub);
+        String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def orElse(self, other: _U) -> _T | _U: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def isPresent(self) -> bool: ..."), javaUtilStub);
+        // the stub of the java package keeps java.type(...) typed
+        assertTrue(Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8).contains("def type(name: str) -> Any: ..."));
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    @Test
     void ideStubsUseOnlyNamesPythonAccepts() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs-python-names");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
