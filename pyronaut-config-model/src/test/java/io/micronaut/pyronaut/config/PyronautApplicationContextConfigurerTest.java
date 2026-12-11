@@ -42,6 +42,31 @@ class PyronautApplicationContextConfigurerTest {
     }
 
     @Test
+    void serviceDiscoveryAppliesProblemDefaults() {
+        try (ApplicationContext context = ApplicationContext.builder().start()) {
+            assertEquals("UNPROCESSABLE_ENTITY", context.getProperty("problem.violation-status", String.class).orElse(null));
+            assertFalse(context.getProperty("problem.violation-field-includes-method", Boolean.class).orElse(true));
+            assertTrue(context.getProperty("problem.conversion-errors-as-violations", Boolean.class).orElse(false));
+        }
+    }
+
+    @Test
+    void applicationConfigurationOverridesProblemDefaults() throws IOException {
+        Files.writeString(tempDir.resolve("application.properties"), """
+            problem.violation-status=BAD_REQUEST
+            problem.violation-field-includes-method=true
+            """);
+
+        try (ApplicationContext context = ApplicationContext.builder()
+            .overrideConfigLocations(tempDir.toUri().toString())
+            .start()) {
+            assertEquals("BAD_REQUEST", context.getProperty("problem.violation-status", String.class).orElse(null));
+            assertTrue(context.getProperty("problem.violation-field-includes-method", Boolean.class).orElse(false));
+            assertTrue(context.getProperty("problem.conversion-errors-as-violations", Boolean.class).orElse(false));
+        }
+    }
+
+    @Test
     void applicationConfigurationOverridesExecutorDefaults() throws IOException {
         Files.writeString(tempDir.resolve("application.properties"), """
             micronaut.executors.io.type=fixed

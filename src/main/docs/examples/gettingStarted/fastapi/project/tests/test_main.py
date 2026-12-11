@@ -36,4 +36,4 @@ def test_update_item(client):
 
 def test_item_validation(client):
     response = client.put("/items/5", json={"name": "", "price": -1})
-    assert response.status_code == 400
+    assert response.status_code == 422
