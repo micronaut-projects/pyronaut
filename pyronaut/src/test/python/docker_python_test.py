@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from contextlib import contextmanager, ExitStack
@@ -167,6 +168,33 @@ class DockerPythonTest(unittest.TestCase):
         cli._write_jvm_dockerfile(target=self.context / "Dockerfile", base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])
         result = subprocess.run([sh, "-n", str(self.context / "pyronaut-aot-train.sh")], capture_output=True, text=True)
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_aot_training_stops_waiting_for_a_stalled_server_at_its_deadline(self):
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no sh")
+        work = self.context / "stalled"
+        bin_dir = work / "bin"
+        bin_dir.mkdir(parents=True)
+        # a server that accepts every request and never answers: curl waits out its --max-time each time
+        curl = bin_dir / "curl"
+        curl.write_text('#!/bin/sh\nwhile [ "$1" != --max-time ]; do shift; done\nsleep "$2"\nexit 28\n',
+                        encoding="utf-8", newline="\n")
+        curl.chmod(0o755)
+        # an application that never logs its startup and stops when told to
+        runner = bin_dir / "runner"
+        runner.write_text("#!/bin/sh\nexec sleep 1000\n", encoding="utf-8", newline="\n")
+        runner.chmod(0o755)
+        with patch.object(cli, "_DOCKER_AOT_START_SECONDS", 3), patch.object(cli, "_DOCKER_AOT_STOP_SECONDS", 5):
+            script = cli._docker_aot_train_script(str(runner)).replace("/tmp/pyronaut-aot", str(work / "aot"))
+        started = time.monotonic()
+        result = subprocess.run([sh, "-c", script], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        elapsed = time.monotonic() - started
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("no JVM AOT cache", result.stdout)
+        # the 3s startup deadline, a probe capped at what is left of it, the second's pause, and the stop
+        self.assertLess(elapsed, 15, result.stdout)
 
     def test_jvm_image_without_aot_cache_when_disabled(self):
         (self.project / "pyproject.toml").write_text(

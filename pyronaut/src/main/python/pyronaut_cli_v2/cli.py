@@ -5052,6 +5052,8 @@ _DOCKER_AOT_TRAIN_SCRIPT = "pyronaut-aot-train.sh"
 _DOCKER_AOT_STAGING_DIR = "/tmp/pyronaut-aot/cache"
 # GraalVM logs a module mismatch at error level whenever it opens an AOT cache, even one it uses
 _DOCKER_AOT_JAVA_OPTIONS = "-Xlog:aot*=off,cds*=off"
+# How long the application may take to start, however slowly it answers, before training stops it
+_DOCKER_AOT_START_SECONDS = 180
 # How long the application may take to stop, and the JVM to write the cache as it exits
 _DOCKER_AOT_STOP_SECONDS = 120
 
@@ -5076,20 +5078,24 @@ mkdir -p "$staging"
 # the options of the base image apply as they do when the container starts
 JDK_JAVA_OPTIONS="-XX:AOTCacheOutput=$training {_DOCKER_AOT_JAVA_OPTIONS} ${{JDK_JAVA_OPTIONS:-}}" {runner} --project-dir /app >"$log" 2>&1 &
 pid=$!
+# a request may take at most $1 seconds: a server that accepts and then stalls cannot hold the wait
 served() {{
     if command -v curl >/dev/null 2>&1; then
-        curl -s -o /dev/null --max-time 10 http://127.0.0.1:8080/ && return 0
+        curl -s -o /dev/null --max-time "$1" http://127.0.0.1:8080/ && return 0
     fi
     grep -q "Startup completed" "$log"
 }}
-waited=0
-while [ "$waited" -lt 180 ] && kill -0 "$pid" 2>/dev/null; do
-    if served; then
+# the wait for startup ends {_DOCKER_AOT_START_SECONDS}s after it began, however long each probe takes
+started_wait=$(date +%s)
+while kill -0 "$pid" 2>/dev/null; do
+    remaining=$((started_wait + {_DOCKER_AOT_START_SECONDS} - $(date +%s)))
+    [ "$remaining" -gt 0 ] || break
+    [ "$remaining" -lt 10 ] || remaining=10
+    if served "$remaining"; then
         sleep 1
         break
     fi
     sleep 1
-    waited=$((waited + 1))
 done
 kill -TERM "$pid" 2>/dev/null
 # a shutdown hook that hangs must not hang the image build
