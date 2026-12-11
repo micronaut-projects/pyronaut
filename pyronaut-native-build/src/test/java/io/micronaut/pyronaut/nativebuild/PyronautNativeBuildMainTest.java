@@ -562,6 +562,56 @@ class PyronautNativeBuildMainTest {
     }
 
     @Test
+    void keepsTheLauncherJarsConfigurationWhenItsOverridingMetadataIsNotApplied() throws Exception {
+        // the launcher's own netty-handler, a version the application does not declare
+        Path launcherJar = Path.of(Class.forName("io.netty.handler.ssl.SslHandler").getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
+        String launcherVersion = launcherJar.getFileName().toString()
+            .replaceFirst("^netty-handler-", "").replaceFirst("\\.jar$", "");
+        assertTrue(launcherVersion.startsWith("4.2."), launcherJar.toString());
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["io.netty:netty-handler:4.2.10.Final"]
+            """);
+        Path applicationJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/io/netty/netty-handler/4.2.10.Final/netty-handler-4.2.10.Final.jar"),
+            "META-INF/native-image/io.netty/netty-handler/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(applicationJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the application's version selects additive metadata; the launcher's, an overriding directory of its own
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.2.10.Final", Set.of("4.2.10.Final"), false, false);
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.2.99.Final", Set.of(launcherVersion), true, true);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        String directories = nativeCommand.stream()
+            .filter(argument -> argument.startsWith("-H:ConfigurationFileDirectories="))
+            .findFirst()
+            .orElseThrow();
+        assertTrue(directories.contains("netty-handler/4.2.10.Final") && !directories.contains("netty-handler/4.2.99.Final"),
+            "only the application's version's metadata is given to native-image: " + directories);
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.startsWith(".*\\Q") && argument.contains("netty-handler-")),
+            "the launcher jar's bundled configuration is not replaced by metadata native-image is not given: " + nativeCommand);
+    }
+
+    @Test
     void replacesBundledNativeImageConfigWhenBuildingReusableNativeBase() throws Exception {
         Path project = prepareProject("""
             [project]

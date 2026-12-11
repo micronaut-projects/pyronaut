@@ -648,14 +648,17 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         // own version: not a declared version the classpath does not use, nor the application's version of a
         // module the launcher provides in another version. Like Native Build Tools, it is replaced only when
         // that entry is marked "override"; otherwise both apply, so a driver's own native-image.properties
-        // (the Oracle JDBC driver's --features, for example) is kept.
+        // (the Oracle JDBC driver's --features, for example) is kept. And only by a directory native-image
+        // is given: an overriding entry for a launcher's version that the application's artifacts did not
+        // select replaces nothing.
         Set<String> overridingArtifacts = new LinkedHashSet<>();
         for (Path entry : imageClasspath) {
             String gav = gavFromClasspathEntry(entry);
             if (gav == null || !selectedModules.contains(moduleOf(gav)) || !overridingArtifacts.add(gav)) {
                 continue;
             }
-            if (findConfigurations(repository, repositoryRoot, gav).stream().noneMatch(DirectoryConfiguration::isOverride)) {
+            if (findConfigurations(repository, repositoryRoot, gav).stream().noneMatch(configuration ->
+                configuration.isOverride() && selected.contains(configuration.getDirectory().toAbsolutePath().normalize()))) {
                 overridingArtifacts.remove(gav);
             }
         }
