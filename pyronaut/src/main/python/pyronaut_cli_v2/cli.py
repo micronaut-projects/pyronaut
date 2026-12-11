@@ -3622,12 +3622,13 @@ def _probe_pip(python_exec: str) -> bool:
 
 def _wheel_install_hint(python_exec: str, dist_dir: Path) -> str:
     """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none."""
-    wheels = f"{_display_path(dist_dir)}/*.whl"
+    # the directory is quoted for a shell, and the wildcard left outside the quotes so the shell expands it
+    wheels = f"{shlex.quote(_display_path(dist_dir))}/*.whl"
     if not _python_has_pip(python_exec):
         uv = _find_uv()
         if uv is not None:
             return f"Install with: uv pip install --python {shlex.quote(python_exec)} {wheels}"
-    return f"Install with: {python_exec} -m pip install {wheels}"
+    return f"Install with: {shlex.quote(python_exec)} -m pip install {wheels}"
 
 
 def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:

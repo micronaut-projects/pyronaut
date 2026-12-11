@@ -7670,6 +7670,21 @@ additional-test-resources = ["test-fixtures"]
             "Install with: python3 -m pip install /tmp/dist/*.whl",
             cli._wheel_install_hint("python3", dist),  # noqa: SLF001
         )
+        # a path with a space is quoted, with the wildcard outside the quotes so the shell still expands it
+        spaced = Path("/tmp/my project/dist")
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+            hint = cli._wheel_install_hint("/envs/my tool/bin/python", spaced)  # noqa: SLF001
+        self.assertEqual(
+            "Install with: uv pip install --python '/envs/my tool/bin/python' '/tmp/my project/dist'/*.whl", hint
+        )
+        self.assertEqual(
+            ["uv", "pip", "install", "--python", "/envs/my tool/bin/python", "/tmp/my project/dist/*.whl"],
+            cli.shlex.split(hint.removeprefix("Install with: ")),
+        )
+        self.assertEqual(
+            "Install with: '/envs/my tool/bin/python' -m pip install '/tmp/my project/dist'/*.whl",
+            cli._wheel_install_hint("/envs/my tool/bin/python", spaced),  # noqa: SLF001
+        )
 
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
