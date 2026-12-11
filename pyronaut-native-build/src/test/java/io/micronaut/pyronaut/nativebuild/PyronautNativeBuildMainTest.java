@@ -459,7 +459,8 @@ class PyronautNativeBuildMainTest {
         };
         var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
             createRequiredSchemas(extractedRoot);
-            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true);
+            // the real repository marks Netty's entries "override"
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true, true);
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
@@ -476,6 +477,46 @@ class PyronautNativeBuildMainTest {
         assertTrue(excludeIndex >= 0);
         assertTrue(nativeCommand.get(excludeIndex + 1).contains("netty-handler-"));
         assertEquals("^/META-INF/native-image/.*", nativeCommand.get(excludeIndex + 2));
+    }
+
+    @Test
+    void keepsBundledNativeImageConfigWhenTheMetadataDoesNotOverrideIt() throws Exception {
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["com.oracle.database.jdbc:ojdbc11:23.4.0.24.05"]
+            """);
+        Path driverJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/com/oracle/database/jdbc/ojdbc11/23.4.0.24.05/ojdbc11-23.4.0.24.05.jar"),
+            "META-INF/native-image/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(driverJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the repository's ojdbc11 entry adds to the driver's own configuration, which registers its feature
+            createModuleMetadata(extractedRoot, "com.oracle.database.jdbc", "ojdbc11", "23.26.2.0.0", Set.of("23.26.2.0.0"), true);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.contains("ojdbc11-23.4.0.24.05.jar\\E")),
+            "the driver's bundled configuration is kept: " + nativeCommand);
+        assertTrue(nativeCommand.stream().anyMatch(argument -> argument.startsWith("-H:ConfigurationFileDirectories=")
+                && argument.contains("23.26.2.0.0")),
+            "the repository's metadata still applies: " + nativeCommand);
     }
 
     @Test
@@ -503,7 +544,7 @@ class PyronautNativeBuildMainTest {
         };
         var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
             createRequiredSchemas(extractedRoot);
-            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true);
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true, true);
         };
 
         PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
@@ -823,6 +864,16 @@ class PyronautNativeBuildMainTest {
                                              String metadataVersion,
                                              Set<String> testedVersions,
                                              boolean latest) throws IOException {
+        createModuleMetadata(repositoryRoot, group, artifact, metadataVersion, testedVersions, latest, false);
+    }
+
+    private static void createModuleMetadata(Path repositoryRoot,
+                                             String group,
+                                             String artifact,
+                                             String metadataVersion,
+                                             Set<String> testedVersions,
+                                             boolean latest,
+                                             boolean override) throws IOException {
         String module = group + ":" + artifact;
         String relativeModuleDir = group + "/" + artifact;
 
@@ -848,9 +899,10 @@ class PyronautNativeBuildMainTest {
               \"module\": \"%s\",
               \"metadata-version\": \"%s\",
               \"tested-versions\": [%s],
-              \"latest\": %s
+              \"latest\": %s,
+              \"override\": %s
             }
-            """.formatted(module, metadataVersion, tested, latest).trim();
+            """.formatted(module, metadataVersion, tested, latest, override).trim();
         appendJsonArrayEntry(moduleDir.resolve("index.json"), moduleIndexEntry);
 
         Files.writeString(moduleDir.resolve(metadataVersion).resolve("reachability-metadata.json"), "{}\n");

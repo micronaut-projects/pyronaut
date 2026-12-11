@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.run.PyronautRunMain;
+import org.graalvm.reachability.DirectoryConfiguration;
 import org.graalvm.reachability.GraalVMReachabilityMetadataRepository;
 import org.graalvm.reachability.internal.FileSystemRepository;
 import picocli.CommandLine;
@@ -283,7 +284,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             }
             List<String> configurationArguments = new ArrayList<>();
             NativeImageConfigurationSupport.addBundledConfigurationExclusions(
-                configurationArguments, nativeClasspath, metadataSelection.modules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
+                configurationArguments, nativeClasspath, metadataSelection.overridingModules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
             );
             builder.addNativeImageArguments(configurationArguments);
             if (!configurationDirs.isEmpty()) {
@@ -411,7 +412,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 : metadataOptions(model);
             MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, metadataOptions);
             NativeImageConfigurationSupport.addBundledConfigurationExclusions(
-                configurationArguments, baseClasspath, metadataSelection.modules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
+                configurationArguments, baseClasspath, metadataSelection.overridingModules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
             );
             configurationDirs.addAll(metadataSelection.directories());
             configurationDirs.addAll(projectNativeImageConfigurationDirs(root.resolve(DEFAULT_CONFIG_DIR).normalize()));
@@ -575,7 +576,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                                                          MetadataOptions metadataOptions) throws IOException {
         if (!metadataOptions.enabled) {
             progress.note("Reachability metadata repository: disabled");
-            return new MetadataSelection(List.of(), Set.of());
+            return new MetadataSelection(List.of(), Set.of(), Set.of());
         }
 
         URI sourceUri = metadataSource(metadataOptions);
@@ -626,7 +627,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         Set<String> gavs = runtimeArtifacts(model, runtimeClasspath, excluded);
 
         GraalVMReachabilityMetadataRepository repository = new FileSystemRepository(repositoryRoot);
-        Set<Path> selected = repository.findConfigurationsFor(query -> {
+        Set<DirectoryConfiguration> configurations = repository.findConfigurationsFor(query -> {
             for (String gav : gavs) {
                 String configVersion = pinnedMetadataVersion(repositoryRoot, gav);
                 if (configVersion == null) {
@@ -639,12 +640,26 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 }
             }
             query.useLatestConfigWhenVersionIsUntested();
-        }).stream().map(configuration -> configuration.getDirectory().toAbsolutePath().normalize()).collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        Set<String> selectedModules = selected.stream()
-            .map(path -> moduleFromMetadataDirectory(repositoryRoot, path))
-            .filter(module -> module != null && !module.isBlank())
-            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        return new MetadataSelection(List.copyOf(selected), Set.copyOf(selectedModules));
+        });
+        Set<Path> selected = new LinkedHashSet<>();
+        Set<String> selectedModules = new LinkedHashSet<>();
+        Set<String> overridingModules = new LinkedHashSet<>();
+        for (DirectoryConfiguration configuration : configurations) {
+            Path directory = configuration.getDirectory().toAbsolutePath().normalize();
+            selected.add(directory);
+            String module = moduleFromMetadataDirectory(repositoryRoot, directory);
+            if (module == null || module.isBlank()) {
+                continue;
+            }
+            selectedModules.add(module);
+            // Like Native Build Tools: the repository's metadata replaces the configuration a jar bundles
+            // only when its entry is marked "override". Otherwise both apply, so a driver's own
+            // native-image.properties (the Oracle JDBC driver's --features, for example) is kept.
+            if (configuration.isOverride()) {
+                overridingModules.add(module);
+            }
+        }
+        return new MetadataSelection(List.copyOf(selected), Set.copyOf(selectedModules), Set.copyOf(overridingModules));
     }
 
     /**
@@ -1263,6 +1278,6 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     record MetadataOptions(boolean enabled, String version, String repositoryUrl, List<String> excludedModules) {
     }
 
-    record MetadataSelection(List<Path> directories, Set<String> modules) {
+    record MetadataSelection(List<Path> directories, Set<String> modules, Set<String> overridingModules) {
     }
 }

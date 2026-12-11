@@ -34,7 +34,7 @@ final class NativeImageConfigurationSupport {
 
     static void addBundledConfigurationExclusions(List<String> command,
                                                   List<Path> runtimeClasspath,
-                                                  Set<String> selectedModules,
+                                                  Set<String> overridingModules,
                                                   Function<Path, String> gavResolver,
                                                   boolean verbose) {
         int exclusions = 0;
@@ -45,7 +45,7 @@ final class NativeImageConfigurationSupport {
             }
             String module = gav.substring(0, gav.lastIndexOf(':'));
             // Keep Micronaut's feature registration and build-time initialization options.
-            if (selectedModules.contains(module) && !MICRONAUT_NATIVE_IMAGE_MODULES.contains(module)
+            if (overridingModules.contains(module) && !MICRONAUT_NATIVE_IMAGE_MODULES.contains(module)
                 && hasBundledNativeImageConfiguration(entry)) {
                 command.add("--exclude-config");
                 command.add(".*\\Q" + entry.toAbsolutePath().normalize().getFileName() + "\\E.*");
@@ -54,7 +54,7 @@ final class NativeImageConfigurationSupport {
             }
         }
         if (verbose) {
-            System.err.println("Bundled native-image configurations excluded: " + exclusions + ", metadata modules: " + selectedModules);
+            System.err.println("Bundled native-image configurations excluded: " + exclusions + ", overriding metadata modules: " + overridingModules);
         }
     }
 
