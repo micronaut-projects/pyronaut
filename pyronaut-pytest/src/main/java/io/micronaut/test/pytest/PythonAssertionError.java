@@ -47,7 +47,7 @@ public class PythonAssertionError extends AssertionError {
         this.pythonFrames = List.of();
     }
 
-    private PythonAssertionError(String message, List<PythonFrame> pythonFrames, boolean ignored) {
+    private PythonAssertionError(String message, List<PythonFrame> pythonFrames) {
         super(message, null);
         this.pythonFrames = List.copyOf(pythonFrames);
         if (!this.pythonFrames.isEmpty()) {
@@ -68,7 +68,7 @@ public class PythonAssertionError extends AssertionError {
      * @since 0.2.0
      */
     public static PythonAssertionError fromPython(String message, List<PythonFrame> pythonFrames) {
-        return new PythonAssertionError(message, pythonFrames, true);
+        return new PythonAssertionError(message, pythonFrames);
     }
 
     /**
