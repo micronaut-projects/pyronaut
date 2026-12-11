@@ -913,15 +913,16 @@ class ReloadController:
         )
 
     def _assert_ide_stubs_parse(self, project_dir: Path) -> None:
-        """Every editor stub generated from the application's real dependencies is valid Python (#506)."""
-        import ast
+        """Every editor stub generated from the application's real dependencies compiles as Python (#506).
 
+        Compiling also rejects what parsing accepts, such as a repeated parameter name.
+        """
         stubs = sorted((project_dir / "__pyronaut__" / "ide-stubs").rglob("*.pyi"))
         self.assertTrue(stubs, "install generated no editor stubs")
         failures = []
         for stub in stubs:
             try:
-                ast.parse(stub.read_text(encoding="utf-8"), filename=str(stub))
+                compile(stub.read_text(encoding="utf-8"), str(stub), "exec", dont_inherit=True)
             except SyntaxError as error:
                 failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
         self.assertEqual([], failures)

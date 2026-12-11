@@ -747,6 +747,8 @@ final class PythonIdeStubGenerator {
                 Set.of(), Set.of(), true, false);
         }
         Set<String> declaredNames = declaredMemberNames(model);
+        // a nested type is a member of the enclosing class too, so a keyword alias cannot take its name
+        nestedTypes(className, pending).forEach(child -> declaredNames.add(simpleName(child.className())));
         if (model.flags().has(AccessFlag.ENUM)) {
             StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
             appendDocstring(enumStub, documentation.classDocumentation(), "    ");
@@ -983,6 +985,7 @@ final class PythonIdeStubGenerator {
     private static String renderAnnotationInvocation(ClassModel model) {
         String positional = null;
         List<String> keywordMembers = new ArrayList<>();
+        Set<String> usedNames = reservedParameterNames();
         for (MethodModel method : model.methods().stream()
             .filter(candidate -> candidate.flags().has(AccessFlag.PUBLIC))
             .filter(candidate -> candidate.methodTypeSymbol().parameterCount() == 0)
@@ -997,7 +1000,7 @@ final class PythonIdeStubGenerator {
             String type = signature == null
                 ? renderAnnotationMemberType(method.methodTypeSymbol().returnType())
                 : renderAnnotationMemberSignature(signature.result());
-            String member = sanitizeParameterName(method.methodName().stringValue(), keywordMembers.size()) + ": " + type + " = ...";
+            String member = uniqueParameterName(method.methodName().stringValue(), keywordMembers.size(), usedNames) + ": " + type + " = ...";
             if (method.methodName().equalsString("value")) {
                 positional = member;
             } else {
@@ -1031,6 +1034,7 @@ final class PythonIdeStubGenerator {
                 .comparing((MethodModel candidate) -> !candidate.methodName().equalsString("value"))
                 .thenComparing(candidate -> candidate.methodName().stringValue()))
             .toList();
+        Set<String> usedNames = reservedParameterNames();
         for (int index = 0; index < annotationMembers.size(); index++) {
             String memberName = annotationMembers.get(index).methodName().stringValue();
             if (!isPythonIdentifier(memberName)) {
@@ -1041,7 +1045,7 @@ final class PythonIdeStubGenerator {
             if (memberDocumentation == null) {
                 continue;
             }
-            String parameterName = sanitizeParameterName(memberName, index);
+            String parameterName = uniqueParameterName(memberName, index, usedNames);
             if (text.indexOf(":param " + parameterName + ":") >= 0) {
                 continue;
             }
@@ -1122,6 +1126,7 @@ final class PythonIdeStubGenerator {
         // enclosing instance of an inner class constructor, for one), so it lines up with the descriptor's tail
         int signatureOffset = signature == null ? 0 : method.methodTypeSymbol().parameterCount() - signature.arguments().size();
         StringBuilder parameters = new StringBuilder();
+        Set<String> usedNames = reservedParameterNames();
         for (int index = 0; index < method.methodTypeSymbol().parameterCount(); index++) {
             if (!parameters.isEmpty()) {
                 parameters.append(", ");
@@ -1130,7 +1135,7 @@ final class PythonIdeStubGenerator {
             String name = index < signatureOffset ? null : parameterName(index, compiledNames, documentationNames);
             String type = signature == null || index < signatureOffset ? renderClassDesc(method.methodTypeSymbol().parameterType(index))
                 : renderSignature(signature.arguments().get(index - signatureOffset), typeVariables);
-            parameters.append(sanitizeParameterName(name, index)).append(": ").append(type);
+            parameters.append(uniqueParameterName(name, index, usedNames)).append(": ").append(type);
         }
         return parameters.toString();
     }
@@ -1452,6 +1457,7 @@ final class PythonIdeStubGenerator {
         }
         Arrays.sort(members, Comparator.comparing(Method::getName));
         List<String> keywordArguments = new ArrayList<>();
+        Set<String> usedNames = reservedParameterNames();
         String positional = null;
         for (Method member : members) {
             if (!Modifier.isPublic(member.getModifiers()) || member.isSynthetic() || member.getParameterCount() != 0
@@ -1460,7 +1466,7 @@ final class PythonIdeStubGenerator {
             }
             MappedType mappedType = mapAnnotationMemberType(member.getGenericReturnType(), currentModule, symbolRegistry);
             imports.addAll(mappedType.imports());
-            String rendered = sanitizeParameterName(member.getName(), keywordArguments.size()) + ": " + mappedType.rendered();
+            String rendered = uniqueParameterName(member.getName(), keywordArguments.size(), usedNames) + ": " + mappedType.rendered();
             if (member.getDefaultValue() != null) {
                 rendered += " = ...";
             }
@@ -1869,6 +1875,7 @@ final class PythonIdeStubGenerator {
             return "";
         }
         List<String> rendered = new ArrayList<>(parameters.length);
+        Set<String> usedNames = reservedParameterNames();
         for (int i = 0; i < parameters.length; i++) {
             Parameter parameter = parameters[i];
             MappedType mappedType = mapType(parameter.getParameterizedType(), currentModule, symbolRegistry, genericContext);
@@ -1879,7 +1886,7 @@ final class PythonIdeStubGenerator {
                 && i < sourceParameterNames.size()) {
                 candidateName = sourceParameterNames.get(i);
             }
-            rendered.add(sanitizeParameterName(candidateName, i) + ": " + mappedType.rendered());
+            rendered.add(uniqueParameterName(candidateName, i, usedNames) + ": " + mappedType.rendered());
         }
         return String.join(", ", rendered);
     }
@@ -1889,6 +1896,31 @@ final class PythonIdeStubGenerator {
      * ({@code this$0}, the enclosing instance) or one only Java can spell, so the parameter is
      * positional and named by its index.
      */
+    /**
+     * The names a signature cannot give a parameter: {@code self}, the receiver of a method.
+     */
+    private static Set<String> reservedParameterNames() {
+        Set<String> names = new HashSet<>();
+        names.add("self");
+        return names;
+    }
+
+    /**
+     * A parameter name Python accepts that no earlier parameter of the signature has: Python rejects a
+     * signature that repeats one, as {@code None} and {@code None_} would once {@code None} is escaped.
+     */
+    private static String uniqueParameterName(String candidate, int index, Set<String> usedNames) {
+        String name = sanitizeParameterName(candidate, index);
+        if (usedNames.add(name)) {
+            return name;
+        }
+        name = "arg" + index;
+        while (!usedNames.add(name)) {
+            name += "_";
+        }
+        return name;
+    }
+
     private static String sanitizeParameterName(String candidate, int index) {
         if (candidate == null || candidate.isBlank() || SYNTHETIC_PARAMETER_NAME.matcher(candidate).matches()
             || !isPythonIdentifier(candidate)) {
@@ -2284,6 +2316,7 @@ final class PythonIdeStubGenerator {
         try {
             Arrays.stream(type.getDeclaredFields()).forEach(field -> names.add(field.getName()));
             Arrays.stream(type.getMethods()).forEach(method -> names.add(method.getName()));
+            Arrays.stream(type.getClasses()).forEach(nested -> names.add(nested.getSimpleName()));
         } catch (LinkageError ignored) {
             // members whose types cannot be resolved are not rendered either
         }

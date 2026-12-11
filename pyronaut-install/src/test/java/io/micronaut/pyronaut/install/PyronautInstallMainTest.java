@@ -2906,6 +2906,9 @@ class PyronautInstallMainTest {
                     public void set(String None, boolean True, boolean False) {
                     }
 
+                    public void pair(String None, String None_, String self) {
+                    }
+
                     public Object $unbox() {
                         return null;
                     }
@@ -2952,6 +2955,16 @@ class PyronautInstallMainTest {
                     None
                 }
                 """,
+            "io.micronaut.http.Holder", """
+                package io.micronaut.http;
+
+                public class Holder {
+                    public String None;
+
+                    public static class None_ {
+                    }
+                }
+                """,
             "io.micronaut.http.Only", """
                 package io.micronaut.http;
 
@@ -2986,6 +2999,11 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("def value(self) -> str"), httpStub);
         assertTrue(httpStub.contains("    PLAIN = ..."), httpStub);
         assertTrue(httpStub.contains("def set(self, None_: str, True_: bool, False_: bool) -> None"), httpStub);
+        // a signature never repeats a name, nor takes the receiver's
+        assertTrue(httpStub.contains("def pair(self, None_: str, arg1: str, arg2: str) -> None"), httpStub);
+        // the nested type keeps its name; the field None has no free alias
+        assertTrue(httpStub.contains("class Holder:\n    class None_:"), httpStub);
+        assertFalse(httpStub.contains("    None_: str"), httpStub);
         assertFalse(httpStub.contains("value: str"), httpStub);
         // Kind declares None_ itself, so its None has no free alias; Flag.None_ resolves to Flag.None at runtime
         assertTrue(httpStub.contains("class Kind(Enum):\n    PLAIN = ...\n    None_ = ...\n\n"), httpStub);
@@ -3006,30 +3024,44 @@ class PyronautInstallMainTest {
     }
 
     /**
-     * Parse every stub with Python's {@code ast} module, when a {@code python3} is on the path; the
-     * orchestrator e2e suite parses the stubs of real dependencies in any case.
+     * Compile every stub with Python, when a {@code python3} is on the path, which also rejects what
+     * parsing accepts, such as a repeated parameter name; the orchestrator e2e suite checks the stubs
+     * of real dependencies in any case.
      */
     private static void assertStubsParseWherePythonIsAvailable(Path stubs) throws Exception {
         String script = """
-            import ast, pathlib, sys
+            import pathlib, sys
             failures = []
             for stub in sorted(pathlib.Path(sys.argv[1]).rglob("*.pyi")):
                 try:
-                    ast.parse(stub.read_text(encoding="utf-8"), filename=str(stub))
+                    compile(stub.read_text(encoding="utf-8"), str(stub), "exec", dont_inherit=True)
                 except SyntaxError as error:
                     failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
             print("\\n".join(failures))
             sys.exit(1 if failures else 0)
             """;
-        Process process;
+        // output goes to a file, so a stalled interpreter cannot block a read before the timeout applies
+        Path outputFile = Files.createTempFile("pyronaut-stub-compile", ".log");
         try {
-            process = new ProcessBuilder("python3", "-I", "-c", script, stubs.toString()).redirectErrorStream(true).start();
-        } catch (IOException noPython) {
-            return;
+            Process process;
+            try {
+                process = new ProcessBuilder("python3", "-I", "-c", script, stubs.toString())
+                    .redirectErrorStream(true)
+                    .redirectOutput(outputFile.toFile())
+                    .start();
+            } catch (IOException noPython) {
+                return;
+            }
+            boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue(finished, () -> "python3 did not compile the stubs within two minutes:\n" + output);
+            assertEquals(0, process.exitValue(), output);
+        } finally {
+            Files.deleteIfExists(outputFile);
         }
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES), output);
-        assertEquals(0, process.exitValue(), output);
     }
 
     @Test
