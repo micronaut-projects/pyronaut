@@ -5298,19 +5298,30 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
 
     The probe only decides whether to print a note, so it never stops the build: bytes that are not UTF-8, in a
     comment say, are read as replacement characters, and Docker reports a Dockerfile it cannot read itself. An
-    instruction continued with ``\\`` is read as one, comment lines within it skipped, as Docker reads it.
+    instruction continued with ``\\``, or the character an ``# escape=`` directive names, is read as one, and comment
+    and directive lines are skipped, as Docker reads them.
     """
     try:
         text = dockerfile.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return False
+    lines = text.splitlines()
+    # parser directives (# escape=`) come first, before any comment, blank line or instruction
+    escape = "\\"
+    for line in lines:
+        directive = re.match(r"\s*#\s*([A-Za-z]+)\s*=\s*(\S*)\s*$", line)
+        if directive is None:
+            break
+        if directive.group(1).lower() == "escape" and directive.group(2) in {"\\", "`"}:
+            escape = directive.group(2)
     instructions: list[str] = []
     continued = ""
-    for physical in text.splitlines():
+    for physical in lines:
         stripped = physical.strip()
-        if continued and stripped.startswith("#"):
+        # comment and directive lines are never instructions, nor continued by a trailing escape character
+        if stripped.startswith("#"):
             continue
-        if stripped.endswith("\\"):
+        if stripped.endswith(escape):
             continued += stripped[:-1] + " "
             continue
         instructions.append(continued + stripped)
