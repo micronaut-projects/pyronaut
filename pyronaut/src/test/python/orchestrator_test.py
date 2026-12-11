@@ -3609,35 +3609,92 @@ mode = "jvm"
         self.assertFalse(any(cmd[:2] == ["/tmp/pyronaut-test-resources-server", "start"] for cmd in executed))
         self.assertFalse(any(cmd[:2] == ["/tmp/pyronaut-test-resources-server", "stop"] for cmd in executed))
 
-    def test_run_disables_the_test_resources_client_unless_a_server_is_reachable(self):
+    def test_run_passes_the_test_resources_server_it_finds_to_the_application_or_disables_the_client(self):
         disabled = "-Dmicronaut.test.resources.enabled=false"
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_dir = Path(temp_dir) / "enabled"
-            project_dir.mkdir()
-            self._write_test_resources_enabled(project_dir, enabled=True)
+
+        def launch(project_dir: Path):
+            """Runs ``pyronaut run`` and returns the application's command line and environment."""
+            launched = []
+
+            def runner_with_env(command_line, env):
+                launched.append((command_line, env or {}))
+                return 0
+
+            exit_code = cli.run(
+                ["run", "--no-validate", "--project-dir", str(project_dir)],
+                runner_with_env=runner_with_env,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+            self.assertEqual(0, exit_code)
+            command_line, env = launched[-1]
+            self._assert_run_delegate(command_line, str(project_dir))
+            return " ".join(command_line) + " " + env.get("JAVA_TOOL_OPTIONS", ""), env
+
+        def client_uri(launch_text: str, env: dict) -> str | None:
+            for token in launch_text.split():
+                if token.startswith("-Dmicronaut.test.resources.server.uri="):
+                    return token.split("=", 1)[1]
+            return env.get("MICRONAUT_TEST_RESOURCES_SERVER_URI")
+
+        with tempfile.TemporaryDirectory() as temp_dir, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            live_uri = f"http://127.0.0.1:{listener.getsockname()[1]}"
             home = Path(temp_dir) / "home"
             home.mkdir()
-            environment = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+            project_dir = Path(temp_dir) / "demo"
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True)
+            self._write_manifests(project_dir)
+            self._write_test_resources_enabled(project_dir, enabled=True)
+            environment = {k: v for k, v in os.environ.items() if not k.startswith("MICRONAUT_TEST_RESOURCES_")}
+            environment.pop("JAVA_TOOL_OPTIONS", None)
             with patch.dict(os.environ, environment, clear=True), patch.object(Path, "home", return_value=home):
-                # no server: run starts none, so a stale settings file must not be followed
-                self.assertIn(disabled, cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
-                # dev and test own a session, so they keep the client
-                self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="dev"))  # noqa: SLF001
-                self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="test"))  # noqa: SLF001
-                # an explicit server URI is used as configured
-                self.assertEqual([], cli._test_resources_disabled_jvm_args(  # noqa: SLF001
-                    project_dir, env_overrides={"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:1234"}, command="run"))
-                with patch.dict(os.environ, {"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:1234"}):
-                    self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
-                # a settings file counts only while its server accepts connections
-                for settings_dir in (project_dir / ".micronaut" / "test-resources", home / ".micronaut" / "test-resources"):
-                    settings_dir.mkdir(parents=True)
-                    (settings_dir / "test-resources.properties").write_text("server.uri=http://localhost:1\n", encoding="utf-8")
-                    with patch.object(cli, "_test_resources_server_available", return_value=False):
-                        self.assertIn(disabled, cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
-                    with patch.object(cli, "_test_resources_server_available", return_value=True):
-                        self.assertEqual([], cli._test_resources_disabled_jvm_args(project_dir, command="run"))  # noqa: SLF001
-                    (settings_dir / "test-resources.properties").unlink()
+                # no server: run starts none, so the client is off rather than following a stale settings file
+                launch_text, env = launch(project_dir)
+                self.assertIn(disabled, launch_text)
+                self.assertIsNone(client_uri(launch_text, env))
+
+                # a server named in the environment reaches the application, beside unrelated JVM options
+                with patch.dict(os.environ, {
+                    "MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://tr.example:8765",
+                    "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN": "secret",
+                    "JAVA_TOOL_OPTIONS": "-Duser.timezone=UTC",
+                }):
+                    launch_text, env = launch(project_dir)
+                self.assertNotIn(disabled, launch_text)
+                self.assertEqual("http://tr.example:8765", client_uri(launch_text, env))
+                self.assertIn("-Duser.timezone=UTC", env.get("JAVA_TOOL_OPTIONS", ""))
+
+                # a malformed settings file, probed for real, counts as no server and does not stop the launch
+                settings = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+                settings.parent.mkdir(parents=True)
+                settings.write_text("server.uri=http\\://localhost\\:invalid\n", encoding="utf-8")
+                launch_text, env = launch(project_dir)
+                self.assertIn(disabled, launch_text)
+
+                # the project's settings, naming a live server
+                settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
+                launch_text, env = launch(project_dir)
+                self.assertNotIn(disabled, launch_text)
+                self.assertEqual(live_uri, client_uri(launch_text, env))
+                settings.unlink()
+
+                # a namespaced shared server: its settings live in ~/.micronaut/test-resources-<namespace>
+                (project_dir / "pyproject.toml").write_text(
+                    "[tool.pyronaut.test-resources]\nenabled = true\nshared-server = true\n"
+                    'shared-server-namespace = "demo"\n',
+                    encoding="utf-8",
+                )
+                default_shared = home / ".micronaut" / "test-resources" / "test-resources.properties"
+                default_shared.parent.mkdir(parents=True)
+                default_shared.write_text("server.uri=http\\://127.0.0.1\\:1\n", encoding="utf-8")
+                namespaced = home / ".micronaut" / "test-resources-demo" / "test-resources.properties"
+                namespaced.parent.mkdir(parents=True)
+                namespaced.write_text(f"server.uri={live_uri}\nserver.access.token=shared-token\n", encoding="utf-8")
+                launch_text, env = launch(project_dir)
+                self.assertNotIn(disabled, launch_text)
+                self.assertEqual(live_uri, client_uri(launch_text, env))
 
     _TEST_RESOURCES_CLIENT_JARS = (
         "micronaut-test-resources-client-4.1.0.jar",
