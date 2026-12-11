@@ -18,12 +18,16 @@ package io.micronaut.pyronaut.logback;
 import io.micronaut.context.python.PythonContextRuntime;
 import io.micronaut.context.python.GraalPyContextFactory;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxy;
 import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.http.simple.SimpleHttpHeaders;
@@ -882,5 +886,31 @@ result = 'success'
                             message.contains("nonexistent_formatter"),
                     "Error message should indicate formatter issue: " + message);
         }
+    }
+
+    @Test
+    void developmentConverterPrintsThePythonFramesOfAPolyglotExceptionFirst() {
+        graalContext.eval(Source.create("python", """
+            def find_owner(owner_id):
+                raise ValueError(f"no owner {owner_id}")
+
+            def show_owner():
+                find_owner(42)
+            """));
+        PolyglotException failure = assertThrows(
+            PolyglotException.class,
+            () -> graalContext.getBindings("python").getMember("show_owner").execute()
+        );
+        PythonFirstThrowableConverter converter = new PythonFirstThrowableConverter(null);
+        converter.start();
+        LoggingEvent event = new LoggingEvent();
+        event.setThrowableProxy(new ThrowableProxy(failure));
+
+        String[] lines = converter.convert(event).split(System.lineSeparator());
+
+        assertTrue(lines[0].contains("ValueError: no owner 42"), lines[0]);
+        assertTrue(lines[1].startsWith("\tat <python>.find_owner("), String.join("\n", lines));
+        assertTrue(lines[2].startsWith("\tat <python>.show_owner("), String.join("\n", lines));
+        assertTrue(lines[3].matches("\t\\.\\.\\. \\d+ framework frames"), String.join("\n", lines));
     }
 }

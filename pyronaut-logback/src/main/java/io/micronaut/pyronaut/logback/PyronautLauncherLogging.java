@@ -116,7 +116,10 @@ public final class PyronautLauncherLogging {
         System.setProperty(APPLICATION_DEFAULTS_MARKER, Boolean.TRUE.toString());
         Logger rootLogger = loggerContext.getLogger(Logger.ROOT_LOGGER_NAME);
         rootLogger.setLevel(verboseLogger != null && verboseLogger.isEmpty() ? Level.TRACE : Level.INFO);
-        rootLogger.addAppender(createConsoleAppender(loggerContext, APPLICATION_CONSOLE_PATTERN));
+        rootLogger.addAppender(createConsoleAppender(
+            loggerContext,
+            DevelopmentStackTraces.consoleEncoder(loggerContext, APPLICATION_CONSOLE_PATTERN)
+        ));
         configureVerboseLoggerLevels(loggerContext, verboseLogger);
         installVerboseLoggerFilter(loggerContext, verboseLogger, Set.of());
     }
@@ -206,15 +209,14 @@ public final class PyronautLauncherLogging {
     }
 
     private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext loggerContext) {
-        return createConsoleAppender(loggerContext, CONSOLE_PATTERN);
-    }
-
-    private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext loggerContext, String pattern) {
         PatternLayoutEncoder encoder = new PatternLayoutEncoder();
         encoder.setContext(loggerContext);
-        encoder.setPattern(pattern);
+        encoder.setPattern(CONSOLE_PATTERN);
         encoder.start();
+        return createConsoleAppender(loggerContext, encoder);
+    }
 
+    private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext loggerContext, PatternLayoutEncoder encoder) {
         ConsoleAppender<ILoggingEvent> appender = new ConsoleAppender<>();
         appender.setContext(loggerContext);
         appender.setName(CONSOLE_APPENDER_NAME);

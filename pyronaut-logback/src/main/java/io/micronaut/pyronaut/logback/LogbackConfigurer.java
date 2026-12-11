@@ -421,10 +421,8 @@ public final class LogbackConfigurer {
     }
 
     private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext lc, String pattern, String target) {
-        PatternLayoutEncoder ple = new PatternLayoutEncoder();
-        ple.setPattern(pattern);
-        ple.setContext(lc);
-        ple.start();
+        // In development mode the console prints exceptions raised in Python with their Python frames first.
+        PatternLayoutEncoder ple = DevelopmentStackTraces.consoleEncoder(lc, pattern);
 
         ConsoleAppender<ILoggingEvent> consoleAppender = new ConsoleAppender<>();
         consoleAppender.setTarget(target);

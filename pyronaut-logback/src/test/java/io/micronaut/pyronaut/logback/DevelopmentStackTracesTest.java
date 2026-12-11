@@ -1,0 +1,173 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.logback;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.core.ConsoleAppender;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DevelopmentStackTracesTest {
+    private static final String ENVIRONMENTS = "micronaut.environments";
+
+    private final LoggerContext context = new LoggerContext();
+
+    @TempDir
+    Path projectDir;
+
+    @AfterEach
+    void cleanUp() {
+        context.stop();
+        System.clearProperty(ENVIRONMENTS);
+        System.clearProperty(DevelopmentStackTraces.COLLAPSE_PROPERTY);
+        System.clearProperty(PyronautLauncherLogging.APPLICATION_DEFAULTS_MARKER);
+    }
+
+    @Test
+    void appliesOnlyInDevelopmentModeByDefault() {
+        assertTrue(enabled(Map.of(ENVIRONMENTS, "dev"), Map.of()));
+        assertTrue(enabled(Map.of(ENVIRONMENTS, "local, DEV"), Map.of()));
+        assertTrue(enabled(Map.of(), Map.of("MICRONAUT_ENVIRONMENTS", "dev")));
+        assertFalse(enabled(Map.of(), Map.of()));
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "test"), Map.of()));
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "development"), Map.of()));
+    }
+
+    @Test
+    void theSettingOverridesTheDefault() {
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev", DevelopmentStackTraces.COLLAPSE_PROPERTY, "false"), Map.of()));
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev"), Map.of(DevelopmentStackTraces.COLLAPSE_ENVIRONMENT, "false")));
+        assertTrue(enabled(Map.of(DevelopmentStackTraces.COLLAPSE_PROPERTY, "true"), Map.of()));
+        // The system property wins over the environment variable.
+        assertTrue(enabled(
+            Map.of(DevelopmentStackTraces.COLLAPSE_PROPERTY, "true"),
+            Map.of(DevelopmentStackTraces.COLLAPSE_ENVIRONMENT, "false")
+        ));
+    }
+
+    @Test
+    void developmentConsoleCollapsesFrameworkFrames() {
+        System.setProperty(ENVIRONMENTS, "dev");
+
+        String logged = logRequestFailure();
+
+        assertTrue(logged.contains(": Unexpected error" + System.lineSeparator()
+            + "java.lang.IllegalStateException: Request failed" + System.lineSeparator()
+            + "\t... 5 framework frames" + System.lineSeparator()
+            + "Caused by: java.lang.RuntimeException: ValueError: no owner 42" + System.lineSeparator()
+            + "\tat <python>.find_owner("), logged);
+        assertFalse(logged.contains("RouteExecutor"), logged);
+    }
+
+    @Test
+    void theSettingShowsEveryFrameInDevelopmentMode() {
+        System.setProperty(ENVIRONMENTS, "dev");
+        System.setProperty(DevelopmentStackTraces.COLLAPSE_PROPERTY, "false");
+        Throwable failure = PythonFirstThrowableConverterTest.requestFailure(projectDir);
+
+        String logged = logRequestFailure();
+
+        assertFalse(logged.contains("framework frames"), logged);
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            StackTraceElement[] frames = current.getStackTrace();
+            // The last frame of the cause is the one it shares with the request, which Logback
+            // always folds into "... 1 common frames omitted".
+            int shown = current == failure ? frames.length : frames.length - 1;
+            for (int i = 0; i < shown; i++) {
+                assertTrue(logged.contains("\tat " + frames[i] + System.lineSeparator()), "missing " + frames[i] + " in " + logged);
+            }
+        }
+    }
+
+    @Test
+    void productionConsoleIsUnchanged() {
+        System.setProperty(ENVIRONMENTS, "prod");
+
+        PyronautLauncherLogging.initializeApplicationDefaults(context, null);
+
+        PatternLayoutEncoder encoder = rootEncoder();
+        assertEquals(
+            "%cyan(%d{yyyy-MM-dd HH:mm:ss.SSS}) %gray([%level]) %magenta(%logger{36}): %msg%n",
+            encoder.getPattern()
+        );
+        assertTrue(logRequestFailure().contains("\tat io.micronaut.http.server.RouteExecutor.handle(RouteExecutor.java:411)"));
+    }
+
+    @Test
+    void pythonDictConfigConsoleHandlersUseTheDevelopmentConverter() {
+        System.setProperty(ENVIRONMENTS, "dev");
+        LoggerContext shared = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+        try {
+            LogbackConfigurer.configure(Map.of(
+                "formatters", Map.of("plain", Map.of("format", "%(message)s")),
+                "handlers", Map.of(
+                    "console", Map.of("class", "logging.StreamHandler", "formatter", "plain"),
+                    "file", Map.of("class", "logging.FileHandler", "formatter", "plain",
+                        "filename", projectDir.resolve("app.log").toString())
+                ),
+                "root", Map.of("level", "INFO", "handlers", java.util.List.of("console", "file"))
+            ));
+            Logger root = shared.getLogger(Logger.ROOT_LOGGER_NAME);
+            PatternLayoutEncoder console = (PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("console")).getEncoder();
+            PatternLayoutEncoder file = (PatternLayoutEncoder) ((ch.qos.logback.core.FileAppender<?>) root.getAppender("file")).getEncoder();
+            assertEquals("%msg%n%pyronautEx", console.getPattern());
+            assertEquals("%msg%n", file.getPattern());
+        } finally {
+            shared.reset();
+            System.clearProperty(PyronautLauncherLogging.PYTHON_LOGGING_CONFIGURED);
+        }
+    }
+
+    private String logRequestFailure() {
+        if (!context.getLogger(Logger.ROOT_LOGGER_NAME).iteratorForAppenders().hasNext()) {
+            PyronautLauncherLogging.initializeApplicationDefaults(context, null);
+        }
+        Logger logger = context.getLogger("petclinic.owners");
+        LoggingEvent event = new LoggingEvent(
+            Logger.class.getName(),
+            logger,
+            Level.ERROR,
+            "Unexpected error",
+            PythonFirstThrowableConverterTest.requestFailure(projectDir),
+            null
+        );
+        return new String(rootEncoder().encode(event), StandardCharsets.UTF_8);
+    }
+
+    private PatternLayoutEncoder rootEncoder() {
+        ConsoleAppender<?> appender = (ConsoleAppender<?>) context.getLogger(Logger.ROOT_LOGGER_NAME)
+            .iteratorForAppenders()
+            .next();
+        return (PatternLayoutEncoder) appender.getEncoder();
+    }
+
+    private static boolean enabled(Map<String, String> properties, Map<String, String> environment) {
+        return DevelopmentStackTraces.isEnabled(properties::get, environment::get);
+    }
+}
