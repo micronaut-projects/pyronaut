@@ -33,6 +33,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PytestFunctionInvokerTest {
@@ -58,6 +60,45 @@ class PytestFunctionInvokerTest {
             assertEquals("java.lang.IllegalStateException", result.exceptionClass);
             assertTrue(result.stack.contains("java.lang.IllegalStateException"));
             assertTrue(result.stack.contains("boom"));
+        }
+    }
+
+    @Test
+    void keepsThePythonExceptionOfAFailedTest() {
+        try (Context context = Context.newBuilder("python")
+            .allowAllAccess(true)
+            .build()) {
+            context.eval("python", """
+                def test_function():
+                    assert 1 == 2, "numbers differ"
+                """);
+            Value testFunction = context.getBindings("python").getMember("test_function");
+
+            PytestFunctionInvoker.Result result = PytestFunctionInvoker.call(testFunction);
+
+            assertFalse(result.success);
+            assertNotNull(result.pythonError);
+            assertEquals("numbers differ", result.pythonError.getMember("args").getArrayElement(0).asString());
+        }
+    }
+
+    @Test
+    void keepsNoPythonExceptionForAJavaException() {
+        try (Context context = Context.newBuilder("python")
+            .allowAllAccess(true)
+            .build()) {
+            context.eval("python", """
+                import java
+
+                def test_function():
+                    raise java.type("java.lang.IllegalStateException")("boom")
+                """);
+            Value testFunction = context.getBindings("python").getMember("test_function");
+
+            PytestFunctionInvoker.Result result = PytestFunctionInvoker.call(testFunction);
+
+            assertFalse(result.success);
+            assertNull(result.pythonError);
         }
     }
 

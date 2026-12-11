@@ -16,6 +16,7 @@
 package io.micronaut.test.pytest.execution;
 
 import io.micronaut.context.python.PythonAsyncioRuntime;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.test.pytest.extension.PytestMicronautExtension;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -78,6 +79,11 @@ public final class PytestFunctionInvoker {
         public final String message;
         public final String exceptionClass;
         public final String stack;
+        /**
+         * The exception Python code raised, when the failure is one: the plugin raises it again so pytest reports
+         * the original exception with its traceback, rather than a message rendered on the Java side.
+         */
+        public final Value pythonError;
 
         private Result(boolean success, Throwable error) {
             this.success = success;
@@ -85,12 +91,22 @@ public final class PytestFunctionInvoker {
                 this.message = null;
                 this.exceptionClass = null;
                 this.stack = null;
+                this.pythonError = null;
             } else {
                 Throwable rendered = unwrapHostException(error);
                 this.message = rendered.getMessage();
                 this.exceptionClass = rendered.getClass().getName();
                 this.stack = stackTraceToString(rendered);
+                this.pythonError = guestException(rendered);
             }
+        }
+
+        private static @Nullable Value guestException(Throwable error) {
+            // a Python exception: a Java one, or the context exiting, is reported from the Java side
+            if (error instanceof PolyglotException polyglotException && polyglotException.isGuestException() && !polyglotException.isExit()) {
+                return polyglotException.getGuestObject();
+            }
+            return null;
         }
 
         private static Throwable unwrapHostException(Throwable error) {

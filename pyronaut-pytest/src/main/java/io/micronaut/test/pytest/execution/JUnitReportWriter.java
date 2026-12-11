@@ -15,6 +15,8 @@
  */
 package io.micronaut.test.pytest.execution;
 
+import io.micronaut.test.pytest.FailureDiagnostics;
+import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.launcher.listeners.TestExecutionSummary;
 
 import java.io.IOException;
@@ -28,9 +30,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Writes the common Pyronaut JUnit report artifacts. */
 public final class JUnitReportWriter {
+    private static final Pattern STACK_FRAME = Pattern.compile("\\R\\tat ");
+
     private JUnitReportWriter() {
     }
 
@@ -73,7 +79,7 @@ public final class JUnitReportWriter {
                 continue;
             }
             xml += "<testcase name=\"" + escapeXml(name) + "\"><failure message=\""
-                + escapeXml(details) + "\">" + escapeXml(details) + "</failure><system-out>"
+                + escapeXml(failureMessage(details)) + "\">" + escapeXml(details) + "</failure><system-out>"
                 + escapeXml(result.stdout()) + "</system-out><system-err>" + escapeXml(result.stderr()) + "</system-err></testcase>";
         }
         List<TestExecutionSummary.Failure> additionalFailures = results.isEmpty() ? failures : containerFailures;
@@ -82,7 +88,7 @@ public final class JUnitReportWriter {
             String details = failureDetails(failure.getException());
             String element = failure.getTestIdentifier().isTest() ? "failure" : "error";
             xml += "<testcase name=\"" + escapeXml(name) + "\"><" + element + " message=\""
-                + escapeXml(details) + "\">" + escapeXml(details) + "</" + element + "></testcase>";
+                + escapeXml(failureMessage(details)) + "\">" + escapeXml(details) + "</" + element + "></testcase>";
         }
         xml += "</testsuite>\n";
         Files.writeString(directory.resolve("junit.xml"), xml, StandardCharsets.UTF_8);
@@ -103,6 +109,40 @@ public final class JUnitReportWriter {
             startedAt > 0 && finishedAt >= startedAt ? TimeUnit.MILLISECONDS.toNanos(finishedAt - startedAt) : 0
         );
         Files.writeString(directory.resolve("index.html"), html, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The details of a failure for the report: what was thrown, then its stack trace without the frames of
+     * the runtime, so a Python failure shows the Python file and line it failed at.
+     *
+     * @param failure The failure
+     * @return The details
+     * @since 0.2.0
+     */
+    public static String details(Throwable failure) {
+        return FailureDiagnostics.render(failure);
+    }
+
+    /**
+     * The details of a test result for the report: a failure's stack trace, or the short reason a test
+     * was skipped or aborted.
+     *
+     * @param result The result
+     * @return The details, empty when the result carries no throwable
+     * @since 0.2.0
+     */
+    public static String details(TestExecutionResult result) {
+        return result.getThrowable()
+            .map(throwable -> result.getStatus() == TestExecutionResult.Status.FAILED ? details(throwable) : throwable.toString())
+            .orElse("");
+    }
+
+    /**
+     * The message attribute of a failure: its details without the stack trace.
+     */
+    static String failureMessage(String details) {
+        Matcher frames = STACK_FRAME.matcher(details);
+        return (frames.find() ? details.substring(0, frames.start()) : details).stripTrailing();
     }
 
     private static String failureDetails(Throwable failure) {
