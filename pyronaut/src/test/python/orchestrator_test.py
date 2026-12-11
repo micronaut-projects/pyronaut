@@ -3701,6 +3701,15 @@ mode = "jvm"
                 self.assertEqual(1, reads.count(settings.resolve()))
                 settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
 
+                # a named pipe at the settings path is skipped, not opened: opening it would wait for a writer
+                if hasattr(os, "mkfifo"):
+                    settings.unlink()
+                    os.mkfifo(settings)
+                    launch_text, env = launch(project_dir)
+                    self.assertIn(disabled, launch_text)
+                    settings.unlink()
+                    settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
+
                 # a Gradle build with shared-server = true still uses the project's settings, as the server does
                 (project_dir / "pyproject.toml").write_text(
                     "[tool.pyronaut.test-resources]\nenabled = true\nshared-server = true\n", encoding="utf-8"

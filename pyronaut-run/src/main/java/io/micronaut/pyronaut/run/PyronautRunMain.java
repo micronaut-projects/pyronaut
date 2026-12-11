@@ -56,8 +56,9 @@ public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
+    private static final String TEST_RESOURCES_SERVER_URI_VARIABLE = "MICRONAUT_TEST_RESOURCES_SERVER_URI";
     private static final Map<String, String> TEST_RESOURCES_CLIENT_PROPERTIES = Map.of(
-        "MICRONAUT_TEST_RESOURCES_SERVER_URI", "micronaut.test.resources.server.uri",
+        TEST_RESOURCES_SERVER_URI_VARIABLE, "micronaut.test.resources.server.uri",
         "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN", "micronaut.test.resources.server.access.token",
         "MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT", "micronaut.test.resources.server.client.read.timeout"
     );
@@ -378,9 +379,21 @@ public class PyronautRunMain implements Callable<Integer> {
      * the CLI passes the access token this way so that it stays out of the process's command line, which other
      * users of the machine can list (#511).
      *
+     * <p>The variables are taken as one set, describing one server: only when the environment names a server, and
+     * that is the server the system properties name, if they name one. An access token in the environment is never
+     * paired with a server chosen elsewhere, which would send it to that other server.</p>
+     *
      * @param environment The process environment
      */
     static void applyTestResourcesClientProperties(Map<String, String> environment) {
+        String environmentUri = environment.get(TEST_RESOURCES_SERVER_URI_VARIABLE);
+        if (environmentUri == null || environmentUri.isBlank()) {
+            return;
+        }
+        String propertyUri = System.getProperty(TEST_RESOURCES_CLIENT_PROPERTIES.get(TEST_RESOURCES_SERVER_URI_VARIABLE));
+        if (propertyUri != null && !propertyUri.strip().equals(environmentUri.strip())) {
+            return;
+        }
         for (Map.Entry<String, String> property : TEST_RESOURCES_CLIENT_PROPERTIES.entrySet()) {
             if (System.getProperty(property.getValue()) != null) {
                 continue;
