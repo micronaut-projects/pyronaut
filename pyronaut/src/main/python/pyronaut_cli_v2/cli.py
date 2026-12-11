@@ -6131,6 +6131,18 @@ def _read_pyproject_test_resources_shared(project_dir: Path) -> bool:
     return isinstance(shared_server, bool) and shared_server
 
 
+def _shared_test_resources_settings_file(project_dir: Path) -> Path:
+    """The settings file of the shared test-resources server: ``~/.micronaut/test-resources[-<namespace>]``.
+
+    The server launcher keeps a shared server's settings there, as Micronaut's ``ServerUtils`` does, and reuses
+    the server they name when it is live.
+    """
+    test_resources = _read_pyproject_test_resources_table(project_dir) or {}
+    namespace = test_resources.get("shared-server-namespace", test_resources.get("sharedServerNamespace"))
+    directory = "test-resources" if not isinstance(namespace, str) or not namespace else f"test-resources-{namespace}"
+    return Path.home() / ".micronaut" / directory / "test-resources.properties"
+
+
 def _resolve_test_resources_logs_dir(project_dir: Path, settings_file: Path) -> Path:
     test_resources = _read_pyproject_test_resources_table(project_dir)
     if isinstance(test_resources, dict):
@@ -11821,9 +11833,11 @@ def _test_resources_docker_problem() -> str | None:
 def _test_resources_start_problem(session: "_OwnedTestResourcesSession") -> str | None:
     """Why ``session`` cannot provide test resources, or ``None``.
 
-    A session that attaches to a live server named in ``.micronaut/test-resources/test-resources.properties``
-    starts no containers locally, so it needs no local Docker: the Docker check applies only when the
-    session would start a server of its own.
+    A session that attaches to a live server named in ``.micronaut/test-resources/test-resources.properties``,
+    or reuses a live shared server, starts no containers locally, so it needs no local Docker: the Docker check
+    applies only when the session would start a server of its own. This early check stops the command before
+    it builds anything; :meth:`_OwnedTestResourcesSession.ensure_started` checks again when it decides to start
+    a server, because the server seen here may have exited by then.
     """
     if session.attaches_to_running_server():
         return None
@@ -15710,6 +15724,7 @@ class _OwnedTestResourcesSession:
         self._owner_command = owner_command
         self._owner_token = self._new_owner_token()
         self._shared_server = _read_pyproject_test_resources_shared(project_dir)
+        self._shared_settings_file = _shared_test_resources_settings_file(project_dir)
         self._quiet = quiet
         self._started = False
         self._shutdown_registered = False
@@ -15736,6 +15751,12 @@ class _OwnedTestResourcesSession:
             return
 
         self._remove_session_file()
+
+        if not self._reuses_shared_server():
+            # the decision to start a server: a server seen live earlier, by the preflight, may have exited since
+            docker_problem = _test_resources_docker_problem()
+            if docker_problem is not None:
+                raise RuntimeError(docker_problem)
 
         self._emit_status("[test-resources] start owned server")
         exit_code = self._delegate_test_resources_server(
@@ -15889,8 +15910,21 @@ class _OwnedTestResourcesSession:
         return _test_resources_client_env_from_settings(self._settings_file) is not None
 
     def attaches_to_running_server(self) -> bool:
-        """Whether :meth:`ensure_started` would attach to a live server the settings file names, and start none."""
+        """Whether :meth:`ensure_started` would attach to a live server, and start none.
+
+        That is a live server the project's settings file names or, with ``shared-server = true``, a live
+        shared server, which the server launcher reuses rather than starting another.
+        """
+        if self._reuses_shared_server():
+            return True
         return self._names_external_server() and _test_resources_server_available(self._settings_file)
+
+    def _reuses_shared_server(self) -> bool:
+        return (
+            self._shared_server
+            and self._shared_settings_file.exists()
+            and _test_resources_server_available(self._shared_settings_file)
+        )
 
     def _should_attach_to_external_server(self) -> bool:
         if not self._names_external_server():

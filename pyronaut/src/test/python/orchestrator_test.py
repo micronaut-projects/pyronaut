@@ -76,6 +76,10 @@ class OrchestratorTest(unittest.TestCase):
         xdg = patch.dict(os.environ, {"PYRONAUT_XDG": "false"})
         xdg.start()
         self.addCleanup(xdg.stop)
+        # starting a test-resources server checks the machine's Docker daemon; doctor_test covers that check
+        docker = patch.object(cli, "_test_resources_docker_problem", return_value=None)
+        docker.start()
+        self.addCleanup(docker.stop)
         self._previous_run_jar = os.environ.get("PYRONAUT_RUN_JAR")
         self._previous_test_jar = os.environ.get("PYRONAUT_TEST_JAR")
         os.environ["PYRONAUT_RUN_JAR"] = "/tmp/pyronaut-run.jar"

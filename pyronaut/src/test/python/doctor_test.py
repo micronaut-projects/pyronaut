@@ -895,6 +895,53 @@ class DoctorChecksTest(unittest.TestCase):
                 with patch.object(cli, "_test_resources_server_available", return_value=False):
                     self.assertIsNotNone(cli._test_resources_start_problem(session))
 
+    def test_the_owner_exiting_after_the_preflight_still_stops_the_session_before_it_starts_a_server(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+            settings_file.parent.mkdir(parents=True)
+            settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+            started = []
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # the preflight sees the server pyronaut dev left running
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # pyronaut dev exits before the session starts: it would start a server of its own, with Docker down
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, "Test resources need Docker"):
+                        session.ensure_started(runner=lambda command, env: started.append(command) or 0, resolver=lambda name: None)
+            self.assertEqual([], started)
+
+    def test_a_live_shared_server_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            home = Path(temp_dir) / "home"
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\n\n[tool.pyronaut.test-resources]\nenabled = true\n'
+                'shared-server = true\nshared-server-namespace = "team"\n',
+                encoding="utf-8",
+            )
+            with patch("pathlib.Path.home", return_value=home):
+                session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+                shared_settings = home / ".micronaut" / "test-resources-team" / "test-resources.properties"
+                with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                    # no shared server yet: the launcher would start one, which needs Docker
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    shared_settings.parent.mkdir(parents=True)
+                    shared_settings.write_text("server.uri=http\\://127.0.0.1\\:61235\nserver.access.token=shared\n", encoding="utf-8")
+                    live = lambda path: path == shared_settings
+                    # the launcher reuses the live shared server, so Docker being down does not matter
+                    with patch.object(cli, "_test_resources_server_available", side_effect=live):
+                        self.assertTrue(session.attaches_to_running_server())
+                        self.assertIsNone(cli._test_resources_start_problem(session))
+
     # -- probes --------------------------------------------------------------
 
     def test_doctor_capture_never_raises(self):
