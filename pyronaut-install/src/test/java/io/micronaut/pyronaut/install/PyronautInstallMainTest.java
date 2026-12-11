@@ -2925,11 +2925,20 @@ class PyronautInstallMainTest {
                     java.util.Optional<String> java();
                 }
                 """,
-            // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures
-            "io.micronaut.http.Lookup", """
-                package io.micronaut.http;
+            // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures,
+            // in a package where no other signature needs the import
+            "io.micronaut.lookup.Lookup", """
+                package io.micronaut.lookup;
 
                 public class Lookup<T extends java.util.Optional<String>> {
+                }
+                """,
+            // and only in an annotation member, alone in its package too
+            "io.micronaut.marker.Marker", """
+                package io.micronaut.marker;
+
+                public @interface Marker {
+                    Class<java.util.Optional> value();
                 }
                 """
         ));
@@ -2958,8 +2967,13 @@ class PyronautInstallMainTest {
         assertTrue(dataStub.contains("from micronaut.http import Optional\n"), dataStub);
         assertTrue(dataStub.contains("def imported(self) -> Optional[str]: ..."), dataStub);
         assertTrue(dataStub.contains("def java(self) -> _JavaOptional[str]: ..."), dataStub);
-        // the bound of the type parameter gets the import too
-        assertTrue(httpStub.contains("_Lookup_T = TypeVar(\"_Lookup_T\", bound=_JavaOptional[str])"), httpStub);
+        // the bound of a type parameter and an annotation member get the import too
+        String lookupStub = Files.readString(stubs.resolve("micronaut/lookup/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(lookupStub.contains("from java.util import Optional as _JavaOptional\n"), lookupStub);
+        assertTrue(lookupStub.contains("_Lookup_T = TypeVar(\"_Lookup_T\", bound=_JavaOptional[str])"), lookupStub);
+        String markerStub = Files.readString(stubs.resolve("micronaut/marker/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(markerStub.contains("from java.util import Optional as _JavaOptional\n"), markerStub);
+        assertTrue(markerStub.contains("type[_JavaOptional]"), markerStub);
         String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
         // GraalPy passes arguments to Java methods by position only

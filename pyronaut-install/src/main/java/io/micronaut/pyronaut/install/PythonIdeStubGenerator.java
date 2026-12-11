@@ -819,8 +819,9 @@ final class PythonIdeStubGenerator {
         annotationStub.append("def ").append(simpleName)
             .append("(").append(asMember ? "self, " : "").append("*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T");
         appendCallableBody(annotationStub, annotationDocumentation, "");
+        // a member such as Class<java.util.Optional> value() renders the alias of java.util.Optional
         return new TypeDescriptor(type.module(), simpleName, annotationStub.toString(),
-            Set.of(), Set.of(), true, false);
+            javaOptionalImports(annotationStub), Set.of(), true, false);
     }
 
     /**
@@ -846,8 +847,10 @@ final class PythonIdeStubGenerator {
         annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
         annotationStub.append("    def __call__(self, *args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T: ...\n");
         annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
+        Set<ImportRef> imports = new LinkedHashSet<>(nested.imports());
+        imports.addAll(javaOptionalImports(annotationStub));
         return new TypeDescriptor(module, simpleName, annotationStub.toString(),
-            Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), true, nested.enums());
+            Set.copyOf(imports), Set.copyOf(nested.typeVars()), true, nested.enums());
     }
 
     private static TypeDescriptor describeEnumModel(PendingType type,
