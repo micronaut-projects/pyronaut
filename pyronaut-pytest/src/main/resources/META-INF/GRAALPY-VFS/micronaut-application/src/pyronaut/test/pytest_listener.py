@@ -233,29 +233,54 @@ def _group_members(exc):
     return list(members)
 
 
-def _group_member_failure(item, member):
-    """The message and frames of one member of an exception group.
+def _group_failure(item, exc, members):
+    """The summary of an exception group, then each member's message and location.
 
-    A member constructed inside the group was never raised, so it has no traceback: it is reported
-    with its type and message alone. A pytest outcome, such as ``pytest.fail()`` in a finalizer,
-    keeps its own message and location.
+    Returns the message and the frames of the first member that has any, or None.
     """
+    summary = _safe_str(exc)
+    sections = [f"{type(exc).__name__}: {summary}" if summary else type(exc).__name__]
+    first_frames = None
+    for index, member in enumerate(members, start=1):
+        member_message, member_frames, nested = _group_member_failure(item, member)
+        location = ""
+        if member_frames and not nested:
+            location = f"\n  at {member_frames[-1][2]}:{member_frames[-1][3]} in {member_frames[-1][1]}"
+        sections.append(f"[{index}] {member_message}{location}")
+        if first_frames is None and member_frames:
+            first_frames = member_frames
+    return "\n\n".join(sections), first_frames
+
+
+def _group_member_failure(item, member):
+    """The message and frames of one member of an exception group, and whether it is a group itself.
+
+    A nested group lists its own members, indented, whether or not it was raised. A member
+    constructed inside the group was never raised, so it has no traceback: it is reported with its
+    type and message alone. A pytest outcome, such as ``pytest.fail()`` in a finalizer, keeps its
+    own message and location.
+    """
+    nested_members = _group_members(member)
+    if nested_members:
+        message, frames = _group_failure(item, member, nested_members)
+        indented = "\n".join(f"    {line}" if line else line for line in message.split("\n"))
+        return indented.lstrip(), frames or [], True
     plain = f"{type(member).__name__}: {_safe_str(member)}" if _safe_str(member) else type(member).__name__
     if getattr(member, "__traceback__", None) is None:
-        return plain, []
+        return plain, [], False
     try:
         member_info = pytest.ExceptionInfo.from_exception(member)
     except Exception:
-        return plain, []
+        return plain, [], False
     if _is_pytest_outcome(member):
         _, frames = _python_frames(item, member_info)
         try:
             message = member_info.exconly(tryshort=True)
         except Exception:
             message = plain
-        return message, frames
+        return message, frames, False
     failure = _python_failure(item, member_info)
-    return failure if failure is not None else (plain, [])
+    return (*failure, False) if failure is not None else (plain, [], False)
 
 
 def _python_failure(item, excinfo):
@@ -272,17 +297,10 @@ def _python_failure(item, excinfo):
         return None
     members = _group_members(exc)
     if members:
-        sections = [f"{type(exc).__name__}: {_safe_str(exc)}" if _safe_str(exc) else type(exc).__name__]
-        first_frames = None
-        for index, member in enumerate(members, start=1):
-            member_message, member_frames = _group_member_failure(item, member)
-            location = f"\n  at {member_frames[-1][2]}:{member_frames[-1][3]} in {member_frames[-1][1]}" if member_frames else ""
-            sections.append(f"[{index}] {member_message}{location}")
-            if first_frames is None and member_frames:
-                first_frames = member_frames
+        message, first_frames = _group_failure(item, exc, members)
         if first_frames is None:
             _, first_frames = _python_frames(item, excinfo)
-        return _filter_internal_traceback_frames("\n\n".join(sections)), first_frames
+        return _filter_internal_traceback_frames(message), first_frames
     traceback, frames = _python_frames(item, excinfo)
     message = _exception_message(excinfo, traceback)
     # A message that quotes a Java exception keeps only its frames outside the runtime
