@@ -327,6 +327,50 @@ class PythonFailureReportingTest {
         assertEquals(76, top.getLineNumber());
     }
 
+    @Test
+    void aTestModuleRunsTheCodeTheCompilerProducedForItsIdenticalCopy() throws Exception {
+        // An identical compiled copy whose code differs from its source, as code with rewritten asserts does
+        Path compiled = Files.createDirectories(tempDir.resolve("vfs-src"));
+        Files.writeString(compiled.resolve("test_failures.py"), SOURCE, StandardCharsets.UTF_8);
+        String setup = compiledCopySetup(compiled.resolve("test_failures.py"));
+
+        List<Finished> results = run(SOURCE, false, 1, setup);
+
+        PythonAssertionError failure = failure(results, "test_plain_assert");
+        assertEquals("ValueError: compiled code", failure.getMessage());
+        // The module is the collected file's, as the frames show
+        assertEquals("test_failures.py", failure.getStackTrace()[0].getFileName());
+        assertEquals(2, failure.getStackTrace()[0].getLineNumber());
+    }
+
+    @Test
+    void aTestModuleWhoseCompiledCopyDiffersIsImportedFromItsSource() throws Exception {
+        Path compiled = Files.createDirectories(tempDir.resolve("vfs-src"));
+        Files.writeString(compiled.resolve("test_failures.py"), SOURCE + "\n# edited since\n", StandardCharsets.UTF_8);
+        String setup = compiledCopySetup(compiled.resolve("test_failures.py"));
+
+        PythonAssertionError failure = failure(run(SOURCE, false, 4, setup), "test_plain_assert");
+
+        assertEquals("assert sum(values) + 1 == len(values) * 2", failure.getMessage());
+    }
+
+    /**
+     * Makes the file the application VFS copy of the test module, with a bytecode cache that holds other code
+     * than its source.
+     */
+    private static String compiledCopySetup(Path copy) {
+        return """
+            import importlib.util, marshal, pathlib
+            from pyronaut.test import pytest_listener
+            source = pathlib.Path(%s)
+            code = compile('def test_plain_assert():\\n    raise ValueError("compiled code")\\n', str(source), 'exec')
+            cache = pathlib.Path(importlib.util.cache_from_source(str(source)))
+            cache.parent.mkdir(exist_ok=True)
+            cache.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+            pytest_listener._VFS_SOURCE_ROOT = str(source.parent)
+            """.formatted("'" + copy.toString().replace("\\", "\\\\") + "'");
+    }
+
     private static PythonAssertionError failure(List<Finished> results, String testName) {
         Finished finished = results.stream()
             .filter(result -> result.testId().endsWith("::" + testName))
@@ -341,6 +385,10 @@ class PythonFailureReportingTest {
     }
 
     private List<Finished> run(String source, boolean rewriteAssertions, int expectedResults) throws Exception {
+        return run(source, rewriteAssertions, expectedResults, null);
+    }
+
+    private List<Finished> run(String source, boolean rewriteAssertions, int expectedResults, String setup) throws Exception {
         Path testFile = tempDir.resolve("test_failures.py");
         Files.writeString(testFile, source, StandardCharsets.UTF_8);
         List<Finished> results = new ArrayList<>();
@@ -369,6 +417,9 @@ class PythonFailureReportingTest {
                         return _main([arg for arg in args if arg != "--assert=plain"], plugins=plugins)
                     _pytest.main = _rewriting_main
                     """);
+            }
+            if (setup != null) {
+                context.eval("python", setup);
             }
             Value runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
             Value exitCode = runner.execute(new String[]{testFile.toString()}, listener, tempDir.resolve("junit.xml").toString());

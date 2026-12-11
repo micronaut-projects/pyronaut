@@ -7,6 +7,10 @@ events back to Java code via the PytestTestListener interface.
 
 import pytest
 from typing import Optional, Any
+import _imp
+import importlib.machinery
+import importlib.util
+import marshal
 import os
 import sys
 import traceback
@@ -386,6 +390,85 @@ def _is_preloaded_copy(path) -> bool:
     return disk_source is not None and disk_source == _read_bytes(module_file)
 
 
+# The application VFS's Python source root, by default the one this module is served from (src/pyronaut/test/)
+_VFS_SOURCE_ROOT: Optional[str] = None
+
+
+def _vfs_source_root() -> Optional[str]:
+    if _VFS_SOURCE_ROOT is not None:
+        return _VFS_SOURCE_ROOT
+    module_file = globals().get("__file__")
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(module_file)))) if module_file else None
+
+
+class _CompiledTestModuleLoader(importlib.machinery.SourceFileLoader):
+    """Loads a test module from its file with the code the Micronaut compiler produced for it."""
+
+    def __init__(self, fullname, path, code):
+        super().__init__(fullname, path)
+        self._code = code
+
+    def get_code(self, fullname):
+        try:
+            _imp._fix_co_filename(self._code, self.path)
+        except Exception:
+            pass
+        return self._code
+
+
+def _compiled_code(source_path):
+    """The code in the bytecode cache of a source file, or None."""
+    try:
+        with open(importlib.util.cache_from_source(source_path), "rb") as cached:
+            data = cached.read()
+        if data[:4] != importlib.util.MAGIC_NUMBER:
+            return None
+        return marshal.loads(memoryview(data)[16:])
+    except Exception:
+        return None
+
+
+def _load_compiled_test_module(path) -> bool:
+    """
+    Import the test module at ``path`` with the code the Micronaut compiler
+    produced for its copy in the application VFS, when the copy is identical.
+
+    pytest imports a test file from its source, so under ``--assert=plain`` it
+    would compile its plain asserts. The compiled code also carries pytest's
+    assertion rewriting when the compiler applied it, so a failing ``assert``
+    explains its operands. ``pyronaut test`` collects copies that come with
+    that code; continuous testing collects the test roots themselves. Only a
+    top-level test module is loaded this way; any other is imported by pytest.
+    """
+    module_name = _rootless_module_name(path)
+    source_root = _vfs_source_root()
+    if not module_name or "." in module_name or module_name in sys.modules or source_root is None:
+        return False
+    compiled_source = os.path.join(source_root, module_name + ".py")
+    try:
+        if os.path.samefile(compiled_source, path):
+            return False
+    except OSError:
+        pass
+    disk_source = _read_bytes(path)
+    if disk_source is None or disk_source != _read_bytes(compiled_source):
+        return False
+    code = _compiled_code(compiled_source)
+    if code is None:
+        return False
+    loader = _CompiledTestModuleLoader(module_name, str(path), code)
+    spec = importlib.util.spec_from_file_location(module_name, str(path), loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+    except Exception:
+        # pytest imports the module itself, and reports why it fails to
+        del sys.modules[module_name]
+        return False
+    return True
+
+
 class _ExpectedFailure:
     def __init__(self, reason: str):
         self.reason = reason or "Expected failure"
@@ -474,6 +557,8 @@ class MicronautPytestPlugin:
     def pytest_make_collect_report(self, collector):
         """Collect a test module that is already imported from an identical copy."""
         path = getattr(collector, "path", None)
+        if isinstance(collector, pytest.Module) and path is not None:
+            _load_compiled_test_module(path)
         if not isinstance(collector, pytest.Module) or path is None or not _is_preloaded_copy(path):
             yield
             return
