@@ -605,7 +605,9 @@ class PyronautNativeBuildMainTest {
             .filter(argument -> argument.startsWith("-H:ConfigurationFileDirectories="))
             .findFirst()
             .orElseThrow();
-        assertTrue(directories.contains("netty-handler/4.2.10.Final") && !directories.contains("netty-handler/4.2.99.Final"),
+        // the directories are joined with the platform's separators
+        assertTrue(directories.contains(Path.of("netty-handler", "4.2.10.Final").toString())
+                && !directories.contains(Path.of("netty-handler", "4.2.99.Final").toString()),
             "only the application's version's metadata is given to native-image: " + directories);
         assertTrue(nativeCommand.stream().noneMatch(argument -> argument.startsWith(".*\\Q") && argument.contains("netty-handler-")),
             "the launcher jar's bundled configuration is not replaced by metadata native-image is not given: " + nativeCommand);
