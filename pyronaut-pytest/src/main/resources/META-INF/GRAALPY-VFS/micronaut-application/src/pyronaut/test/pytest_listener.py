@@ -252,6 +252,16 @@ def _group_failure(item, exc, members):
     return "\n\n".join(sections), first_frames
 
 
+def _raised_frames(item, exc):
+    """The frames of the traceback of an exception that was raised, or [] for one that never was."""
+    if getattr(exc, "__traceback__", None) is None:
+        return []
+    try:
+        return _python_frames(item, pytest.ExceptionInfo.from_exception(exc))[1]
+    except Exception:
+        return []
+
+
 def _group_member_failure(item, member):
     """The message and frames of one member of an exception group, and whether it is a group itself.
 
@@ -263,8 +273,13 @@ def _group_member_failure(item, member):
     nested_members = _group_members(member)
     if nested_members:
         message, frames = _group_failure(item, member, nested_members)
-        indented = "\n".join(f"    {line}" if line else line for line in message.split("\n"))
-        return indented.lstrip(), frames or [], True
+        lines = message.split("\n")
+        # A group that was raised, such as by a fixture finalizer, names where it was raised
+        own_frames = _raised_frames(item, member)
+        if own_frames:
+            lines.insert(1, f"at {own_frames[-1][2]}:{own_frames[-1][3]} in {own_frames[-1][1]}")
+        indented = "\n".join(f"    {line}" if line else line for line in lines)
+        return indented.lstrip(), frames or own_frames, True
     plain = f"{type(member).__name__}: {_safe_str(member)}" if _safe_str(member) else type(member).__name__
     if getattr(member, "__traceback__", None) is None:
         return plain, [], False

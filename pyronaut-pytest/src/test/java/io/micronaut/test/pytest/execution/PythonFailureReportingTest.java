@@ -135,6 +135,16 @@ class PythonFailureReportingTest {
             except ValueError as raised:
                 caught = raised
             raise ExceptionGroup("outer", [ExceptionGroup("inner", [caught, KeyError("constructed")])])
+
+
+        @pytest.fixture
+        def group_cleanup():
+            yield
+            raise ExceptionGroup("cleanup group", [KeyError("a"), KeyError("b")])
+
+
+        def test_group_raising_finalizer(first_cleanup, group_cleanup):
+            pass
         """;
 
     @TempDir
@@ -226,7 +236,7 @@ class PythonFailureReportingTest {
 
     @Test
     void unprintableFixtureErrorFailsOnlyItsTest() throws Exception {
-        List<Finished> results = run(FIXTURE_SOURCE, false, 6);
+        List<Finished> results = run(FIXTURE_SOURCE, false, 7);
 
         PythonAssertionError failure = failure(results, "test_unprintable_fixture_error");
         assertTrue(failure.getMessage().contains("Unprintable"), failure.getMessage());
@@ -240,7 +250,7 @@ class PythonFailureReportingTest {
 
     @Test
     void everyFailingFinalizerIsReported() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 6), "test_two_finalizers_fail");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_two_finalizers_fail");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ValueError: first cleanup failed"), message);
@@ -252,7 +262,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aFinalizerCallingPytestFailKeepsItsLocation() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 6), "test_fail_and_raise_finalizers");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_fail_and_raise_finalizers");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ValueError: first cleanup failed"), message);
@@ -263,7 +273,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aGroupMemberThatWasNeverRaisedIsReportedWithItsSiblings() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 6), "test_group_with_a_constructed_member");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_group_with_a_constructed_member");
 
         String message = failure.getMessage();
         assertTrue(message.contains("[1] ValueError: raised first\n  at "), message);
@@ -275,7 +285,7 @@ class PythonFailureReportingTest {
 
     @Test
     void aNestedGroupThatWasNeverRaisedListsItsMembers() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 6), "test_nested_group_that_was_never_raised");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_nested_group_that_was_never_raised");
 
         String message = failure.getMessage();
         assertTrue(message.contains("[1] ExceptionGroup: inner"), message);
@@ -284,6 +294,18 @@ class PythonFailureReportingTest {
         assertTrue(message.contains("[2] KeyError: 'constructed'"), message);
         assertEquals("test_nested_group_that_was_never_raised", failure.getStackTrace()[0].getMethodName());
         assertEquals(58, failure.getStackTrace()[0].getLineNumber());
+    }
+
+    @Test
+    void aGroupRaisedByAFinalizerKeepsWhereItWasRaised() throws Exception {
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 7), "test_group_raising_finalizer");
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("ExceptionGroup: cleanup group"), message);
+        assertTrue(message.contains("test_failures.py:67 in group_cleanup"), message);
+        assertTrue(message.contains("KeyError: 'a'"), message);
+        assertTrue(message.contains("KeyError: 'b'"), message);
+        assertTrue(message.contains("test_failures.py:17 in first_cleanup"), message);
     }
 
     private static PythonAssertionError failure(List<Finished> results, String testName) {
