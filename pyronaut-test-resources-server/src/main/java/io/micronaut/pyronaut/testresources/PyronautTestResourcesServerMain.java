@@ -155,7 +155,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             config.explicitPort(),
             accessToken(config),
             optimization.cdsDirectory().orElse(null),
-            config.clientTimeout(),
+            config.clientTimeout() != null ? config.clientTimeout() : DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             config.serverIdleTimeoutMinutes(),
             config.serverSystemProperties(),
             config.serverEnvironment(),

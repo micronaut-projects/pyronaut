@@ -48,12 +48,16 @@ Configuring `logs-dir` moves the log the launchers follow along with the log its
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds
 additional-modules = ["jdbc-mysql"]
 ----
+
+`client-timeout` is how long the application waits for the server to answer, in seconds. The first request for a
+container waits while the server pulls its image, so the default of 600 seconds leaves time for a large database
+image on a first run; see <<testResourcesImagePulls,Image pulls on the first run>>.
 
 `startup-optimization` controls JVM start-up optimisation for the server process. `auto` and `cds` use class-data sharing when the JDK supports it; Pyronaut accepts `leyden` but currently falls back to `cds` with a warning.
 `logs-dir` applies to the server process; the launcher's own log output is always written under `.micronaut/test-resources/logs` in the project.
