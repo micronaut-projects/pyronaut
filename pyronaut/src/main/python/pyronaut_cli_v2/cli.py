@@ -3569,24 +3569,21 @@ def _build_wheel(
     offline: bool,
     stage: Callable[[], None],
 ) -> int:
-    """Stage the launcher package and run ``pip wheel`` as one step.
+    """Stage the launcher package and build its wheel as one step.
 
-    pip's own output only matters when it fails, so it is shown then.
+    The builder's own output only matters when it fails, so it is shown then.
     """
+    wheel_command = _wheel_build_command(python_exec, staging_dir=staging_dir, dist_dir=dist_dir, offline=offline)
+    if wheel_command is None:
+        print(
+            f"Building a wheel needs pip in {python_exec} or uv on the PATH, and neither is available. "
+            "Install uv, or reinstall Pyronaut with pip: uv tool install --with pip pyronaut",
+            file=sys.stderr,
+        )
+        return PRECONDITION_FAILED
     console = _progress_console()
     with console.step("Building wheel", done="Built wheel") as step:
         stage()
-        wheel_command = [
-            python_exec,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            *(["--no-build-isolation"] if offline else []),
-            "--wheel-dir",
-            str(dist_dir),
-            str(staging_dir),
-        ]
         if _delegation_trace_enabled():
             print(shlex.join(wheel_command), file=sys.stderr)
         exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
@@ -3597,6 +3594,52 @@ def _build_wheel(
             if built:
                 step.done_label = f"Built {built[-1].name}"
     return exit_code
+
+
+def _python_has_pip(python_exec: str) -> bool:
+    if os.path.realpath(python_exec) == os.path.realpath(sys.executable):
+        return importlib.util.find_spec("pip") is not None
+    try:
+        completed = subprocess.run(
+            [python_exec, "-c", "import pip"], check=False, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:
+    """The command that builds the launcher wheel: ``pip wheel``, or ``uv build`` where pip is missing.
+
+    An installation made with ``uv tool install pyronaut`` has no pip in its environment (#519); uv is on the
+    PATH there, and builds the same wheel in an isolated environment.
+    """
+    if _python_has_pip(python_exec):
+        return [
+            python_exec,
+            "-m",
+            "pip",
+            "wheel",
+            "--no-deps",
+            *(["--no-build-isolation"] if offline else []),
+            "--wheel-dir",
+            str(dist_dir),
+            str(staging_dir),
+        ]
+    uv = _find_uv()
+    if uv is None:
+        return None
+    return [
+        uv,
+        "build",
+        "--wheel",
+        *(["--offline"] if offline else []),
+        "--python",
+        python_exec,
+        "--out-dir",
+        str(dist_dir),
+        str(staging_dir),
+    ]
 
 
 def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str], env: dict[str, str] | None) -> int:

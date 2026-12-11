@@ -7582,6 +7582,49 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("Wheel build complete", stderr.getvalue())
         self.assertIn("Install with:", stderr.getvalue())
 
+    def test_wheel_build_falls_back_to_uv_without_pip(self):
+        staging, dist = Path("/tmp/stage"), Path("/tmp/dist")
+        with patch.object(cli, "_python_has_pip", return_value=True):
+            self.assertEqual(
+                ["python3", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "/tmp/dist", "/tmp/stage"],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+        # a uv tool install has no pip in its environment (#519)
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+            self.assertEqual(
+                ["/bin/uv", "build", "--wheel", "--python", "python3", "--out-dir", "/tmp/dist", "/tmp/stage"],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+            self.assertIn(
+                "--offline",
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=True),  # noqa: SLF001
+            )
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value=None):
+            self.assertIsNone(cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False))  # noqa: SLF001
+
+    def test_wheel_build_without_pip_or_uv_says_how_to_fix_it(self):
+        stderr = io.StringIO()
+        staged = []
+        with redirect_stderr(stderr), patch.object(cli, "_wheel_build_command", return_value=None):
+            exit_code = cli._build_wheel(  # noqa: SLF001
+                lambda command_line, env: self.fail("nothing runs"),
+                "python3",
+                staging_dir=Path("/tmp/stage"),
+                dist_dir=Path("/tmp/dist"),
+                project_name="demo",
+                offline=False,
+                stage=lambda: staged.append(True),
+            )
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        self.assertEqual([], staged)
+        self.assertIn("uv tool install --with pip pyronaut", stderr.getvalue())
+
+    def test_python_has_pip_checks_the_interpreter_that_builds(self):
+        self.assertEqual(
+            importlib.util.find_spec("pip") is not None, cli._python_has_pip(cli.sys.executable)  # noqa: SLF001
+        )
+        self.assertFalse(cli._python_has_pip("/nonexistent/python"))  # noqa: SLF001
+
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
         captured_classpath = []
