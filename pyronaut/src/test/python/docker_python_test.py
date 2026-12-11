@@ -1,9 +1,11 @@
 """Python dependencies in generated Docker contexts and runtime images."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from contextlib import contextmanager, ExitStack
@@ -115,6 +117,98 @@ class DockerPythonTest(unittest.TestCase):
         app = cli._prepare_common_docker_app_context(self.project, self.context)
         for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
             self.assertTrue((app / name).is_file(), name)
+
+    def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
+        target = self.context / "Dockerfile"
+        cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])
+        dockerfile = target.read_text(encoding="utf-8")
+        stages = dockerfile.split("\nFROM ")
+        self.assertEqual(3, len(stages), dockerfile)
+        application, training, runtime = stages
+        # training runs in a stage of its own, after every COPY of the application, so the cache
+        # matches the image's class path and what the application writes at startup stays out of it
+        self.assertTrue(application.startswith("FROM jdk AS pyronaut-application\n"), application)
+        self.assertIn("COPY app/__pyronaut__/tools/pyronaut-run", application)
+        self.assertNotIn("RUN", application)
+        self.assertTrue(training.startswith("pyronaut-application AS pyronaut-aot-training\n"), training)
+        self.assertIn("RUN sh /tmp/pyronaut-aot-train.sh", training)
+        self.assertTrue(runtime.startswith("pyronaut-application\n"), runtime)
+        # from /tmp, where a non-root user of the base image can write the cache when /app belongs to root
+        self.assertIn("COPY --from=pyronaut-aot-training /tmp/pyronaut-aot/cache/ /app/__pyronaut__/aot/\n", runtime)
+        self.assertNotIn("RUN", runtime)
+        entrypoint = json.loads(dockerfile.split("ENTRYPOINT ", 1)[1].strip())
+        self.assertEqual(["/bin/sh", "-c"], entrypoint[:2])
+        self.assertEqual("sh", entrypoint[3])
+        launch = entrypoint[2]
+        self.assertIn("if [ -f /app/__pyronaut__/aot/app.aot ]; then", launch)
+        self.assertIn("-XX:AOTCache=/app/__pyronaut__/aot/app.aot", launch)
+        self.assertTrue(launch.endswith('exec /app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run --project-dir /app "$@"'))
+
+        raw = (self.context / "pyronaut-aot-train.sh").read_bytes()
+        # sh rejects CRLF line endings, which text mode writes on Windows
+        self.assertNotIn(b"\r", raw)
+        script = raw.decode("utf-8")
+        # the options of the base image apply during training too
+        self.assertIn('JDK_JAVA_OPTIONS="-XX:AOTCacheOutput=$training -Xlog:aot*=off,cds*=off ${JDK_JAVA_OPTIONS:-}"', script)
+        self.assertIn("/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run --project-dir /app", script)
+        self.assertIn('kill -TERM "$pid"', script)
+        # a shutdown that hangs is killed, and its partial cache never reaches the image
+        self.assertIn('kill -KILL "$pid"', script)
+        self.assertIn("training=/tmp/pyronaut-aot/app.aot", script)
+        self.assertIn('mv "$training" "$staging/app.aot"', script)
+        # the directory the image copies exists, empty, when training makes no cache
+        self.assertLess(script.index('mkdir -p "$staging"'), script.index("JDK_JAVA_OPTIONS="))
+        # a training run that fails never fails the image build
+        self.assertTrue(script.rstrip().endswith("exit 0"))
+
+    def test_aot_training_script_runs_under_sh(self):
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no sh")
+        cli._write_jvm_dockerfile(target=self.context / "Dockerfile", base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])
+        result = subprocess.run([sh, "-n", str(self.context / "pyronaut-aot-train.sh")], capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_aot_training_stops_waiting_for_a_stalled_server_at_its_deadline(self):
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no sh")
+        work = self.context / "stalled"
+        bin_dir = work / "bin"
+        bin_dir.mkdir(parents=True)
+        # a server that accepts every request and never answers: curl waits out its --max-time each time
+        curl = bin_dir / "curl"
+        curl.write_text('#!/bin/sh\nwhile [ "$1" != --max-time ]; do shift; done\nsleep "$2"\nexit 28\n',
+                        encoding="utf-8", newline="\n")
+        curl.chmod(0o755)
+        # an application that never logs its startup and stops when told to
+        runner = bin_dir / "runner"
+        runner.write_text("#!/bin/sh\nexec sleep 1000\n", encoding="utf-8", newline="\n")
+        runner.chmod(0o755)
+        with patch.object(cli, "_DOCKER_AOT_START_SECONDS", 3), patch.object(cli, "_DOCKER_AOT_STOP_SECONDS", 5):
+            script = cli._docker_aot_train_script(str(runner)).replace("/tmp/pyronaut-aot", str(work / "aot"))
+        started = time.monotonic()
+        result = subprocess.run([sh, "-c", script], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        elapsed = time.monotonic() - started
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("no JVM AOT cache", result.stdout)
+        # the 3s startup deadline, a probe capped at what is left of it, the second's pause, and the stop
+        self.assertLess(elapsed, 15, result.stdout)
+
+    def test_jvm_image_without_aot_cache_when_disabled(self):
+        (self.project / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nversion = "1.0"\n\n[tool.pyronaut.build.docker]\naot-cache = false\n', encoding="utf-8")
+        self.assertFalse(cli._read_pyproject_docker_aot_cache(self.project))
+        target = self.context / "Dockerfile"
+        cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[], aot_cache=False)
+        dockerfile = target.read_text(encoding="utf-8")
+        self.assertNotIn("aot", dockerfile.lower())
+        self.assertIn('ENTRYPOINT ["/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run", "--project-dir", "/app"]', dockerfile)
+        self.assertFalse((self.context / "pyronaut-aot-train.sh").exists())
+
+    def test_aot_cache_is_on_by_default(self):
+        self.assertTrue(cli._read_pyproject_docker_aot_cache(self.project))
 
     def test_dependency_stage_is_used_by_every_generated_image_format(self):
         (self.project / "requirements.txt").write_text('idna==3.10\n', encoding="utf-8")
@@ -268,3 +362,116 @@ class DockerPythonE2ETest(unittest.TestCase):
                     self.assertEqual("xn--bcher-kva.example", result.stdout.strip())
                 finally:
                     subprocess.run(["docker", "image", "rm", image], check=False, capture_output=True)
+
+
+# Stands in for the pyronaut-run launcher: an HTTP server that writes a first-run marker at startup, as
+# applications do, and, when config/hang-on-stop exists, a shutdown hook that never returns
+_AOT_STAND_IN_SERVER = r"""
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class Server {
+    public static void main(String[] args) throws Exception {
+        if (java.util.List.of(args).contains("--print-args")) {
+            System.out.println("args=" + String.join(" ", args));
+            return;
+        }
+        Files.writeString(Path.of("/app/first-run"), "started");
+        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", 8080), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = "ok".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        boolean hang = Files.exists(Path.of("/app/config/hang-on-stop"));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            while (hang) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            server.stop(0);
+        }));
+        System.out.println("Startup completed");
+    }
+}
+"""
+
+
+@unittest.skipUnless(os.environ.get("PYRONAUT_DOCKER_JVM_E2E") == "true",
+                     "Set PYRONAUT_DOCKER_JVM_E2E=true to build and run docker-jvm images with an AOT cache")
+class DockerJvmAotE2ETest(unittest.TestCase):
+    """Builds the generated docker-jvm Dockerfile on the default JDK 25 base image (#528)."""
+
+    def _context(self, root: Path, *, hang_on_stop: bool) -> Path:
+        context = root / ("hang" if hang_on_stop else "train")
+        tool = context / "app/__pyronaut__/tools/pyronaut-run"
+        for directory in ("app/config", "app/__pyronaut__/classes", "app/__pyronaut__/tools/shared", "app/__pyronaut__/tools/pyronaut-run/bin"):
+            (context / directory).mkdir(parents=True, exist_ok=True)
+            (context / directory / ".keep").write_text("", encoding="utf-8")
+        if hang_on_stop:
+            (context / "app/config/hang-on-stop").write_text("", encoding="utf-8")
+        sources = root / "server"
+        sources.mkdir(exist_ok=True)
+        (sources / "Server.java").write_text(_AOT_STAND_IN_SERVER, encoding="utf-8")
+        javac = shutil.which("javac")
+        jar = shutil.which("jar")
+        if javac is None or jar is None:
+            self.skipTest("needs a JDK on PATH to compile the stand-in launcher")
+        subprocess.run([javac, "--release", "21", "-d", str(sources / "classes"), str(sources / "Server.java")], check=True)
+        (tool / "lib").mkdir(exist_ok=True)
+        subprocess.run([jar, "--create", "--file", str(tool / "lib/server.jar"), "-C", str(sources / "classes"), "."], check=True)
+        launcher = tool / "bin/pyronaut-run"
+        launcher.write_text('#!/bin/sh\nexec java -cp /app/__pyronaut__/tools/pyronaut-run/lib/server.jar Server "$@"\n',
+                            encoding="utf-8", newline="\n")
+        launcher.chmod(0o755)
+        cli._write_jvm_dockerfile(target=context / "Dockerfile", base_image=cli._DEFAULT_DOCKER_JVM_BASE_IMAGE,
+                                  runner_name="pyronaut-run", runtime_copies=[])
+        return context
+
+    def _build(self, context: Path) -> tuple[str, str]:
+        image = f"pyronaut-docker-jvm-aot-test:{uuid.uuid4().hex}"
+        self.addCleanup(subprocess.run, ["docker", "image", "rm", "-f", image], check=False, capture_output=True)
+        build = subprocess.run(["docker", "build", "-t", image, str(context)], capture_output=True, text=True, timeout=1200)
+        self.assertEqual(0, build.returncode, build.stdout + build.stderr)
+        return image, build.stdout + build.stderr
+
+    def _run(self, image: str, *args: str, env: dict[str, str] | None = None, entrypoint: str | None = None):
+        command = ["docker", "run", "--rm"]
+        for name, value in (env or {}).items():
+            command += ["-e", f"{name}={value}"]
+        if entrypoint:
+            command += ["--entrypoint", entrypoint]
+        return subprocess.run([*command, image, *args], capture_output=True, text=True, timeout=300)
+
+    def test_the_image_starts_from_the_cache_its_build_trained(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            image, log = self._build(self._context(Path(temporary), hang_on_stop=False))
+        self.assertIn("Pyronaut: created the JVM AOT cache of the image", log)
+        # AOTMode=on refuses to start without a usable cache
+        started = self._run(image, "--print-args", env={"JDK_JAVA_OPTIONS": "-XX:AOTMode=on"})
+        self.assertEqual(0, started.returncode, started.stdout + started.stderr)
+        self.assertIn("args=--project-dir /app --print-args", started.stdout)
+        # what the application wrote while training stayed in the training stage
+        image_files = self._run(image, "-c", "test -f /app/__pyronaut__/aot/app.aot && test ! -e /app/first-run",
+                                entrypoint="/bin/sh")
+        self.assertEqual(0, image_files.returncode, image_files.stdout + image_files.stderr)
+
+    def test_a_training_run_that_does_not_stop_leaves_an_image_that_starts_without_a_cache(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(cli, "_DOCKER_AOT_STOP_SECONDS", 5):
+            image, log = self._build(self._context(Path(temporary), hang_on_stop=True))
+        self.assertIn("did not stop within 5s", log)
+        image_files = self._run(image, "-c", "test -d /app/__pyronaut__/aot && test ! -e /app/__pyronaut__/aot/app.aot",
+                                entrypoint="/bin/sh")
+        self.assertEqual(0, image_files.returncode, image_files.stdout + image_files.stderr)
+        started = self._run(image, "--print-args")
+        self.assertEqual(0, started.returncode, started.stdout + started.stderr)
+        self.assertIn("args=--project-dir /app --print-args", started.stdout)
+        # the check the other test makes: without a cache, AOTMode=on does not start
+        refused = self._run(image, "--print-args", env={"JDK_JAVA_OPTIONS": "-XX:AOTMode=on"})
+        self.assertNotEqual(0, refused.returncode, refused.stdout + refused.stderr)
