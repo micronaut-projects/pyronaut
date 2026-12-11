@@ -179,8 +179,18 @@ the other reports.
 A failing pytest test is reported with the assertion that failed and the Python file and line where it failed. The
 console prints them beneath the failed test, and the JUnit XML, HTML and event reports carry the Python traceback as the
 failure's stack trace, for example `at test_app.test_index(test_app.py:12)`. Other exceptions keep their Python type and
-message, such as `KeyError: 'missing'`. Pytest's assertion rewriting is not active under Pyronaut, so the report names the
-failing `assert` statement rather than the values of its sub-expressions; the full pytest report of the failure is in the
+message, such as `KeyError: 'missing'`. When pytest is installed in the project's `.venv` (or, without one, in the
+virtual environment `VIRTUAL_ENV` names), the compiler applies pytest's assertion rewriting to the test modules, so a
+failing `assert` explains the values of its operands as pytest does:
+
+----
+assert (6 + 1) == (3 * 2)
+ +  where 6 = sum([1, 2, 3])
+ +  and   3 = len([1, 2, 3])
+----
+
+The modules pytest collects by default are rewritten: `test_*.py`, `*_test.py` and `conftest.py`. Without pytest in the
+environment, the report names the failing `assert` statement instead. The full pytest report of the failure is in the
 test's captured output.
 
 When a pytest test fails, the exceptions that the application logged at error level while the test ran are added to the
