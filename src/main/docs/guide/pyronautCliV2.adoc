@@ -17,8 +17,8 @@ This separation keeps dependency resolution, processing, run/test execution, and
 == Platform support
 
 Phase 1 supports macOS and Linux for the Pyronaut runtime commands. The
-`pyronaut create` command additionally supports the published Micronaut Launch
-SDK for Windows x64.
+`pyronaut create` command additionally supports Windows x64 and ARM64, through the
+published Micronaut Launch SDK.
 
 == Command syntax
 
@@ -221,7 +221,7 @@ Exit codes follow the conventions listed under Exit code conventions below: `0` 
 
 === `pyronaut create`
 
-Creates a Python application by delegating to the Micronaut Launch native CLI:
+Creates a Python application by delegating to the Micronaut Launch CLI (`mn`):
 
 [source,bash]
 ----
@@ -242,19 +242,28 @@ automatically. Supported options are:
 the command removes known reflection-dependent and JVM-only features before it
 shows the catalog, while Micronaut Starter performs final validation.
 
-The command does not require `pyronaut setup`. It first looks for an exact
-matching Micronaut candidate in `SDKMAN_DIR/candidates/micronaut/<version>`
-(default `~/.sdkman`), then in
+On a platform with a published native `mn` the command does not require
+`pyronaut setup`. It first looks for an exact matching Micronaut candidate in
+`SDKMAN_DIR/candidates/micronaut/<version>` (default `~/.sdkman`), then in
 `~/.pyronaut/sdks/micronaut/<version>`. If neither contains a matching
 executable, the command downloads the platform-specific archive from Micronaut
 Starter releases and installs it in the latter location.
+
+On a platform without a published native `mn`, such as Linux arm64, the command
+runs the JVM distribution of Micronaut Launch (`micronaut-cli-<version>.zip`)
+instead. It runs on the JDK that `pyronaut setup` installs, as `JAVA_HOME`, so run
+`pyronaut setup` first. The JVM distribution is kept apart from a native one, in
+`~/.pyronaut/sdks/micronaut/<version>-jvm`, after the same SDKMAN lookup.
+Windows on ARM64 runs the Windows x64 native `mn.exe` under its x64 emulation.
 
 Downloads use the same proxy settings, retry behavior, and progress indicator
 as the rest of the CLI. The first download prints `Project Creation Tooling is
 being installed`. Python creation requires Micronaut Platform 5.2.0 or newer.
 Published native archives are available for macOS x64/arm64, Linux x64, and
 Windows x64. Stage a locally built snapshot at the exact versioned SDK path
-before using it.
+before using it: `~/.pyronaut/sdks/micronaut/<version>/bin`, or
+`~/.pyronaut/sdks/micronaut/<version>-jvm/bin` on a platform that runs the JVM
+distribution. The error for a missing snapshot names that path.
 
 === `pyronaut install`
 

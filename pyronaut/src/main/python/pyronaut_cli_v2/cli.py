@@ -10769,12 +10769,18 @@ def _create_sdk_platform(platform_name: str, machine_name: str | None = None) ->
             return "darwin", "aarch64", "mn"
     elif current.startswith("linux") and machine in {"x86_64", "amd64"}:
         return "linux", "amd64", "mn"
-    elif current in {"win32", "windows", "cygwin", "msys"} and machine in {"x86_64", "amd64"}:
-        return "win", "amd64", "mn.exe"
+    elif current in {"win32", "windows", "cygwin", "msys"}:
+        # Windows on ARM64 runs the x64 mn.exe through its x64 emulation. The JVM distribution starts
+        # through mn.bat, and a batch file would pass the create arguments through cmd.exe.
+        if machine in {"x86_64", "amd64", "arm64", "aarch64"}:
+            return "win", "amd64", "mn.exe"
+        raise _CreatePreconditionError(
+            f"Micronaut Launch SDK is not available for Windows on architecture '{machine}'. "
+            "Supported Windows architectures are x64 and ARM64."
+        )
     # No native mn is published for this platform, Linux arm64 among them (#520): use the JVM
     # distribution, micronaut-cli-<version>.zip, on the JDK that pyronaut setup installs.
-    windows = current in {"win32", "windows", "cygwin", "msys"}
-    return _MICRONAUT_LAUNCH_JVM, "any", "mn.bat" if windows else "mn"
+    return _MICRONAUT_LAUNCH_JVM, "any", "mn"
 
 
 def _micronaut_launch_env(platform_name: str) -> dict[str, str] | None:
@@ -10818,7 +10824,7 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str, env: dict[str,
     if "-" in version or "+" in version:
         raise _CreatePreconditionError(
             f"Micronaut Launch SDK {version} is not a published release. Stage an exact 'mn' installation in "
-            f"{sdkman_root / version / 'bin'} or {cache_root / version / 'bin'}."
+            f"{sdkman_root / version / 'bin'} or {cache_root / cache_version / 'bin'}."
         )
 
     cache_root.mkdir(parents=True, exist_ok=True)

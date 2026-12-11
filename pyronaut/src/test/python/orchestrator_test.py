@@ -10480,7 +10480,27 @@ java-version = 25
         self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "AMD64"))
         # no native mn is published for Linux arm64: the JVM distribution runs there (#520)
         self.assertEqual(("jvm", "any", "mn"), cli._create_sdk_platform("linux", "aarch64"))
-        self.assertEqual(("jvm", "any", "mn.bat"), cli._create_sdk_platform("win32", "ARM64"))
+        # Windows on ARM64 runs the x64 mn.exe under emulation, never mn.bat through cmd.exe
+        self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "ARM64"))
+        with self.assertRaises(cli._CreatePreconditionError):
+            cli._create_sdk_platform("win32", "x86")
+
+    @unittest.skipIf(os.name == "nt", "stages a POSIX shell script as mn")
+    def test_a_snapshot_staged_where_the_error_says_is_found_on_a_jvm_platform(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": str(home / "no-sdkman")}, clear=False):
+                with self.assertRaises(cli._CreatePreconditionError) as raised:
+                    cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                staging = Path(str(raised.exception).rsplit(" or ", 1)[1].rstrip("."))
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.3.0-SNAPSHOT-jvm" / "bin", staging)
+                staging.mkdir(parents=True)
+                (staging / "mn").write_text('#!/bin/sh\necho "Micronaut Version: 5.3.0-SNAPSHOT"\n', encoding="utf-8")
+                (staging / "mn").chmod(0o755)
+                self.assertEqual(
+                    staging / "mn", cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                )
 
     def test_create_sdk_runs_the_jvm_distribution_on_the_setup_jdk_without_a_native_mn(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10494,7 +10514,6 @@ java-version = 25
                         "micronaut-cli-5.2.0/bin/mn",
                         '#!/bin/sh\n[ -n "$JAVA_HOME" ] || exit 3\necho "Micronaut Version: 5.2.0"\n',
                     )
-                    archive.writestr("micronaut-cli-5.2.0/bin/mn.bat", "@echo off")
                     archive.writestr("micronaut-cli-5.2.0/lib/micronaut-cli-5.2.0.jar", "jar")
 
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
