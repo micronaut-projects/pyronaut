@@ -1,10 +1,12 @@
 import importlib.util
+import http.server
 import io
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -935,12 +937,73 @@ class DoctorChecksTest(unittest.TestCase):
                     # no shared server yet: the launcher would start one, which needs Docker
                     self.assertIsNotNone(cli._test_resources_start_problem(session))
                     shared_settings.parent.mkdir(parents=True)
-                    shared_settings.write_text("server.uri=http\\://127.0.0.1\\:61235\nserver.access.token=shared\n", encoding="utf-8")
-                    live = lambda path: path == shared_settings
-                    # the launcher reuses the live shared server, so Docker being down does not matter
-                    with patch.object(cli, "_test_resources_server_available", side_effect=live):
-                        self.assertTrue(session.attaches_to_running_server())
-                        self.assertIsNone(cli._test_resources_start_problem(session))
+
+                    def serve(status, content_type, body):
+                        """A local HTTP server answering every GET as given; returns its port."""
+                        tokens = []
+
+                        class Handler(http.server.BaseHTTPRequestHandler):
+                            def do_GET(self):
+                                tokens.append(self.headers.get("Access-Token"))
+                                payload = body.encode("utf-8")
+                                self.send_response(status)
+                                self.send_header("Content-Type", content_type)
+                                self.send_header("Content-Length", str(len(payload)))
+                                self.end_headers()
+                                self.wfile.write(payload)
+
+                            def log_message(self, *args):
+                                pass
+
+                        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                        threading.Thread(target=server.serve_forever, daemon=True).start()
+                        self.addCleanup(server.server_close)
+                        self.addCleanup(server.shutdown)
+                        shared_settings.write_text(
+                            f"server.uri=http\\://127.0.0.1\\:{server.server_address[1]}\nserver.access.token=shared\n",
+                            encoding="utf-8",
+                        )
+                        return tokens
+
+                    # stale shared settings whose port another service took since: the port accepts connections,
+                    # but the launcher rejects that service and starts a server, which needs Docker
+                    serve(200, "text/html", "<html>another service</html>")
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    serve(404, "application/json", "{}")
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    # a test-resources server the launcher reuses, asked with the settings' access token
+                    tokens = serve(200, "application/json", '["datasources.default.url"]')
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                    self.assertIn("shared", tokens)
+
+    def test_the_direct_source_tui_honours_the_test_resources_opt_out_with_docker_down(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            os.environ, {"PYRONAUT_TEST_RESOURCES_DISABLED": "true"}
+        ), patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "ensure_started", side_effect=AssertionError("session started")):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    control_panel=False,
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # no pyproject.toml, but the opt-out holds: no session, so no Docker check stops the TUI
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
 
     # -- probes --------------------------------------------------------------
 

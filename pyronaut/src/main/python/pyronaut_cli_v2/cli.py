@@ -26,6 +26,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
@@ -15923,7 +15924,7 @@ class _OwnedTestResourcesSession:
         return (
             self._shared_server
             and self._shared_settings_file.exists()
-            and _test_resources_server_available(self._shared_settings_file)
+            and _test_resources_server_reusable(self._shared_settings_file)
         )
 
     def _should_attach_to_external_server(self) -> bool:
@@ -15980,6 +15981,42 @@ def _json_loads(data: str):
     import json
 
     return json.loads(data)
+
+
+def _test_resources_server_reusable(settings_path: Path) -> bool:
+    """Whether the server ``settings_path`` names is one the server launcher reuses rather than starting another.
+
+    The probe ``ServerUtils.startOrConnectToExistingServer`` makes: ``GET /requirements/entries`` on the settings'
+    port of localhost, with the access token, answered with HTTP 200 and a JSON array of strings. A port that only
+    accepts connections, taken by another service since the settings were written, is not enough: the launcher
+    ignores such settings and starts a server, which needs Docker.
+    """
+    try:
+        settings = _parse_properties_file(settings_path)
+        port = urllib.parse.urlparse(settings.get("server.uri", "")).port
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    if port is None:
+        return False
+    request = urllib.request.Request(
+        f"http://localhost:{port}/requirements/entries", headers={"Accept": "application/json"}
+    )
+    token = settings.get("server.access.token")
+    if token:
+        request.add_header("Access-Token", token)
+    # localhost directly: a configured proxy must not answer for the server
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=1) as response:
+            if response.status != 200 or "application/json" not in (response.headers.get("Content-Type") or "").lower():
+                return False
+            entries = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except (OSError, ValueError):
+        return False
+    return isinstance(entries, list) and all(isinstance(entry, str) for entry in entries)
 
 
 def _test_resources_server_available(settings_path: Path) -> bool:
@@ -16090,7 +16127,10 @@ def _run_tamboui_tui(
     tr_session: _OwnedTestResourcesSession | None = None
     test_resources_env_overrides: dict[str, str] | None = None
     try:
-        if _test_resources_enabled(project_dir) or not (project_dir / "pyproject.toml").exists():
+        # a directory without pyproject.toml starts a session unless PYRONAUT_TEST_RESOURCES_DISABLED opts out
+        if not _test_resources_disabled() and (
+            _test_resources_enabled(project_dir) or not (project_dir / "pyproject.toml").exists()
+        ):
             tr_session = _OwnedTestResourcesSession(
                 project_dir=project_dir.resolve(),
                 owner_command=shlex.join(["pyronaut", "--tui", f"--{initial_mode}", "--project-dir", str(project_dir)]),
