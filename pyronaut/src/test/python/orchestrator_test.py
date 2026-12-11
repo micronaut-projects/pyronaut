@@ -5360,23 +5360,68 @@ type = "{toolchain}"
                 self.assertEqual(jars[:3], [Path(entry).name for entry in found])
                 self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
 
-    def test_reloading_launcher_jars_join_a_classpath_that_holds_none_of_them(self):
+    def test_reloading_launcher_jars_join_a_classpath_once_at_the_launcher_version(self):
         dev_entries = [
             "/dev/lib/micronaut-pyronaut-processor-0.0.7.jar",
             "/dev/lib/micronaut-pyronaut-report-0.0.7.jar",
             "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar",
         ]
-        self.assertEqual(dev_entries, cli._dev_entries_not_on(["/app/app.jar"], dev_entries))  # noqa: SLF001
-        # a pyronaut-run-python launch classpath holds the report already: only the launcher's own jar joins
+        self.assertEqual(["/app/app.jar", *dev_entries], cli._with_dev_entries(["/app/app.jar"], dev_entries))  # noqa: SLF001
+        # a pyronaut-run-python launch classpath holds them at that version already: they stay where they are
         run_python = [
             "/run-python/lib/micronaut-pyronaut-processor-0.0.7.jar",
             "/run-python/lib/micronaut-pyronaut-report-0.0.7.jar",
             "/run-python/lib/micronaut-pyronaut-dev-0.0.7.jar",
         ]
         self.assertEqual(
-            ["/dev/lib/micronaut-pyronaut-dev-0.0.7.jar"],
-            cli._dev_entries_not_on(run_python, dev_entries),  # noqa: SLF001
+            [*run_python, "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar"],
+            cli._with_dev_entries(run_python, dev_entries),  # noqa: SLF001
         )
+        # older versions, which may predate the report, give way to the launcher's
+        mixed = [
+            "/repo/micronaut-pyronaut-processor-0.0.5.jar",
+            "/app/app.jar",
+            "/repo/micronaut-pyronaut-report-0.0.7.jar",
+            "/other/micronaut-pyronaut-report-0.0.7.jar",
+        ]
+        self.assertEqual(
+            [
+                "/app/app.jar",
+                "/repo/micronaut-pyronaut-report-0.0.7.jar",
+                "/dev/lib/micronaut-pyronaut-processor-0.0.7.jar",
+                "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar",
+            ],
+            cli._with_dev_entries(mixed, dev_entries),  # noqa: SLF001
+        )
+
+    def test_reloading_dev_takes_the_report_jars_beside_a_single_dev_jar_override(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lib = Path(temp_dir)
+            for jar in [
+                "micronaut-pyronaut-dev-0.0.8.jar",
+                "micronaut-pyronaut-processor-0.0.8.jar",
+                "micronaut-pyronaut-report-0.0.8.jar",
+                "micronaut-pyronaut-report-0.0.7.jar",
+                "micronaut-pyronaut-run-0.0.8.jar",
+            ]:
+                (lib / jar).write_text("", encoding="utf-8")
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / "micronaut-pyronaut-dev-0.0.8.jar")}):
+                self.assertEqual(
+                    [
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+                )
+            # without them beside it, the jar joins alone
+            (lib / "micronaut-pyronaut-processor-0.0.8.jar").unlink()
+            (lib / "micronaut-pyronaut-report-0.0.8.jar").unlink()
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / "micronaut-pyronaut-dev-0.0.8.jar")}):
+                self.assertEqual(
+                    [str(lib / "micronaut-pyronaut-dev-0.0.8.jar")],
+                    cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+                )
 
     def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
         override = os.pathsep.join([
@@ -5611,6 +5656,39 @@ enabled = false
         self.assertIn("micronaut-pyronaut-processor-0.0.7.jar", names)
         self.assertIn("micronaut-pyronaut-report-0.0.7.jar", names)
         self.assertNotIn("micronaut-pyronaut-run-0.0.7.jar", names)
+
+    def test_continuous_tests_take_the_report_jars_beside_a_single_dev_jar_override(self):
+        executed: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+            lib = Path(temp_dir) / "dev-build" / "libs"
+            lib.mkdir(parents=True)
+            jars = ["micronaut-pyronaut-dev-0.0.8.jar", "micronaut-pyronaut-processor-0.0.8.jar", "micronaut-pyronaut-report-0.0.8.jar"]
+            for jar in jars:
+                (lib / jar).write_text("", encoding="utf-8")
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / jars[0])}), redirect_stdout(io.StringIO()):
+                cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                    input_reader=lambda _timeout: None,
+                )
+
+        command_line = next(command_line for command_line in executed if cli.TEST_RELOAD_MAIN in command_line)
+        classpath = command_line[command_line.index("-cp") + 1].split(os.pathsep)
+        names = [Path(entry).name for entry in classpath]
+        for jar in jars:
+            self.assertEqual(1, names.count(jar), names)
+        # the distribution's own jars stay out
+        self.assertNotIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+        self.assertNotIn("micronaut-pyronaut-dev-0.0.7.jar", names)
 
     def test_first_continuous_test_install_can_enable_in_process_reload(self):
         with tempfile.TemporaryDirectory() as temp_dir:
