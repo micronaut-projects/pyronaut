@@ -205,6 +205,26 @@ GraalPy uses the installed packages. The container requires no Python package
 installation at startup. See <<docker-python-dependencies,Python dependencies in Docker images>>
 for the shared behavior of all generated Docker formats.
 
+[[docker-jvm-aot-cache]]
+=== Faster container starts with an AOT cache
+
+The generated `docker-jvm` image starts from a JVM AOT cache. During the image build, the application is started once,
+sent one request and stopped. From that training run the JVM writes a cache of the classes it loaded and linked, which
+the container then starts from. The application must be able to start during `docker build`. One that cannot, for
+example because it needs a database at startup, builds as before and starts without a cache: the build log says why
+training made none.
+
+The cache needs JDK 25 or later in the base image, as in the default one. A base image with an older JDK builds an image
+without a cache. To turn the cache off:
+
+[source,toml]
+----
+[tool.pyronaut.build.docker]
+aot-cache = false
+----
+
+A custom `Dockerfile` is used as it is, without a cache.
+
 == Application native images
 
 `wheel-native` builds produce a platform-specific wheel in `dist/` and stage

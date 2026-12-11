@@ -5043,8 +5043,74 @@ def _additional_resource_docker_copy_lines(context_dir: Path, *, destination_roo
     ]
 
 
+# The AOT cache of a docker-jvm image and the script that trains it during the image build (#528)
+_DOCKER_AOT_CACHE = "/app/__pyronaut__/aot/app.aot"
+_DOCKER_AOT_TRAIN_SCRIPT = "pyronaut-aot-train.sh"
+# GraalVM logs a module mismatch at error level whenever it opens an AOT cache, even one it uses
+_DOCKER_AOT_JAVA_OPTIONS = "-Xlog:aot*=off,cds*=off"
+
+
+def _docker_aot_train_script(runner: str) -> str:
+    """
+    Starts the application once, waits until it serves or logs its startup,
+    sends it a request, and stops it: on exit the JVM writes the AOT cache.
+    The build never fails here; without a cache the image starts as before.
+    """
+    return f"""\
+#!/bin/sh
+cache={_DOCKER_AOT_CACHE}
+log=/tmp/pyronaut-aot-training.log
+mkdir -p "$(dirname "$cache")"
+JDK_JAVA_OPTIONS="-XX:AOTCacheOutput=$cache {_DOCKER_AOT_JAVA_OPTIONS}" {runner} --project-dir /app >"$log" 2>&1 &
+pid=$!
+served() {{
+    if command -v curl >/dev/null 2>&1; then
+        curl -s -o /dev/null --max-time 10 http://127.0.0.1:8080/ && return 0
+    fi
+    grep -q "Startup completed" "$log"
+}}
+waited=0
+while [ "$waited" -lt 180 ] && kill -0 "$pid" 2>/dev/null; do
+    if served; then
+        sleep 1
+        break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
+kill -TERM "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null
+if [ -f "$cache" ]; then
+    echo "Pyronaut: created the JVM AOT cache of the image"
+else
+    echo "Pyronaut: no JVM AOT cache, the image starts without one. The training run ended with:"
+    tail -n 20 "$log"
+fi
+rm -f "$log"
+exit 0
+"""
+
+
 def _write_jvm_dockerfile(*, target: Path, base_image: str, runner_name: str,
-                          runtime_copies: Sequence[str]) -> None:
+                          runtime_copies: Sequence[str], aot_cache: bool = True) -> None:
+    runner = f"/app/__pyronaut__/tools/{runner_name}/bin/{runner_name}"
+    if aot_cache:
+        (target.parent / _DOCKER_AOT_TRAIN_SCRIPT).write_text(_docker_aot_train_script(runner), encoding="utf-8")
+        # the cache is used only when training created it, so a base image before JDK 25, or an
+        # application that cannot start during the build, still starts
+        launch = (
+            f'if [ -f {_DOCKER_AOT_CACHE} ]; then '
+            f'export JDK_JAVA_OPTIONS="-XX:AOTCache={_DOCKER_AOT_CACHE} {_DOCKER_AOT_JAVA_OPTIONS} ${{JDK_JAVA_OPTIONS:-}}"; fi; '
+            f'exec {runner} --project-dir /app "$@"'
+        )
+        training = (
+            f"COPY {_DOCKER_AOT_TRAIN_SCRIPT} /tmp/{_DOCKER_AOT_TRAIN_SCRIPT}\n"
+            f"RUN sh /tmp/{_DOCKER_AOT_TRAIN_SCRIPT} && rm /tmp/{_DOCKER_AOT_TRAIN_SCRIPT}\n"
+        )
+        entrypoint = json.dumps(["/bin/sh", "-c", launch, "sh"])
+    else:
+        training = ""
+        entrypoint = json.dumps([runner, "--project-dir", "/app"])
     dockerfile = f"""\
 FROM {base_image}
 WORKDIR /app
@@ -5054,9 +5120,20 @@ COPY app/__pyronaut__/classes /app/__pyronaut__/classes
 COPY app/__pyronaut__/tools/shared /app/__pyronaut__/tools/shared
 COPY app/__pyronaut__/tools/{runner_name} /app/__pyronaut__/tools/{runner_name}
 {chr(10).join(runtime_copies)}
-ENTRYPOINT ["/app/__pyronaut__/tools/{runner_name}/bin/{runner_name}", "--project-dir", "/app"]
+{training}ENTRYPOINT {entrypoint}
 """
     target.write_text(dockerfile, encoding="utf-8")
+
+
+def _read_pyproject_docker_aot_cache(project_dir: Path) -> bool:
+    """tool.pyronaut.build.docker.aot-cache: whether docker-jvm images bake a JVM AOT cache, true by default."""
+    pyronaut = _read_pyproject_pyronaut_table(project_dir)
+    build = pyronaut.get("build") if isinstance(pyronaut, dict) else None
+    docker = build.get("docker") if isinstance(build, dict) else None
+    if not isinstance(docker, dict):
+        return True
+    value = docker.get("aot-cache", docker.get("aotCache", True))
+    return value if isinstance(value, bool) else True
 
 
 def _write_native_dockerfile(
@@ -5476,6 +5553,7 @@ def _run_docker_build(
                     base_image=build_args["PYRONAUT_JVM_BASE_IMAGE"],
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
+                    aot_cache=_read_pyproject_docker_aot_cache(project_dir),
                 )
 
         if custom is None:

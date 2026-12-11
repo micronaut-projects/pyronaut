@@ -116,6 +116,41 @@ class DockerPythonTest(unittest.TestCase):
         for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
             self.assertTrue((app / name).is_file(), name)
 
+    def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
+        target = self.context / "Dockerfile"
+        cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])
+        dockerfile = target.read_text(encoding="utf-8")
+        # training runs after every COPY, so the cache matches the image's class path
+        self.assertLess(dockerfile.index("COPY app/__pyronaut__/tools/pyronaut-run"), dockerfile.index("RUN sh /tmp/pyronaut-aot-train.sh"))
+        entrypoint = json.loads(dockerfile.split("ENTRYPOINT ", 1)[1].strip())
+        self.assertEqual(["/bin/sh", "-c"], entrypoint[:2])
+        self.assertEqual("sh", entrypoint[3])
+        launch = entrypoint[2]
+        self.assertIn("if [ -f /app/__pyronaut__/aot/app.aot ]; then", launch)
+        self.assertIn("-XX:AOTCache=/app/__pyronaut__/aot/app.aot", launch)
+        self.assertTrue(launch.endswith('exec /app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run --project-dir /app "$@"'))
+
+        script = (self.context / "pyronaut-aot-train.sh").read_text(encoding="utf-8")
+        self.assertIn('JDK_JAVA_OPTIONS="-XX:AOTCacheOutput=$cache', script)
+        self.assertIn("/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run --project-dir /app", script)
+        self.assertIn('kill -TERM "$pid"', script)
+        # a training run that fails never fails the image build
+        self.assertTrue(script.rstrip().endswith("exit 0"))
+
+    def test_jvm_image_without_aot_cache_when_disabled(self):
+        (self.project / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nversion = "1.0"\n\n[tool.pyronaut.build.docker]\naot-cache = false\n', encoding="utf-8")
+        self.assertFalse(cli._read_pyproject_docker_aot_cache(self.project))
+        target = self.context / "Dockerfile"
+        cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[], aot_cache=False)
+        dockerfile = target.read_text(encoding="utf-8")
+        self.assertNotIn("aot", dockerfile.lower())
+        self.assertIn('ENTRYPOINT ["/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run", "--project-dir", "/app"]', dockerfile)
+        self.assertFalse((self.context / "pyronaut-aot-train.sh").exists())
+
+    def test_aot_cache_is_on_by_default(self):
+        self.assertTrue(cli._read_pyproject_docker_aot_cache(self.project))
+
     def test_dependency_stage_is_used_by_every_generated_image_format(self):
         (self.project / "requirements.txt").write_text('idna==3.10\n', encoding="utf-8")
         writers = {
