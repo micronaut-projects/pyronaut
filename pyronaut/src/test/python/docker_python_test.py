@@ -28,6 +28,100 @@ class DockerPythonTest(unittest.TestCase):
         self.pyproject = self.project / "pyproject.toml"
         self.pyproject.write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
 
+    def test_native_build_notices_warn_about_too_little_memory(self):
+        gib = 1024 ** 3
+        probes = []
+
+        def docker_info(memory):
+            def capture(command_line, timeout=None):
+                probes.append(command_line[1:3])
+                return 0, f"{memory}\n", ""
+            return capture
+
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=docker_info(8 * gib)):
+            notices = cli._native_build_notices(docker_build=True)
+        # the builder image is checked later, against the Dockerfile the build uses
+        self.assertEqual([["info", "--format"]], probes)
+        self.assertEqual(1, len(notices))
+        self.assertIn("at least 16 GB of memory, and the Docker VM has 8.0 GB", notices[0])
+        self.assertIn("Docker Desktop (Settings > Resources)", notices[0])
+
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=docker_info(32 * gib)):
+            self.assertEqual([], cli._native_build_notices(docker_build=True))
+
+        # a host build reads the host memory and never calls Docker
+        with patch.object(cli, "_host_memory_bytes", return_value=12 * gib), \
+                patch.object(cli, "_doctor_capture", side_effect=AssertionError("no Docker probe")):
+            notices = cli._native_build_notices(docker_build=False)
+            self.assertEqual(1, len(notices))
+            self.assertIn("this machine has 12.0 GB", notices[0])
+            with patch.object(cli, "_host_memory_bytes", return_value=None):
+                self.assertEqual([], cli._native_build_notices(docker_build=False))
+
+        # no docker CLI: nothing to probe, and the build reports the missing CLI itself
+        with patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual([], cli._native_build_notices(docker_build=True))
+
+    def test_the_builder_pull_notice_needs_a_dockerfile_that_uses_the_builder_and_a_confirmed_missing_image(self):
+        image = cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
+        dockerfile = self.project / "DockerfileNative"
+        probes = []
+
+        def inspect(result):
+            def capture(command_line, timeout=None):
+                probes.append(command_line[1:])
+                return result
+            return capture
+
+        def notice(text, result):
+            dockerfile.write_text(text, encoding="utf-8")
+            with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                    patch.object(cli, "_doctor_capture", side_effect=inspect(result)):
+                return cli._native_builder_pull_notice(dockerfile, image)
+
+        missing = (1, "[]\n", f"Error: No such image: {image}\n")
+        expected = (
+            f"The native builder image {image} is not among Docker's local images, so this build may first download "
+            "it. It is several gigabytes, and native-image starts once the download completes."
+        )
+        # the Dockerfile Pyronaut writes names the image; a custom one may name it through the build argument
+        self.assertEqual(expected, notice(f"FROM {image} AS builder\nRUN true\n", missing))
+        self.assertEqual(["image", "inspect", image], probes[-1])
+        self.assertEqual(expected, notice("ARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM --platform=linux/amd64 ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n", missing))
+        # an instruction continued onto the next line, with a comment line between, is read as one
+        self.assertEqual(expected, notice(f"FROM --platform=linux/amd64 \\\n# the builder\n    {image} AS builder\n", missing))
+        # a parser directive right before FROM is not continued by its trailing backslash
+        self.assertEqual(expected, notice(f"# escape=\\\nFROM {image} AS builder\n", missing))
+        # a backtick escape character continues the instruction instead
+        self.assertEqual(expected, notice(f"# escape=`\nFROM --platform=linux/amd64 `\n    {image} AS builder\n", missing))
+        # after a directive Docker does not know, which is a comment, an escape directive is a comment too: the
+        # backslash still continues the instruction
+        self.assertEqual(expected, notice(f"# owner=platform\n# escape=`\nFROM --platform=linux/amd64 \\\n    {image} AS builder\n", missing))
+        # a known directive before it leaves it a directive
+        self.assertEqual(expected, notice(f"# syntax=docker/dockerfile:1\n# escape=`\nFROM --platform=linux/amd64 `\n    {image} AS builder\n", missing))
+        # bytes that are not UTF-8, here a Latin-1 comment, do not stop the probe
+        dockerfile.write_bytes(f"# Gr\xe9goire's builder\nFROM {image} AS builder\n".encode("latin-1"))
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=inspect(missing)):
+            self.assertEqual(expected, cli._native_builder_pull_notice(dockerfile, image))
+        # Podman words a missing image differently
+        self.assertEqual(expected, notice(f"FROM {image}\n", (125, "", f"Error: {image}: image not known\n")))
+
+        # a custom Dockerfile that builds from its own image never pulls the builder: Docker is not asked
+        probes.clear()
+        self.assertIsNone(notice("FROM example.com/own-builder:1 AS builder\nRUN true\n", missing))
+        self.assertEqual([], probes)
+
+        # Docker failing for another reason says nothing about the image
+        uses_builder = f"FROM {image} AS builder\n"
+        self.assertIsNone(notice(uses_builder, (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n")))
+        self.assertIsNone(notice(uses_builder, (1, "", "permission denied while trying to connect to the Docker daemon socket\n")))
+        self.assertIsNone(notice(uses_builder, (cli.INTERNAL_ERROR, "", "timed out after 10s")))
+        # present locally
+        self.assertIsNone(notice(uses_builder, (0, "[{}]\n", "")))
+
     def test_requirements_include_constraints_and_local_dependencies(self):
         (self.project / "requirements.txt").write_text('-r requirements/runtime.txt\n-c constraints.txt\n', encoding="utf-8")
         (self.project / "requirements").mkdir()

@@ -8174,6 +8174,83 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual("FROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\nARG PYRONAUT_NATIVE_STATIC\n", captured["dockerfile"])
         self.assertIn("PYRONAUT_NATIVE_BUILDER_IMAGE=container-registry.oracle.com/graalvm/native-image:25i6", captured["docker_command"])
 
+    @patch.object(cli, "_ensure_project_virtualenv", return_value=cli.SUCCESS)
+    def test_build_docker_announces_the_builder_pull_only_for_a_dockerfile_that_uses_the_builder(self, _venv):
+        inspected = []
+        docker_builds = []
+
+        def runner_with_env(command_line, env):
+            if len(command_line) >= 2 and command_line[1] == "build":
+                docker_builds.append(command_line)
+            return 0
+
+        def capture(command_line, timeout=None):
+            if command_line[1:3] == ["image", "inspect"]:
+                inspected.append(command_line[3])
+                return 1, "[]\n", f"Error: No such image: {command_line[3]}\n"
+            return 0, f"{64 * 1024 ** 3}\n", ""
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=capture):
+            root_dir = Path(temp_dir)
+            project_dir = root_dir / "custom-native-dockerfile"
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            runtime_jar = project_dir / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar"
+            runtime_jar.parent.mkdir(parents=True, exist_ok=True)
+            runtime_jar.write_text("", encoding="utf-8")
+            (project_dir / "__pyronaut__" / "resolved-runtime-dependencies").write_text(
+                str(runtime_jar.resolve()) + "\n", encoding="utf-8"
+            )
+            (project_dir / "docker").mkdir(parents=True, exist_ok=True)
+            dockerfile = project_dir / "docker" / "DockerfileNative"
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "demo-app"\nversion = "1.2.3"\n\n'
+                '[tool.pyronaut.build.docker]\ndockerfile-native = "docker/DockerfileNative"\n',
+                encoding="utf-8",
+            )
+            run_executable = self._write_fake_install_dist(root_dir, "pyronaut-run")
+            native_executable = self._write_fake_install_dist(root_dir, "pyronaut-native-build")
+
+            def resolver(command_name):
+                return {"pyronaut-run": run_executable, "pyronaut-native-build": native_executable}.get(
+                    command_name, f"/tmp/{command_name}"
+                )
+
+            def build() -> str:
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    exit_code = cli._run_build(
+                        ["--native", "--docker", "--project-dir", str(project_dir)],
+                        runner=runner_with_env,
+                        resolver=resolver,
+                        no_cache=False,
+                        no_validate=True,
+                        java_home_provider=None,
+                        platform_name="linux",
+                        check_build_resources=True,
+                    )
+                self.assertEqual(0, exit_code, stderr.getvalue())
+                return stderr.getvalue()
+
+            # the project's Dockerfile builds from an image of its own: no notice, and Docker is not asked
+            dockerfile.write_text("FROM example.com/own-builder:1 AS builder\nRUN true\n", encoding="utf-8")
+            self.assertNotIn("native builder image", build())
+            self.assertEqual([], inspected)
+
+            # the same Dockerfile building from the builder Pyronaut passes in
+            dockerfile.write_text("ARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n", encoding="utf-8")
+            output = build()
+            self.assertEqual([cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE], inspected)
+            self.assertIn(f"The native builder image {cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE} is not among Docker's local images", output)
+
+            # a Latin-1 byte in a comment does not stop the build before Docker reads the file
+            docker_builds.clear()
+            dockerfile.write_bytes(
+                "# Gr\xe9goire's builder\nARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n".encode("latin-1")
+            )
+            self.assertIn("native builder image", build())
+            self.assertTrue(docker_builds)
+
     def test_build_docker_reuses_configured_base_with_custom_runtime_dockerfile(self):
         captured: dict[str, object] = {}
 

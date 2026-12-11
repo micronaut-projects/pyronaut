@@ -633,6 +633,7 @@ def run(
                 java_home_provider=effective_java_home_provider,
                 platform_name=current_platform,
                 processor_args=processor_args,
+                check_build_resources=enforce_setup,
             )
         return _run_build(
             args=forwarded_args,
@@ -643,6 +644,7 @@ def run(
             java_home_provider=effective_java_home_provider,
             platform_name=current_platform,
             processor_args=processor_args,
+            check_build_resources=enforce_setup,
         )
 
     if command == "test-resources-server" and _is_test_resources_start(forwarded_args):
@@ -3053,6 +3055,7 @@ def _run_direct_source_build(
     java_home_provider: JavaHomeProvider | None,
     platform_name: str | None,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     root = Path(_extract_project_dir(args)).resolve()
     selectors = _direct_build_source_selectors(args)
@@ -3207,6 +3210,7 @@ def _run_direct_source_build(
             # The staged pyproject.toml is regenerated for every direct build.
             record_native_base=False,
             processor_args=processor_args,
+            check_build_resources=check_build_resources,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -3226,6 +3230,7 @@ def _run_build(
     dist_dir: Path | None = None,
     record_native_base: bool = True,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         _print_build_usage()
@@ -3353,6 +3358,10 @@ def _run_build(
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
 
+    if check_build_resources and (packaging_format in {"wheel-native", "docker-native"} or custom_native_base_build):
+        for notice in _native_build_notices(docker_build=docker_build):
+            print(notice, file=sys.stderr)
+
     if custom_native_base_build and not docker_build:
         native_base_exit = _run_native_base_build(
             args=args,
@@ -3387,6 +3396,7 @@ def _run_build(
             default_native_base=default_native_base,
             selected_native_base=selected_native_base,
             additional_native_binaries=additional_native_binaries,
+            announce_builder_pull=check_build_resources,
         )
 
     try:
@@ -5228,6 +5238,131 @@ def _copy_dockerfile_into_context(source: Path, context_dir: Path) -> Path:
     return target
 
 
+def _docker_native_builder_image(docker_config: dict[str, str], static_native: bool) -> str:
+    return docker_config.get(
+        "static_native_builder_image" if static_native else "native_builder_image"
+    ) or (
+        _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
+    )
+
+
+# native-image used 15 to 18 GB for small applications in an external review (#523).
+_NATIVE_BUILD_RECOMMENDED_MEMORY = 16 * 1024 ** 3
+
+
+def _host_memory_bytes() -> int | None:
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _native_build_notices(*, docker_build: bool) -> list[str]:
+    """What to tell the user before a build that runs native-image: too little memory.
+
+    The check only informs. It never stops the build, and a probe that fails says nothing. Whether the
+    builder image has to be downloaded is told later, by :func:`_native_builder_pull_notice`, once the
+    Dockerfile the build uses is known.
+    """
+    notices: list[str] = []
+    docker = shutil.which("docker") if docker_build else None
+    if docker_build:
+        memory = None
+        if docker is not None:
+            code, out, _ = _doctor_capture([docker, "info", "--format", "{{.MemTotal}}"])
+            if code == 0 and out.strip().isdigit():
+                memory = int(out.strip())
+        where = "the Docker VM has"
+        fix = ("Raise the memory limit of Docker Desktop (Settings > Resources) or of the Podman machine "
+               "(podman machine set --memory) to at least 16 GB.")
+    else:
+        memory = _host_memory_bytes()
+        where = "this machine has"
+        fix = "Close other applications, or build on a machine with more memory."
+    if memory is not None and memory < _NATIVE_BUILD_RECOMMENDED_MEMORY:
+        notices.append(
+            f"Warning: a native build usually needs at least 16 GB of memory, and {where} "
+            f"{memory / 1024 ** 3:.1f} GB. native-image may fail with an out-of-memory error or run very slowly. {fix}"
+        )
+    return notices
+
+
+# What `docker image inspect` (Docker, then Podman) prints for an image the local store does not have. Any other
+# failure, such as a daemon that is not running, a permission error or a timeout, says nothing about the image.
+_DOCKER_IMAGE_MISSING = re.compile(r"no such image|image not known", re.IGNORECASE)
+_NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAGE", "${PYRONAUT_NATIVE_BUILDER_IMAGE}"})
+# the parser directives Docker reads (https://docs.docker.com/reference/dockerfile/#parser-directives)
+_DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
+
+
+def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
+    """Whether a ``FROM`` instruction of ``dockerfile`` names ``image``, or the build argument Pyronaut passes it in.
+
+    The probe only decides whether to print a note, so it never stops the build: bytes that are not UTF-8, in a
+    comment say, are read as replacement characters, and Docker reports a Dockerfile it cannot read itself. An
+    instruction continued with ``\\``, or the character an ``# escape=`` directive names, is read as one, and comment
+    and directive lines are skipped, as Docker reads them.
+    """
+    try:
+        text = dockerfile.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    lines = text.splitlines()
+    # parser directives (# escape=`) come first, before any comment, blank line or instruction; a directive Docker
+    # does not know is a comment, so none after it is read
+    escape = "\\"
+    for line in lines:
+        directive = re.match(r"\s*#\s*([A-Za-z]+)\s*=\s*(\S*)\s*$", line)
+        if directive is None or directive.group(1).lower() not in _DOCKERFILE_PARSER_DIRECTIVES:
+            break
+        if directive.group(1).lower() == "escape" and directive.group(2) in {"\\", "`"}:
+            escape = directive.group(2)
+    instructions: list[str] = []
+    continued = ""
+    for physical in lines:
+        stripped = physical.strip()
+        # comment and directive lines are never instructions, nor continued by a trailing escape character
+        if stripped.startswith("#"):
+            continue
+        if stripped.endswith(escape):
+            continued += stripped[:-1] + " "
+            continue
+        instructions.append(continued + stripped)
+        continued = ""
+    if continued:
+        instructions.append(continued)
+    for line in instructions:
+        words = line.split()
+        if not words or words[0].upper() != "FROM":
+            continue
+        references = [word for word in words[1:] if not word.startswith("--")]
+        if references and (references[0] == image or references[0] in _NATIVE_BUILDER_IMAGE_ARG_REFERENCES):
+            return True
+    return False
+
+
+def _native_builder_pull_notice(dockerfile: Path, image: str) -> str | None:
+    """A note that the build may download the native builder image first, or ``None``.
+
+    Only for a Dockerfile that builds from that image, and only when Docker confirms the image is not in its
+    local store. That store is not the whole story: a BuildKit builder with a cache of its own, such as one
+    using the ``docker-container`` driver, may hold the layers already, so the note says the download may
+    happen rather than that it will.
+    """
+    if not _dockerfile_uses_builder_image(dockerfile, image):
+        return None
+    docker = shutil.which("docker")
+    if docker is None:
+        return None
+    code, out, err = _doctor_capture([docker, "image", "inspect", image])
+    if code == 0 or not _DOCKER_IMAGE_MISSING.search(f"{err}\n{out}"):
+        return None
+    return (
+        f"The native builder image {image} is not among Docker's local images, so this build may first download it. "
+        "It is several gigabytes, and native-image starts once the download completes."
+    )
+
+
 def _build_docker_command(
     *,
     dockerfile: Path,
@@ -5267,8 +5402,20 @@ def _run_docker_build(
     default_native_base: bool = False,
     selected_native_base: str | None = None,
     additional_native_binaries: Sequence[str] = (),
+    announce_builder_pull: bool = False,
 ) -> int:
     docker_config = _read_pyproject_build_docker_config(project_dir)
+    builder_pull_checked = not announce_builder_pull
+
+    def announce_builder_image(dockerfile: Path, image: str) -> None:
+        nonlocal builder_pull_checked
+        if builder_pull_checked:
+            return
+        builder_pull_checked = True
+        notice = _native_builder_pull_notice(dockerfile, image)
+        if notice is not None:
+            print(notice, file=sys.stderr)
+
     image_name = docker_config.get("image_name") or _default_docker_image_name(project_name)
     image_tag = f"{image_name}:{project_version}"
     if mode == "native":
@@ -5287,11 +5434,7 @@ def _run_docker_build(
             if value := os.environ.get(name):
                 build_args[name] = value
         if mode == "native":
-            builder_image = docker_config.get(
-                "static_native_builder_image" if static_native else "native_builder_image"
-            ) or (
-                _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
-            )
+            builder_image = _docker_native_builder_image(docker_config, static_native)
             runtime_image = docker_config.get(
                 "static_native_base_image" if static_native else "native_base_image"
             ) or (
@@ -5327,6 +5470,7 @@ def _run_docker_build(
                     resource_copies=_additional_resource_docker_copy_lines(context_dir),
                     bundled_only=False,
                 )
+                announce_builder_image(dockerfile, builder_image)
                 base_command = _build_docker_command(
                     dockerfile=dockerfile,
                     image_tag=base_image,
@@ -5485,6 +5629,8 @@ def _run_docker_build(
                 print(str(exc), file=sys.stderr)
                 return PRECONDITION_FAILED
 
+        if mode == "native":
+            announce_builder_image(dockerfile, build_args["PYRONAUT_NATIVE_BUILDER_IMAGE"])
         command = _build_docker_command(
             dockerfile=dockerfile,
             image_tag=image_tag,
