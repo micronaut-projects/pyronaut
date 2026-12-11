@@ -688,167 +688,246 @@ final class PythonIdeStubGenerator {
                                                      Map<String, PendingType> pending,
                                                      boolean asMember) {
         ClassModel model = type.model();
-        String className = type.className();
-        String module = type.module();
-        SourceDocumentationParser.ParsedSourceDocumentation documentation = type.documentation();
-        String simpleName = simpleName(className);
-
-        // A nested type is reached through its enclosing type in Python -- `Mapper.Mapping`, since
-        // there is no `Mapping` of its own -- so it is rendered inside the enclosing type's body.
-        StringBuilder nested = new StringBuilder();
-        Set<ImportRef> nestedImports = new LinkedHashSet<>();
-        Set<TypeVarBinding> nestedTypeVars = new LinkedHashSet<>();
-        boolean nestedAnnotations = false;
-        boolean nestedEnums = false;
-        List<PendingType> children = nestedTypes(className, pending);
-        for (PendingType child : children) {
-            TypeDescriptor rendered = describeClassModel(child, pending, true);
-            nested.append(indentBlock(rendered.renderedStub(), "    "));
-            nestedImports.addAll(rendered.imports());
-            nestedTypeVars.addAll(rendered.typeVarBindings());
-            // The flags drive the module's `_T` TypeVar and `from enum import Enum`, so a nested
-            // annotation or enum has to raise them on the enclosing type that carries it.
-            nestedAnnotations |= rendered.annotationLike();
-            nestedEnums |= rendered.enumLike();
-        }
-        boolean hasNested = !nested.isEmpty();
-
+        String simpleName = simpleName(type.className());
+        List<PendingType> children = nestedTypes(type.className(), pending);
+        NestedTypes nested = renderNestedTypes(children, pending);
         if (model.flags().has(AccessFlag.ANNOTATION)) {
-            List<MethodModel> members = annotationMembers(model);
-            Map<String, String> keywords = annotationKeywords(members.stream().map(member -> member.methodName().stringValue()).toList());
-            String invocation = renderAnnotationInvocation(members, keywords);
-            // IDEs resolve hover documentation against the matched overload, so every signature carries the docstring.
-            String annotationDocumentation = annotationDocumentation(members, keywords, documentation);
-            String receiverName = receiverName(keywords.values());
-            String receiver = asMember ? receiverName : "";
-            String separator = asMember && !invocation.isBlank() ? ", " : "";
-            if (hasNested) {
-                // An annotation that carries nested types cannot stay a bare `def`, because a
-                // function holds no names. A callable class does both: `@Mapper` still applies, and
-                // `Mapper.Mapping` resolves. Only annotations with nested types take this shape, so
-                // every other annotation stub is unchanged.
-                String holder = "_" + simpleName + "Annotation";
-                StringBuilder annotationStub = new StringBuilder("class ").append(holder).append("(Protocol):\n");
-                appendDocstring(annotationStub, annotationDocumentation, "    ");
-                annotationStub.append(nested);
-                annotationStub.append("    @overload\n    def __call__(").append(receiverName);
-                if (!invocation.isBlank()) {
-                    annotationStub.append(", ").append(invocation);
-                }
-                annotationStub.append(")").append(ANNOTATION_CALL_RETURN).append(ELLIPSIS_BODY);
-                annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
-                annotationStub.append("    def __call__(self, *args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T: ...\n");
-                annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
-                return new TypeDescriptor(module, simpleName, annotationStub.toString(),
-                    Set.copyOf(nestedImports), Set.copyOf(nestedTypeVars), true, nestedEnums);
-            }
-            StringBuilder annotationStub = new StringBuilder("@overload\ndef ").append(simpleName)
-                .append("(").append(receiver).append(separator).append(invocation).append(")").append(ANNOTATION_CALL_RETURN);
-            appendCallableBody(annotationStub, annotationDocumentation, "");
-            annotationStub.append("@overload\ndef ").append(simpleName)
-                .append("(").append(asMember ? "self, " : "").append("target: _T, /) -> _T");
-            appendCallableBody(annotationStub, annotationDocumentation, "");
-            annotationStub.append("def ").append(simpleName)
-                .append("(").append(asMember ? "self, " : "").append("*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T");
-            appendCallableBody(annotationStub, annotationDocumentation, "");
-            return new TypeDescriptor(module, simpleName, annotationStub.toString(),
-                Set.of(), Set.of(), true, false);
+            return describeAnnotationModel(type, simpleName, nested, asMember);
         }
         Set<String> declaredNames = declaredMemberNames(model);
         // a nested type is a member of the enclosing class too, so a keyword alias cannot take its name
         children.forEach(child -> declaredNames.add(simpleName(child.className())));
         if (model.flags().has(AccessFlag.ENUM)) {
-            StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
-            appendDocstring(enumStub, documentation.classDocumentation(), "    ");
-            enumStub.append(nested);
-            model.fields().stream()
-                .filter(field -> isNamedEnumConstant(field, declaredNames))
-                .forEach(field -> {
-                enumStub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(" = ...\n");
-                appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
-            });
-            if (!hasNested && model.fields().stream()
-                .noneMatch(field -> isNamedEnumConstant(field, declaredNames))) {
-                enumStub.append("    ...\n");
-            }
-            return new TypeDescriptor(module, simpleName, enumStub.toString(),
-                Set.copyOf(nestedImports), Set.copyOf(nestedTypeVars), nestedAnnotations, true);
+            return describeEnumModel(type, simpleName, nested, declaredNames);
         }
+        return describeClassOrInterfaceModel(type, simpleName, nested, declaredNames);
+    }
+
+    /**
+     * Renders the types nested inside a type. A nested type is reached through its enclosing type in Python --
+     * {@code Mapper.Mapping}, since there is no {@code Mapping} of its own -- so it is rendered inside the enclosing
+     * type's body.
+     *
+     * @param children The nested types
+     * @param pending Every type being emitted
+     * @return The nested types rendered, indented for the enclosing body
+     */
+    private static NestedTypes renderNestedTypes(List<PendingType> children, Map<String, PendingType> pending) {
+        StringBuilder text = new StringBuilder();
+        Set<ImportRef> imports = new LinkedHashSet<>();
+        Set<TypeVarBinding> typeVars = new LinkedHashSet<>();
+        boolean annotations = false;
+        boolean enums = false;
+        for (PendingType child : children) {
+            TypeDescriptor rendered = describeClassModel(child, pending, true);
+            text.append(indentBlock(rendered.renderedStub(), "    "));
+            imports.addAll(rendered.imports());
+            typeVars.addAll(rendered.typeVarBindings());
+            // The flags drive the module's `_T` TypeVar and `from enum import Enum`, so a nested
+            // annotation or enum has to raise them on the enclosing type that carries it.
+            annotations |= rendered.annotationLike();
+            enums |= rendered.enumLike();
+        }
+        return new NestedTypes(text.toString(), imports, typeVars, annotations, enums);
+    }
+
+    private static TypeDescriptor describeAnnotationModel(PendingType type,
+                                                          String simpleName,
+                                                          NestedTypes nested,
+                                                          boolean asMember) {
+        List<MethodModel> members = annotationMembers(type.model());
+        Map<String, String> keywords = annotationKeywords(members.stream().map(member -> member.methodName().stringValue()).toList());
+        String invocation = renderAnnotationInvocation(members, keywords);
+        // IDEs resolve hover documentation against the matched overload, so every signature carries the docstring.
+        String annotationDocumentation = annotationDocumentation(members, keywords, type.documentation());
+        String receiverName = receiverName(keywords.values());
+        if (!nested.isEmpty()) {
+            return describeAnnotationHolder(type.module(), simpleName, nested, invocation, annotationDocumentation, receiverName);
+        }
+        String receiver = asMember ? receiverName : "";
+        String separator = asMember && !invocation.isBlank() ? ", " : "";
+        StringBuilder annotationStub = new StringBuilder("@overload\ndef ").append(simpleName)
+            .append("(").append(receiver).append(separator).append(invocation).append(")").append(ANNOTATION_CALL_RETURN);
+        appendCallableBody(annotationStub, annotationDocumentation, "");
+        annotationStub.append("@overload\ndef ").append(simpleName)
+            .append("(").append(asMember ? "self, " : "").append("target: _T, /) -> _T");
+        appendCallableBody(annotationStub, annotationDocumentation, "");
+        annotationStub.append("def ").append(simpleName)
+            .append("(").append(asMember ? "self, " : "").append("*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T");
+        appendCallableBody(annotationStub, annotationDocumentation, "");
+        return new TypeDescriptor(type.module(), simpleName, annotationStub.toString(),
+            Set.of(), Set.of(), true, false);
+    }
+
+    /**
+     * Renders an annotation that carries nested types. It cannot stay a bare {@code def}, because a function holds no
+     * names. A callable class does both: {@code @Mapper} still applies, and {@code Mapper.Mapping} resolves. Only
+     * annotations with nested types take this shape, so every other annotation stub is unchanged.
+     */
+    private static TypeDescriptor describeAnnotationHolder(String module,
+                                                           String simpleName,
+                                                           NestedTypes nested,
+                                                           String invocation,
+                                                           String annotationDocumentation,
+                                                           String receiverName) {
+        String holder = "_" + simpleName + "Annotation";
+        StringBuilder annotationStub = new StringBuilder("class ").append(holder).append("(Protocol):\n");
+        appendDocstring(annotationStub, annotationDocumentation, "    ");
+        annotationStub.append(nested.text());
+        annotationStub.append("    @overload\n    def __call__(").append(receiverName);
+        if (!invocation.isBlank()) {
+            annotationStub.append(", ").append(invocation);
+        }
+        annotationStub.append(")").append(ANNOTATION_CALL_RETURN).append(ELLIPSIS_BODY);
+        annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
+        annotationStub.append("    def __call__(self, *args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T: ...\n");
+        annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
+        return new TypeDescriptor(module, simpleName, annotationStub.toString(),
+            Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), true, nested.enums());
+    }
+
+    private static TypeDescriptor describeEnumModel(PendingType type,
+                                                    String simpleName,
+                                                    NestedTypes nested,
+                                                    Set<String> declaredNames) {
+        ClassModel model = type.model();
+        SourceDocumentationParser.ParsedSourceDocumentation documentation = type.documentation();
+        StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
+        appendDocstring(enumStub, documentation.classDocumentation(), "    ");
+        enumStub.append(nested.text());
+        List<FieldModel> constants = model.fields().stream()
+            .filter(field -> isNamedEnumConstant(field, declaredNames))
+            .toList();
+        for (FieldModel field : constants) {
+            enumStub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(" = ...\n");
+            appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
+        }
+        if (nested.isEmpty() && constants.isEmpty()) {
+            enumStub.append("    ...\n");
+        }
+        return new TypeDescriptor(type.module(), simpleName, enumStub.toString(),
+            Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), nested.annotations(), true);
+    }
+
+    private static TypeDescriptor describeClassOrInterfaceModel(PendingType type,
+                                                                String simpleName,
+                                                                NestedTypes nested,
+                                                                Set<String> declaredNames) {
+        ClassModel model = type.model();
+        SourceDocumentationParser.ParsedSourceDocumentation documentation = type.documentation();
         java.lang.classfile.ClassSignature classSignature = model.findAttribute(Attributes.signature())
             .map(SignatureAttribute::asClassSignature).orElse(null);
-        Map<String, String> classTypeVariables = typeVariables(
-            classSignature == null ? List.of() : classSignature.typeParameters(), "_" + simpleName
-        );
         List<Signature.TypeParam> classTypeParameters = classSignature == null ? List.of() : classSignature.typeParameters();
+        Map<String, String> classTypeVariables = typeVariables(classTypeParameters, "_" + simpleName);
         Set<TypeVarBinding> typeVarBindings = typeVarBindings(classTypeParameters, classTypeVariables, Map.of());
-        StringBuilder stub = new StringBuilder("class ").append(simpleName);
-        if (model.flags().has(AccessFlag.INTERFACE)) {
-            List<String> bases = new ArrayList<>();
-            bases.add(classTypeVariables.isEmpty() ? "Protocol" : "Protocol[" + String.join(", ", classTypeVariables.values()) + "]");
-            bases.addAll(classBases(model, classSignature, classTypeVariables));
-            stub.append("(").append(String.join(", ", bases)).append(")");
-        } else {
-            List<String> bases = classBases(model, classSignature, classTypeVariables);
-            if (!bases.isEmpty()) {
-                stub.append("(").append(String.join(", ", bases)).append(")");
-            } else if (!classTypeVariables.isEmpty()) {
-                stub.append("(Generic[").append(String.join(", ", classTypeVariables.values())).append("])");
-            }
-        }
-        stub.append(":\n");
+        StringBuilder stub = new StringBuilder("class ").append(simpleName)
+            .append(classBaseList(model, classSignature, classTypeVariables)).append(":\n");
         appendDocstring(stub, documentation.classDocumentation(), "    ");
-        stub.append(nested);
-        boolean members = hasNested;
+        stub.append(nested.text());
+        boolean members = !nested.isEmpty();
+        members |= appendFields(stub, model, declaredNames, classTypeVariables, documentation);
+        if (!model.flags().has(AccessFlag.INTERFACE)) {
+            members |= appendConstructors(stub, model, classTypeVariables, documentation, simpleName);
+        }
+        for (Map.Entry<MethodGroupKey, List<MethodModel>> entry : methodGroups(model, declaredNames).entrySet()) {
+            appendMethodGroup(stub, entry.getKey(), entry.getValue(), classTypeVariables, typeVarBindings, documentation, simpleName);
+            members = true;
+        }
+        if (!members) {
+            stub.append("    ...\n");
+        }
+        Set<ImportRef> imports = new LinkedHashSet<>(classModelImports(model, type.module()));
+        imports.addAll(nested.imports());
+        typeVarBindings.addAll(nested.typeVars());
+        return new TypeDescriptor(type.module(), simpleName, stub.toString(), Set.copyOf(imports),
+            Set.copyOf(typeVarBindings), nested.annotations(), nested.enums());
+    }
+
+    /**
+     * The parenthesised bases of a class stub: {@code Protocol} first for an interface, {@code Generic[...]} for a
+     * generic class with no other base, else nothing.
+     */
+    private static String classBaseList(ClassModel model,
+                                        java.lang.classfile.ClassSignature classSignature,
+                                        Map<String, String> classTypeVariables) {
+        List<String> bases = new ArrayList<>();
+        if (model.flags().has(AccessFlag.INTERFACE)) {
+            bases.add(classTypeVariables.isEmpty() ? "Protocol" : "Protocol[" + String.join(", ", classTypeVariables.values()) + "]");
+        }
+        bases.addAll(classBases(model, classSignature, classTypeVariables));
+        if (bases.isEmpty() && !classTypeVariables.isEmpty()) {
+            bases.add("Generic[" + String.join(", ", classTypeVariables.values()) + "]");
+        }
+        return bases.isEmpty() ? "" : "(" + String.join(", ", bases) + ")";
+    }
+
+    private static boolean appendFields(StringBuilder stub,
+                                        ClassModel model,
+                                        Set<String> declaredNames,
+                                        Map<String, String> classTypeVariables,
+                                        SourceDocumentationParser.ParsedSourceDocumentation documentation) {
+        boolean any = false;
         for (FieldModel field : model.fields().stream().sorted(Comparator.comparing(f -> f.fieldName().stringValue())).toList()) {
             if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)
                 || !hasPythonName(field.fieldName().stringValue(), declaredNames)) {
                 continue;
             }
-            stub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(": ");
-            if (field.flags().has(AccessFlag.STATIC)) {
-                stub.append("ClassVar[");
-            }
+            boolean isStatic = field.flags().has(AccessFlag.STATIC);
             Signature fieldSignature = field.findAttribute(Attributes.signature()).map(SignatureAttribute::asTypeSignature).orElse(null);
-            stub.append(fieldSignature == null ? renderClassDesc(field.fieldTypeSymbol()) : renderSignature(fieldSignature, classTypeVariables));
-            if (field.flags().has(AccessFlag.STATIC)) {
-                stub.append("]");
-            }
-            stub.append("\n");
+            String fieldType = fieldSignature == null ? renderClassDesc(field.fieldTypeSymbol()) : renderSignature(fieldSignature, classTypeVariables);
+            stub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(": ")
+                .append(isStatic ? "ClassVar[" + fieldType + "]" : fieldType).append("\n");
             // PEP 257 attribute docstring, which IDEs show on hover (unlike comments).
             appendDocstring(stub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
-            members = true;
+            any = true;
         }
+        return any;
+    }
+
+    private static boolean appendConstructors(StringBuilder stub,
+                                              ClassModel model,
+                                              Map<String, String> classTypeVariables,
+                                              SourceDocumentationParser.ParsedSourceDocumentation documentation,
+                                              String simpleName) {
         List<MethodModel> constructors = model.methods().stream()
             .filter(method -> method.methodName().equalsString("<init>") && method.flags().has(AccessFlag.PUBLIC))
             .sorted(Comparator.comparingInt(method -> method.methodTypeSymbol().parameterCount())).toList();
-        if (!model.flags().has(AccessFlag.INTERFACE) && !constructors.isEmpty()) {
-            boolean overloadedConstructors = constructors.size() > 1;
-            List<RenderedMethod> renderedConstructors = new ArrayList<>(constructors.size());
-            for (MethodModel constructor : constructors) {
-                String parameters = renderParameters(constructor, classTypeVariables, documentation, simpleName);
-                String constructorDocumentation = documentation.constructorDocumentation(
-                    simpleName, constructor.methodTypeSymbol().parameterCount(), parameterTypeSignature(constructor));
-                renderedConstructors.add(new RenderedMethod(parameters, "None", constructorDocumentation));
-                if (overloadedConstructors) {
-                    stub.append("    @overload\n");
-                }
-                stub.append("    def __init__(self");
-                if (!parameters.isEmpty()) {
-                    stub.append(", ").append(parameters);
-                }
-                stub.append(") -> None");
-                if (overloadedConstructors) {
-                    stub.append(ELLIPSIS_BODY);
-                } else {
-                    appendCallableBody(stub, constructorDocumentation, "    ");
-                }
-            }
-            if (overloadedConstructors) {
-                stub.append("    def __init__(self, *args: Any, **kwargs: Any) -> None");
-                appendCallableBody(stub, mergeOverloadDocumentation("__init__", renderedConstructors), "    ");
-            }
-            members = true;
+        if (constructors.isEmpty()) {
+            return false;
         }
+        boolean overloadedConstructors = constructors.size() > 1;
+        List<RenderedMethod> renderedConstructors = new ArrayList<>(constructors.size());
+        for (MethodModel constructor : constructors) {
+            String parameters = renderParameters(constructor, classTypeVariables, documentation, simpleName);
+            String constructorDocumentation = documentation.constructorDocumentation(
+                simpleName, constructor.methodTypeSymbol().parameterCount(), parameterTypeSignature(constructor));
+            renderedConstructors.add(new RenderedMethod(parameters, "None", constructorDocumentation));
+            if (overloadedConstructors) {
+                stub.append("    @overload\n");
+            }
+            stub.append("    def __init__(self");
+            if (!parameters.isEmpty()) {
+                stub.append(", ").append(parameters);
+            }
+            stub.append(") -> None");
+            if (overloadedConstructors) {
+                stub.append(ELLIPSIS_BODY);
+            } else {
+                appendCallableBody(stub, constructorDocumentation, "    ");
+            }
+        }
+        if (overloadedConstructors) {
+            stub.append("    def __init__(self, *args: Any, **kwargs: Any) -> None");
+            appendCallableBody(stub, mergeOverloadDocumentation("__init__", renderedConstructors), "    ");
+        }
+        return true;
+    }
+
+    /**
+     * The public methods of a class that Python can name, grouped by name and staticness, each group in descriptor
+     * order.
+     */
+    private static Map<MethodGroupKey, List<MethodModel>> methodGroups(ClassModel model, Set<String> declaredNames) {
         Map<MethodGroupKey, List<MethodModel>> methodGroups = new LinkedHashMap<>();
         model.methods().stream()
             .filter(method -> !method.methodName().equalsString("<init>") && !method.methodName().equalsString("<clinit>"))
@@ -858,57 +937,77 @@ final class PythonIdeStubGenerator {
             .forEach(method -> methodGroups.computeIfAbsent(
                 new MethodGroupKey(method.methodName().stringValue(), method.flags().has(AccessFlag.STATIC)),
                 ignored -> new ArrayList<>()).add(method));
-        for (Map.Entry<MethodGroupKey, List<MethodModel>> entry : methodGroups.entrySet()) {
-            MethodGroupKey key = entry.getKey();
-            List<MethodModel> overloads = entry.getValue();
-            boolean overloaded = overloads.size() > 1;
-            List<RenderedMethod> renderedOverloads = new ArrayList<>(overloads.size());
-            for (MethodModel method : overloads) {
-                Map<String, String> methodTypeVariables = new LinkedHashMap<>(classTypeVariables);
-                MethodSignature methodSignature = method.findAttribute(Attributes.signature()).map(SignatureAttribute::asMethodSignature).orElse(null);
-                if (methodSignature != null) {
-                    methodTypeVariables.putAll(typeVariables(methodSignature.typeParameters(), "_" + simpleName + "_" + key.name()));
-                }
-                typeVarBindings.addAll(typeVarBindings(
-                    methodSignature == null ? List.of() : methodSignature.typeParameters(), methodTypeVariables, classTypeVariables));
-                String parameters = renderParameters(method, methodTypeVariables, documentation, simpleName);
-                String returnType = methodSignature == null
-                    ? renderClassDesc(method.methodTypeSymbol().returnType())
-                    : renderSignature(methodSignature.result(), methodTypeVariables);
-                String methodDocumentation = documentation.methodDocumentation(
-                    key.name(), method.methodTypeSymbol().parameterCount(), parameterTypeSignature(method));
-                renderedOverloads.add(new RenderedMethod(parameters, returnType, methodDocumentation));
-                if (overloaded) {
-                    stub.append("    @overload\n");
-                }
-                if (key.isStatic()) {
-                    stub.append("    @staticmethod\n    def ").append(escapeKeyword(key.name())).append("(").append(parameters).append(") -> ").append(returnType);
-                } else {
-                    stub.append("    def ").append(escapeKeyword(key.name())).append("(self");
-                    if (!parameters.isEmpty()) {
-                        stub.append(", ").append(parameters);
-                    }
-                    stub.append(") -> ").append(returnType);
-                }
-                if (overloaded) {
-                    stub.append(ELLIPSIS_BODY);
-                } else {
-                    appendCallableBody(stub, methodDocumentation, "    ");
-                }
-                members = true;
+        return methodGroups;
+    }
+
+    private static void appendMethodGroup(StringBuilder stub,
+                                          MethodGroupKey key,
+                                          List<MethodModel> overloads,
+                                          Map<String, String> classTypeVariables,
+                                          Set<TypeVarBinding> typeVarBindings,
+                                          SourceDocumentationParser.ParsedSourceDocumentation documentation,
+                                          String simpleName) {
+        boolean overloaded = overloads.size() > 1;
+        List<RenderedMethod> renderedOverloads = new ArrayList<>(overloads.size());
+        for (MethodModel method : overloads) {
+            Map<String, String> methodTypeVariables = new LinkedHashMap<>(classTypeVariables);
+            MethodSignature methodSignature = method.findAttribute(Attributes.signature()).map(SignatureAttribute::asMethodSignature).orElse(null);
+            if (methodSignature != null) {
+                methodTypeVariables.putAll(typeVariables(methodSignature.typeParameters(), "_" + simpleName + "_" + key.name()));
             }
+            typeVarBindings.addAll(typeVarBindings(
+                methodSignature == null ? List.of() : methodSignature.typeParameters(), methodTypeVariables, classTypeVariables));
+            String parameters = renderParameters(method, methodTypeVariables, documentation, simpleName);
+            String returnType = methodSignature == null
+                ? renderClassDesc(method.methodTypeSymbol().returnType())
+                : renderSignature(methodSignature.result(), methodTypeVariables);
+            String methodDocumentation = documentation.methodDocumentation(
+                key.name(), method.methodTypeSymbol().parameterCount(), parameterTypeSignature(method));
+            renderedOverloads.add(new RenderedMethod(parameters, returnType, methodDocumentation));
             if (overloaded) {
-                appendOverloadImplementation(stub, key, renderedOverloads);
+                stub.append("    @overload\n");
+            }
+            appendMethodSignature(stub, key, parameters, returnType);
+            if (overloaded) {
+                stub.append(ELLIPSIS_BODY);
+            } else {
+                appendCallableBody(stub, methodDocumentation, "    ");
             }
         }
-        if (!members) {
-            stub.append("    ...\n");
+        if (overloaded) {
+            appendOverloadImplementation(stub, key, renderedOverloads);
         }
-        Set<ImportRef> imports = new LinkedHashSet<>(classModelImports(model, module));
-        imports.addAll(nestedImports);
-        typeVarBindings.addAll(nestedTypeVars);
-        return new TypeDescriptor(module, simpleName, stub.toString(), Set.copyOf(imports),
-            Set.copyOf(typeVarBindings), nestedAnnotations, nestedEnums);
+    }
+
+    private static void appendMethodSignature(StringBuilder stub, MethodGroupKey key, String parameters, String returnType) {
+        if (key.isStatic()) {
+            stub.append("    @staticmethod\n    def ").append(escapeKeyword(key.name())).append("(").append(parameters).append(") -> ").append(returnType);
+        } else {
+            stub.append("    def ").append(escapeKeyword(key.name())).append("(self");
+            if (!parameters.isEmpty()) {
+                stub.append(", ").append(parameters);
+            }
+            stub.append(") -> ").append(returnType);
+        }
+    }
+
+    /**
+     * The types nested inside a type, rendered for its body, with what they add to the module.
+     *
+     * @param text The rendered stubs, indented
+     * @param imports Their imports
+     * @param typeVars Their type variables
+     * @param annotations Whether one of them is an annotation
+     * @param enums Whether one of them is an enum
+     */
+    private record NestedTypes(String text,
+                               Set<ImportRef> imports,
+                               Set<TypeVarBinding> typeVars,
+                               boolean annotations,
+                               boolean enums) {
+        boolean isEmpty() {
+            return text.isEmpty();
+        }
     }
 
     /**
