@@ -2909,6 +2909,15 @@ class PyronautInstallMainTest {
                     public void pair(String None, String None_, String self) {
                     }
 
+                    public String __debug__;
+
+                    public void debug(boolean __debug__) {
+                    }
+
+                    public boolean __debug__() {
+                        return false;
+                    }
+
                     public Object $unbox() {
                         return null;
                     }
@@ -2992,6 +3001,8 @@ class PyronautInstallMainTest {
 
                     String None() default "";
 
+                    boolean __debug__() default false;
+
                     String arg1() default "";
 
                     String arg2() default "";
@@ -3023,6 +3034,9 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("def set(self, None_: str, True_: bool, False_: bool) -> None"), httpStub);
         // a signature never repeats a name, nor takes the receiver's
         assertTrue(httpStub.contains("def pair(self, None_: str, arg1: str, arg2: str) -> None"), httpStub);
+        // Python never lets a stub bind __debug__: the parameter falls back to its position, the members are left out
+        assertTrue(httpStub.contains("def debug(self, arg0: bool) -> None"), httpStub);
+        assertFalse(httpStub.contains("__debug__"), httpStub);
         // the nested type keeps its name; the field None has no free alias
         assertTrue(httpStub.contains("class Holder:\n    class None_:"), httpStub);
         assertFalse(httpStub.contains("    None_: str"), httpStub);
@@ -3039,6 +3053,7 @@ class PyronautInstallMainTest {
         // members keep their own names; None has no free alias next to None_, and its docs go to None_
         assertTrue(annotationStub.contains("def Marked(*, None_: str = ..., arg1: str = ..., arg2: str = ..., self: bool = ...)"), annotationStub);
         assertTrue(annotationStub.contains(":param None_: The literal member."), annotationStub);
+        assertFalse(annotationStub.contains("__debug__"), annotationStub);
         // a nested annotation's receiver takes a name its members leave free
         assertTrue(httpStub.contains("def Tag(_self, *, self: bool = ...)"), httpStub);
         try (var files = Files.walk(stubs)) {

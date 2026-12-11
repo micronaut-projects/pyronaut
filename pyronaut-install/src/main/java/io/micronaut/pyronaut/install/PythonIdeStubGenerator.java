@@ -86,8 +86,9 @@ final class PythonIdeStubGenerator {
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
 
+    private static final String MICRONAUT_JAVA_PACKAGE = "io.micronaut";
     private static final List<PackageMapping> SUPPORTED_PACKAGE_MAPPINGS = List.of(
-        new PackageMapping("io.micronaut", "micronaut"),
+        new PackageMapping(MICRONAUT_JAVA_PACKAGE, "micronaut"),
         new PackageMapping("jakarta", "jakarta")
     );
     private static final Set<String> EXCLUDED_PACKAGE_SEGMENTS = Set.of(".internal.", ".impl.");
@@ -118,6 +119,8 @@ final class PythonIdeStubGenerator {
 
         _M = _TypeVarWithDefault("_M", default=_Annotation)
         """;
+    // Python rejects every binding of this name: "cannot assign to __debug__"
+    private static final String PYTHON_DEBUG_CONSTANT = "__debug__";
     private static final Set<String> PYTHON_KEYWORDS = Set.of(
         "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
         "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
@@ -950,12 +953,12 @@ final class PythonIdeStubGenerator {
         // A nested type is imported by the outermost type enclosing it; that is the only
         // module-level name, and the one the reference `Mapper.Mapping` is resolved against.
         String symbolName = importedName(dottedName.substring(separator + 1));
-        if (!(packageName.startsWith("io.micronaut") || packageName.startsWith("jakarta"))) {
+        if (!(packageName.startsWith(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("jakarta"))) {
             return;
         }
         // the module a stub is written to escapes keywords (io.micronaut.core.async is micronaut.core.async_)
-        String mappedPackage = escapePackageKeywords(packageName.startsWith("io.micronaut")
-            ? "micronaut" + packageName.substring("io.micronaut".length())
+        String mappedPackage = escapePackageKeywords(packageName.startsWith(MICRONAUT_JAVA_PACKAGE)
+            ? "micronaut" + packageName.substring(MICRONAUT_JAVA_PACKAGE.length())
             : packageName);
         if (!mappedPackage.equals(module)) {
             imports.add(new ImportRef(mappedPackage, symbolName));
@@ -1285,7 +1288,7 @@ final class PythonIdeStubGenerator {
 
     private static String mappedClassDescriptorName(ClassDesc type) {
         String packageName = type.packageName();
-        return packageName.equals("io.micronaut") || packageName.startsWith("io.micronaut.")
+        return packageName.equals(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("io.micronaut.")
             || packageName.equals("jakarta") || packageName.startsWith("jakarta.")
             ? referenceName(type.displayName())
             : "Any";
@@ -1494,20 +1497,15 @@ final class PythonIdeStubGenerator {
             return includeReceiver ? "self" : null;
         }
         Arrays.sort(members, Comparator.comparing(Method::getName));
-        List<Method> annotationMembers = Arrays.stream(members)
-            .filter(member -> Modifier.isPublic(member.getModifiers()) && !member.isSynthetic() && member.getParameterCount() == 0)
-            .toList();
-        Map<String, String> keywords = annotationKeywords(annotationMembers.stream().map(Method::getName).toList());
         List<String> keywordArguments = new ArrayList<>();
         String positional = null;
-        for (Method member : annotationMembers) {
-            String keyword = keywords.get(member.getName());
-            if (keyword == null) {
+        for (Method member : members) {
+            if (!Modifier.isPublic(member.getModifiers()) || member.isSynthetic() || member.getParameterCount() != 0) {
                 continue;
             }
             MappedType mappedType = mapAnnotationMemberType(member.getGenericReturnType(), currentModule, symbolRegistry);
             imports.addAll(mappedType.imports());
-            String rendered = keyword + ": " + mappedType.rendered();
+            String rendered = sanitizeParameterName(member.getName(), keywordArguments.size()) + ": " + mappedType.rendered();
             if (member.getDefaultValue() != null) {
                 rendered += " = ...";
             }
@@ -1519,7 +1517,7 @@ final class PythonIdeStubGenerator {
         }
         StringBuilder builder = new StringBuilder();
         if (includeReceiver) {
-            builder.append(receiverName(keywords.values()));
+            builder.append("self");
         }
         if (positional != null) {
             if (!builder.isEmpty()) {
@@ -1575,16 +1573,14 @@ final class PythonIdeStubGenerator {
         builder.append("class ").append(type.getSimpleName()).append("(Enum):\n");
         appendDocstring(builder, documentation, "    ");
         Object[] constants = type.getEnumConstants();
-        List<String> names = constants == null ? List.of() : Arrays.stream(constants)
-            .map(constant -> ((Enum<?>) constant).name())
-            .filter(name -> hasPythonName(name, declaredMemberNames(type)))
-            .toList();
-        if (names.isEmpty()) {
+        if (constants == null || constants.length == 0) {
             builder.append("    ...\n");
             return builder.toString();
         }
-        for (String name : names) {
-            builder.append("    ").append(escapeKeyword(name)).append(" = ...\n");
+        for (Object constant : constants) {
+            builder.append("    ")
+                .append(((Enum<?>) constant).name())
+                .append(" = ...\n");
         }
         return builder.toString();
     }
@@ -1671,17 +1667,16 @@ final class PythonIdeStubGenerator {
                                         SourceDocumentationParser.ParsedSourceDocumentation documentation) {
         Field[] fields = type.getDeclaredFields();
         Arrays.sort(fields, Comparator.comparing(Field::getName));
-        Set<String> declaredNames = declaredMemberNames(type);
         boolean emittedAny = false;
         for (Field field : fields) {
-            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic() || !hasPythonName(field.getName(), declaredNames)) {
+            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic()) {
                 continue;
             }
             MappedType mappedType = mapType(field.getGenericType(), currentModule, symbolRegistry, genericContext);
             imports.addAll(mappedType.imports());
             appendIndentedComment(builder, documentation.fieldDocumentation(field.getName()), "    ");
             builder.append("    ")
-                .append(escapeKeyword(field.getName()))
+                .append(field.getName())
                 .append(": ");
             if (Modifier.isStatic(field.getModifiers())) {
                 builder.append("ClassVar[").append(mappedType.rendered()).append("]");
@@ -1763,9 +1758,8 @@ final class PythonIdeStubGenerator {
             .thenComparingInt(Method::getParameterCount)
             .thenComparing(method -> erasedDescriptor(method.getParameterTypes(), method.getReturnType())));
         Map<MethodGroupKey, List<Method>> grouped = new LinkedHashMap<>();
-        Set<String> declaredNames = declaredMemberNames(type);
         for (Method method : methods) {
-            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge() || !hasPythonName(method.getName(), declaredNames)) {
+            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge()) {
                 continue;
             }
             grouped.computeIfAbsent(
@@ -1916,7 +1910,6 @@ final class PythonIdeStubGenerator {
             return "";
         }
         List<String> rendered = new ArrayList<>(parameters.length);
-        Set<String> usedNames = reservedParameterNames();
         for (int i = 0; i < parameters.length; i++) {
             Parameter parameter = parameters[i];
             MappedType mappedType = mapType(parameter.getParameterizedType(), currentModule, symbolRegistry, genericContext);
@@ -1927,7 +1920,7 @@ final class PythonIdeStubGenerator {
                 && i < sourceParameterNames.size()) {
                 candidateName = sourceParameterNames.get(i);
             }
-            rendered.add(uniqueParameterName(candidateName, i, usedNames) + ": " + mappedType.rendered());
+            rendered.add(sanitizeParameterName(candidateName, i) + ": " + mappedType.rendered());
         }
         return String.join(", ", rendered);
     }
@@ -2308,6 +2301,8 @@ final class PythonIdeStubGenerator {
      * Whether {@code name} is a Python identifier: a letter or underscore, then letters, digits or
      * underscores. Java also accepts {@code $}, which the compiler uses for synthetic names
      * ({@code this$0}) and which some APIs use for members Python cannot name ({@code $anchor}).
+     * {@code __debug__} is an identifier Python never lets a stub declare, as a parameter, a keyword
+     * argument, an attribute, a method or a class, so it counts as none.
      *
      * @param name The name
      * @return Whether Python accepts it as an identifier
@@ -2315,7 +2310,8 @@ final class PythonIdeStubGenerator {
     static boolean isPythonIdentifier(String name) {
         // Python reads identifiers NFKC-normalized, so a name normalization changes (U+037A) names another
         // attribute than the Java member, or is not an identifier at all
-        if (name == null || name.isEmpty() || !Normalizer.isNormalized(name, Normalizer.Form.NFKC)) {
+        if (name == null || name.isEmpty() || PYTHON_DEBUG_CONSTANT.equals(name)
+            || !Normalizer.isNormalized(name, Normalizer.Form.NFKC)) {
             return false;
         }
         int first = name.codePointAt(0);
@@ -2349,18 +2345,6 @@ final class PythonIdeStubGenerator {
         Set<String> names = new HashSet<>();
         model.fields().forEach(field -> names.add(field.fieldName().stringValue()));
         model.methods().forEach(method -> names.add(method.methodName().stringValue()));
-        return names;
-    }
-
-    private static Set<String> declaredMemberNames(Class<?> type) {
-        Set<String> names = new HashSet<>();
-        try {
-            Arrays.stream(type.getDeclaredFields()).forEach(field -> names.add(field.getName()));
-            Arrays.stream(type.getMethods()).forEach(method -> names.add(method.getName()));
-            Arrays.stream(type.getClasses()).forEach(nested -> names.add(nested.getSimpleName()));
-        } catch (LinkageError ignored) {
-            // members whose types cannot be resolved are not rendered either
-        }
         return names;
     }
 
