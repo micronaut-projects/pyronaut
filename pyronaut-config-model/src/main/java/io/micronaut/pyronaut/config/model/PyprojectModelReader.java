@@ -121,7 +121,8 @@ public final class PyprojectModelReader {
                 readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED),
                 readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_NATIVE_BASE),
                 resolveBuildMetadata(parsed),
-                resolveBuildDocker(parsed)
+                resolveBuildDocker(parsed),
+                readStringList(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_NATIVE_IMAGE_ARGS)
             ),
             new PyprojectModel.Processor(
                 resolveProcessorMode(parsed),

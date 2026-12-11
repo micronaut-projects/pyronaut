@@ -9562,6 +9562,59 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("--trace-object-instantiation=ch.qos.logback.classic.Logger", executed[3][0])
         self.assertEqual("wheel", executed[4][0][3])
 
+    def test_build_native_leaves_the_projects_native_image_args_to_the_native_build_and_validates_them(self):
+        executed = []
+
+        def runner_with_env(command_line, env):
+            executed.append((command_line, env))
+            if command_line and command_line[0] == "/tmp/pyronaut-native-build":
+                output = Path(command_line[command_line.index("--output") + 1])
+                output.write_text("binary", encoding="utf-8")
+            return 0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "native-args"
+            cache_dir = project_dir / "__pyronaut__"
+            (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
+            (cache_dir / "resolved-runtime-dependencies").write_text("/tmp/runtime.jar\n", encoding="utf-8")
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "native-args"\nversion = "0.1.0"\n\n'
+                '[tool.pyronaut.build]\nnative-image-args = ["-H:Preserve=package=oracle.jdbc.*", "-Ob"]\n',
+                encoding="utf-8",
+            )
+
+            exit_code = cli.run(
+                ["build", "--native", "--project-dir", str(project_dir), "--", "-O2"],
+                runner_with_env=runner_with_env,
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+            )
+
+            self.assertEqual(0, exit_code)
+            native = next(command for command, _ in executed if command[0] == "/tmp/pyronaut-native-build")
+            # pyronaut-native-build reads the project's arguments itself, on every build path, and gives them to
+            # native-image without parsing them as its own options; the CLI passes only the command line's
+            self.assertIn("-O2", native)
+            self.assertNotIn("-Ob", native)
+            self.assertNotIn("-H:Preserve=package=oracle.jdbc.*", native)
+
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "native-args"\nversion = "0.1.0"\n\n[tool.pyronaut.build]\nnative-image-args = "-Ob"\n',
+                encoding="utf-8",
+            )
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                exit_code = cli.run(
+                    ["build", "--native", "--project-dir", str(project_dir)],
+                    runner_with_env=runner_with_env,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+                )
+            self.assertEqual(cli.USAGE_ERROR, exit_code)
+            self.assertIn("expected an array of strings", stderr.getvalue())
+
     def test_build_rejects_invalid_mode_flag_value(self):
         stderr = io.StringIO()
         with redirect_stderr(stderr):

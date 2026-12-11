@@ -1216,6 +1216,21 @@ pyronaut build --native --project-dir /path/to/app -- \
 
 The CLI supports `--` to explicitly separate orchestrator arguments from native-image passthrough arguments.
 
+To record arguments that every native build of the project needs, list them in `pyproject.toml`. They apply to
+`wheel-native`, `docker-native`, and custom native bases, including a custom `DockerfileNative` that runs the bundled
+`pyronaut-native-build` against the project's `pyproject.toml`, because `pyronaut-native-build` reads them where the
+build runs. They go to native-image as they are, never as options of `pyronaut-native-build`, and the arguments on
+the command line come after them, so the command line can override them:
+
+[source,toml]
+----
+[tool.pyronaut.build]
+native-image-args = ["--initialize-at-run-time=io.netty.util.ResourceLeakDetector"]
+----
+
+Native builds already keep the Hikari connection pool and the micronaut-sql pool configuration when they are on the
+classpath.
+
 [[reachability-metadata]]
 === Reachability metadata repository (native mode)
 

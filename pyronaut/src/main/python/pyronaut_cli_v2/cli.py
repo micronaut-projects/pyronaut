@@ -3305,6 +3305,7 @@ def _run_build(
     try:
         project_name, project_version = project_metadata or _read_pyproject_project_metadata(project_dir)
         main_class = _extract_main_class(args)
+        _read_pyproject_native_image_args(project_dir)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return USAGE_ERROR
@@ -6295,6 +6296,25 @@ def _has_main_class_option(args: Sequence[str]) -> bool:
 
 def _extract_build_verbose(args: Sequence[str]) -> bool:
     return any(token == "--verbose" for token in args)
+
+
+def _read_pyproject_native_image_args(project_dir: Path) -> list[str]:
+    """``tool.pyronaut.build.native-image-args``: native-image arguments the project records (#521).
+
+    The build only validates them here, so a malformed value fails before anything is built. pyronaut-native-build
+    reads and applies them itself, so that every build path, a project Dockerfile included, gets them, and so that
+    they reach native-image without passing through its option parser.
+    """
+    pyronaut = _read_pyproject_pyronaut_table(project_dir)
+    build = pyronaut.get("build") if isinstance(pyronaut, dict) else None
+    if not isinstance(build, dict):
+        return []
+    value = build.get("native-image-args", build.get("nativeImageArgs"))
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("Invalid tool.pyronaut.build.native-image-args in pyproject.toml: expected an array of strings")
+    return list(value)
 
 
 def _extract_native_build_passthrough_args(args: Sequence[str]) -> list[str]:
