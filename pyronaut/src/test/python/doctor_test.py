@@ -851,6 +851,29 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual([["/usr/local/bin/docker", "version", "--format", "{{.Server.Version}}"]], probes)
         self.assertEqual("27.1.1", up.data["serverVersion"])
 
+    def test_test_resources_stop_early_when_docker_is_not_running(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with patch.dict(os.environ, clean_env, clear=True):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                problem = cli._test_resources_docker_problem()
+            self.assertEqual(
+                "Test resources need Docker to start their containers, but Docker is not running: daemon not reachable via "
+                "/usr/local/bin/docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
+                "Start Docker Desktop (macOS) or the docker service (Linux); set DOCKER_HOST if the runtime uses a custom socket, "
+                "or pass --disable-test-resources to run without test resources.",
+                problem,
+            )
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=(0, "27.1.1\n", "")):
+                self.assertIsNone(cli._test_resources_docker_problem())
+            # without the docker CLI another container runtime may serve Testcontainers
+            with patch.object(shutil, "which", return_value=None):
+                self.assertIsNone(cli._test_resources_docker_problem())
+        # a shared test-resources server needs no local Docker
+        with patch.dict(os.environ, {"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:9999"}):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                self.assertIsNone(cli._test_resources_docker_problem())
+
     # -- probes --------------------------------------------------------------
 
     def test_doctor_capture_never_raises(self):

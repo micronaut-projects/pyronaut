@@ -691,6 +691,11 @@ def run(
             # The flag is stripped from delegated_args; carry it to the
             # launch builders so they disable the client explicitly.
             test_resources_env_overrides = dict(_TEST_RESOURCES_DISABLED_OVERRIDES)
+        if command in {"dev", "test"} and test_resources_enabled and enforce_setup:
+            docker_problem = _test_resources_docker_problem()
+            if docker_problem is not None:
+                print(docker_problem, file=sys.stderr)
+                return PRECONDITION_FAILED
         if command in {"dev", "test"} and test_resources_enabled:
             tr_session = _OwnedTestResourcesSession(
                 project_dir=Path(project_dir).resolve(),
@@ -11788,6 +11793,27 @@ def _test_resources_disabled() -> bool:
     if value is None:
         return False
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _test_resources_docker_problem() -> str | None:
+    """Why the test resources of ``pyronaut dev`` or ``test`` cannot start containers, or ``None``.
+
+    Test resources start their containers through Docker, and without a daemon every test fails with
+    the cause buried in a long traceback, repeated for each test (#512). The check is the one
+    ``pyronaut doctor`` makes. It reports a problem only when the ``docker`` CLI is installed and cannot
+    reach a daemon: without the CLI, a Testcontainers-compatible runtime may still serve the containers,
+    and a shared test-resources server named by ``MICRONAUT_TEST_RESOURCES_SERVER_URI`` needs no local one.
+    """
+    if (_read_env("MICRONAUT_TEST_RESOURCES_SERVER_URI") or "").strip():
+        return None
+    result = _doctor_check_docker()
+    if result.status == _doctor.PASS or result.data.get("executable") is None:
+        return None
+    return (
+        "Test resources need Docker to start their containers, but Docker is not running: "
+        f"{re.sub(r' \(needed only[^)]*\)', '', result.detail)}.\n"
+        f"{result.fix}, or pass --disable-test-resources to run without test resources."
+    )
 
 
 def _test_resources_enabled(project_dir: Path) -> bool:
