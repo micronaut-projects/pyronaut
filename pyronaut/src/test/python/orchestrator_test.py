@@ -5335,14 +5335,20 @@ type = "{toolchain}"
                     )
                     self.assertEqual(in_process, cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
 
-    def test_reloading_dev_adds_only_the_pyronaut_dev_jar_of_that_distribution(self):
+    def test_reloading_dev_adds_only_the_launcher_jars_of_that_distribution(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             tool = Path(temp_dir) / "pyronaut-dev"
             (tool / "bin").mkdir(parents=True)
             (tool / "lib").mkdir()
             launcher = tool / "bin" / "pyronaut-dev"
             launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-            jars = ["micronaut-pyronaut-dev-0.0.7.jar", "micronaut-pyronaut-processor-0.0.7.jar", "micronaut-pyronaut-dev-tools-0.0.7.jar"]
+            jars = [
+                "micronaut-pyronaut-dev-0.0.7.jar",
+                "micronaut-pyronaut-processor-0.0.7.jar",
+                "micronaut-pyronaut-report-0.0.7.jar",
+                "micronaut-pyronaut-dev-tools-0.0.7.jar",
+                "micronaut-pyronaut-run-0.0.7.jar",
+            ]
             for jar in jars:
                 (tool / "lib" / jar).write_text("", encoding="utf-8")
             (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
@@ -5350,15 +5356,43 @@ type = "{toolchain}"
             with patch.dict(os.environ):
                 os.environ.pop("PYRONAUT_DEV_JAR", None)
                 found = cli._pyronaut_dev_entries(resolver)  # noqa: SLF001
-                self.assertEqual(["micronaut-pyronaut-dev-0.0.7.jar"], [Path(entry).name for entry in found])
+                # the static compilation report the launcher renders after each compilation needs the other two
+                self.assertEqual(jars[:3], [Path(entry).name for entry in found])
                 self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
 
+    def test_reloading_launcher_jars_join_a_classpath_that_holds_none_of_them(self):
+        dev_entries = [
+            "/dev/lib/micronaut-pyronaut-processor-0.0.7.jar",
+            "/dev/lib/micronaut-pyronaut-report-0.0.7.jar",
+            "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar",
+        ]
+        self.assertEqual(dev_entries, cli._dev_entries_not_on(["/app/app.jar"], dev_entries))  # noqa: SLF001
+        # a pyronaut-run-python launch classpath holds the report already: only the launcher's own jar joins
+        run_python = [
+            "/run-python/lib/micronaut-pyronaut-processor-0.0.7.jar",
+            "/run-python/lib/micronaut-pyronaut-report-0.0.7.jar",
+            "/run-python/lib/micronaut-pyronaut-dev-0.0.7.jar",
+        ]
+        self.assertEqual(
+            ["/dev/lib/micronaut-pyronaut-dev-0.0.7.jar"],
+            cli._dev_entries_not_on(run_python, dev_entries),  # noqa: SLF001
+        )
+
     def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
-        override = os.pathsep.join(["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar", "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar"])
+        override = os.pathsep.join([
+            "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
+        ])
         with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
             # no pyronaut-dev executable is needed
             self.assertEqual(
-                ["/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar"],
+                [
+                    "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+                    "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
+                    "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
+                ],
                 cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
             )
         classes = os.pathsep.join(["/work/pyronaut-dev/build/classes/java/main", "/work/pyronaut-dev/build/resources/main"])
@@ -5448,7 +5482,12 @@ enabled = false
         (tool / "lib").mkdir()
         launcher = tool / "bin" / "pyronaut-dev"
         launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-        jars = ["micronaut-pyronaut-dev-0.0.7.jar", "micronaut-pyronaut-processor-0.0.7.jar"]
+        jars = [
+            "micronaut-pyronaut-processor-0.0.7.jar",
+            "micronaut-pyronaut-report-0.0.7.jar",
+            "micronaut-pyronaut-dev-0.0.7.jar",
+            "micronaut-pyronaut-run-0.0.7.jar",
+        ]
         for jar in jars:
             (tool / "lib" / jar).write_text("", encoding="utf-8")
         (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
@@ -5567,7 +5606,11 @@ enabled = false
         self.assertIn("micronaut-dev-livereload-5.3.0.jar", names)
         self.assertEqual(str(Path(dev_jar).resolve()), str(Path(classpath[-1]).resolve()))
         self.assertNotIn("micronaut-context-5.3.0.jar", names)
-        self.assertNotIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+        # the static compilation report the launcher renders after each compilation, from that distribution;
+        # the rest of it stays out
+        self.assertIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+        self.assertIn("micronaut-pyronaut-report-0.0.7.jar", names)
+        self.assertNotIn("micronaut-pyronaut-run-0.0.7.jar", names)
 
     def test_first_continuous_test_install_can_enable_in_process_reload(self):
         with tempfile.TemporaryDirectory() as temp_dir:

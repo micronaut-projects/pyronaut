@@ -7209,8 +7209,8 @@ def _build_test_reload_invocation(
     """
     The test command's JVM invocation, its classpath and options, running the
     test mode launcher of pyronaut-dev instead: with the Pyronaut compiler, the
-    launcher's own jar and micronaut-dev, its live HTML report and its
-    LiveReload server.
+    launcher's own jars (see _pyronaut_dev_entries) and micronaut-dev, its live
+    HTML report and its LiveReload server.
     """
     project_dir = Path(_extract_project_dir(args)).resolve()
     # -Dname=value sets a system property of the test process, as -Dmicronaut.dev.max-generations
@@ -7262,8 +7262,9 @@ def _build_test_reload_invocation(
         )
     build_entries = _read_manifest_entries(cache_dir / "resolved-build-dependencies")
     compiler = _dev_compiler_classpath(build_entries, resolver)
+    launch = [*_without_other_versions(classpath, compiler), *compiler, *runtime]
     command_line[classpath_index] = os.pathsep.join(
-        dict.fromkeys([*_without_other_versions(classpath, compiler), *compiler, *runtime, *dev_entries])
+        dict.fromkeys([*launch, *_dev_entries_not_on(launch, dev_entries)])
     )
     command_line[classpath_index - 1:classpath_index - 1] = properties
     return command_line, env
@@ -7544,7 +7545,8 @@ def _build_dev_delegate_invocation(
         # entries come first, so their versions win.
         build_entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-build-dependencies")
         # The reloading launcher itself lives in pyronaut-dev: only its own jar
-        # joins, the rest of that distribution stays out of the application.
+        # and the static compilation report's join, the rest of that
+        # distribution stays out of the application.
         dev_entries = _pyronaut_dev_entries(resolver)
         if dev_entries is None:
             raise RuntimeError(
@@ -7554,12 +7556,9 @@ def _build_dev_delegate_invocation(
             )
         classpath_index = command_line.index("-cp") + 1
         compiler = _dev_compiler_classpath(build_entries, resolver)
+        launch = _without_other_versions(command_line[classpath_index].split(os.pathsep), compiler)
         command_line[classpath_index] = os.pathsep.join(
-            dict.fromkeys([
-                *_without_other_versions(command_line[classpath_index].split(os.pathsep), compiler),
-                *compiler,
-                *dev_entries,
-            ])
+            dict.fromkeys([*launch, *compiler, *_dev_entries_not_on(launch, dev_entries)])
         )
         agent = _micronaut_dev_jar(command_line[classpath_index].split(os.pathsep))
         if agent is not None:
@@ -7756,6 +7755,10 @@ _DEV_COMPILER_JAR = re.compile(
 
 
 _PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev-\d[^/\\]*\.jar$")
+# what the reloading launcher loads beyond its own jar: the static compilation
+# report page it renders after each compilation, from pyronaut-processor, and
+# the assets of that page, from pyronaut-report
+_PYRONAUT_DEV_LAUNCHER_JAR = re.compile(r"^micronaut-pyronaut-(dev|processor|report)-\d[^/\\]*\.jar$")
 
 
 def _micronaut_dev_jar(classpath: Sequence[str]) -> str | None:
@@ -7765,23 +7768,27 @@ def _micronaut_dev_jar(classpath: Sequence[str]) -> str | None:
 
 def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | None:
     """
-    Where the reloading launcher of pyronaut-dev comes from: the jar named in
-    PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else the jar of
-    the pyronaut-dev distribution. An override that names no pyronaut-dev jar,
-    such as a module's class directories, joins whole.
+    Where the reloading launcher of pyronaut-dev comes from: the jars named in
+    PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else those of
+    the pyronaut-dev distribution. Besides its own jar, the launcher needs the
+    pyronaut-processor and pyronaut-report jars, at its own version, to render
+    the static compilation report after each compilation; the rest of that
+    distribution stays out of the application. An override that names no
+    pyronaut-dev jar, such as a module's class directories, joins whole.
     """
     override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
     if override:
         entries = [value for value in override.split(os.pathsep) if value]
-        jars = [entry for entry in entries if _PYRONAUT_DEV_JAR.match(Path(entry).name)]
-        return jars or entries or None
+        if any(_PYRONAUT_DEV_JAR.match(Path(entry).name) for entry in entries):
+            return [entry for entry in entries if _PYRONAUT_DEV_LAUNCHER_JAR.match(Path(entry).name)]
+        return entries or None
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
         return None
-    for entry in _delegate_lib_entries(executable, include_control_panel=False):
-        if _PYRONAUT_DEV_JAR.match(Path(entry).name):
-            return [entry]
-    return None
+    entries = _delegate_lib_entries(executable, include_control_panel=False)
+    if not any(_PYRONAUT_DEV_JAR.match(Path(entry).name) for entry in entries):
+        return None
+    return [entry for entry in entries if _PYRONAUT_DEV_LAUNCHER_JAR.match(Path(entry).name)]
 
 
 def _dev_compiler_entries(build_entries: Sequence[str]) -> list[str]:
@@ -7834,6 +7841,28 @@ def _dev_compiler_classpath(build_entries: Sequence[str], resolver: Callable[[st
 
 
 _VERSIONED_JAR = re.compile(r"^(.+?)-(\d[^/\\]*)\.jar$")
+
+
+def _dev_entries_not_on(classpath: Sequence[str], dev_entries: Sequence[str]) -> list[str]:
+    """
+    The reloading launcher's jars a launch classpath still needs: the
+    pyronaut-processor and pyronaut-report jars join only when the classpath
+    holds no version of them already, as the one of a pyronaut-run-python
+    launcher does, so that no artifact is on it twice.
+    """
+    present = {match.group(1) for match in (_VERSIONED_JAR.match(Path(entry).name) for entry in classpath) if match}
+    needed: list[str] = []
+    for entry in dev_entries:
+        match = _VERSIONED_JAR.match(Path(entry).name)
+        if (
+            match
+            and match.group(1) in present
+            and _PYRONAUT_DEV_LAUNCHER_JAR.match(Path(entry).name)
+            and not _PYRONAUT_DEV_JAR.match(Path(entry).name)
+        ):
+            continue
+        needed.append(entry)
+    return needed
 
 
 def _without_other_versions(entries: Sequence[str], compiler: Sequence[str]) -> list[str]:
