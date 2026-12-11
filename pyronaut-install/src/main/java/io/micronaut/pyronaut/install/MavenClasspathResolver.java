@@ -105,6 +105,7 @@ final class MavenClasspathResolver {
     private static final String MICRONAUT_CONTEXT_PYTHON_MODULE = "io.micronaut:micronaut-context-python";
     private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
+    private static final String MICRONAUT_PROBLEM_JSON_MODULE = "io.micronaut.problem:micronaut-problem-json";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
     private static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
     private static final String MICRONAUT_DEV_TEST_REPORT_MODULE = "io.micronaut:micronaut-dev-test-report";
@@ -689,6 +690,9 @@ final class MavenClasspathResolver {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
+            // errors are application/problem+json, with the violations of invalid input, under pyronaut test as under
+            // pyronaut run, whose launcher bundles it (#527)
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_PROBLEM_JSON_MODULE, managedVersions);
             String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
             if (testResourcesClient != null) {
                 runtime.add(testResourcesClient);

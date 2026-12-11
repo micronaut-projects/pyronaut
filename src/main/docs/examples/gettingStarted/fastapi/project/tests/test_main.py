@@ -37,3 +37,10 @@ def test_update_item(client):
 def test_item_validation(client):
     response = client.put("/items/5", json={"name": "", "price": -1})
     assert response.status_code == 422
+
+
+def test_item_id_conversion(client):
+    response = client.get("/items/foo")
+    assert response.status_code == 422
+    assert response.headers["Content-Type"].startswith("application/problem+json")
+    assert [violation["field"] for violation in response.json()["violations"]] == ["item_id"]

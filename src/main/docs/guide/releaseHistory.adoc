@@ -1,1 +1,27 @@
 See the https://github.com/{githubSlug}/releases[Pyronaut releases on GitHub] for version history and release notes.
+
+== Upgrading to 0.2
+
+=== Error responses are problems, and invalid input answers 422
+
+Pyronaut 0.1 answered errors with Micronaut's JSON error body, and invalid input with `400 Bad Request`. From 0.2, errors are https://www.rfc-editor.org/rfc/rfc9457[RFC 9457] problems (<<httpApis,Building HTTP APIs>>):
+
+* the `Content-Type` of an error is `application/problem+json`, and its body has `type`, `title`, `status` and `detail` members instead of `message` and `_embedded.errors`;
+* a value that fails a constraint, or that cannot be converted (a path value that is not a number, a body field of the wrong type), answers `422 Unprocessable Entity`, with a `violations` list whose `field` starts with the route's parameter, such as `item.name`;
+* an exception raised from a route answers `500` without the exception's message.
+
+Clients and tests that check for `400`, or read the old body, need to change. To keep `400` for invalid input and keep the problem format, set:
+
+[configuration]
+----
+problem:
+  violation-status: BAD_REQUEST
+----
+
+To keep the 0.1 responses altogether, turn the problem format off:
+
+[configuration]
+----
+problem:
+  enabled: false
+----
