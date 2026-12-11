@@ -95,7 +95,8 @@ public record PyprojectModel(Project project,
                     build.pythonBytecodeEnabled(),
                     build.nativeBase(),
                     build.metadata(),
-                    build.docker()
+                    build.docker(),
+                    build.nativeImageArgs()
                 );
             }
         }
@@ -493,12 +494,22 @@ public record PyprojectModel(Project project,
      * @param nativeBase local reusable native runtime image path or URL
      * @param metadata native image metadata settings
      * @param docker container image build settings
+     * @param nativeImageArgs extra native-image arguments for every native build of the project
      */
     public record Build(String mode,
                         Boolean pythonBytecodeEnabled,
                         String nativeBase,
                         Metadata metadata,
-                        Docker docker) {
+                        Docker docker,
+                        List<String> nativeImageArgs) {
+        public Build {
+            nativeImageArgs = nativeImageArgs == null ? List.of() : List.copyOf(nativeImageArgs);
+        }
+
+        public Build(String mode, Boolean pythonBytecodeEnabled, String nativeBase, Metadata metadata, Docker docker) {
+            this(mode, pythonBytecodeEnabled, nativeBase, metadata, docker, List.of());
+        }
+
         public Build(String mode, Boolean pythonBytecodeEnabled, Metadata metadata, Docker docker) {
             this(mode, pythonBytecodeEnabled, null, metadata, docker);
         }

@@ -290,6 +290,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 builder.addNativeImageArgument("-H:ConfigurationFileDirectories=" + joinMetadataDirs(configurationDirs));
             }
             builder.verbose(verbose);
+            builder.addNativeImageArguments(projectNativeImageArgs(model));
             builder.addNativeImageArguments(passthroughNativeImageArgs);
             return buildNativeImage(builder, root, outputPath);
         } catch (PyprojectModelException | IllegalStateException e) {
@@ -403,9 +404,11 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         baseClasspath.addAll(runnerClasspath);
         List<String> configurationArguments = new ArrayList<>();
         List<Path> configurationDirs = new ArrayList<>();
+        List<String> projectNativeImageArgs = List.of();
         if (!bundledOnly) {
             Path pyproject = root.resolve("pyproject.toml");
             PyprojectModel model = Files.isRegularFile(pyproject) ? modelReader.readProjectDirectory(root) : null;
+            projectNativeImageArgs = projectNativeImageArgs(model);
             MetadataOptions metadataOptions = model == null
                 ? new MetadataOptions(true, null, null, List.of())
                 : metadataOptions(model);
@@ -433,8 +436,25 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             builder.addNativeImageArgument("-H:ConfigurationFileDirectories=" + joinMetadataDirs(configurationDirs));
         }
         builder.verbose(verbose);
+        builder.addNativeImageArguments(projectNativeImageArgs);
         passthroughNativeImageArgs.forEach(builder::addNativeImageArgument);
         return buildNativeImage(builder, root, root.resolve(output).normalize());
+    }
+
+    /**
+     * {@code tool.pyronaut.build.native-image-args}: the project's native-image arguments (#521).
+     *
+     * <p>They are read here, where the build runs, so that every way of reaching this builder applies them,
+     * including a project Dockerfile that runs it against the staged {@code pyproject.toml}. They go to
+     * native-image as they are and never through this command's option parser: an argument in a project's
+     * configuration cannot set {@code --native-image-executable}, {@code --output} or another option of this
+     * command. Arguments given after {@code --} on the command line follow them, so they can override them.</p>
+     */
+    private static List<String> projectNativeImageArgs(PyprojectModel model) {
+        if (model == null || model.pyronaut() == null || model.pyronaut().build() == null) {
+            return List.of();
+        }
+        return model.pyronaut().build().nativeImageArgs();
     }
 
     private int runNativeImage(List<String> command, Path workingDirectory) throws IOException, InterruptedException {

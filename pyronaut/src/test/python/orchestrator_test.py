@@ -9562,7 +9562,7 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("--trace-object-instantiation=ch.qos.logback.classic.Logger", executed[3][0])
         self.assertEqual("wheel", executed[4][0][3])
 
-    def test_build_native_passes_the_projects_native_image_args_before_the_command_line_ones(self):
+    def test_build_native_leaves_the_projects_native_image_args_to_the_native_build_and_validates_them(self):
         executed = []
 
         def runner_with_env(command_line, env):
@@ -9593,9 +9593,11 @@ additional-test-resources = ["test-fixtures"]
 
             self.assertEqual(0, exit_code)
             native = next(command for command, _ in executed if command[0] == "/tmp/pyronaut-native-build")
-            self.assertLess(native.index("-H:Preserve=package=oracle.jdbc.*"), native.index("-Ob"))
-            # the command line comes last, so it can override what the project records
-            self.assertLess(native.index("-Ob"), native.index("-O2"))
+            # pyronaut-native-build reads the project's arguments itself, on every build path, and gives them to
+            # native-image without parsing them as its own options; the CLI passes only the command line's
+            self.assertIn("-O2", native)
+            self.assertNotIn("-Ob", native)
+            self.assertNotIn("-H:Preserve=package=oracle.jdbc.*", native)
 
             (project_dir / "pyproject.toml").write_text(
                 '[project]\nname = "native-args"\nversion = "0.1.0"\n\n[tool.pyronaut.build]\nnative-image-args = "-Ob"\n',

@@ -3454,7 +3454,7 @@ def _run_build(
                         native_command.append("--offline")
                     if verbose:
                         native_command.append("--verbose")
-                    native_command.extend(_native_image_args(project_dir, args))
+                    native_command.extend(_extract_native_build_passthrough_args(args))
                     if _delegation_trace_enabled():
                         print(shlex.join(native_command), file=sys.stderr)
                     exit_code = runner(native_command, env)
@@ -3490,7 +3490,7 @@ def _run_build(
                     native_command.extend(_native_user_package_args(project_dir))
                     if verbose:
                         native_command.append("--verbose")
-                    native_command.extend(_native_image_args(project_dir, args))
+                    native_command.extend(_extract_native_build_passthrough_args(args))
                     if _delegation_trace_enabled():
                         print(shlex.join(native_command), file=sys.stderr)
                     exit_code = runner(native_command, env)
@@ -4442,7 +4442,7 @@ def _run_native_base_build(
         command.append("--include-python")
     if verbose:
         command.append("--verbose")
-    command.extend(_native_image_args(project_dir, args))
+    command.extend(_extract_native_build_passthrough_args(args))
     if _delegation_trace_enabled():
         print(shlex.join(command), file=sys.stderr)
     exit_code = runner(command, env)
@@ -5323,7 +5323,7 @@ def _run_docker_build(
                     include_python=_is_python_runtime_project(project_dir),
                     verbose=verbose,
                     static_native=static_native,
-                    passthrough_args=_native_image_args(project_dir, args),
+                    passthrough_args=_extract_native_build_passthrough_args(args),
                     pgo_profiles=container_pgo_profiles,
                     resource_copies=_additional_resource_docker_copy_lines(context_dir),
                     bundled_only=False,
@@ -5455,7 +5455,7 @@ def _run_docker_build(
                         include_python=_is_python_runtime_project(project_dir),
                         verbose=verbose,
                         static_native=static_native,
-                        passthrough_args=[*_native_image_args(project_dir, args), *_native_user_package_args(project_dir)],
+                        passthrough_args=[*_extract_native_build_passthrough_args(args), *_native_user_package_args(project_dir)],
                         runtime_copies=_manifest_docker_copy_lines(context_dir),
                         resource_copies=_additional_resource_docker_copy_lines(context_dir),
                     )
@@ -6299,7 +6299,12 @@ def _extract_build_verbose(args: Sequence[str]) -> bool:
 
 
 def _read_pyproject_native_image_args(project_dir: Path) -> list[str]:
-    """``tool.pyronaut.build.native-image-args``: native-image arguments the project records (#521)."""
+    """``tool.pyronaut.build.native-image-args``: native-image arguments the project records (#521).
+
+    The build only validates them here, so a malformed value fails before anything is built. pyronaut-native-build
+    reads and applies them itself, so that every build path, a project Dockerfile included, gets them, and so that
+    they reach native-image without passing through its option parser.
+    """
     pyronaut = _read_pyproject_pyronaut_table(project_dir)
     build = pyronaut.get("build") if isinstance(pyronaut, dict) else None
     if not isinstance(build, dict):
@@ -6310,11 +6315,6 @@ def _read_pyproject_native_image_args(project_dir: Path) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError("Invalid tool.pyronaut.build.native-image-args in pyproject.toml: expected an array of strings")
     return list(value)
-
-
-def _native_image_args(project_dir: Path, args: Sequence[str]) -> list[str]:
-    """The project's native-image arguments, then those after ``--`` on the command line, which can override them."""
-    return [*_read_pyproject_native_image_args(project_dir), *_extract_native_build_passthrough_args(args)]
 
 
 def _extract_native_build_passthrough_args(args: Sequence[str]) -> list[str]:
