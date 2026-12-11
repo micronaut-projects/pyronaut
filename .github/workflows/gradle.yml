@@ -15,7 +15,8 @@ on:
       - '[0-9]+.[0-9]+.x'
     types: [opened, synchronize, reopened, ready_for_review]
     # Not for a pull request that only changes documentation, the VS Code extension (vscode.yml tests it) or GitHub
-    # configuration other than this workflow and the actions it uses. The last pattern a file matches decides.
+    # configuration other than this workflow and the actions it uses. Tests run the docs examples, so those still count.
+    # The last pattern a file matches decides.
     paths:
       - '**'
       - '!**/*.md'
@@ -25,6 +26,7 @@ on:
       - '!pyronaut-vscode/**'
       - '!.github/**'
       - '**/src/test/**'
+      - 'src/main/docs/examples/**'
       - 'pyronaut-vscode/build.gradle.kts'
       - '.github/workflows/gradle.yml'
       - '.github/actions/**'

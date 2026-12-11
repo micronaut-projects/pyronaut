@@ -1,7 +1,8 @@
 name: Docker E2E
 
 # The Docker-backed suites take about 20 minutes and a runner of their own, so a pull request runs them only when it
-# changes the Python CLI, the E2E tests and fixtures, or the Docker functional tests. Every merge runs them.
+# changes the Python CLI, the E2E tests and fixtures (the direct-source docs example among them), or the Docker
+# functional tests. Every merge runs them.
 on:
   push:
     branches:
@@ -17,6 +18,7 @@ on:
       - 'pyronaut/src/test/python/**'
       - 'pyronaut/src/test/resources/**'
       - 'functional-test-docker/**'
+      - 'src/main/docs/examples/direct-source/**'
       - '.github/workflows/e2e-docker.yml'
       - '.github/actions/**'
   workflow_dispatch:
