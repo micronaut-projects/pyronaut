@@ -80,6 +80,27 @@ class MavenClasspathResolverScopeTest {
         assertFalse(projectCoordinates(null, InstallScope.DEVELOPMENT_RUNTIME).stream().anyMatch(c -> c.startsWith(MICRONAUT_DEV + ":")));
     }
 
+    private static final String PROBLEM_JSON = "io.micronaut.problem:micronaut-problem-json";
+
+    private static List<String> problemJsonCoordinates(List<String> runtime, List<String> exclusions, InstallScope scope) {
+        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+            null, null, List.of(),
+            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of(), List.of(), exclusions, Map.of()),
+            null, null, null, null, null, null, null, null, null, null, false));
+        return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(PROBLEM_JSON, "5.1.0")).stream()
+            .filter(c -> c.startsWith(PROBLEM_JSON))
+            .toList();
+    }
+
+    @Test
+    void addsProblemJsonToTheRuntimeSoPyronautTestAnswersErrorsAsPyronautRunDoes() {
+        // the pyronaut-test launcher brings no HTTP error handling of its own: the project's runtime does
+        assertTrue(problemJsonCoordinates(List.of(), List.of(), InstallScope.RUNTIME).contains(PROBLEM_JSON + ":5.1.0"));
+        assertTrue(problemJsonCoordinates(List.of(), List.of(), InstallScope.DEVELOPMENT_RUNTIME).contains(PROBLEM_JSON + ":5.1.0"));
+        assertTrue(problemJsonCoordinates(List.of(), List.of(PROBLEM_JSON), InstallScope.RUNTIME).isEmpty(),
+            "an exclusion keeps it off");
+    }
+
     @Test
     void neverAddsTheNativeWatchServiceToTheRuntime() {
         // Development runtime is seeded from runtime, so the addition has to sit strictly after that

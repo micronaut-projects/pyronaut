@@ -41,6 +41,8 @@ dependencies {
     api(libs.micronaut.sourcegen.annotations)
     api(libs.micronaut.reactor)
     api("io.micronaut.views:micronaut-views-core")
+    // errors are application/problem+json (RFC 9457), with the violations of invalid input (#527)
+    api("io.micronaut.problem:micronaut-problem-json")
     api("io.micronaut:micronaut-management")
     api(mn.micronaut.http.server)
     api(mn.micronaut.http.client)

@@ -98,7 +98,7 @@ checked when the source is processed, before the server starts.
 |Add-on packages such as Marshmallow or WTForms
 |Pydantic models
 |Dataclasses with constraints in `Annotated`, such as `Annotated[str, NotBlank]`. Invalid input returns
-`400 Bad Request`.
+`422 Unprocessable Entity` with the invalid fields.
 
 |Database access
 |Add-on packages such as SQLAlchemy

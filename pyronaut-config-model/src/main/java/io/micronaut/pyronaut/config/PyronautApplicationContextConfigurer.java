@@ -33,7 +33,12 @@ public final class PyronautApplicationContextConfigurer implements ApplicationCo
         "micronaut.executors.io.type", "cached",
         "micronaut.executors.io.virtual", false,
         "micronaut.executors.blocking.type", "cached",
-        "micronaut.executors.blocking.virtual", false
+        "micronaut.executors.blocking.virtual", false,
+        // Invalid input answers 422 with the violations of each argument, as API clients of Python
+        // services expect, and a violation names the argument rather than the Java method (#527).
+        "problem.violation-status", "UNPROCESSABLE_ENTITY",
+        "problem.violation-field-includes-method", false,
+        "problem.conversion-errors-as-violations", true
     );
 
     @Override

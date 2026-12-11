@@ -25,7 +25,7 @@ class BookController:
 
 A module with routes but no `@http.controller` receives an implicit controller mounted at `/`. Call `http.controller("/prefix")` at module level to change the prefix without introducing a class.
 
-Path variables use `{name}` in the route and a parameter of the same name in the function. The parameter's type hint drives conversion, so `item_id: int` rejects non-numeric values with `400 Bad Request`.
+Path variables use `{name}` in the route and a parameter of the same name in the function. The parameter's type hint drives conversion, so `item_id: int` rejects non-numeric values with `422 Unprocessable Entity`.
 
 == Binding request data
 
@@ -102,7 +102,7 @@ The return type hint decides how Micronaut encodes the response:
 |Text. Set `@http.get(produces=http.TEXT_PLAIN)` or `@http.produces(http.TEXT_PLAIN)` to send plain text rather than a JSON string.
 
 |`None`
-|`404 Not Found`. Returning `None` from a lookup is the idiomatic "not found" response.
+|`404 Not Found`, with the detail `The requested resource does not exist`, which tells it apart from a URL no route matches. Returning `None` from a lookup is the idiomatic "not found" response.
 
 |`http.HttpResponse`
 |Full control of status, headers and body: `http.created(item)`, `http.notFound()`, `http.ok(body).header("X-Total", "3")`. These functions are the `HttpResponse` static methods, so `http.HttpResponse.created(item)` works too.
@@ -129,7 +129,33 @@ def create_item(item: Annotated[Item, http.Body]) -> Item:
 
 == Errors
 
-Exceptions raised from a route become `500 Internal Server Error` responses with a JSON error body. Validation failures and binding failures become `400 Bad Request`. To customise error handling, declare an `@http.error` method. Inside a controller it handles errors from that controller; with `global_=True` it handles errors from every route:
+Errors are answered as https://www.rfc-editor.org/rfc/rfc9457[RFC 9457] problems, with `Content-Type: application/problem+json`, by the https://micronaut-projects.github.io/micronaut-problem-json/latest/guide/[Micronaut Problem JSON] module that Pyronaut includes. An exception raised from a route becomes `500 Internal Server Error`, without the exception message, so that internal details do not leak to clients.
+
+Invalid input answers `422 Unprocessable Entity` with one violation per invalid value. That covers a constraint such as `Annotated[str, NotBlank]` that fails, and a value that cannot be converted, such as a query value that is not a number or a body field of the wrong type:
+
+[source,json]
+----
+{
+  "type": "https://zalando.github.io/problem/constraint-violation",
+  "title": "Constraint Violation",
+  "status": 422,
+  "violations": [{"field": "item.name", "message": "must not be blank"}]
+}
+----
+
+The field starts with the parameter of the route. Pyronaut sets three `problem.*` properties for this, and an application's own configuration overrides them:
+
+[configuration]
+----
+problem:
+  violation-status: UNPROCESSABLE_ENTITY
+  violation-field-includes-method: false
+  conversion-errors-as-violations: true
+----
+
+Set `problem.violation-status` to `BAD_REQUEST` for the `400` that Micronaut answers by default. Raise an exception that extends `AbstractThrowableProblem` to answer a problem of your own, as the https://micronaut-projects.github.io/micronaut-problem-json/latest/guide/#customProblem[Problem JSON guide] shows.
+
+To customise error handling, declare an `@http.error` method. Inside a controller it handles errors from that controller; with `global_=True` it handles errors from every route:
 
 [source,python]
 ----
