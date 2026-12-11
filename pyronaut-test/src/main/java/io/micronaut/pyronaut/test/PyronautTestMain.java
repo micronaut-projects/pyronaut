@@ -29,6 +29,7 @@ import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.test.pytest.PytestTestEngine;
 import io.micronaut.test.pytest.execution.JUnitReportWriter;
+import io.micronaut.test.pytest.execution.PytestTestExecutor;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.launcher.EngineFilter;
 import org.junit.platform.launcher.Launcher;
@@ -150,6 +151,14 @@ public final class PyronautTestMain implements Callable<Integer> {
 
     @CommandLine.Option(names = "--select-class", description = "Select class to execute")
     List<String> selectClasses = List.of();
+
+    @CommandLine.Option(
+        names = "--include-class",
+        hidden = true,
+        description = "A test class run with the discovered tests, Python tests included, unlike --select-class. "
+            + "The CLI names an external build's compiled test classes with it for the native launcher."
+    )
+    List<String> includeClasses = List.of();
 
     @CommandLine.Option(names = "--tests", description = "Select tests (Gradle-like). Repeatable.")
     List<String> tests = List.of();
@@ -312,6 +321,15 @@ public final class PyronautTestMain implements Callable<Integer> {
                             requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
                         }
                     }
+                    for (String className : includeClasses) {
+                        try {
+                            requestBuilder.selectors(DiscoverySelectors.selectClass(
+                                Class.forName(className, false, applicationClassLoader)));
+                        } catch (ClassNotFoundException e) {
+                            console.println("Unable to load test class: " + className);
+                            return 7;
+                        }
+                    }
                     if (junitEnabled && !classpathRoots.isEmpty()) {
                         requestBuilder.selectors(DiscoverySelectors.selectClasspathRoots(classpathRoots));
                     }
@@ -352,6 +370,16 @@ public final class PyronautTestMain implements Callable<Integer> {
                 launcher.registerTestExecutionListeners(listener);
                 List<JUnitReportWriter.TestResult> testResults = new CopyOnWriteArrayList<>();
                 launcher.registerTestExecutionListeners(reporter);
+                List<Integer> pytestExitStatuses = new CopyOnWriteArrayList<>();
+                launcher.registerTestExecutionListeners(new TestExecutionListener() {
+                    @Override
+                    public void reportingEntryPublished(TestIdentifier identifier, ReportEntry entry) {
+                        String status = entry.getKeyValuePairs().get(PytestTestExecutor.EXIT_STATUS_REPORT_KEY);
+                        if (status != null) {
+                            pytestExitStatuses.add(Integer.parseInt(status));
+                        }
+                    }
+                });
                 if (ExternalProjectLayout.isExternal(root) || junitEnabled) {
                     launcher.registerTestExecutionListeners(new TestExecutionListener() {
                         // The pytest engine publishes each test's captured
@@ -436,9 +464,10 @@ public final class PyronautTestMain implements Callable<Integer> {
                 }
                 reporter.summary(publishReports ? reportsDir : null);
                 long failures = summary.getTotalFailureCount();
-                if (failures == 0 && !pytestArguments.isEmpty()
-                    && summary.getTestsStartedCount() == 0 && summary.getTestsSkippedCount() > 0) {
-                    // the pytest arguments deselected every test: exit as pytest does when no tests ran
+                if (failures == 0 && summary.getTestsStartedCount() == 0 && !pytestExitStatuses.isEmpty()
+                    && pytestExitStatuses.stream().allMatch(status -> status == PYTEST_NO_TESTS_EXIT_CODE)) {
+                    // the pytest arguments deselected every test: exit as pytest does when no tests ran, but not when
+                    // pytest itself succeeded without running any, as --collect-only does
                     return PYTEST_NO_TESTS_EXIT_CODE;
                 }
                 return failures == 0 ? 0 : 7;

@@ -6613,7 +6613,7 @@ additional-test-resources = ["test-fixtures"]
             executed.append(command_line)
             return 0
 
-        pytest_args = ["--", "--mode=fast", "--native", "--project", "x", "--offline", "-k", ""]
+        pytest_args = ["--", "--mode=fast", "--native", "--project", "x", "--offline", "--tui", "-k", ""]
         exit_code = cli.run(
             ["test", "--project-dir", "/tmp/demo", *pytest_args],
             runner=runner,
@@ -6646,7 +6646,7 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(0, exit_code)
         self._assert_test_delegate(executed[3][0], "/tmp/demo", ["--debug-vm", "--", "-k", "books"])
 
-    def test_external_native_test_selects_classes_before_the_pytest_arguments(self):
+    def test_external_native_test_includes_classes_with_python_discovery_before_the_pytest_arguments(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir).resolve()
             test_classes = project_dir / "__pyronaut__" / "test-classes" / "example"
@@ -6666,7 +6666,8 @@ additional-test-resources = ["test-fixtures"]
 
         assert command_line is not None
         self.assertEqual(
-            ["test", "--project-dir", str(project_dir), "--select-class", "example.BooksTest", "--", "-k", "books"],
+            # --include-class keeps the Python tests and the pytest arguments, which --select-class drops
+            ["test", "--project-dir", str(project_dir), "--include-class", "example.BooksTest", "--", "-k", "books"],
             command_line[command_line.index("test"):],
         )
 

@@ -24,6 +24,7 @@ import org.graalvm.polyglot.Value;
 import org.junit.platform.engine.EngineExecutionListener;
 import org.junit.platform.engine.TestDescriptor;
 import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.reporting.ReportEntry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +41,12 @@ import java.util.Set;
  * Executes Python tests using pytest via GraalPy.
  */
 public class PytestTestExecutor {
+    /**
+     * The key of the report entry, published on the descriptor pytest ran for, with pytest's exit status: 5 when no
+     * test ran, as when the pytest arguments deselect every test, and 0 when, say, {@code --collect-only} collected.
+     */
+    public static final String EXIT_STATUS_REPORT_KEY = "pytest.exitstatus";
+
     private static final Logger LOG = LoggerFactory.getLogger(PytestTestExecutor.class);
     private static final String DEFAULT_REPORTS_DIR = "__pyronaut__/reports/tests";
     private static final String DEFAULT_JUNIT_XML_REPORT = "junit.xml";
@@ -148,12 +155,14 @@ public class PytestTestExecutor {
         listener.executionStarted(descriptor);
 
         try {
+            int exitStatus;
             if (descriptor instanceof PytestFileDescriptor fileDescriptor) {
-                executeFile(fileDescriptor);
+                exitStatus = executeFile(fileDescriptor);
             } else {
                 // For the engine descriptor, run pytest on all discovered test files
-                runPytestForAllTests(descriptor);
+                exitStatus = runPytestForAllTests(descriptor);
             }
+            listener.reportingEntryPublished(descriptor, ReportEntry.from(EXIT_STATUS_REPORT_KEY, Integer.toString(exitStatus)));
 
             listener.executionFinished(descriptor, TestExecutionResult.successful());
 
@@ -166,24 +175,24 @@ public class PytestTestExecutor {
         }
     }
 
-    private void executeFile(PytestFileDescriptor fileDescriptor) throws Exception {
+    private int executeFile(PytestFileDescriptor fileDescriptor) throws Exception {
         LOG.debug("Executing Python file: {}", fileDescriptor.getDisplayName());
-        runPytestForFile(fileDescriptor);
+        return runPytestForFile(fileDescriptor);
     }
 
-    private void runPytestForFile(PytestFileDescriptor fileDescriptor) throws Exception {
+    private int runPytestForFile(PytestFileDescriptor fileDescriptor) throws Exception {
         LOG.debug("Running pytest for file: {}", fileDescriptor.getDisplayName());
 
         Path filePath = Paths.get(fileDescriptor.getUniqueId().getSegments().get(1).getValue());
-        runPytest(fileDescriptor.getChildren(),
+        return runPytest(fileDescriptor.getChildren(),
             pytestArgumentsForDescriptors(fileDescriptor.getChildren(), List.of(filePath.toString())));
     }
 
-    private void runPytestForAllTests(TestDescriptor engineDescriptor) throws Exception {
+    private int runPytestForAllTests(TestDescriptor engineDescriptor) throws Exception {
         LOG.debug("Running pytest for all discovered tests");
 
         String[] testArguments = pytestArgumentsForDescriptors(engineDescriptor.getChildren(), List.of());
-        runPytest(engineDescriptor.getChildren(), testArguments);
+        return runPytest(engineDescriptor.getChildren(), testArguments);
     }
 
     private void executeTest(PytestTestDescriptor testDescriptor) {
@@ -202,7 +211,10 @@ public class PytestTestExecutor {
         }
     }
 
-    private void runPytest(Set<? extends TestDescriptor> descriptors, String[] arguments) throws Exception {
+    /**
+     * @return pytest's exit status, 0 when there was nothing to run
+     */
+    private int runPytest(Set<? extends TestDescriptor> descriptors, String[] arguments) throws Exception {
         JUnitPytestTestListener testListener = new JUnitPytestTestListener(
             listener, descriptors, htmlReportPath, lastNodeIdReportPath, eventsReportPath);
         // pytest arguments such as -k or -x leave some selected tests unrun: report them as skipped, not passed
@@ -211,11 +223,13 @@ public class PytestTestExecutor {
         try {
             if (arguments.length == 0) {
                 testListener.onResult(result);
+                return 0;
             } else {
                 Value exitCode = pytestArguments.isEmpty()
                     ? pytestRunner().execute(arguments, testListener, junitXmlReportPath)
                     : pytestRunner().execute(arguments, testListener, junitXmlReportPath, pytestArguments.toArray(String[]::new));
                 failIfPytestFailed(testListener, exitCode);
+                return pytestExitCode(exitCode);
             }
         } catch (Exception e) {
             result = TestExecutionResult.failed(compactFailure(e));

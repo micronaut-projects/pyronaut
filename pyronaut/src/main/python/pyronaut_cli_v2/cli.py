@@ -405,12 +405,13 @@ def run(
         _print_version()
         return SUCCESS
 
-    if "--tui" in argv or argv[0] == "--tui":
+    # only among the options: after -- it is an argument of pytest or the application
+    if "--tui" in option_args:
         if (not any(value in {"-h", "--help", "-V", "--version"} for value in option_args)
                 and enforce_setup and _setup_is_required()):
             if not _require_setup(argv):
                 return PRECONDITION_FAILED
-        tui_args = _split_tui_mode_token([value for value in argv if value != "--tui"])[1]
+        tui_args = _split_tui_mode_token(_without_tui_flag(argv))[1]
         tui_project_dir = (
             Path.cwd()
             if _looks_like_direct_source_invocation(tui_args)
@@ -10353,6 +10354,12 @@ def _orchestrator_args(args: Sequence[str]) -> list[str]:
     return _split_application_args(args)[0]
 
 
+def _without_tui_flag(args: Sequence[str]) -> list[str]:
+    """Remove ``--tui`` from the options; after ``--`` it belongs to pytest or the application."""
+    option_args, application_args = _split_application_args(args)
+    return [value for value in option_args if value != "--tui"] + application_args
+
+
 def _with_launcher_options(args: Sequence[str], options: Sequence[str]) -> list[str]:
     """Add launcher options ahead of the ``--`` separator, leaving the arguments after it as they are."""
     option_args, application_args = _split_application_args(args)
@@ -11506,8 +11513,9 @@ def _pyronaut_dev_native_command_line(
                 if "$" in class_file.name or class_file.name in {"module-info.class", "package-info.class"}:
                     continue
                 class_name = ".".join(class_file.relative_to(test_classes_root).with_suffix("").parts)
-                selected_classes.extend(["--select-class", class_name])
-            # ahead of --: the arguments after it are pytest's
+                selected_classes.extend(["--include-class", class_name])
+            # --include-class, unlike --select-class, keeps the Python tests' discovery and the pytest
+            # arguments; ahead of --: the arguments after it are pytest's
             command_args = _with_launcher_options(command_args, selected_classes)
     if command == "process":
         # Native images do not expose their launcher classpath to javac
@@ -15595,7 +15603,7 @@ def _run_tui(
     from .tui.app import TuiApp, TuiOptions
     from .tui.reports import render_summary_line
 
-    mode_token, args = _split_tui_mode_token([a for a in argv if a != "--tui"])
+    mode_token, args = _split_tui_mode_token(_without_tui_flag(argv))
 
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         return _delegate_to_tui_binary(["--help"], runner_with_env, resolver)

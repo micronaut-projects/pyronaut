@@ -280,6 +280,22 @@ abstract class AbstractPyronautTestSmokeTest {
         RunResult none = runJvmTest(project, null, "--", "-k", "no_such_test");
         assertEquals(5, none.exitCode(), none.output());
         assertTrue(none.output().contains("No tests ran, 2 skipped"), none.output());
+
+        // pytest succeeds collecting without running: so does the run
+        RunResult collected = runJvmTest(project, null, "--", "--collect-only");
+        assertEquals(0, collected.exitCode(), collected.output());
+
+        // the Java test classes the CLI names for an external build keep the Python tests and the pytest arguments
+        Path supportJar = buildSupportJar(tempDir.resolve("pytest-args-support"));
+        compileGeneratedTestClass(pyronautDir.resolve("test-classes"), supportJar);
+        for (String manifest : List.of("resolved-build-dependencies", "resolved-test-dependencies", "resolved-runtime-dependencies")) {
+            Files.writeString(pyronautDir.resolve(manifest), testClasspathManifest(supportJar), StandardCharsets.UTF_8);
+        }
+        RunResult mixed = runJvmTest(project, null, "--include-class", "smoke.GeneratedPassingTest", "--", "-k", "delete_book");
+        assertEquals(7, mixed.exitCode(), mixed.output());
+        assertTrue(mixed.output().contains("PASSED GeneratedPassingTest.pass()")
+            && mixed.output().contains("FAILED __pyronaut__/test-sources/test_books.py::test_delete_book")
+            && mixed.output().contains("1 of 2 tests failed, 1 skipped"), mixed.output());
     }
 
     protected void assertPytestLoadsProjectTypeConverterRegistrars() throws Exception {
