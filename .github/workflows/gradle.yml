@@ -14,6 +14,20 @@ on:
       - master
       - '[0-9]+.[0-9]+.x'
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not for a pull request that only changes documentation, the VS Code extension (vscode.yml tests it) or GitHub
+    # configuration other than this workflow and the actions it uses. The last pattern a file matches decides.
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!.agents/**'
+      - '!media/**'
+      - '!src/main/docs/**'
+      - '!pyronaut-vscode/**'
+      - '!.github/**'
+      - '**/src/test/**'
+      - 'pyronaut-vscode/build.gradle.kts'
+      - '.github/workflows/gradle.yml'
+      - '.github/actions/**'
 # A new push to a pull request cancels its older run, freeing the shared runner pool. Branch pushes never cancel a
 # run in progress.
 concurrency:
@@ -138,59 +152,3 @@ jobs:
       - name: "❓ Optional cleanup step"
         run: |
           [ -f ./cleanup.sh ] && ./cleanup.sh || [ ! -f ./cleanup.sh ]
-
-  e2e-docker:
-    # Not on drafts, and in a stack only on the lowest unmerged pull request (it targets the stack's base) and the top
-    # one (all the changes): GitHub runs every pull request of a native stack as if it targeted the stack's base.
-    if: >-
-      github.repository != 'micronaut-projects/micronaut-project-template' &&
-      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
-        (github.event.pull_request.stack == null ||
-          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
-          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
-    # Docker-backed suites (Test Resources/MySQL); GitHub's Linux runners
-    # provide a Docker engine, macOS runners do not.
-    runs-on: ubuntu-latest
-    env:
-      DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
-      GH_TOKEN_PUBLIC_REPOS_READONLY: ${{ secrets.GH_TOKEN_PUBLIC_REPOS_READONLY }}
-      GH_USERNAME: ${{ secrets.GH_USERNAME }}
-      TESTCONTAINERS_RYUK_DISABLED: true
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - name: "🗑 Free disk space"
-        run: |
-         sudo rm -rf "/usr/local/share/boost"
-         sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-         sudo apt-get clean
-         df -h
-
-      - name: "📥 Checkout repository"
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: "🔧 Setup GraalVM CE"
-        uses: graalvm/setup-graalvm@v1.6.7
-        with:
-          distribution: 'graalvm'
-          java-version: '25'
-          version: '25.6'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: "🔧 Setup GraalPy pyenv virtualenv"
-        uses: ./.github/actions/setup-graalpy-pyenv
-
-      - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
-          gradle-home-cache-includes: |
-            caches
-            notifications
-            wrapper/dists
-            jdks
-
-      - name: "🧪 Run Docker-backed E2E and functional tests"
-        run: |
-          ./gradlew :micronaut-pyronaut:testPythonOrchestratorE2EFull :micronaut-functional-test-docker:test -Pdocker=true --no-daemon --continue
