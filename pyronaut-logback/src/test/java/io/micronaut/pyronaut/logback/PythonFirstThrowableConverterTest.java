@@ -71,7 +71,7 @@ class PythonFirstThrowableConverterTest {
             "java.lang.IllegalStateException: Request failed" + NL
                 + "\t... 5 framework frames" + NL
                 + "Caused by: java.lang.RuntimeException: ValueError: no owner 42" + NL
-                + "\tat <python>.find_owner(src/petclinic/owners.py:42)" + NL
+                + "\tat <python>.find_owner(" + Path.of("src", "petclinic", "owners.py") + ":42)" + NL
                 + "\tat <python>.loads(/opt/graalpy/lib/python3.13/json/__init__.py:346)" + NL
                 + "\tat <python>.show_owner(/graalpy_vfs/src/petclinic/routes.py:18)" + NL
                 + "\t... 4 framework frames" + NL
@@ -98,7 +98,7 @@ class PythonFirstThrowableConverterTest {
 
         assertTrue(rendered.contains(
             "\tSuppressed: java.lang.IllegalArgumentException: cleanup failed" + NL
-                + "\t\tat <python>.close(src/petclinic/db.py:9)" + NL
+                + "\t\tat <python>.close(" + Path.of("src", "petclinic", "db.py") + ":9)" + NL
                 + "\t\t... 2 framework frames" + NL
                 + "Caused by: java.lang.RuntimeException: ValueError: no owner 42" + NL
         ), rendered);
@@ -123,6 +123,24 @@ class PythonFirstThrowableConverterTest {
     }
 
     @Test
+    void printsExceptionsWithOnlyOtherGuestLanguageFramesInFull() {
+        IllegalStateException failure = new IllegalStateException("Script failed");
+        failure.setStackTrace(new StackTraceElement[] {
+            frame("<js>", "render", "view.js", 3),
+            frame("org.graalvm.polyglot.Value", "execute", "Value.java", 878),
+            frame("io.micronaut.http.server.RouteExecutor", "handle", "RouteExecutor.java", 411),
+            frame("java.lang.Thread", "run", "Thread.java", 1583)
+        });
+        ThrowableProxyConverter standard = new ThrowableProxyConverter();
+        standard.start();
+
+        String rendered = render(new PythonFirstThrowableConverter(projectDir), failure);
+
+        assertEquals(standard.convert(event(failure)), rendered);
+        assertFalse(rendered.contains("framework frames"), rendered);
+    }
+
+    @Test
     void leavesPathsAloneWithoutAWorkingDirectory() {
         String rendered = render(new PythonFirstThrowableConverter(null), requestFailure(projectDir));
 
@@ -131,8 +149,9 @@ class PythonFirstThrowableConverterTest {
 
     @Test
     void classifiesFrames() {
-        assertTrue(PythonFirstThrowableConverter.isGuestFrame(frame("<python>", "f", "a.py", 1)));
-        assertFalse(PythonFirstThrowableConverter.isGuestFrame(frame("com.example.Python", "f", "Python.java", 1)));
+        assertTrue(PythonFirstThrowableConverter.isPythonFrame(frame("<python>", "f", "a.py", 1)));
+        assertFalse(PythonFirstThrowableConverter.isPythonFrame(frame("<js>", "f", "a.js", 1)));
+        assertFalse(PythonFirstThrowableConverter.isPythonFrame(frame("com.example.Python", "f", "Python.java", 1)));
         for (String className : List.of(
             "io.micronaut.http.server.RouteExecutor",
             "io.netty.channel.DefaultChannelPipeline",

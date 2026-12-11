@@ -41,11 +41,6 @@ import java.util.Set;
  * Python frames is printed in full, as Logback's {@code %ex} prints it.</p>
  */
 final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
-    /**
-     * The conversion word the development console patterns use.
-     */
-    static final String CONVERSION_WORD = "pyronautEx";
-
     private static final String[] FRAMEWORK_PACKAGES = {
         "io.micronaut.",
         "io.netty.",
@@ -63,6 +58,8 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         "org.slf4j."
     };
 
+    private static final String PYTHON_FRAME_CLASS = "<python>";
+
     private final @Nullable Path workingDirectory;
 
     PythonFirstThrowableConverter() {
@@ -77,7 +74,7 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
 
     @Override
     protected String throwableProxyToString(IThrowableProxy throwable) {
-        if (!hasGuestFrames(throwable, Collections.newSetFromMap(new IdentityHashMap<>()))) {
+        if (!hasPythonFrames(throwable, Collections.newSetFromMap(new IdentityHashMap<>()))) {
             return super.throwableProxyToString(throwable);
         }
         StringBuilder builder = new StringBuilder(BUILDER_CAPACITY);
@@ -116,7 +113,7 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         for (int i = 0; i < ownFrames; i++) {
             StackTraceElementProxy frame = frames[i];
             StackTraceElement element = frame.getStackTraceElement();
-            if (isGuestFrame(element)) {
+            if (isPythonFrame(element)) {
                 ThrowableProxyUtil.indent(builder, indent);
                 builder.append("at ").append(relativize(element)).append(CoreConstants.LINE_SEPARATOR);
             } else {
@@ -180,14 +177,14 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         return new StackTraceElement(element.getClassName(), element.getMethodName(), relative, element.getLineNumber());
     }
 
-    private static boolean hasGuestFrames(@Nullable IThrowableProxy throwable, Set<IThrowableProxy> seen) {
+    private static boolean hasPythonFrames(@Nullable IThrowableProxy throwable, Set<IThrowableProxy> seen) {
         if (throwable == null || !seen.add(throwable)) {
             return false;
         }
         StackTraceElementProxy[] frames = throwable.getStackTraceElementProxyArray();
         if (frames != null) {
             for (StackTraceElementProxy frame : frames) {
-                if (isGuestFrame(frame.getStackTraceElement())) {
+                if (isPythonFrame(frame.getStackTraceElement())) {
                     return true;
                 }
             }
@@ -195,24 +192,24 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         IThrowableProxy[] suppressed = throwable.getSuppressed();
         if (suppressed != null) {
             for (IThrowableProxy current : suppressed) {
-                if (hasGuestFrames(current, seen)) {
+                if (hasPythonFrames(current, seen)) {
                     return true;
                 }
             }
         }
-        return hasGuestFrames(throwable.getCause(), seen);
+        return hasPythonFrames(throwable.getCause(), seen);
     }
 
     /**
-     * Whether a frame belongs to guest code. GraalVM reports a guest frame with the language in
-     * angle brackets as its class name, for example {@code <python>}.
+     * Whether a frame belongs to Python code. GraalVM reports a guest frame with the language in
+     * angle brackets as its class name: {@code <python>} for Python, {@code <js>} for JavaScript,
+     * whose frames are host frames here like any other.
      *
      * @param element The frame
-     * @return True for a guest frame
+     * @return True for a Python frame
      */
-    static boolean isGuestFrame(StackTraceElement element) {
-        String className = element.getClassName();
-        return className.startsWith("<") && className.endsWith(">");
+    static boolean isPythonFrame(StackTraceElement element) {
+        return PYTHON_FRAME_CLASS.equals(element.getClassName());
     }
 
     /**

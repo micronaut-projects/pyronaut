@@ -57,6 +57,10 @@ class DevelopmentStackTracesTest {
         assertFalse(enabled(Map.of(), Map.of()));
         assertFalse(enabled(Map.of(ENVIRONMENTS, "test"), Map.of()));
         assertFalse(enabled(Map.of(ENVIRONMENTS, "development"), Map.of()));
+        // Micronaut activates the environments of both the property and the variable
+        assertTrue(enabled(Map.of(ENVIRONMENTS, "local"), Map.of("MICRONAUT_ENVIRONMENTS", "dev")));
+        assertTrue(enabled(Map.of(ENVIRONMENTS, "dev"), Map.of("MICRONAUT_ENVIRONMENTS", "local")));
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "local"), Map.of("MICRONAUT_ENVIRONMENTS", "test")));
     }
 
     @Test
@@ -136,12 +140,62 @@ class DevelopmentStackTracesTest {
             Logger root = shared.getLogger(Logger.ROOT_LOGGER_NAME);
             PatternLayoutEncoder console = (PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("console")).getEncoder();
             PatternLayoutEncoder file = (PatternLayoutEncoder) ((ch.qos.logback.core.FileAppender<?>) root.getAppender("file")).getEncoder();
-            assertEquals("%msg%n%pyronautEx", console.getPattern());
+            assertEquals("%msg%n", console.getPattern());
             assertEquals("%msg%n", file.getPattern());
+            String consoleOutput = encodeRequestFailure(console, shared);
+            assertTrue(consoleOutput.contains("\t... 5 framework frames"), consoleOutput);
+            String fileOutput = encodeRequestFailure(file, shared);
+            assertTrue(fileOutput.contains("\tat io.micronaut.http.server.RouteExecutor.handle(RouteExecutor.java:411)"), fileOutput);
+            assertFalse(fileOutput.contains("framework frames"), fileOutput);
         } finally {
             shared.reset();
             System.clearProperty(PyronautLauncherLogging.PYTHON_LOGGING_CONFIGURED);
         }
+    }
+
+    @Test
+    void consoleHandlersKeepTheThrowableConversionTheirFormatAsksFor() {
+        System.setProperty(ENVIRONMENTS, "dev");
+        LoggerContext shared = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+        try {
+            LogbackConfigurer.configure(Map.of(
+                "formatters", Map.of(
+                    "short", Map.of("format", "%(message)s%n%ex{short}"),
+                    "none", Map.of("format", "%(message)s%nopex")
+                ),
+                "handlers", Map.of(
+                    "short", Map.of("class", "logging.StreamHandler", "formatter", "short"),
+                    "none", Map.of("class", "logging.StreamHandler", "formatter", "none")
+                ),
+                "root", Map.of("level", "INFO", "handlers", java.util.List.of("short", "none"))
+            ));
+            Logger root = shared.getLogger(Logger.ROOT_LOGGER_NAME);
+
+            String shortTrace = encodeRequestFailure((PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("short")).getEncoder(), shared);
+            // %ex{short}: the first frame of the exception, printed once, with no frames reordered or collapsed
+            assertEquals(1, shortTrace.split("IllegalStateException: Request failed", -1).length - 1, shortTrace);
+            assertTrue(shortTrace.contains("\tat io.micronaut.http.server.RouteExecutor.handle(RouteExecutor.java:411)"), shortTrace);
+            assertFalse(shortTrace.contains("framework frames"), shortTrace);
+
+            String noTrace = encodeRequestFailure((PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("none")).getEncoder(), shared);
+            assertEquals("Unexpected error", noTrace.strip(), noTrace);
+        } finally {
+            shared.reset();
+            System.clearProperty(PyronautLauncherLogging.PYTHON_LOGGING_CONFIGURED);
+        }
+    }
+
+    private String encodeRequestFailure(PatternLayoutEncoder encoder, LoggerContext loggerContext) {
+        Logger logger = loggerContext.getLogger("petclinic.owners");
+        LoggingEvent event = new LoggingEvent(
+            Logger.class.getName(),
+            logger,
+            Level.ERROR,
+            "Unexpected error",
+            PythonFirstThrowableConverterTest.requestFailure(projectDir),
+            null
+        );
+        return new String(encoder.encode(event), StandardCharsets.UTF_8);
     }
 
     private String logRequestFailure() {

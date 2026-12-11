@@ -16,17 +16,18 @@
 package io.micronaut.pyronaut.logback;
 
 import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.PatternLayout;
 import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
-import ch.qos.logback.core.CoreConstants;
-import ch.qos.logback.core.pattern.DynamicConverter;
+import ch.qos.logback.classic.pattern.EnsureExceptionHandling;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.Context;
+import ch.qos.logback.core.pattern.Converter;
+import ch.qos.logback.core.pattern.ConverterUtil;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Function;
-import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Decides whether console logging prints exceptions raised in Python with
@@ -51,19 +52,18 @@ final class DevelopmentStackTraces {
      * Creates a started console encoder for the pattern, which prints exceptions raised in Python
      * with their Python frames first when {@link #isEnabled()}.
      *
+     * <p>The pattern is used as given. Only where Logback would add its own throwable conversion,
+     * because the pattern has none, is {@link PythonFirstThrowableConverter} added instead, so a
+     * pattern with {@code %ex{short}} or {@code %nopex} keeps what it asks for.</p>
+     *
      * @param context The logger context
-     * @param pattern The pattern, without a throwable conversion
+     * @param pattern The pattern
      * @return The encoder
      */
     static PatternLayoutEncoder consoleEncoder(LoggerContext context, String pattern) {
-        PatternLayoutEncoder encoder = new PatternLayoutEncoder();
+        PatternLayoutEncoder encoder = isEnabled() ? new DevelopmentEncoder() : new PatternLayoutEncoder();
         encoder.setContext(context);
-        if (isEnabled()) {
-            registerConverter(context);
-            encoder.setPattern(pattern + "%" + PythonFirstThrowableConverter.CONVERSION_WORD);
-        } else {
-            encoder.setPattern(pattern);
-        }
+        encoder.setPattern(pattern);
         encoder.start();
         return encoder;
     }
@@ -77,23 +77,47 @@ final class DevelopmentStackTraces {
         if (configured != null) {
             return Boolean.parseBoolean(configured.trim());
         }
-        String environments = firstNonBlank(properties.apply(ENVIRONMENTS_PROPERTY), environment.apply(ENVIRONMENTS_ENVIRONMENT));
-        return environments != null && Arrays.stream(environments.split(","))
+        // Micronaut activates the environments of both the property and the variable
+        return Stream.of(properties.apply(ENVIRONMENTS_PROPERTY), environment.apply(ENVIRONMENTS_ENVIRONMENT))
+            .filter(environments -> environments != null && !environments.isBlank())
+            .flatMap(environments -> Stream.of(environments.split(",")))
             .map(name -> name.trim().toLowerCase(Locale.ROOT))
             .anyMatch(DEVELOPMENT_ENVIRONMENT::equals);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void registerConverter(LoggerContext context) {
-        // The context registry is what a <conversionRule> in logback.xml fills. A supplier, rather
-        // than a class name, needs no reflection in the native development launcher.
-        Map<String, Supplier<DynamicConverter>> registry =
-            (Map<String, Supplier<DynamicConverter>>) context.getObject(CoreConstants.PATTERN_RULE_REGISTRY_FOR_SUPPLIERS);
-        if (registry == null) {
-            registry = new HashMap<>();
-            context.putObject(CoreConstants.PATTERN_RULE_REGISTRY_FOR_SUPPLIERS, registry);
+    /**
+     * A pattern encoder whose layout prints exceptions with {@link PythonFirstThrowableConverter}
+     * where Logback would add its own throwable conversion.
+     */
+    private static final class DevelopmentEncoder extends PatternLayoutEncoder {
+        @Override
+        public void start() {
+            super.start();
+            PatternLayout patternLayout = new PatternLayout();
+            patternLayout.setContext(context);
+            patternLayout.setPattern(getPattern());
+            patternLayout.setOutputPatternAsHeader(outputPatternAsHeader);
+            patternLayout.setPostCompileProcessor(new PythonFirstExceptionHandling());
+            patternLayout.start();
+            layout.stop();
+            layout = patternLayout;
         }
-        registry.put(PythonFirstThrowableConverter.CONVERSION_WORD, PythonFirstThrowableConverter::new);
+    }
+
+    /**
+     * Logback's post-compile step for a pattern without a throwable conversion, appending
+     * {@link PythonFirstThrowableConverter} rather than the standard one. A pattern with a
+     * throwable conversion of its own, {@code %nopex} included, is left as it is.
+     */
+    private static final class PythonFirstExceptionHandling extends EnsureExceptionHandling {
+        @Override
+        public void process(Context context, Converter<ILoggingEvent> head) {
+            if (head != null && !chainHandlesThrowable(head)) {
+                ConverterUtil.findTail(head).setNext(new PythonFirstThrowableConverter());
+            } else {
+                super.process(context, head);
+            }
+        }
     }
 
     private static @Nullable String firstNonBlank(@Nullable String first, @Nullable String second) {

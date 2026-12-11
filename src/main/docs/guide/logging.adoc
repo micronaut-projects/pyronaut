@@ -209,9 +209,9 @@ ValueError: ValueError: no owner 42
 - The Python frames come first, innermost first, as they appear in the stack trace.
 - Each run of two or more framework frames becomes one `... N framework frames` line. Framework frames are those of the `io.micronaut`, `io.netty`, `reactor`, `org.reactivestreams`, `org.graalvm`, `com.oracle.truffle`, `com.oracle.graal`, `java`, `javax`, `jdk`, `sun`, `com.sun`, `ch.qos.logback` and `org.slf4j` packages, and of the classes Micronaut generates for beans, whose names start with `$`. Other Java frames, such as those of your own Java classes, are printed where they occur.
 - A Python file under the working directory is printed relative to it. Other paths are printed as they are, including the `/graalpy_vfs/...` paths of modules read from GraalPy's virtual file system.
-- It applies to Pyronaut's default console output and to the console handlers (`logging.StreamHandler`) of a `dictConfig`. File handlers, other Logback appenders and a `logback.xml` configuration keep full stack traces.
+- It applies to Pyronaut's default console output and to the console handlers (`logging.StreamHandler`) of a `dictConfig`. File handlers, other Logback appenders and a `logback.xml` configuration keep full stack traces. A console handler whose format names a Logback exception conversion of its own, such as `%ex{short}` or `%nopex`, keeps that conversion.
 
-Development mode means that the `dev` Micronaut environment is active, which `pyronaut dev` selects. `pyronaut run`, `pyronaut test` and deployed applications print full stack traces.
+Development mode means that the `dev` Micronaut environment is active, which `pyronaut dev` selects, whether it is named in `micronaut.environments` or in `MICRONAUT_ENVIRONMENTS`. `pyronaut run`, `pyronaut test` and deployed applications print full stack traces.
 
 To see every frame in development mode, set `pyronaut.logging.collapse-framework-frames` to `false`. Logging then prints stack traces in full, in their original order, as `pyronaut run` does:
 
