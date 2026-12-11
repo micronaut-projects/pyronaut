@@ -64,7 +64,7 @@ def index(self) -> str:
 
 While a debugger is attached, `breakpoint()` pauses the request in the debugger, which shows the stack and the local variables and lets the request continue. A DAP client that sets breakpoints by path can also use the `/graalpy_vfs/src/` path.
 
-WARNING: Without a debugger attached, `breakpoint()` starts `pdb`, which reads commands from the standard input of the application. When there is no terminal to read from, `pdb` quits and the request fails with `BdbQuit`. Remove `breakpoint()` calls when you are done debugging.
+WARNING: Without a debugger attached, `breakpoint()` starts `pdb`, which reads commands from the standard input of the application. When there is no terminal to read from, `pdb` quits and the request fails with `BdbQuit`. With a Micronaut runtime that does not have https://github.com/micronaut-projects/micronaut-core/issues/14723[micronaut-core#14723] yet, continuing from `pdb` (`c`) also fails the request, with `PermissionError`. Remove `breakpoint()` calls when you are done debugging.
 
 [[debugJava]]
 == Debug Java code
