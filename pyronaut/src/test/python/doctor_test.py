@@ -1245,6 +1245,22 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "true"}):
                 self.assertIn("which are experimental on GraalPy", check().detail)
 
+            # a Gradle build may list a generated resource directory before src/main/resources:
+            # each file is the first of its name on the recorded roots, in classpath order
+            yml.unlink()
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            generated = self.project / "build" / "generated-resources"
+            main_resources = self.project / "src" / "main" / "resources"
+            generated.mkdir(parents=True)
+            main_resources.mkdir(parents=True)
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={generated}{os.pathsep}{main_resources}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertIn(f"but {(main_resources / 'application.toml').resolve()} does not set", check().detail)
+
     def _native_record(self, venv_dir, dist_info, files):
         site = venv_dir / "lib" / "python3.13" / "site-packages" / dist_info
         site.mkdir(parents=True)

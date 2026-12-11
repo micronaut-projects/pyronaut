@@ -14956,32 +14956,26 @@ def _properties_to_nested(values: dict[str, str]) -> dict[str, object]:
     return nested
 
 
-def _application_resources_dir(project_dir: Path) -> Path:
-    external = _read_external_layout(project_dir)
-    if external is not None and external.get("mainResources"):
-        return Path(external["mainResources"][0])
-    try:
-        layout = _read_pyproject_sources(project_dir)
-        return _resolve_layout_dir(project_dir, layout.resources_dir)
-    except (RuntimeError, ValueError, TypeError):
-        return project_dir / _DEFAULT_RESOURCES_DIR
-
-
 def _read_application_config(project_dir: Path, name: str = "application") -> tuple[dict[str, object], Path | None, list[str]]:
-    """Return the parsed ``<name>.toml``/``.properties`` plus unparsed files."""
-    resources_dir = _application_resources_dir(project_dir)
-    unparsed: list[str] = []
-    toml_file = resources_dir / f"{name}.toml"
-    if toml_file.is_file():
+    """Return the parsed ``<name>.toml``/``.properties`` plus unparsed files.
+
+    Each file is the first of its name on the application's resource roots, in classpath order, as
+    Micronaut reads it.
+    """
+    roots = _launch_resource_roots(project_dir, "run")
+
+    def first(file_name: str) -> Path | None:
+        return next((root / file_name for root in roots if (root / file_name).is_file()), None)
+
+    toml_file = first(f"{name}.toml")
+    if toml_file is not None:
         with toml_file.open("rb") as handle:
             data = _toml_parser(toml_file.name).load(handle)
-        return (data if isinstance(data, dict) else {}), toml_file, unparsed
-    properties_file = resources_dir / f"{name}.properties"
-    if properties_file.is_file():
-        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="utf-8"))), properties_file, unparsed
-    for suffix in (".yml", ".yaml", ".json"):
-        if (resources_dir / f"{name}{suffix}").is_file():
-            unparsed.append(str(resources_dir / f"{name}{suffix}"))
+        return (data if isinstance(data, dict) else {}), toml_file, []
+    properties_file = first(f"{name}.properties")
+    if properties_file is not None:
+        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="utf-8"))), properties_file, []
+    unparsed = [str(found) for suffix in (".yml", ".yaml", ".json") if (found := first(f"{name}{suffix}")) is not None]
     return {}, None, unparsed
 
 
@@ -15540,11 +15534,8 @@ def _native_access_config_target(project_dir: Path, config_file: Path | None) ->
     """The file to add ``allow-native-access`` to: the parsed config, else application.toml."""
     if config_file is not None:
         return config_file
-    try:
-        resources_dir = _resolve_layout_dir(project_dir, _read_pyproject_sources(project_dir).resources_dir)
-    except (RuntimeError, ValueError, TypeError):
-        resources_dir = project_dir / _DEFAULT_RESOURCES_DIR
-    return resources_dir / "application.toml"
+    roots = _launch_resource_roots(project_dir, "run")
+    return (roots[0] if roots else project_dir / _DEFAULT_RESOURCES_DIR) / "application.toml"
 
 
 _NATIVE_ACCESS_CHECKED: set[tuple[Path, str, tuple[str, ...]]] = set()
