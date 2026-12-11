@@ -167,7 +167,7 @@ class PyronautRunMainTest {
     }
 
     @Test
-    void packagedJarResolvesOpenApiViewRoutesFromItsOwnConfiguration() throws Exception {
+    void packagedJarReadsItsOwnAndTheWorkingDirectoryConfigurationOverTheOpenApiViewDefaults() throws Exception {
         // The JAR's own resources, on the launched JVM's class path.
         Path jarResources = tempDir.resolve("packaged-openapi-resources");
         Files.createDirectories(jarResources);
@@ -179,13 +179,10 @@ class PyronautRunMainTest {
         Files.createDirectories(plainDirectory);
         // Micronaut resolves its implicit file:config/ location against the
         // process working directory, which only a new JVM can change, so each
-        // launch runs in its own process from its own directory.
+        // launch runs in its own process from its own directory. A deployment
+        // that mounts ./config beside the JAR relies on that location.
         Path projectDirectory = tempDir.resolve("packaged-cwd-project");
         Files.createDirectories(projectDirectory.resolve("config"));
-        Files.writeString(projectDirectory.resolve("config/application.toml"), """
-            [micronaut.router.static-resources.swagger-ui]
-            mapping = "/elsewhere/**"
-            """, StandardCharsets.UTF_8);
         Files.writeString(projectDirectory.resolve("config/application-dev.toml"), """
             [micronaut.router.static-resources.redoc]
             mapping = "/elsewhere/**"
@@ -197,7 +194,8 @@ class PyronautRunMainTest {
 
         assertEquals("/docs/**", fromPlain.get("micronaut.router.static-resources.swagger-ui.mapping"));
         assertEquals("/redoc/**", fromPlain.get("micronaut.router.static-resources.redoc.mapping"));
-        assertEquals(fromPlain, fromProject);
+        assertEquals("/docs/**", fromProject.get("micronaut.router.static-resources.swagger-ui.mapping"));
+        assertEquals("/elsewhere/**", fromProject.get("micronaut.router.static-resources.redoc.mapping"));
 
         // Configuration the user names explicitly still applies.
         Path explicit = tempDir.resolve("explicit-openapi.toml");
@@ -212,6 +210,26 @@ class PyronautRunMainTest {
         assertEquals("/docs/**", fromExplicit.get("micronaut.router.static-resources.swagger-ui.mapping"));
     }
 
+    @Test
+    void exposesOpenApiViewsWhenOnlyTheEnvironmentVariableSelectsTheDevEnvironment() throws Exception {
+        assertEquals("dev", PyronautRunMain.explicitEnvironments(null, "dev"));
+        assertEquals("test,dev", PyronautRunMain.explicitEnvironments("test", "dev"));
+        assertEquals("", PyronautRunMain.explicitEnvironments(null, null));
+        assertTrue(PyronautRunMain.developmentOpenApiDefaults(PyronautRunMain.explicitEnvironments(null, "prod")).isEmpty());
+
+        // A launch whose only selector is MICRONAUT_ENVIRONMENTS, which Micronaut
+        // reads to activate the environment and its application-dev files.
+        Path jarResources = tempDir.resolve("environment-variable-resources");
+        Files.createDirectories(jarResources);
+        Path workingDirectory = tempDir.resolve("environment-variable-cwd");
+        Files.createDirectories(workingDirectory);
+        Map<String, String> routes = launchPackagedJarProbe(
+            jarResources, workingDirectory, Map.of("MICRONAUT_ENVIRONMENTS", "dev"), PackagedJarRouteProbe.ENVIRONMENT_VARIABLE_ONLY
+        );
+        assertEquals("/swagger-ui/**", routes.get("micronaut.router.static-resources.swagger-ui.mapping"));
+        assertEquals("/redoc/**", routes.get("micronaut.router.static-resources.redoc.mapping"));
+    }
+
     /**
      * Launch {@link PackagedJarRouteProbe} in a new JVM, with the JAR's
      * resources first on its class path and the given working directory, and
@@ -220,20 +238,33 @@ class PyronautRunMainTest {
     private static Map<String, String> launchPackagedJarProbe(Path jarResources,
                                                               Path workingDirectory,
                                                               String... jvmArguments) throws Exception {
+        return launchPackagedJarProbe(jarResources, workingDirectory, Map.of(), null, jvmArguments);
+    }
+
+    private static Map<String, String> launchPackagedJarProbe(Path jarResources,
+                                                              Path workingDirectory,
+                                                              Map<String, String> environment,
+                                                              String probeArgument,
+                                                              String... jvmArguments) throws Exception {
         List<String> command = new java.util.ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.addAll(List.of(jvmArguments));
         command.add("-cp");
         command.add(jarResources.toAbsolutePath() + java.io.File.pathSeparator + System.getProperty("java.class.path"));
         command.add(PackagedJarRouteProbe.class.getName());
+        if (probeArgument != null) {
+            command.add(probeArgument);
+        }
         // output goes to a file, so a probe that hangs cannot block the read before the timeout applies
         Path outputFile = Files.createTempFile("pyronaut-packaged-jar-probe", ".log");
         try {
-            Process process = new ProcessBuilder(command)
+            ProcessBuilder builder = new ProcessBuilder(command)
                 .directory(workingDirectory.toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(outputFile.toFile())
-                .start();
+                .redirectOutput(outputFile.toFile());
+            builder.environment().remove("MICRONAUT_ENVIRONMENTS");
+            builder.environment().putAll(environment);
+            Process process = builder.start();
             boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
             if (!finished) {
                 process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
@@ -261,14 +292,18 @@ class PyronautRunMainTest {
      * Runs the launcher as a packaged JAR in the {@code dev} environment from
      * the process working directory, builds the application context with the
      * launcher's own {@link PyronautRunMain#buildMicronaut} builder, and prints
-     * the OpenAPI view routes it resolves.
+     * the OpenAPI view routes it resolves. With {@link #ENVIRONMENT_VARIABLE_ONLY}
+     * the environment comes from {@code MICRONAUT_ENVIRONMENTS} alone.
      */
     public static final class PackagedJarRouteProbe {
         static final String PREFIX = "ROUTE ";
+        static final String ENVIRONMENT_VARIABLE_ONLY = "--environment-variable-only";
 
         public static void main(String[] args) {
             System.setProperty("pyronaut.packaged.jar", "true");
-            System.setProperty("micronaut.environments", "dev");
+            if (args.length == 0 || !ENVIRONMENT_VARIABLE_ONLY.equals(args[0])) {
+                System.setProperty("micronaut.environments", "dev");
+            }
             PyronautRunMain runMain = new PyronautRunMain(
                 new PyprojectModelReader(),
                 classLoader -> { },

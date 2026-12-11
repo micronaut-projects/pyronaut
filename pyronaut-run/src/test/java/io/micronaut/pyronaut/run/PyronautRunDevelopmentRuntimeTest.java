@@ -9,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -64,7 +63,7 @@ class PyronautRunDevelopmentRuntimeTest {
         };
 
         boolean block = runMain.launch(project, new PyronautRunMain.ResolvedProjectLayout(classes, List.of()), model,
-            new PyronautRunMain.ApplicationArgs(Boolean.TRUE, List.of("--flag"), false, Map.of()));
+            new PyronautRunMain.ApplicationArgs(Boolean.TRUE, List.of("--flag"), false));
 
         assertTrue(block);
         assertEquals(List.of(List.of("--flag")), developmentArgs);

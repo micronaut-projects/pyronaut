@@ -47,6 +47,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -57,6 +58,7 @@ import java.util.stream.Stream;
 public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
+    private static final String MICRONAUT_ENVIRONMENTS_VARIABLE = "MICRONAUT_ENVIRONMENTS";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
     private static final String DEFAULT_CONFIG_DIR = "config";
@@ -64,7 +66,6 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String MICRONAUT_PYTHON_ENABLED = "micronaut.python.enabled";
     private static final String PYTHON_ENABLED_MARKER = "META-INF/pyronaut/python-enabled";
     private static final String PACKAGED_JAR_PROPERTY = "pyronaut.packaged.jar";
-    private static final String PACKAGED_JAR_CONFIG_LOCATION = "classpath:/";
     private static final String APPLICATION_CLASSES_INDEX = "META-INF/pyronaut/application-classes.idx";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
     /**
@@ -215,7 +216,7 @@ public class PyronautRunMain implements Callable<Integer> {
                     model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
                     appArgs,
                     verboseLogger != null,
-                    developmentOpenApiDefaults(System.getProperty(MICRONAUT_ENVIRONMENTS, ""))
+                    developmentOpenApiDefaults(explicitEnvironments(System.getProperty(MICRONAUT_ENVIRONMENTS), System.getenv(MICRONAUT_ENVIRONMENTS_VARIABLE)))
             );
             if (launch(root, layout, model, applicationArgs)) {
                 blockUntilInterrupted();
@@ -395,7 +396,7 @@ public class PyronautRunMain implements Callable<Integer> {
      * configuration the application supplies, in any file, format or
      * environment-specific variant, overrides them key by key.
      *
-     * @param environments the value of {@code micronaut.environments}
+     * @param environments the environments the application was explicitly started in, comma-separated
      * @return the default properties, empty outside the {@code dev} environment
      */
     static Map<String, Object> developmentOpenApiDefaults(String environments) {
@@ -413,6 +414,22 @@ public class PyronautRunMain implements Callable<Integer> {
         defaults.put(OPENAPI_REDOC_PATHS, List.of("classpath:META-INF/swagger/views/redoc"));
         defaults.put(OPENAPI_REDOC_MAPPING, "/redoc/**");
         return Collections.unmodifiableMap(defaults);
+    }
+
+    /**
+     * The environments an application is explicitly started in, as Micronaut collects them from the
+     * {@code micronaut.environments} system property and the {@code MICRONAUT_ENVIRONMENTS} environment
+     * variable. Micronaut never deduces the {@code dev} environment, so these are the only places it
+     * can come from for a launched application.
+     *
+     * @param property the value of the {@code micronaut.environments} system property, or null
+     * @param variable the value of the {@code MICRONAUT_ENVIRONMENTS} environment variable, or null
+     * @return the environment names, comma-separated
+     */
+    static String explicitEnvironments(String property, String variable) {
+        return Stream.of(property, variable)
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(","));
     }
 
     /**
@@ -471,14 +488,6 @@ public class PyronautRunMain implements Callable<Integer> {
      * Create the application builder from the launcher's arguments, banner
      * setting, and default properties.
      *
-     * <p>A packaged JAR searches only its classpath for application
-     * configuration. Micronaut otherwise also reads {@code ./config} relative
-     * to the process working directory, so launching the JAR from inside a
-     * project would let that project's files replace the JAR's own
-     * configuration. Files named by {@code micronaut.config.files} or
-     * {@code MICRONAUT_CONFIG_FILES}, environment variables and system
-     * properties are separate property sources and still apply.
-     *
      * @param applicationArgs the application arguments
      * @return the application builder
      */
@@ -486,9 +495,6 @@ public class PyronautRunMain implements Callable<Integer> {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
         applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
-        if (isPackagedJar()) {
-            micronaut.overrideConfigLocations(PACKAGED_JAR_CONFIG_LOCATION);
-        }
         return micronaut;
     }
 
@@ -681,6 +687,17 @@ public class PyronautRunMain implements Callable<Integer> {
      * @param defaultProperties Properties the application starts with at the lowest priority
      */
     public record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose, Map<String, Object> defaultProperties) {
+
+        /**
+         * The arguments an application is started with, without default properties.
+         *
+         * @param bannerEnabled Whether the banner is shown
+         * @param appArgs The command line arguments
+         * @param verbose Whether verbose logging was requested
+         */
+        public ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+            this(bannerEnabled, appArgs, verbose, Map.of());
+        }
     }
 
     @FunctionalInterface
