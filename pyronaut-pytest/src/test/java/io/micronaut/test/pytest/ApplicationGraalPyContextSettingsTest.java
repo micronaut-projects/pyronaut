@@ -15,6 +15,8 @@
  */
 package io.micronaut.test.pytest;
 
+import io.micronaut.context.env.EnvironmentPropertySource;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.context.python.PythonContextRuntime;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +34,7 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,6 +44,7 @@ class ApplicationGraalPyContextSettingsTest {
 
     private static final List<String> PROPERTIES = List.of(
         "graalpy.context.allow-native-access",
+        "graalpy.context.allow-create-thread",
         "graalpy.context.host-class-lookup",
         "graalpy.context.options.python.WarnExperimentalFeatures"
     );
@@ -94,6 +98,66 @@ class ApplicationGraalPyContextSettingsTest {
 
             assertEquals(Map.of("allow-native-access", true, "allow-create-thread", false), settings.flags());
         }
+    }
+
+    @Test
+    void readsTheConfigurationFilesOfEveryActiveEnvironment() throws Exception {
+        assertEquals(List.of("test"), ApplicationGraalPyContextSettings.activeEnvironments(null, null));
+        assertEquals(List.of("test", "ci", "integration"), ApplicationGraalPyContextSettings.activeEnvironments("ci", " integration,test"));
+
+        Path config = Files.createDirectories(tempDir.resolve("profiles"));
+        Files.writeString(config.resolve("application-test.properties"), "graalpy.context.allow-create-thread=false\n");
+        Files.writeString(config.resolve("application-integration.properties"), """
+            graalpy.context.allow-native-access=true
+            graalpy.context.allow-create-thread=true
+            """);
+
+        try (var classLoader = new java.net.URLClassLoader(new java.net.URL[]{config.toUri().toURL()}, getClass().getClassLoader())) {
+            var testOnly = ApplicationGraalPyContextSettings.read(classLoader, List.of("test"), environmentVariables(Map.of()));
+            assertEquals(Map.of("allow-create-thread", false), testOnly.flags());
+
+            // MICRONAUT_ENVIRONMENTS=integration: its file applies, above the test file
+            var integration = ApplicationGraalPyContextSettings.read(
+                classLoader, ApplicationGraalPyContextSettings.activeEnvironments(null, "integration"), environmentVariables(Map.of())
+            );
+            assertEquals(Map.of("allow-native-access", true, "allow-create-thread", true), integration.flags());
+        }
+    }
+
+    @Test
+    void appliesSystemPropertiesOverEnvironmentVariablesOverConfigurationFiles() throws Exception {
+        Path config = Files.createDirectories(tempDir.resolve("precedence"));
+        Files.writeString(config.resolve("application.properties"), """
+            graalpy.context.allow-native-access=false
+            graalpy.context.allow-create-thread=false
+            """);
+        System.setProperty("graalpy.context.allow-native-access", "true");
+
+        try (var classLoader = new java.net.URLClassLoader(new java.net.URL[]{config.toUri().toURL()}, getClass().getClassLoader())) {
+            var settings = ApplicationGraalPyContextSettings.read(classLoader, List.of("test"), environmentVariables(Map.of(
+                "graalpy.context.allow-native-access", "false",
+                "graalpy.context.allow-create-thread", "true"
+            )));
+
+            assertEquals(Map.of("allow-native-access", true, "allow-create-thread", true), settings.flags());
+        }
+    }
+
+    @Test
+    void failsWhenAnEnvironmentConfigurationFileCannotBeRead() throws Exception {
+        Path config = Files.createDirectories(tempDir.resolve("malformed"));
+        Files.writeString(config.resolve("application.properties"), "graalpy.context.allow-native-access=true\n");
+        Files.writeString(config.resolve("application-test.toml"), "[graalpy.context\nallow-native-access = \"unclosed\n");
+
+        try (var classLoader = new java.net.URLClassLoader(new java.net.URL[]{config.toUri().toURL()}, getClass().getClassLoader())) {
+            var error = assertThrows(IllegalStateException.class,
+                () -> ApplicationGraalPyContextSettings.read(classLoader, List.of("test"), environmentVariables(Map.of())));
+            assertTrue(error.getMessage().contains("graalpy.context.* settings"), error.getMessage());
+        }
+    }
+
+    private static PropertySource environmentVariables(Map<String, Object> values) {
+        return PropertySource.of("env", values, EnvironmentPropertySource.POSITION);
     }
 
     @Test

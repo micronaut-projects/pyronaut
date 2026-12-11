@@ -19,6 +19,7 @@ import io.micronaut.context.env.ActiveEnvironment;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.env.EnvironmentPropertySource;
 import io.micronaut.context.env.PropertiesPropertySourceLoader;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.context.env.PropertySourceLoader;
 import io.micronaut.context.env.PropertySourcePropertyResolver;
 import io.micronaut.context.env.SystemPropertiesPropertySource;
@@ -27,6 +28,7 @@ import io.micronaut.context.python.GraalPyContextCustomizer;
 import io.micronaut.context.python.GraalPyContextFactory;
 import io.micronaut.context.python.PythonContextRuntime;
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.core.order.OrderUtil;
 import io.micronaut.core.io.ResourceLoader;
 import io.micronaut.core.io.scan.ClassPathResourceLoader;
 import io.micronaut.core.io.service.SoftServiceLoader;
@@ -35,13 +37,14 @@ import io.micronaut.core.type.Argument;
 import io.micronaut.core.value.PropertyResolver;
 import io.micronaut.core.util.StringUtils;
 import org.graalvm.polyglot.Context;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
@@ -56,8 +59,10 @@ import java.util.function.Predicate;
  * {@link GraalPyContextFactory#bootstrapReusableContext(ClassLoader, Map, String)} builds the test
  * context with default settings: native access stays off and {@code host-class-lookup} is ignored,
  * although the application honours both. This class reads the same properties (the
- * {@code application} and {@code application-test} configuration files, system properties and
- * environment variables) without an application context, so no bean or context configurer runs,
+ * {@code application} configuration files and those of each active environment, {@code test} and
+ * any named by {@code micronaut.environments} or {@code MICRONAUT_ENVIRONMENTS}, then environment
+ * variables and system properties, in Micronaut's order) without an application context, so no
+ * bean or context configurer runs,
  * and applies them through the {@link GraalPyContextCustomizer} hook, which Core runs for every
  * context it builds.
  * <p>
@@ -80,7 +85,6 @@ public final class ApplicationGraalPyContextSettings implements GraalPyContextCu
         "allow-inner-context-options", Context.Builder::allowInnerContextOptions,
         "use-system-exit", Context.Builder::useSystemExit
     );
-    private static final Logger LOG = LoggerFactory.getLogger(ApplicationGraalPyContextSettings.class);
     /** Package prefixes Core always keeps visible when host-class-lookup is set. */
     private static final List<String> FRAMEWORK_PACKAGES = List.of("java.", "jakarta.", "io.micronaut.");
     private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean", "byte", "char", "short", "int", "long", "float", "double", "void");
@@ -129,40 +133,85 @@ public final class ApplicationGraalPyContextSettings implements GraalPyContextCu
     }
 
     static Settings read(ClassLoader classLoader) {
+        return read(
+            classLoader,
+            activeEnvironments(System.getProperty(Environment.ENVIRONMENTS_PROPERTY), System.getenv(Environment.ENVIRONMENTS_ENV)),
+            new EnvironmentPropertySource()
+        );
+    }
+
+    /**
+     * Read the settings, failing when the configuration cannot be read: a test run that went on
+     * with default settings would hide the error behind import failures.
+     *
+     * @param classLoader The class loader that resolves the configuration files
+     * @param environments The active environments, lowest priority first
+     * @param environmentVariables The environment variable property source
+     * @return The settings
+     */
+    static Settings read(ClassLoader classLoader, List<String> environments, PropertySource environmentVariables) {
         try {
-            return Settings.from(configuration(classLoader));
+            return Settings.from(configuration(classLoader, environments, environmentVariables));
         } catch (RuntimeException e) {
-            LOG.warn("Could not read the {}.* settings for the test GraalPy context; using the defaults: {}", PREFIX, e.getMessage());
-            LOG.debug("Configuration read failure", e);
-            return Settings.EMPTY;
+            throw new IllegalStateException(
+                "Could not read the " + PREFIX + ".* settings of the application configuration for the test GraalPy context: " + e.getMessage(), e
+            );
         }
     }
 
     /**
-     * The configuration files, system properties and environment variables an application
-     * started in the {@code test} environment reads, without starting one. The Test Resources
-     * client's loader is skipped: it would ask the Test Resources server to resolve properties
-     * that have nothing to do with the GraalPy context.
+     * The environments an application started for tests is active in, as Micronaut collects them:
+     * the deduced {@code test} environment, then those named by the {@code micronaut.environments}
+     * system property and the {@code MICRONAUT_ENVIRONMENTS} environment variable. Later
+     * environments take precedence.
+     *
+     * @param property The value of {@code micronaut.environments}, or null
+     * @param variable The value of {@code MICRONAUT_ENVIRONMENTS}, or null
+     * @return The environment names, lowest priority first
      */
-    private static PropertyResolver configuration(ClassLoader classLoader) {
-        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver();
+    static List<String> activeEnvironments(String property, String variable) {
+        Set<String> names = new LinkedHashSet<>();
+        names.add(Environment.TEST);
+        Arrays.asList(property, variable).stream()
+            .filter(StringUtils::isNotEmpty)
+            .flatMap(value -> Arrays.stream(value.split(",")))
+            .map(String::trim)
+            .filter(StringUtils::isNotEmpty)
+            .forEach(names::add);
+        return List.copyOf(names);
+    }
+
+    /**
+     * The configuration files, environment variables and system properties an application
+     * started in the given environments reads, without starting one, resolved in Micronaut's
+     * property source order. The Test Resources client's loader is skipped: it would ask the
+     * Test Resources server to resolve properties that have nothing to do with the GraalPy context.
+     */
+    private static PropertyResolver configuration(ClassLoader classLoader, List<String> environments, PropertySource environmentVariables) {
         ResourceLoader resources = ClassPathResourceLoader.defaultLoader(classLoader);
-        ActiveEnvironment test = ActiveEnvironment.of(Environment.TEST, 0);
         // the loaders Micronaut's environment uses: YAML and properties built in, TOML and others as services
         List<PropertySourceLoader> loaders = new ArrayList<>(List.of(
             new YamlPropertySourceLoader(false),
             new PropertiesPropertySourceLoader(false)
         ));
         loaders.addAll(SoftServiceLoader.load(PropertySourceLoader.class, classLoader).collectAll());
+        List<PropertySource> sources = new ArrayList<>();
         for (PropertySourceLoader loader : loaders) {
             if (!loader.isEnabled() || loader.getClass().getName().startsWith("io.micronaut.testresources.")) {
                 continue;
             }
-            loader.load(Environment.DEFAULT_NAME, resources).ifPresent(resolver::addPropertySource);
-            loader.loadEnv(Environment.DEFAULT_NAME, resources, test).ifPresent(resolver::addPropertySource);
+            loader.load(Environment.DEFAULT_NAME, resources).ifPresent(sources::add);
+            for (int priority = 0; priority < environments.size(); priority++) {
+                loader.loadEnv(Environment.DEFAULT_NAME, resources, ActiveEnvironment.of(environments.get(priority), priority))
+                    .ifPresent(sources::add);
+            }
         }
-        resolver.addPropertySource(new SystemPropertiesPropertySource());
-        resolver.addPropertySource(new EnvironmentPropertySource());
+        sources.add(Objects.requireNonNull(environmentVariables));
+        sources.add(new SystemPropertiesPropertySource());
+        // a later source overrides an earlier one, so add them as Micronaut processes them: by order
+        OrderUtil.sort(sources);
+        PropertySourcePropertyResolver resolver = new PropertySourcePropertyResolver();
+        sources.forEach(resolver::addPropertySource);
         return resolver;
     }
 
@@ -213,7 +262,6 @@ public final class ApplicationGraalPyContextSettings implements GraalPyContextCu
                     Map<String, String> options,
                     Map<String, String> environmentVariables,
                     List<String> hostClassLookup) {
-        static final Settings EMPTY = new Settings(Map.of(), Map.of(), Map.of(), List.of());
 
         static Settings from(PropertyResolver environment) {
             Map<String, Boolean> flags = new LinkedHashMap<>();
