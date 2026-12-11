@@ -239,7 +239,7 @@ Micronaut application model.</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Get("/")
+@http.get("/")
 def index() -&gt; dict[str, str]:
     return {"Hello": "World"}</code></pre>
 </div>
@@ -1052,7 +1052,7 @@ library guidance.</p>
 <div class="sectionbody">
 <div class="paragraph">
 <p>An HTTP route maps an HTTP method and path to a Python function. This example declares a module-level route function; it
-does not define a controller class annotated with <code>@http.Controller</code>.</p>
+does not define a controller class annotated with <code>@http.controller</code>.</p>
 </div>
 <div class="paragraph">
 <p><code>src/main.py</code> configures logging. Leave it in place and create <code>src/hello_pyronaut/controllers.py</code> with:</p>
@@ -1062,15 +1062,15 @@ does not define a controller class annotated with <code>@http.Controller</code>.
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Get(value="/", produces=http.TEXT_PLAIN)
+@http.get(value="/", produces=http.TEXT_PLAIN)
 def index() -&gt; str:
     return "Hello from Pyronaut"</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The <code>@http.Get</code> decorator maps <code>GET /</code> to the <code>index</code> function. <code>pyronaut.http</code> is one of the Pyronaut facades, which
+<p>The <code>@http.get</code> decorator maps <code>GET /</code> to the <code>index</code> function. <code>pyronaut.http</code> is one of the Pyronaut facades, which
 gather Micronaut&#8217;s annotations and types into a few Python modules; see <a href="#facades">Pyronaut Facades</a>. Group routes in a
-<code>@http.Controller</code> class when they share a prefix or need injected services. See <a href="#httpApis">Building HTTP APIs</a> for more options.</p>
+<code>@http.controller</code> class when they share a prefix or need injected services. See <a href="#httpApis">Building HTTP APIs</a> for more options.</p>
 </div>
 </div>
 </div>
@@ -1257,19 +1257,19 @@ runtime and JUnit 5 integration, so it does not require a project virtual enviro
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Get("/")
+@http.get("/")
 def read_root() -&gt; dict:
     return {"Hello": "World"}
 
 
-@http.Get("/items/{item_id}")
+@http.get("/items/{item_id}")
 def read_item(item_id: int, q: str | None = None) -&gt; dict:
     return {"item_id": item_id, "q": q}</code></pre>
 </div>
 </div>
 <div class="paragraph">
 <p><code>from pyronaut import http</code> imports the <code>pyronaut.http</code> facade, which gathers Micronaut&#8217;s HTTP annotations and types in
-one module (see <a href="#facades">Pyronaut Facades</a>). The <code>@http.Get</code> decorators declare two HTTP <code>GET</code> operations. The <code>item_id: int</code> type hint tells Pyronaut to convert and
+one module (see <a href="#facades">Pyronaut Facades</a>). The <code>@http.get</code> decorators declare two HTTP <code>GET</code> operations. The <code>item_id: int</code> type hint tells Pyronaut to convert and
 validate the path value as an integer. Because <code>q</code> defaults to <code>None</code>, it is optional.</p>
 </div>
 </div>
@@ -1396,7 +1396,7 @@ from typing import Annotated
 from pyronaut import http, serde, validation
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Item:
     name: Annotated[str, validation.NotBlank]
@@ -1404,17 +1404,17 @@ class Item:
     is_offer: bool | None = None
 
 
-@http.Get("/")
+@http.get("/")
 def read_root() -&gt; dict:
     return {"Hello": "World"}
 
 
-@http.Get("/items/{item_id}")
+@http.get("/items/{item_id}")
 def read_item(item_id: int, q: str | None = None) -&gt; dict:
     return {"item_id": item_id, "q": q}
 
 
-@http.Put("/items/{item_id}")
+@http.put("/items/{item_id}")
 def update_item(
     item_id: int,
     item: Annotated[Item, http.Body, validation.Valid],
@@ -1423,10 +1423,10 @@ def update_item(
 </div>
 </div>
 <div class="paragraph">
-<p><code>Item</code> is a standard Python dataclass. <code>@serde.Serdeable</code> enables generated JSON serialization, while <code>validation.Valid</code>,
+<p><code>Item</code> is a standard Python dataclass. <code>@serde.serdeable</code> enables generated JSON serialization, while <code>validation.Valid</code>,
 <code>validation.NotBlank</code>, and <code>validation.Positive</code> apply Micronaut Validation to the request body.
 The HTTP operations remain module-level functions. <code>validation.Valid</code> enables validation for the request body, so an explicit
-<code>@validation.Validated</code> declaration is not needed. This example does not require reflection or a Pydantic model.</p>
+<code>@validation.validated</code> declaration is not needed. This example does not require reflection or a Pydantic model.</p>
 </div>
 <div class="paragraph">
 <p>The development server reloads the application automatically. Verify the new <code>PUT</code> operation:</p>
@@ -1648,16 +1648,16 @@ name = "hello-pyronaut"</code></pre>
 <div class="listingblock">
 <div class="title">src/hello_pyronaut/main.py</div>
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from micronaut.http.annotation import Get
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@Get("/")
+@http.get("/")
 def read_root() -&gt; dict:
     return {"Hello": "World"}</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p><code>controllers.py</code> groups the item routes in a <code>@Controller</code> class, which puts them under a common <code>/items</code> prefix. A
+<p><code>controllers.py</code> groups the item routes in a <code>@http.controller</code> class, which puts them under a common <code>/items</code> prefix. A
 controller class is also where you would receive services through <code><em>init</em></code>; see
 <a href="#dependencyInjection">Dependency Injection</a>.</p>
 </div>
@@ -1667,28 +1667,25 @@ controller class is also where you would receive services through <code><em>init
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from dataclasses import dataclass
 from typing import Annotated
 
-from jakarta.validation import Valid
-from jakarta.validation.constraints import NotBlank, Positive
-from micronaut.http.annotation import Body, Controller, Get, Put
-from micronaut.serde.annotation import Serdeable
+from pyronaut import http, serde, validation
 
 
-@Serdeable
+@serde.serdeable
 @dataclass
 class Item:
-    name: Annotated[str, NotBlank]
-    price: Annotated[float, Positive]
+    name: Annotated[str, validation.NotBlank]
+    price: Annotated[float, validation.Positive]
     is_offer: bool | None = None
 
 
-@Controller("/items")
+@http.controller("/items")
 class ItemController:
-    @Get("/{item_id}")
+    @http.get("/{item_id}")
     def read_item(self, item_id: int, q: str | None = None) -&gt; dict:
         return {"item_id": item_id, "q": q}
 
-    @Put("/{item_id}")
-    def update_item(self, item_id: int, item: Annotated[Item, Body, Valid]) -&gt; dict:
+    @http.put("/{item_id}")
+    def update_item(self, item_id: int, item: Annotated[Item, http.Body, validation.Valid]) -&gt; dict:
         return {"item_name": item.name, "item_id": item_id}</code></pre>
 </div>
 </div>
@@ -1878,19 +1875,19 @@ Python module that gathers the types of several Java packages under one name. Th
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Get(value="/", produces=http.TEXT_PLAIN)
+@http.get(value="/", produces=http.TEXT_PLAIN)
 def index() -&gt; str:
     return "Hello from Pyronaut"</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The compiler resolves <code>http.Get</code> to <code>io.micronaut.http.annotation.Get</code>, so the generated code and runtime behavior are
+<p>The compiler resolves <code>http.get</code> to <code>io.micronaut.http.annotation.Get</code>, so the generated code and runtime behavior are
 identical to the direct import. The rest of this guide uses facades where one covers the type and direct imports
 otherwise; the two styles mix freely. See <a href="#facades">Pyronaut Facades</a> for the full list.</p>
 </div>
 <div class="paragraph">
-<p>Pass annotation members as keyword arguments, for example <code>@http.Get(value="/", produces="text/plain")</code>, or pass a single
-positional argument for the <code>value</code> member, as in <code>@http.Get("/")</code>.</p>
+<p>Pass annotation members as keyword arguments, for example <code>@http.get(value="/", produces="text/plain")</code>, or pass a single
+positional argument for the <code>value</code> member, as in <code>@http.get("/")</code>.</p>
 </div>
 <div class="paragraph">
 <p>Put a decorator where the Micronaut guide puts the annotation. A decorator on a class configures the whole class, and a
@@ -1901,9 +1898,9 @@ decorator on a function or method configures that function:</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Controller("/books")  # applies to the class: every route in it starts with /books
+@http.controller("/books")  # applies to the class: every route in it starts with /books
 class BookController:
-    @http.Get("/{isbn}")    # applies to this method: GET /books/{isbn}
+    @http.get("/{isbn}")    # applies to this method: GET /books/{isbn}
     def show(self, isbn: str) -&gt; str: ...</code></pre>
 </div>
 </div>
@@ -1931,16 +1928,18 @@ to pass members.</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_why_the_decorators_are_capitalized">Why the decorators are capitalized</h3>
+<h3 id="_decorator_names">Decorator names</h3>
 <div class="paragraph">
-<p>Each decorator imported from a Micronaut package is a Micronaut annotation and keeps the annotation&#8217;s exact name.
-Java names classes, annotations included, in CapitalizedWords. <code>@Get</code> is the annotation
-<code>io.micronaut.http.annotation.Get</code>, so its name, its arguments, and its documentation are the ones in the Micronaut
-guide and API reference.</p>
+<p>The facades export each annotation under a snake_case name, the usual spelling of a Python decorator, as well as under
+its Java name: <code>@http.get("/")</code> and <code>@http.Get("/")</code> resolve to the same annotation, as do <code>@serde.serdeable</code> and
+<code>@serde.Serdeable</code>. This guide uses the snake_case names for decorators. See
+<a href="#snakeCaseDecorators">Snake_case decorator names</a> for the few annotations that keep only their Java name, such as <code>@scheduling.Async</code>.</p>
 </div>
 <div class="paragraph">
-<p>The Pyronaut facades also provide snake_case aliases for annotations. For example, <code>@http.get("/")</code> and
-<code>@http.Get("/")</code> resolve to the same annotation.</p>
+<p>A decorator imported directly from a Micronaut package keeps the annotation&#8217;s exact name, because it is the Java type.
+Java names classes, annotations included, in CapitalizedWords: <code>@Get</code> is the annotation
+<code>io.micronaut.http.annotation.Get</code>. Either way, the arguments and the documentation are the ones in the Micronaut guide
+and API reference.</p>
 </div>
 <div class="paragraph">
 <p>Python modules can shadow Java package names. For example, use <code>pyronaut.micrometer</code> or
@@ -1967,7 +1966,7 @@ name. Pyronaut removes the trailing underscore when mapping it back to the corre
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Error(global_=True)     # Java member: global
+@http.error(global_=True)     # Java member: global
 def handle(request, error):
     ...</code></pre>
 </div>
@@ -2001,10 +2000,37 @@ examples use it for reactive types such as <code>Mono</code> and <code>Publisher
 shadow a Python module.</p>
 </div>
 <div class="paragraph">
-<p>Use Java objects from Python by calling Java-named methods such as <code>response.getHeaders()</code>, indexing Java lists and maps,
-and iterating over Java collections. Python <code>str</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>list</code>, <code>dict</code>, <code>datetime</code>, and <code>uuid.UUID</code>
-values convert to matching Java types when passed to Java code. See
-<a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a> to declare dependencies.</p>
+<p>Use Java objects from Python by calling their methods, indexing Java lists and maps, and iterating over Java
+collections. Python <code>str</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>list</code>, <code>dict</code>, <code>datetime</code>, and <code>uuid.UUID</code> values convert to
+matching Java types when passed to Java code. See <a href="#usingPackagesJavaLibraries">Using Python Packages and Java Libraries</a>
+to declare dependencies.</p>
+</div>
+<div class="sect2">
+<h3 id="javaMembers">Java members in Python style</h3>
+<div class="paragraph">
+<p>The methods of a Java object also answer to their snake_case names, and its getters read as properties:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">port = server.port                         # server.getPort()
+names = environment.active_names           # environment.getActiveNames()
+running = context.running                  # context.isRunning()
+request.basic_auth("user", "password")     # request.basicAuth("user", "password")</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A public instance method <code>getX()</code> or boolean <code>isX()</code> without arguments becomes the read-only property <code>x</code>. Every other
+instance method gets a snake_case name that calls the same Java method, with the same overloads. The Java names keep
+working, and this guide uses the Python names.</p>
+</div>
+<div class="paragraph">
+<p>These names are registered when the compiler sees the Java type: through an <code>import</code> (directly or through a facade), a
+type hint or a Java base class, and for the types the methods of those types return. A type obtained only with
+<code>java.type(&#8230;&#8203;)</code> keeps its Java member names, so prefer <code>from reactor.core.publisher import Flux</code> to
+<code>java.type("reactor.core.publisher.Flux")</code>. Static methods keep their Java names, as in <code>Duration.ofSeconds(5)</code> and
+<code>http.notFound()</code>. A name is left out when it would be ambiguous, for example when a type declares both <code>getURL()</code> and
+<code>getUrl()</code>.</p>
+</div>
 </div>
 </div>
 </div>
@@ -2019,13 +2045,13 @@ compiler generates Java classes and metadata for:</p>
 <div class="ulist">
 <ul>
 <li>
-<p>Bean definitions describing how to construct each <code>@context.Singleton</code>, <code>@http.Controller</code> or <code>@context.Factory</code> and which dependencies to inject.</p>
+<p>Bean definitions describing how to construct each <code>@context.singleton</code>, <code>@http.controller</code> or <code>@context.factory</code> and which dependencies to inject.</p>
 </li>
 <li>
 <p>Route metadata for every HTTP method decorator, including how to bind each parameter.</p>
 </li>
 <li>
-<p>Serializers and deserializers for <code>@serde.Serdeable</code> dataclasses.</p>
+<p>Serializers and deserializers for <code>@serde.serdeable</code> dataclasses.</p>
 </li>
 <li>
 <p>Validation metadata for <code>jakarta.validation</code> constraints.</p>
@@ -2096,7 +2122,7 @@ from typing import Annotated
 from pyronaut import serde, validation
 
 
-@serde.Serdeable                                                         <i class="conum" data-value="1"></i><b>(1)</b>
+@serde.serdeable                                                         <i class="conum" data-value="1"></i><b>(1)</b>
 @dataclass
 class Person:
     name: Annotated[str, validation.NotBlank, validation.Size(min=1, max=30)]  <i class="conum" data-value="2"></i><b>(2)</b>
@@ -2108,7 +2134,7 @@ class Person:
 <table>
 <tr>
 <td><i class="conum" data-value="1"></i><b>1</b></td>
-<td><code>@serde.Serdeable</code> asks Micronaut Serialization to generate a JSON encoder and decoder for the class.</td>
+<td><code>@serde.serdeable</code> asks Micronaut Serialization to generate a JSON encoder and decoder for the class.</td>
 </tr>
 <tr>
 <td><i class="conum" data-value="2"></i><b>2</b></td>
@@ -2119,6 +2145,11 @@ class Person:
 <td><code>serde.JsonProperty</code> (Jackson&#8217;s <code>JsonProperty</code>) renames the attribute in JSON to <code>person_age</code>.</td>
 </tr>
 </table>
+</div>
+<div class="paragraph">
+<p>The compiler introspects every dataclass, so validation and the other Micronaut features that read a class&#8217;s properties
+work without an explicit <code>@context.introspected</code>. <code>ClassVar</code> attributes are not properties and are left out.
+Introspection does not make a class serializable: JSON still needs <code>@serde.serdeable</code>.</p>
 </div>
 <div class="paragraph">
 <p>Processing produces a serializer that writes <code>{"name": &#8230;&#8203;, "person_age": &#8230;&#8203;}</code>, a validator that enforces the
@@ -2195,24 +2226,24 @@ from typing import Annotated
 from pyronaut import context, http, serde, validation
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Book:
     title: Annotated[str, validation.NotBlank]
 
 
-@context.Singleton
+@context.singleton
 class BookService:
     def save(self, book: Book) -&gt; Book:
         return book
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
     def __init__(self, service: BookService):
         self.service = service
 
-    @http.Post("/")
+    @http.post("/")
     def save(self, book: Annotated[Book, http.Body, validation.Valid]) -&gt; http.HttpResponse[Book]:
         return http.created(self.service.save(book))</code></pre>
 </div>
@@ -2222,11 +2253,53 @@ class BookController:
 <div class="sectionbody">
 <div class="paragraph">
 <p>A facade name is an alias, not a wrapper. During processing the compiler resolves each facade member to the original
-Java type, so <code>http.Get</code> is <code>io.micronaut.http.annotation.Get</code> and <code>context.Singleton</code> is <code>jakarta.inject.Singleton</code>.
+Java type, so <code>http.get</code> is <code>io.micronaut.http.annotation.Get</code> and <code>context.singleton</code> is <code>jakarta.inject.Singleton</code>.
 The generated code, the runtime behavior and the line numbers in stack traces are the same as with direct imports.
 At build time the compiler also writes each facade the application imports as a small Python module (for example
 <code>pyronaut/http/<em>init</em>.py</code>) whose names resolve to the Java types on first use.</p>
 </div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="snakeCaseDecorators">Snake_case decorator names</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Python decorators are conventionally lower case, so a facade exports each annotation twice: under its Java name and
+under its snake_case name. <code>@http.get</code> and <code>@http.Get</code> apply the same annotation, as do <code>@serde.serdeable</code> and
+<code>@serde.Serdeable</code>, <code>@context.configuration_properties</code> and <code>@context.ConfigurationProperties</code>, or
+<code>@scheduling.execute_on</code> and <code>@scheduling.ExecuteOn</code>. This guide writes decorators in snake_case and keeps the Java
+spelling for the annotations used as <code>Annotated</code> metadata, such as <code>Annotated[str, validation.NotBlank]</code>, where they
+read like types. Both spellings are accepted everywhere.</p>
+</div>
+<div class="paragraph">
+<p>A few annotations have no snake_case name, because it would hide something else, and keep their Java spelling:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>the name is already taken in the facade, for example <code>@http.Status</code>, since <code>http.status</code> is the module of status codes</p>
+</li>
+<li>
+<p>the name is a Python keyword, for example <code>@scheduling.Async</code></p>
+</li>
+<li>
+<p>the name is a Python builtin, for example <code>context.Property</code>, since importing <code>property</code> would shadow the builtin</p>
+</li>
+<li>
+<p>two annotations of the facade have the same snake_case name</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>The snake_case names belong to the facades. A direct import keeps the Java name, as in
+<code>from micronaut.http.annotation import Get</code>. Annotation members also keep their Java spelling, for example
+<code>@scheduling.scheduled(fixedRate="10m")</code>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_direct_imports">Direct imports</h2>
+<div class="sectionbody">
 <div class="paragraph">
 <p>Direct imports keep working. <code>from micronaut.http.annotation import Get</code> and <code>from jakarta.inject import Singleton</code> are
 still valid, and one module can mix both styles, for example to import a type that no facade covers, such as
@@ -2258,15 +2331,15 @@ Micronaut Data among the project dependencies.</p>
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>from pyronaut import http</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Get</code>, <code>http.HttpResponse</code>. This is the recommended form.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.get</code>, <code>http.HttpResponse</code>. This is the recommended form.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>import pyronaut.http as http</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Get</code>. Equivalent to the form above.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.get</code>. Equivalent to the form above.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>from pyronaut.http import Get, ok</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@Get</code>, <code>ok(&#8230;&#8203;)</code>. Convenient for small modules.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>from pyronaut.http import get, ok</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@get</code>, <code>ok(&#8230;&#8203;)</code>. Convenient for small modules.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>from pyronaut.http import *</code></p></td>
@@ -2276,18 +2349,22 @@ Micronaut Data among the project dependencies.</p>
 </table>
 <div class="paragraph">
 <p><code>import pyronaut.http</code> on its own binds the name <code>pyronaut</code>, not <code>http</code>, so the members are only reachable as
-<code>pyronaut.http.Get</code>. Writing <code>http.Get</code> after <code>import pyronaut.http</code> is an error, and the compiler reports it during
+<code>pyronaut.http.get</code>. Writing <code>http.get</code> after <code>import pyronaut.http</code> is an error, and the compiler reports it during
 processing.</p>
 </div>
 <div class="paragraph">
 <p><code>pyronaut.http.client</code> is also reachable from the HTTP facade as <code>http.client</code>, so <code>from pyronaut import http</code> is enough
-to write <code>@http.client.Client("https://api.example.com")</code>.</p>
+to write <code>@http.client.client("https://api.example.com")</code>.</p>
 </div>
 </div>
 </div>
 <div class="sect1">
 <h2 id="_available_facades">Available facades</h2>
 <div class="sectionbody">
+<div class="paragraph">
+<p>The table lists members by their Java names. Each annotation is also available under its snake_case name, as described
+in <a href="#snakeCaseDecorators">Snake_case decorator names</a>.</p>
+</div>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
 <col style="width: 25%;">
@@ -2455,8 +2532,8 @@ the declaring class:</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http, scheduling
 
 
-@http.Get("/report", produces=http.TEXT_PLAIN)
-@scheduling.ExecuteOn(scheduling.BLOCKING)
+@http.get("/report", produces=http.TEXT_PLAIN)
+@scheduling.execute_on(scheduling.BLOCKING)
 def report() -&gt; str:
     return build_report()</code></pre>
 </div>
@@ -2503,9 +2580,9 @@ mark it with <code>Annotated[&#8230;&#8203;]</code> instead:</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, http, validation
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
-    @http.Get("/search")
+    @http.get("/search")
     def search(self,
                q: str = validation.NotBlank() &amp; validation.Size(max=50),
                trace: str = http.Header("X-Trace")) -&gt; str:
@@ -2517,7 +2594,7 @@ class BookController:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">    @http.Get("/search")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">    @http.get("/search")
     def search(self,
                q: Annotated[str, validation.NotBlank, validation.Size(max=50)],
                trace: Annotated[str, http.Header("X-Trace")]) -&gt; str:
@@ -2545,9 +2622,9 @@ request:</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, http
 
 
-@http.Get("/status")
+@http.get("/status")
 def status(ctx: context.ApplicationContext = context.Inject()) -&gt; str:
-    return str(ctx.isRunning())</code></pre>
+    return str(ctx.running)</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -2594,7 +2671,7 @@ type PersonName = Annotated[str, validation.NotBlank(), validation.Size(min=1, m
 Nickname: TypeAlias = Annotated[str | None, validation.Size(max=10)]
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Person:
     name: PersonName
@@ -2613,7 +2690,7 @@ annotation: Pyronaut does not look inside a union that contains it, so put <code
 <div class="sectionbody">
 <div class="paragraph">
 <p>The annotation stubs that <code>pyronaut install</code> writes (see <a href="#ideSetup">IDE Setup for VS Code and PyCharm</a>) type an
-annotation call by the type expected of it. As a decorator, <code>@http.Get("/x")</code> returns the function it decorates with its
+annotation call by the type expected of it. As a decorator, <code>@http.get("/x")</code> returns the function it decorates with its
 signature intact. As the default of <code>trace: str</code>, <code>http.Header("X-Trace")</code> takes the type <code>str</code>, so Pylance and
 Pyright accept the marker in their standard and strict modes, and completion and hover on <code>trace</code> show a <code>str</code>. Wrong arguments to the method are still reported:</p>
 </div>
@@ -2678,7 +2755,7 @@ Pyright accept the marker in their standard and strict modes, and completion and
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Aspect-oriented programming (AOP)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Behaviour that wraps a method call, such as retrying on failure, validating arguments or running the method on another thread. Pyronaut expresses this behaviour with decorators like <code>@Retryable</code>, <code>@Validated</code> and <code>@ExecuteOn</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Behaviour that wraps a method call, such as retrying on failure, validating arguments or running the method on another thread. Pyronaut expresses this behaviour with decorators like <code>@retry.retryable</code>, <code>@validation.validated</code> and <code>@scheduling.execute_on</code>.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Executor</p></td>
@@ -2756,7 +2833,7 @@ Pyright accept the marker in their standard and strict modes, and completion and
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class BookService:
     def __init__(self, db: DatabaseClient):
         self.db = db</code></pre>
@@ -2771,14 +2848,14 @@ class BookService:
 <h2 id="_declaring_a_bean">Declaring a bean</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>A bean is any class decorated with a scope. The most common scope is <code>@context.Singleton</code> (the <code>jakarta.inject.Singleton</code> annotation, imported through the <code>pyronaut.context</code> facade; see <a href="#facades">Pyronaut Facades</a>), which means "create exactly one instance for the whole application":</p>
+<p>A bean is any class decorated with a scope. The most common scope is <code>@context.singleton</code> (the <code>jakarta.inject.Singleton</code> annotation, imported through the <code>pyronaut.context</code> facade; see <a href="#facades">Pyronaut Facades</a>), which means "create exactly one instance for the whole application":</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class GreetingService:
     def greet(self, name: str) -&gt; str:
         return f"Hello, {name}!"</code></pre>
@@ -2788,7 +2865,7 @@ class GreetingService:
 <p>Beans are ordinary Python classes. You can write methods, keep state, use dataclasses and define properties as usual. The decorator only tells the application context that it should manage the instance.</p>
 </div>
 <div class="paragraph">
-<p>Controllers, HTTP clients, event listeners, and scheduled jobs are all beans. In most applications, <code>@context.Singleton</code> is the only scope you need for them.</p>
+<p>Controllers, HTTP clients, event listeners, and scheduled jobs are all beans. In most applications, <code>@context.singleton</code> is the only scope you need for them.</p>
 </div>
 </div>
 </div>
@@ -2843,12 +2920,12 @@ them rely on the type hint to decide what to inject, so the hint must be a class
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Controller("/greet")
+@http.controller("/greet")
 class GreetingController:
     def __init__(self, service: GreetingService):
         self.service = service
 
-    @http.Get("/{name}")
+    @http.get("/{name}")
     def greet(self, name: str) -&gt; str:
         return self.service.greet(name)</code></pre>
 </div>
@@ -2868,7 +2945,7 @@ from pyronaut import context, http
 service: Annotated[GreetingService, context.Inject]
 
 
-@http.Get("/greet/{name}")
+@http.get("/greet/{name}")
 def greet(name: str) -&gt; str:
     return service.greet(name)</code></pre>
 </div>
@@ -2878,7 +2955,7 @@ def greet(name: str) -&gt; str:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.Singleton
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.singleton
 class Vehicle:
     engine: Annotated[Engine, context.Inject]
 
@@ -2890,16 +2967,16 @@ class Vehicle:
 <div class="sect2">
 <h3 id="_method_injection">Method injection</h3>
 <div class="paragraph">
-<p>Use <code>@context.Inject</code> on a method for post-construction injection:</p>
+<p>Use <code>@context.inject</code> on a method for post-construction injection:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.Singleton
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.singleton
 class Vehicle:
     def __init__(self):
         self.engine = None
 
-    @context.Inject
+    @context.inject
     def initialize(self, engine: Engine):
         self.engine = engine</code></pre>
 </div>
@@ -2926,13 +3003,13 @@ class Engine(ABC):
         ...
 
 
-@context.Singleton
+@context.singleton
 class V8Engine(Engine):
     def start(self) -&gt; str:
         return "Starting V8"
 
 
-@context.Singleton
+@context.singleton
 class Vehicle:
     def __init__(self, engine: Engine):   # receives the V8Engine bean
         self.engine = engine</code></pre>
@@ -2953,26 +3030,26 @@ class Vehicle:
 from pyronaut import context
 
 
-@context.Singleton
-@context.Named("v8")
+@context.singleton
+@context.named("v8")
 class V8Engine(Engine):
     ...
 
 
-@context.Singleton
-@context.Named("v6")
+@context.singleton
+@context.named("v6")
 class V6Engine(Engine):
     ...
 
 
-@context.Singleton
+@context.singleton
 class Vehicle:
     def __init__(self, engine: Annotated[Engine, context.Named("v8")]):
         self.engine = engine</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Alternatively mark one implementation with <code>@context.Primary</code> (<code>micronaut.context.annotation.Primary</code>) so Micronaut chooses it whenever you do not provide a qualifier. You can also inject <code>list[Engine]</code> to receive every implementation.</p>
+<p>Alternatively mark one implementation with <code>@context.primary</code> (<code>micronaut.context.annotation.Primary</code>) so Micronaut chooses it whenever you do not provide a qualifier. You can also inject <code>list[Engine]</code> to receive every implementation.</p>
 </div>
 </div>
 <div class="sect2">
@@ -2982,7 +3059,7 @@ class Vehicle:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.Singleton
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.singleton
 class Vehicle:
     def __init__(self, engine: Engine | None):
         self.engine = engine if engine is not None else DefaultEngine()</code></pre>
@@ -3002,9 +3079,9 @@ class Vehicle:
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Factory
+@context.factory
 class ClientFactory:
-    @context.Singleton
+    @context.singleton
     def stock_client(self, config: StockConfig) -&gt; StockClient:
         return StockClient(base_url=config.url, timeout=config.timeout)</code></pre>
 </div>
@@ -3033,16 +3110,16 @@ class ClientFactory:
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.Singleton</code> (<code>jakarta.inject.Singleton</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.singleton</code> (<code>jakarta.inject.Singleton</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Micronaut creates one instance per application, lazily the first time an application needs it. Use this for services, repositories, clients and controllers.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.Prototype</code> (<code>micronaut.context.annotation.Prototype</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.prototype</code> (<code>micronaut.context.annotation.Prototype</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Micronaut creates a new instance every time the application injects or looks up the bean.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.Context</code> (<code>micronaut.context.annotation.Context</code>)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Like <code>@context.Singleton</code>, but Micronaut creates it eagerly when the application starts. Useful for beans that validate configuration at startup.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.context</code> (<code>micronaut.context.annotation.Context</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Like <code>@context.singleton</code>, but Micronaut creates it eagerly when the application starts. Useful for beans that validate configuration at startup.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>@RequestScope</code> (<code>micronaut.runtime.http.scope</code>)</p></td>
@@ -3059,7 +3136,7 @@ class ClientFactory:
 <h2 id="_conditional_beans">Conditional beans</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><code>@context.Requires</code> (<code>micronaut.context.annotation.Requires</code>) makes a bean exist only when a condition holds. Common conditions are the presence of a configuration property, of another bean or of a class on the classpath:</p>
+<p><code>@context.requires</code> (<code>micronaut.context.annotation.Requires</code>) makes a bean exist only when a condition holds. Common conditions are the presence of a configuration property, of another bean or of a class on the classpath:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3068,16 +3145,16 @@ class ClientFactory:
 from pyronaut import context
 
 
-@context.Singleton
-@context.Requires(beans=DataSource)
-@context.Requires(property="datasource.url")
+@context.singleton
+@context.requires(beans=DataSource)
+@context.requires(property="datasource.url")
 class JdbcBookService(BookService):
     def __init__(self, data_source: DataSource):
         self.data_source = data_source</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p><code>@context.Requires(env="test")</code> restricts a bean to an environment; see <a href="#configurationInjection">Configuration Injection</a> for how Micronaut selects environments.</p>
+<p><code>@context.requires(env="test")</code> restricts a bean to an environment; see <a href="#configurationInjection">Configuration Injection</a> for how Micronaut selects environments.</p>
 </div>
 </div>
 </div>
@@ -3094,38 +3171,38 @@ class JdbcBookService(BookService):
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class ConnectionPool:
     def __init__(self, config: PoolConfig):
         self.config = config
         self.pool = None
 
-    @context.PostConstruct
+    @context.post_construct
     def open(self):
         self.pool = create_pool(self.config.url)
 
-    @context.PreDestroy
+    @context.pre_destroy
     def close(self):
         self.pool.close()</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p><code>@context.PostConstruct</code> runs after Micronaut supplies every injected dependency. Use it instead of <code><em>init</em></code> for work that depends on injected beans.</p>
+<p><code>@context.post_construct</code> runs after Micronaut supplies every injected dependency. Use it instead of <code><em>init</em></code> for work that depends on injected beans.</p>
 </div>
 </div>
 <div class="sect2">
 <h3 id="_replacing_beans_in_tests">Replacing beans in tests</h3>
 <div class="paragraph">
-<p><code>@context.Replaces</code> swaps one bean for another. Combined with <code>@context.Requires(env="test")</code> it is the idiomatic way to substitute a fake implementation during tests without touching production code:</p>
+<p><code>@context.replaces</code> swaps one bean for another. Combined with <code>@context.requires(env="test")</code> it is the idiomatic way to substitute a fake implementation during tests without touching production code:</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
-@context.Requires(env="test")
-@context.Replaces(JdbcBookService)
+@context.singleton
+@context.requires(env="test")
+@context.replaces(JdbcBookService)
 class InMemoryBookService(BookService):
     books: dict[str, Book] = {}
 
@@ -3144,13 +3221,13 @@ class InMemoryBookService(BookService):
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class Warmup:
-    @context.EventListener
+    @context.event_listener
     def on_startup(self, event: context.StartupEvent) -&gt; None:
         print("application started")
 
-    @context.EventListener
+    @context.event_listener
     def on_shutdown(self, event: context.ShutdownEvent) -&gt; None:
         print("application stopping")</code></pre>
 </div>
@@ -3171,12 +3248,12 @@ class OrderPlaced:
     order_id: int
 
 
-@context.Singleton
+@context.singleton
 class OrderService:
     events: Annotated[context.ApplicationEventPublisher[OrderPlaced], context.Inject]
 
     def place(self, order_id: int) -&gt; None:
-        self.events.publishEvent(OrderPlaced(order_id))</code></pre>
+        self.events.publish_event(OrderPlaced(order_id))</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -3297,7 +3374,7 @@ After <code>pyronaut install</code>, <code>config/application.toml</code> carrie
 <h2 id="_injecting_single_values">Injecting single values</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><code>@context.Value</code> injects one property into an attribute or a constructor parameter. The <code>${name:default}</code> syntax provides a fallback:</p>
+<p><code>@context.value</code> injects one property into an attribute or a constructor parameter. The <code>${name:default}</code> syntax provides a fallback:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3306,7 +3383,7 @@ After <code>pyronaut install</code>, <code>config/application.toml</code> carrie
 from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
     url: Annotated[str, context.Value("${bookstore.catalog.url}")]
     page_size: Annotated[int, context.Value("${bookstore.catalog.page-size:20}")]</code></pre>
@@ -3323,7 +3400,7 @@ class CatalogClient:
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
     url: Annotated[str, context.Property(name="bookstore.catalog.url")]</code></pre>
 </div>
@@ -3334,7 +3411,7 @@ class CatalogClient:
 <h2 id="_configuration_classes">Configuration classes</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Injecting values one at a time does not scale. <code>@context.ConfigurationProperties</code> binds an entire prefix to a class, the way a <code>pydantic-settings</code> model binds environment variables. Each attribute maps to a property under the prefix, type hints drive conversion and the configuration binder enforces <code>jakarta.validation</code> constraints when it creates the bean:</p>
+<p>Injecting values one at a time does not scale. <code>@context.configuration_properties</code> binds an entire prefix to a class, the way a <code>pydantic-settings</code> model binds environment variables. Each attribute maps to a property under the prefix, type hints drive conversion and the configuration binder enforces <code>jakarta.validation</code> constraints when it creates the bean:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3343,7 +3420,7 @@ class CatalogClient:
 from pyronaut import context, validation
 
 
-@context.ConfigurationProperties("bookstore.catalog")
+@context.configuration_properties("bookstore.catalog")
 class CatalogConfig:
     url: Annotated[str, validation.NotBlank]
     timeout: str = "5s"
@@ -3355,7 +3432,7 @@ class CatalogConfig:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.Singleton
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.singleton
 class CatalogClient:
     def __init__(self, config: CatalogConfig):
         self.config = config</code></pre>
@@ -3366,9 +3443,9 @@ class CatalogClient:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.ConfigurationProperties("bookstore")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.configuration_properties("bookstore")
 class BookstoreConfig:
-    @context.ConfigurationProperties("catalog")
+    @context.configuration_properties("catalog")
     class Catalog:
         url: str | None = None
 
@@ -3398,7 +3475,7 @@ from typing import Annotated
 from pyronaut import context, validation
 
 
-@context.ConfigurationProperties("vat")
+@context.configuration_properties("vat")
 @dataclass(frozen=True)
 class ValueAddedTaxConfiguration:
     percentage: Annotated[float, validation.NotNull]</code></pre>
@@ -3408,13 +3485,13 @@ class ValueAddedTaxConfiguration:
 <div class="sect2">
 <h3 id="_validating_at_startup">Validating at startup</h3>
 <div class="paragraph">
-<p>The application context checks constraints on a configuration class when it first creates the bean. Add <code>@context.Context</code> (<code>micronaut.context.annotation.Context</code>) to a configuration class to create it eagerly, so an invalid deployment fails immediately at startup rather than on the first request that touches it.</p>
+<p>The application context checks constraints on a configuration class when it first creates the bean. Add <code>@context.context</code> (<code>micronaut.context.annotation.Context</code>) to a configuration class to create it eagerly, so an invalid deployment fails immediately at startup rather than on the first request that touches it.</p>
 </div>
 </div>
 <div class="sect2">
 <h3 id="_repeated_configuration">Repeated configuration</h3>
 <div class="paragraph">
-<p><code>@context.EachProperty</code> creates one bean per entry under a prefix. It is the Micronaut equivalent of a dictionary of settings, for example several named data sources:</p>
+<p><code>@context.each_property</code> creates one bean per entry under a prefix. It is the Micronaut equivalent of a dictionary of settings, for example several named data sources:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3432,7 +3509,7 @@ url = "jdbc:postgresql://db2/app"</code></pre>
 from pyronaut import context
 
 
-@context.EachProperty("datasources")
+@context.each_property("datasources")
 class DataSourceConfig:
     url: str | None = None
 
@@ -3450,12 +3527,12 @@ class DataSourceConfig:
 <h2 id="_conditional_beans_and_configuration">Conditional beans and configuration</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><code>@context.Requires</code> from <a href="#dependencyInjection">Dependency Injection</a> reads configuration too. Use it to enable optional features:</p>
+<p><code>@context.requires</code> from <a href="#dependencyInjection">Dependency Injection</a> reads configuration too. Use it to enable optional features:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.Singleton
-@context.Requires(property="bookstore.cache.enabled", value="true")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@context.singleton
+@context.requires(property="bookstore.cache.enabled", value="true")
 class CachingCatalogClient(CatalogClient):
     ...</code></pre>
 </div>
@@ -3550,15 +3627,15 @@ applies in addition to Micronaut&#8217;s defaults.</p>
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@validation.Validated</code> (<code>micronaut.validation</code>) with <code>jakarta.validation</code> constraints</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@validation.validated</code> (<code>micronaut.validation</code>) with <code>jakarta.validation</code> constraints</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Validates method arguments before the method runs and raises a <code>ConstraintViolationException</code> (a <code>400 Bad Request</code> in controllers). Module-level routes enable validation automatically when a constraint is present.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@retry.Retryable</code> and <code>@retry.CircuitBreaker</code> (<code>micronaut.retry.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@retry.retryable</code> and <code>@retry.circuit_breaker</code> (<code>micronaut.retry.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Retry a failing call with configurable attempts and delay, optionally opening a circuit after repeated failures.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.Scheduled</code> (<code>micronaut.scheduling.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.scheduled</code> (<code>micronaut.scheduling.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Run the method on a fixed rate, fixed delay or cron schedule. Replaces Celery beat or APScheduler for in-process jobs.</p></td>
 </tr>
 <tr>
@@ -3566,19 +3643,19 @@ applies in addition to Micronaut&#8217;s defaults.</p>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Run the method on a background executor and return immediately. Replaces FastAPI&#8217;s <code>BackgroundTasks</code> for fire-and-forget work.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.ExecuteOn</code> (<code>micronaut.scheduling.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.execute_on</code> (<code>micronaut.scheduling.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Run the method on a named thread pool. See <a href="#blockingWork">Running Blocking Code</a>.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@cache.Cacheable</code>, <code>@cache.CachePut</code>, <code>@cache.CacheInvalidate</code> (<code>micronaut.cache.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@cache.cacheable</code>, <code>@cache.cache_put</code>, <code>@cache.cache_invalidate</code> (<code>micronaut.cache.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Cache the return value keyed by the arguments. Requires a cache implementation such as <code>io.micronaut.cache:micronaut-cache-caffeine</code> in <code>[tool.pyronaut.dependencies].runtime</code>.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@tx.Transactional</code> (<code>micronaut.transaction.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@tx.transactional</code> (<code>micronaut.transaction.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Wrap the method in a database transaction when using Micronaut Data.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.client.Client</code> (<code>micronaut.http.client.annotation</code>)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.client.client</code> (<code>micronaut.http.client.annotation</code>)</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Turn an abstract class into an HTTP client. Micronaut implements its declared client methods. See <a href="#httpApis">Building HTTP APIs</a>.</p></td>
 </tr>
 </tbody>
@@ -3591,9 +3668,9 @@ applies in addition to Micronaut&#8217;s defaults.</p>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, retry
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
-    @retry.Retryable(attempts="5", delay="2s")
+    @retry.retryable(attempts="5", delay="2s")
     def find_book(self, isbn: str) -&gt; Book:
         ...</code></pre>
 </div>
@@ -3603,7 +3680,7 @@ class CatalogClient:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@retry.Retryable(attempts="${catalog.retry.attempts:3}", delay="${catalog.retry.delay:1s}")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@retry.retryable(attempts="${catalog.retry.attempts:3}", delay="${catalog.retry.delay:1s}")
 def find_book(self, isbn: str) -&gt; Book:
     ...</code></pre>
 </div>
@@ -3616,13 +3693,13 @@ def find_book(self, isbn: str) -&gt; Book:
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, scheduling
 
 
-@context.Singleton
+@context.singleton
 class ReportJob:
-    @scheduling.Scheduled(fixedRate="10m", initialDelay="1m")
+    @scheduling.scheduled(fixedRate="10m", initialDelay="1m")
     def generate(self) -&gt; None:
         print("generating report")
 
-    @scheduling.Scheduled(cron="0 15 10 ? * MON")
+    @scheduling.scheduled(cron="0 15 10 ? * MON")
     def weekly(self) -&gt; None:
         print("it is Monday")</code></pre>
 </div>
@@ -3634,7 +3711,7 @@ class ReportJob:
 <i class="fa icon-note" title="Note"></i>
 </td>
 <td class="content">
-Annotation member names keep their Java spelling (<code>fixedRate</code>, not <code>fixed_rate</code>). Members that clash with Python keywords take a trailing underscore, for example <code>@http.Error(global_=True)</code>.
+Annotation member names keep their Java spelling (<code>fixedRate</code>, not <code>fixed_rate</code>). Members that clash with Python keywords take a trailing underscore, for example <code>@http.error(global_=True)</code>.
 </td>
 </tr>
 </table>
@@ -3648,7 +3725,7 @@ Annotation member names keep their Java spelling (<code>fixedRate</code>, not <c
 <p>Custom advice has two parts: a decorator that marks the methods to intercept, and an interceptor bean that implements the behaviour.</p>
 </div>
 <div class="paragraph">
-<p>First define the decorator. It is a plain function that returns its argument unchanged; the <code>@Around</code> decorator tells Micronaut it is an AOP marker and <code>@context.Executable</code> makes the target methods callable through the proxy. No facade covers <code>micronaut.aop</code>, so its types keep their direct imports:</p>
+<p>First define the decorator. It is a plain function that returns its argument unchanged; the <code>@Around</code> decorator tells Micronaut it is an AOP marker and <code>@context.executable</code> makes the target methods callable through the proxy. No facade covers <code>micronaut.aop</code>, so its types keep their direct imports:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3656,7 +3733,7 @@ Annotation member names keep their Java spelling (<code>fixedRate</code>, not <c
 from pyronaut import context
 
 
-@context.Executable
+@context.executable
 @Around
 def Timed(func):
     return func</code></pre>
@@ -3685,7 +3762,7 @@ class TimedInterceptor(MethodInterceptor):
             return context.proceed()
         finally:
             elapsed = time.perf_counter() - started
-            print(f"{context.getMethodName()} took {elapsed:.3f}s")</code></pre>
+            print(f"{context.method_name} took {elapsed:.3f}s")</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -3698,7 +3775,7 @@ class TimedInterceptor(MethodInterceptor):
 from .Timed import Timed
 
 
-@context.Singleton
+@context.singleton
 class BookService:
     @Timed
     def list_books(self) -&gt; list[Book]:
@@ -3714,7 +3791,7 @@ class BookService:
 <h2 id="_introduction_advice">Introduction advice</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p><em>Around</em> advice wraps an existing implementation. <em>Introduction</em> advice supplies the implementation of an abstract method. <code>@http.client.Client</code> is the best-known example: you declare an abstract class describing the remote API and the processor generates the code that performs the HTTP calls. Micronaut Data repositories work the same way. Writing your own introduction advice is rarely necessary; the <a href="https://docs.micronaut.io/latest/guide/#introductionAdvice">Micronaut guide</a> shows how.</p>
+<p><em>Around</em> advice wraps an existing implementation. <em>Introduction</em> advice supplies the implementation of an abstract method. <code>@http.client.client</code> is the best-known example: you declare an abstract class describing the remote API and the processor generates the code that performs the HTTP calls. Micronaut Data repositories work the same way. Writing your own introduction advice is rarely necessary; the <a href="https://docs.micronaut.io/latest/guide/#introductionAdvice">Micronaut guide</a> shows how.</p>
 </div>
 </div>
 </div>
@@ -3735,29 +3812,29 @@ class BookService:
 <h2 id="_routes">Routes</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>A route is a function decorated with an HTTP method decorator from the <code>pyronaut.http</code> facade (see <a href="#facades">Pyronaut Facades</a>), which exposes the annotations of <code>micronaut.http.annotation</code>. The decorators are <code>@http.Get</code>, <code>@http.Post</code>, <code>@http.Put</code>, <code>@http.Patch</code>, <code>@http.Delete</code>, <code>@http.Head</code> and <code>@http.Options</code>. Routes can live at module level, which is the quickest way to start, or inside a <code>@http.Controller</code> class, which groups related routes under a common prefix and lets them share injected dependencies:</p>
+<p>A route is a function decorated with an HTTP method decorator from the <code>pyronaut.http</code> facade (see <a href="#facades">Pyronaut Facades</a>), which exposes the annotations of <code>micronaut.http.annotation</code>. The decorators are <code>@http.get</code>, <code>@http.post</code>, <code>@http.put</code>, <code>@http.patch</code>, <code>@http.delete</code>, <code>@http.head</code> and <code>@http.options</code>. Routes can live at module level, which is the quickest way to start, or inside a <code>@http.controller</code> class, which groups related routes under a common prefix and lets them share injected dependencies:</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
     def __init__(self, service: BookService):
         self.service = service
 
-    @http.Get("/")
+    @http.get("/")
     def list_books(self) -&gt; list[Book]:
         return self.service.list()
 
-    @http.Get("/{isbn}")
+    @http.get("/{isbn}")
     def get_book(self, isbn: str) -&gt; Book | None:
         return self.service.find(isbn)</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>A module with routes but no <code>@http.Controller</code> receives an implicit controller mounted at <code>/</code>. Call <code>http.Controller("/prefix")</code> at module level to change the prefix without introducing a class.</p>
+<p>A module with routes but no <code>@http.controller</code> receives an implicit controller mounted at <code>/</code>. Call <code>http.controller("/prefix")</code> at module level to change the prefix without introducing a class.</p>
 </div>
 <div class="paragraph">
 <p>Path variables use <code>{name}</code> in the route and a parameter of the same name in the function. The parameter&#8217;s type hint drives conversion, so <code>item_id: int</code> rejects non-numeric values with <code>400 Bad Request</code>.</p>
@@ -3817,7 +3894,7 @@ class BookController:
 <code>request_id: str = http.Header("X-Request-Id")</code>: see <a href="#annotationDefaults">Applying Annotations to Parameters and Attributes</a>.</p>
 </div>
 <div class="paragraph">
-<p>Model a JSON body with a dataclass decorated with <code>@serde.Serdeable</code> (<code>micronaut.serde.annotation.Serdeable</code>). This replaces a Pydantic <code>BaseModel</code>: the decorator makes Micronaut generate the JSON encoder and decoder during processing, without reflection or runtime schema building:</p>
+<p>Model a JSON body with a dataclass decorated with <code>@serde.serdeable</code> (<code>micronaut.serde.annotation.Serdeable</code>). This replaces a Pydantic <code>BaseModel</code>: the decorator makes Micronaut generate the JSON encoder and decoder during processing, without reflection or runtime schema building:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3827,7 +3904,7 @@ from typing import Annotated
 from pyronaut import http, serde, validation
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Item:
     name: Annotated[str, validation.NotBlank]
@@ -3835,7 +3912,7 @@ class Item:
     is_offer: bool | None = None
 
 
-@http.Post("/items")
+@http.post("/items")
 def create_item(item: Annotated[Item, http.Body, validation.Valid]) -&gt; Item:
     return item</code></pre>
 </div>
@@ -3876,12 +3953,12 @@ Dataclasses may reference each other and contain lists, dictionaries, enums, <co
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>dict</code>, <code>list</code>, a <code>@serde.Serdeable</code> dataclass, or a list of them</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>dict</code>, <code>list</code>, a <code>@serde.serdeable</code> dataclass, or a list of them</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">JSON with <code>Content-Type: application/json</code>.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Text. Set <code>@http.Get(produces=http.TEXT_PLAIN)</code> or <code>@http.Produces(http.TEXT_PLAIN)</code> to send plain text rather than a JSON string.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Text. Set <code>@http.get(produces=http.TEXT_PLAIN)</code> or <code>@http.produces(http.TEXT_PLAIN)</code> to send plain text rather than a JSON string.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>None</code></p></td>
@@ -3909,7 +3986,7 @@ Dataclasses may reference each other and contain lists, dictionaries, enums, <co
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Post("/items")
+@http.post("/items")
 @http.Status(http.status.CREATED)
 def create_item(item: Annotated[Item, http.Body]) -&gt; Item:
     return item</code></pre>
@@ -3921,7 +3998,7 @@ def create_item(item: Annotated[Item, http.Body]) -&gt; Item:
 <h2 id="_errors">Errors</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Exceptions raised from a route become <code>500 Internal Server Error</code> responses with a JSON error body. Validation failures and binding failures become <code>400 Bad Request</code>. To customise error handling, declare an <code>@http.Error</code> method. Inside a controller it handles errors from that controller; with <code>global_=True</code> it handles errors from every route:</p>
+<p>Exceptions raised from a route become <code>500 Internal Server Error</code> responses with a JSON error body. Validation failures and binding failures become <code>400 Bad Request</code>. To customise error handling, declare an <code>@http.error</code> method. Inside a controller it handles errors from that controller; with <code>global_=True</code> it handles errors from every route:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3932,17 +4009,17 @@ class BookNotFound(Exception):
     pass
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
-    @http.Get("/{isbn}")
+    @http.get("/{isbn}")
     def get_book(self, isbn: str) -&gt; Book:
         raise BookNotFound(isbn)
 
-    @http.Error
+    @http.error
     def on_not_found(self, request: http.HttpRequest, e: BookNotFound) -&gt; http.HttpResponse:
         return http.notFound().body(http.JsonError(f"No book {e}"))
 
-    @http.Error(status=http.status.NOT_FOUND)
+    @http.error(status=http.status.NOT_FOUND)
     def on_404(self, request: http.HttpRequest) -&gt; http.HttpResponse:
         return http.notFound().body(http.JsonError("Nothing here"))</code></pre>
 </div>
@@ -3965,16 +4042,16 @@ class BookController:
 from pyronaut import http
 
 
-@http.client.Client("https://api.example.com/catalog")
+@http.client.client("https://api.example.com/catalog")
 class CatalogClient(ABC):
-    @http.Get("/books/{isbn}")
+    @http.get("/books/{isbn}")
     @abstractmethod
     def find(self, isbn: str) -&gt; Book:
         ...</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Inject <code>CatalogClient</code> like any bean. Declaring the method <code>async def</code> returns an awaitable instead of blocking; see <a href="#asyncAwait">Using async/await</a>. <code>@http.client.Client("catalog")</code> with a <code>micronaut.http.services.catalog.url</code> property keeps the URL in configuration.</p>
+<p>Inject <code>CatalogClient</code> like any bean. Declaring the method <code>async def</code> returns an awaitable instead of blocking; see <a href="#asyncAwait">Using async/await</a>. <code>@http.client.client("catalog")</code> with a <code>micronaut.http.services.catalog.url</code> property keeps the URL in configuration.</p>
 </div>
 </div>
 </div>
@@ -3982,7 +4059,7 @@ class CatalogClient(ABC):
 <h2 id="_openapi_documentation">OpenAPI documentation</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Pyronaut generates an OpenAPI description from your routes and dataclasses during processing and serves Swagger UI at <code>/swagger-ui/index.html</code> and ReDoc at <code>/redoc/index.html</code> in development mode. Add descriptions with the annotations in <code>io.swagger.v3.oas.annotations</code>, which are available as decorators, for example through <code>from pyronaut import openapi</code> and <code>@openapi.Operation(summary="&#8230;&#8203;")</code>.</p>
+<p>Pyronaut generates an OpenAPI description from your routes and dataclasses during processing and serves Swagger UI at <code>/swagger-ui/index.html</code> and ReDoc at <code>/redoc/index.html</code> in development mode. Add descriptions with the annotations in <code>io.swagger.v3.oas.annotations</code>, which are available as decorators, for example through <code>from pyronaut import openapi</code> and <code>@openapi.operation(summary="&#8230;&#8203;")</code>.</p>
 </div>
 </div>
 </div>
@@ -4003,7 +4080,7 @@ class CatalogClient(ABC):
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.get("/items/{id}")</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Get("/items/{id}")</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.get("/items/{id}")</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>def read(id: int, q: str | None = None)</code></p></td>
@@ -4019,7 +4096,7 @@ class CatalogClient(ABC):
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>class Item(BaseModel)</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@serde.Serdeable @dataclass class Item</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@serde.serdeable @dataclass class Item</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>item: Item</code> body parameter</p></td>
@@ -4027,7 +4104,7 @@ class CatalogClient(ABC):
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>raise HTTPException(404)</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Return <code>None</code>, return <code>http.notFound()</code>, or raise an exception and handle it with <code>@http.Error</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Return <code>None</code>, return <code>http.notFound()</code>, or raise an exception and handle it with <code>@http.error</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>Depends(get_service)</code></p></td>
@@ -4039,7 +4116,7 @@ class CatalogClient(ABC):
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.on_event("startup")</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.EventListener</code> for <code>context.StartupEvent</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.event_listener</code> for <code>context.StartupEvent</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>response_model=Item</code></p></td>
@@ -4074,7 +4151,7 @@ class CatalogClient(ABC):
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.route("/items", methods=["POST"])</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Post("/items")</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.post("/items")</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>request.args.get("q")</code></p></td>
@@ -4094,11 +4171,11 @@ class CatalogClient(ABC):
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>@app.errorhandler(NotFound)</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Error(status=http.status.NOT_FOUND)</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.error(status=http.status.NOT_FOUND)</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>app.config["KEY"]</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.Value("${key}")</code> or an <code>@context.ConfigurationProperties</code> class</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@context.value("${key}")</code> or an <code>@context.configuration_properties</code> class</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>g</code> and <code>current_app</code></p></td>
@@ -4106,7 +4183,7 @@ class CatalogClient(ABC):
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Blueprints</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.Controller("/prefix")</code> classes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@http.controller("/prefix")</code> classes</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>flask run --debug</code></p></td>
@@ -4204,12 +4281,12 @@ class CatalogClient(ABC):
 <td class="tableblock halign-left valign-top"><p class="tableblock">The coroutine runs on a Micronaut-managed asyncio loop; <code>await</code> suspends it and frees the thread. Await non-blocking operations or move blocking work to <code>run_in_executor</code> (see <a href="#blockingWork">Running Blocking Code</a>).</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Method decorated with <code>@scheduling.ExecuteOn(scheduling.BLOCKING)</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Method decorated with <code>@scheduling.execute_on(scheduling.BLOCKING)</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">The <code>blocking</code> executor</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Runs explicitly selected work on a separate platform-thread pool. Pyronaut uses platform threads because GraalPy cannot run Python code on virtual threads.</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Method decorated with <code>@scheduling.ExecuteOn("my-pool")</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Method decorated with <code>@scheduling.execute_on("my-pool")</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">The custom executor <code>my-pool</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Uses the executor configured under <code>micronaut.executors</code>.</p></td>
 </tr>
@@ -4281,12 +4358,12 @@ can hold a different value from one request to the next.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from micronaut.http.annotation import Get
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 counter = 0  # one copy per context, not one per application
 
 
-@Get("/hits")
+@http.get("/hits")
 def hits() -&gt; dict:
     global counter
     counter += 1
@@ -4298,7 +4375,7 @@ def hits() -&gt; dict:
 <code>11</code>, <code>98</code>, and <code>2</code>. The same applies to module-level caches, lists, and connections.</p>
 </div>
 <div class="paragraph">
-<p>Keep state that requests share in a <code>@Singleton</code> bean. Pyronaut creates one instance for the whole application,
+<p>Keep state that requests share in a <code>@context.singleton</code> bean. Pyronaut creates one instance for the whole application,
 whichever context handles the request, and passes it to any controller that asks for it in <code><em>init</em></code> (see
 <a href="#dependencyInjection">Dependency Injection</a>):</p>
 </div>
@@ -4306,11 +4383,10 @@ whichever context handles the request, and passes it to any controller that asks
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import threading
 
-from jakarta.inject import Singleton
-from micronaut.http.annotation import Controller, Get
+from pyronaut import context, http
 
 
-@Singleton
+@context.singleton
 class HitCounter:
     def __init__(self):
         self._lock = threading.Lock()
@@ -4322,12 +4398,12 @@ class HitCounter:
             return self._count
 
 
-@Controller("/hits")
+@http.controller("/hits")
 class HitController:
     def __init__(self, counter: HitCounter):
         self.counter = counter
 
-    @Get("/")
+    @http.get("/")
     def hits(self) -&gt; dict:
         return {"count": self.counter.increment()}</code></pre>
 </div>
@@ -4376,7 +4452,7 @@ module level: each context builds its own copy, and the copies are identical.</p
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Slow work that needs its own pool</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.ExecuteOn(scheduling.BLOCKING)</code> or <code>@scheduling.ExecuteOn("my-pool")</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>@scheduling.execute_on(scheduling.BLOCKING)</code> or <code>@scheduling.execute_on("my-pool")</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Isolates the work from the shared <code>io</code> executor.</p></td>
 </tr>
 <tr>
@@ -4407,12 +4483,12 @@ module level: each context builds its own copy, and the copies are identical.</p
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
     def __init__(self, repository: BookRepository):
         self.repository = repository
 
-    @http.Get("/{isbn}")
+    @http.get("/{isbn}")
     def find(self, isbn: str) -&gt; Book | None:
         return self.repository.findByIsbn(isbn)   # blocking JDBC call is fine here</code></pre>
 </div>
@@ -4423,17 +4499,17 @@ class BookController:
 <h2 id="_choosing_a_different_pool_with_executeon">Choosing a different pool with <code>@ExecuteOn</code></h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Use <code>@scheduling.ExecuteOn</code> (<code>micronaut.scheduling.annotation.ExecuteOn</code>) to isolate slow work on the blocking executor or a custom pool. The <code>pyronaut.scheduling</code> facade also exports the executor names of <code>TaskExecutors</code> as constants, such as <code>scheduling.BLOCKING</code> and <code>scheduling.IO</code>:</p>
+<p>Use <code>@scheduling.execute_on</code> (<code>micronaut.scheduling.annotation.ExecuteOn</code>) to isolate slow work on the blocking executor or a custom pool. The <code>pyronaut.scheduling</code> facade also exports the executor names of <code>TaskExecutors</code> as constants, such as <code>scheduling.BLOCKING</code> and <code>scheduling.IO</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http, scheduling
 
 
-@http.Controller("/reports")
-@scheduling.ExecuteOn(scheduling.BLOCKING)
+@http.controller("/reports")
+@scheduling.execute_on(scheduling.BLOCKING)
 class ReportController:
-    @http.Get("/{year}")
+    @http.get("/{year}")
     def yearly(self, year: int) -&gt; Report:
         return build_report(year)   # slow, runs on the blocking executor</code></pre>
 </div>
@@ -4450,7 +4526,7 @@ n-threads = 4</code></pre>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@scheduling.ExecuteOn("reports")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@scheduling.execute_on("reports")
 def yearly(self, year: int) -&gt; Report:
     ...</code></pre>
 </div>
@@ -4473,7 +4549,7 @@ def yearly(self, year: int) -&gt; Report:
 from pyronaut import http
 
 
-@http.Get("/report")
+@http.get("/report")
 async def report() -&gt; Report:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, build_report)</code></pre>
@@ -4502,7 +4578,7 @@ result = await loop.run_in_executor(None, partial(build_report, year=2026))</cod
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, scheduling
 
 
-@context.Singleton
+@context.singleton
 class Mailer:
     @scheduling.Async
     def send_welcome(self, address: str) -&gt; None:
@@ -4551,14 +4627,14 @@ class Mailer:
 from pyronaut import http
 
 
-@http.Get("/slow-hello")
+@http.get("/slow-hello")
 async def slow_hello() -&gt; str:
     await asyncio.sleep(0.5)   # does not block the event loop
     return "hello"</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The same works for controller methods and for methods of any <code>@context.Singleton</code> bean.</p>
+<p>The same works for controller methods and for methods of any <code>@context.singleton</code> bean.</p>
 </div>
 </div>
 </div>
@@ -4576,9 +4652,9 @@ from typing import Annotated
 from pyronaut import context, http
 
 
-@http.client.Client("https://api.example.com")
+@http.client.client("https://api.example.com")
 class BackendClient(ABC):
-    @http.Get("/message")
+    @http.get("/message")
     @abstractmethod
     async def message(self) -&gt; str:
         ...
@@ -4587,7 +4663,7 @@ class BackendClient(ABC):
 backend: Annotated[BackendClient, context.Inject]
 
 
-@http.Get("/proxy-message")
+@http.get("/proxy-message")
 async def proxy_message() -&gt; str:
     return "proxied: " + await backend.message()</code></pre>
 </div>
@@ -4605,18 +4681,18 @@ from pyronaut import context, http
 String = java.type("java.lang.String")
 
 
-@http.Controller("/demo")
+@http.controller("/demo")
 class DemoController:
     http_client: Annotated[http.client.HttpClient, context.Inject, http.client.Client("/")]
 
-    @http.Get("/exchange")
+    @http.get("/exchange")
     async def exchange(self) -&gt; str:
         response = await self.http_client.exchange(http.HttpRequest.GET("/backend/message"), String)
         return "exchange: " + response.body()</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with <code>except</code> on the Java type, for example <code>except http.client.HttpClientResponseException as e:</code>. As with a blocking Java call, <code>except Exception</code> does not catch a Java exception; use the Java type, a Java superclass such as <code>java.lang.RuntimeException</code>, or <code>BaseException</code>.</p>
+<p>A failed await raises the Java exception itself, exactly as the blocking call does, so you handle it with <code>except</code> on the Java type, for example <code>except http.client.HttpClientResponseException as e:</code>. As with a blocking Java call, <code>except Exception</code> catches it too, because a Java exception is a Python <code>Exception</code>; see <a href="#javaExceptions">Handle exceptions thrown by Java code</a>.</p>
 </div>
 <div class="paragraph">
 <p>Any <code>CompletionStage</code> (such as a <code>CompletableFuture</code>) or Reactive Streams <code>Publisher</code> returned by a Java call is awaitable. A publisher awaits to its first item, so <code>await Mono.from_(publisher)</code> and <code>await Mono.from_(publisher).toFuture()</code> both work.</p>
@@ -4636,7 +4712,7 @@ class DemoController:
 from pyronaut import http
 
 
-@http.Get("/dashboard")
+@http.get("/dashboard")
 async def dashboard() -&gt; dict:
     async with asyncio.TaskGroup() as group:
         orders = group.create_task(orders_client.recent())
@@ -4784,7 +4860,7 @@ enabled = false</code></pre>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>reactor.core.publisher.Flux</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">The first item only; use <code>collectList()</code> to await all items.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">The first item only; use <code>collect_list()</code> to await all items.</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Streams its values to the client.</p></td>
 </tr>
 </tbody>
@@ -4800,7 +4876,7 @@ enabled = false</code></pre>
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import http
 
 
-@http.Get("/first-headline")
+@http.get("/first-headline")
 async def first_headline() -&gt; str:
     headline = await headline_client.latest()   # client method returns Mono[Headline]
     return headline.title</code></pre>
@@ -4811,9 +4887,9 @@ async def first_headline() -&gt; str:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@http.Get("/all-headlines")
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@http.get("/all-headlines")
 async def all_headlines() -&gt; list[str]:
-    headlines = await headline_client.stream().collectList()
+    headlines = await headline_client.stream().collect_list()
     return [h.title for h in headlines]</code></pre>
 </div>
 </div>
@@ -4836,9 +4912,9 @@ Mono = java.type("reactor.core.publisher.Mono")
 Publisher = java.type("org.reactivestreams.Publisher")
 
 
-@http.Controller("/reactive")
+@http.controller("/reactive")
 class ReactiveController:
-    @http.Get("/message")
+    @http.get("/message")
     @SingleResult
     def message(self) -&gt; Publisher[str]:
         return Mono.just("hello")</code></pre>
@@ -4857,28 +4933,25 @@ class ReactiveController:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">import java
-
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from java.time import Duration
+from org.reactivestreams import Publisher
 from pyronaut import http
-
-Duration = java.type("java.time.Duration")
-Flux = java.type("reactor.core.publisher.Flux")
-Publisher = java.type("org.reactivestreams.Publisher")
+from reactor.core.publisher import Flux
 
 
-@http.Controller("/headlines")
+@http.controller("/headlines")
 class HeadlineController:
-    @http.Get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
+    @http.get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
     def stream(self) -&gt; Publisher[Headline]:
-        return Flux.fromIterable([Headline("one"), Headline("two")]).delayElements(Duration.ofSeconds(1))
+        return Flux.fromIterable([Headline("one"), Headline("two")]).delay_elements(Duration.ofSeconds(1))
 
-    @http.Get(value="/events", produces=http.TEXT_EVENT_STREAM)
+    @http.get(value="/events", produces=http.TEXT_EVENT_STREAM)
     def events(self) -&gt; Publisher:
         return Flux.fromIterable([http.Event.of(Headline("one")), http.Event.of(Headline("two"))])</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Reactive operators run on Reactor schedulers or the event loop, not Python threads. For blocking Python producers, wrap the call with <code>Flux.fromCallable(&#8230;&#8203;)</code> and schedule it on the injected <code>io</code> executor with <code>subscribeOn(&#8230;&#8203;)</code>; see the <a href="https://docs.micronaut.io/latest/guide/#reactiveServer">Reactive HTTP Request Processing</a> section.</p>
+<p>Reactive operators run on Reactor schedulers or the event loop, not Python threads. For blocking Python producers, wrap the call with <code>Flux.fromCallable(&#8230;&#8203;)</code> and schedule it on the injected <code>io</code> executor with <code>subscribe_on(&#8230;&#8203;)</code>; see the <a href="https://docs.micronaut.io/latest/guide/#reactiveServer">Reactive HTTP Request Processing</a> section.</p>
 </div>
 </div>
 </div>
@@ -5354,12 +5427,12 @@ public class PriceCalculator {
 from pyronaut import http
 
 
-@http.Controller("/orders")
+@http.controller("/orders")
 class OrderController:
     def __init__(self, calculator: PriceCalculator):
         self.calculator = calculator
 
-    @http.Get("/{order_id}/total")
+    @http.get("/{order_id}/total")
     def total(self, order_id: int) -&gt; float:
         prices = load_prices(order_id)
         return self.calculator.total(prices, 0.2)</code></pre>
@@ -5447,7 +5520,7 @@ from micronaut.rabbitmq.connect import ChannelInitializer
 class ChannelPoolListener(ChannelInitializer):
 
     def initialize(self, channel: Channel, name: str) -&gt; None:
-        channel.queueDeclare("inventory", True, False, False, None)</code></pre>
+        channel.queue_declare("inventory", True, False, False, None)</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -5476,7 +5549,7 @@ def parse_port(value: str) -&gt; int:
     try:
         return Integer.parseInt(value)
     except Exception as e:
-        # e is the java.lang.NumberFormatException: e.getMessage(), str(e) and e.__cause__ chaining all work
+        # e is the java.lang.NumberFormatException: e.message, str(e) and e.__cause__ chaining all work
         raise ValueError(f"invalid port: {value}") from e</code></pre>
 </div>
 </div>
@@ -5493,7 +5566,7 @@ def read_settings(location: str) -&gt; str:
     try:
         return Files.readString(Path.of(location))
     except IOException as e:
-        return f"unavailable: {e.getMessage()}"</code></pre>
+        return f"unavailable: {e.message}"</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -8959,10 +9032,10 @@ application_context: Annotated[context.ApplicationContext, context.Inject]
 
 @BeforeEach
 def verify_context():
-    assert application_context.isRunning()
+    assert application_context.running
 
 def test_context():
-    assert application_context.isRunning()</code></pre>
+    assert application_context.running</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -9302,7 +9375,7 @@ def test_repository(my_context):
 
 def test_environment(my_context):
     env = my_context["io.micronaut.context.env.Environment"]
-    assert "test" in env.getActiveNames()
+    assert "test" in env.active_names
 
 
 def test_environment_by_java_type(my_context):
@@ -9317,7 +9390,7 @@ def test_environment_by_java_type(my_context):
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">def test_context_running(my_context):
-    assert my_context.isRunning()</code></pre>
+    assert my_context.running</code></pre>
 </div>
 </div>
 </div>
@@ -9332,7 +9405,7 @@ def test_environment_by_java_type(my_context):
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">def test_server_port(my_context):
     server = my_context["io.micronaut.runtime.server.EmbeddedServer"]
-    assert server.getPort() &gt; 0</code></pre>
+    assert server.port &gt; 0</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -9707,7 +9780,7 @@ print(response.status_code, response.json())</code></pre>
 from pyronaut import serde
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Message:
     message: str
