@@ -292,6 +292,20 @@ final class PyronautDevMainTest {
     }
 
     @Test
+    void pytestArgumentsAfterTheSeparatorKeepAProjectTestRun() {
+        List<String> calls = new ArrayList<>();
+        PyronautDevMain.DelegateInvoker invoker = (command, args) -> {
+            calls.add(command.name() + " " + String.join(" ", args));
+            return 0;
+        };
+
+        assertEquals(0, PyronautDevMain.execute(new String[]{"test", "--", "-k", "create_book"}, invoker));
+        assertEquals(0, PyronautDevMain.execute(new String[]{"test", "--tests", "*books*", "--", "-x"}, invoker));
+
+        assertEquals(List.of("TEST -- -k create_book", "TEST --tests *books* -- -x"), calls);
+    }
+
+    @Test
     void directTestWithoutApplicationSourcesReturnsUsageError() {
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         PrintStream originalErr = System.err;

@@ -52,7 +52,6 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -250,39 +249,58 @@ class ParametrizedPytestReportingTest {
             def test_delete_book():
                 assert False
             """);
-        UniqueId sourceId = UniqueId.forEngine("pytest-engine").append("source", file.getFileName().toString());
-        var create = new PytestTestDescriptor(sourceId.append("test", "test_create_book"),
-            file + "::test_create_book", MethodSource.from(file.toString(), "test_create_book"), file, 1, 2, 0, 0);
-        var delete = new PytestTestDescriptor(sourceId.append("test", "test_delete_book"),
-            file + "::test_delete_book", MethodSource.from(file.toString(), "test_delete_book"), file, 4, 5, 0, 0);
-        Map<String, TestExecutionResult.Status> finished = new HashMap<>();
-        Map<String, String> skipped = new HashMap<>();
         PythonContextRuntime.setReuseContext(false);
         PythonContextRuntime.resetContext();
         try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
             try {
-                var listener = new JUnitPytestTestListener(new EngineExecutionListener() {
-                    @Override
-                    public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
-                        finished.put(descriptor.getUniqueId().getLastSegment().getValue(), result.getStatus());
-                    }
+                // -k deselects the failing test, so the run passes; with no match, pytest exits with 5
+                for (String expression : List.of("create_book", "no_such_test")) {
+                    UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                    UniqueId sourceId = engineId.append("source", file.getFileName().toString());
+                    var create = new PytestTestDescriptor(sourceId.append("test", "test_create_book"),
+                        file + "::test_create_book", MethodSource.from(file.toString(), "test_create_book"), file, 1, 2, 0, 0);
+                    var delete = new PytestTestDescriptor(sourceId.append("test", "test_delete_book"),
+                        file + "::test_delete_book", MethodSource.from(file.toString(), "test_delete_book"), file, 4, 5, 0, 0);
+                    var root = new EngineDescriptor(engineId, "pytest");
+                    root.addChild(create);
+                    root.addChild(delete);
+                    Map<UniqueId, TestExecutionResult.Status> finished = new HashMap<>();
+                    Map<UniqueId, String> skipped = new HashMap<>();
+                    List<TestDescriptor> registered = new ArrayList<>();
+                    var events = new EngineExecutionListener() {
+                        @Override
+                        public void dynamicTestRegistered(TestDescriptor descriptor) {
+                            registered.add(descriptor);
+                        }
 
-                    @Override
-                    public void executionSkipped(TestDescriptor descriptor, String reason) {
-                        skipped.put(descriptor.getUniqueId().getLastSegment().getValue(), reason);
-                    }
-                }, Set.of(create, delete));
-                listener.reportUnrunTestsAsSkipped(true);
-                var runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
-                // -k deselects the failing test, so the run passes
-                assertEquals(0, runner.execute(new String[]{file.toString()}, listener,
-                    tempDir.resolve("pytest-junit.xml").toString(), new String[]{"-k", "create_book"}).asInt());
-                listener.finishSources(TestExecutionResult.successful());
-                assertAll(
-                    () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get("test_create_book")),
-                    () -> assertFalse(finished.containsKey("test_delete_book")),
-                    () -> assertTrue(skipped.get("test_delete_book").contains("deselected"), skipped.toString())
-                );
+                        @Override
+                        public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                            finished.put(descriptor.getUniqueId(), result.getStatus());
+                        }
+
+                        @Override
+                        public void executionSkipped(TestDescriptor descriptor, String reason) {
+                            assertEquals(TestDescriptor.Type.TEST, descriptor.getType(), "test summaries count only skipped tests");
+                            skipped.put(descriptor.getParent().orElseThrow().getUniqueId(), reason);
+                        }
+                    };
+                    var executor = new PytestTestExecutor(context, events, tempDir.resolve(expression + ".xml").toString(),
+                        null, null, null, List.of("-k", expression));
+                    executor.execute(root);
+
+                    boolean createSelected = expression.equals("create_book");
+                    assertAll(expression,
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(root.getUniqueId())),
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(create.getUniqueId())),
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(delete.getUniqueId())),
+                        () -> assertEquals(createSelected ? Set.of(delete.getUniqueId()) : Set.of(create.getUniqueId(), delete.getUniqueId()),
+                            skipped.keySet()),
+                        () -> assertTrue(skipped.values().stream().allMatch(reason -> reason.contains("deselected")), skipped.toString()),
+                        () -> assertEquals(2, registered.size()),
+                        () -> assertEquals(createSelected ? TestExecutionResult.Status.SUCCESSFUL : null,
+                            create.getChildren().stream().findFirst().map(test -> finished.get(test.getUniqueId())).orElse(null))
+                    );
+                }
             } finally {
                 PythonContextRuntime.resetContext();
             }

@@ -48,6 +48,7 @@ public class PytestTestExecutor {
     private static final String DEFAULT_EVENTS_REPORT = "events.ndjson";
     private static final String PYTEST_MISSING_MODULE = "No module named 'pytest'";
     private static final int PYTEST_TESTS_FAILED_EXIT_CODE = 1;
+    private static final int PYTEST_NO_TESTS_COLLECTED_EXIT_CODE = 5;
     private static final String PYTEST_SESSION_FAILED_PREFIX = "Pytest session failed with exit code: ";
     private static final String PYTEST_MISSING_MESSAGE = """
         Pytest is not installed in the Python environment used by Pyronaut.
@@ -292,6 +293,11 @@ run_pytest
     }
 
     static void failIfPytestFailed(JUnitPytestTestListener testListener, Value result) {
+        int exitCode = pytestExitCode(result);
+        if (exitCode == PYTEST_NO_TESTS_COLLECTED_EXIT_CODE && testListener.hasDeselectedTests() && !testListener.hasNonTestFailures()) {
+            // the pytest arguments deselected every test: they finish as skipped, and the run did not fail
+            return;
+        }
         TestExecutionResult sessionResult = testListener.sessionResult();
         if (sessionResult.getStatus() == TestExecutionResult.Status.FAILED) {
             Throwable throwable = sessionResult.getThrowable()
@@ -301,7 +307,6 @@ run_pytest
             }
             throw new IllegalStateException(FailureDiagnostics.render(throwable), throwable);
         }
-        int exitCode = pytestExitCode(result);
         if (exitCode != 0) {
             if (isAlreadyReportedTestFailure(testListener, exitCode)) {
                 return;

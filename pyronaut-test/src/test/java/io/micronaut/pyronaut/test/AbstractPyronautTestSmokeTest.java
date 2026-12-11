@@ -242,6 +242,46 @@ abstract class AbstractPyronautTestSmokeTest {
         assertPassedTests(project, result, "test_keyword_safe_java_method_alias");
     }
 
+    protected void assertPytestArgumentsSelectTestsAndTheRestAreSkipped() throws Exception {
+        Path project = tempDir.resolve("pytest-args-app");
+        Path pyronautDir = project.resolve("__pyronaut__");
+        Path testsDir = project.resolve("tests");
+        Files.createDirectories(project.resolve("src"));
+        Files.createDirectories(testsDir);
+        Files.createDirectories(pyronautDir);
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject(), StandardCharsets.UTF_8);
+        Files.writeString(
+            testsDir.resolve("test_books.py"),
+            """
+                def test_create_book():
+                    assert True
+
+
+                def test_delete_book():
+                    assert False
+                """,
+            StandardCharsets.UTF_8
+        );
+        for (String manifest : List.of("resolved-build-dependencies", "resolved-test-dependencies", "resolved-runtime-dependencies")) {
+            Files.writeString(pyronautDir.resolve(manifest), testClasspathManifest(null), StandardCharsets.UTF_8);
+        }
+        int processExit = new picocli.CommandLine(new PyronautProcessorMain()).execute(
+            "--project-dir", project.toString(),
+            "--no-cache"
+        );
+        assertEquals(0, processExit);
+
+        // -k deselects the failing test: the run passes, and the summary counts it as skipped
+        RunResult selected = runJvmTest(project, null, "--", "-k", "create_book");
+        assertEquals(0, selected.exitCode(), selected.output());
+        assertTrue(selected.output().contains("1 test passed, 1 skipped"), selected.output());
+
+        // when -k deselects every test, pytest's no-tests exit status is kept and nothing is reported failed
+        RunResult none = runJvmTest(project, null, "--", "-k", "no_such_test");
+        assertEquals(5, none.exitCode(), none.output());
+        assertTrue(none.output().contains("No tests ran, 2 skipped"), none.output());
+    }
+
     protected void assertPytestLoadsProjectTypeConverterRegistrars() throws Exception {
         Path project = tempDir.resolve("app");
         Path pyronautDir = project.resolve("__pyronaut__");
@@ -339,7 +379,7 @@ abstract class AbstractPyronautTestSmokeTest {
         return runJvmTest(project, "smoke.GeneratedPassingTest");
     }
 
-    protected static RunResult runJvmTest(Path project, String className) throws Exception {
+    protected static RunResult runJvmTest(Path project, String className, String... extraArgs) throws Exception {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         PrintStream originalOut = System.out;
@@ -358,6 +398,7 @@ abstract class AbstractPyronautTestSmokeTest {
                 args.add("--select-class");
                 args.add(className);
             }
+            args.addAll(List.of(extraArgs));
             exitCode = new picocli.CommandLine(new PyronautTestMain()).execute(args.toArray(String[]::new));
         } finally {
             System.setOut(originalOut);

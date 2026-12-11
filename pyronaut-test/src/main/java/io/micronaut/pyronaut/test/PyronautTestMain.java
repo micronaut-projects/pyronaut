@@ -125,6 +125,7 @@ public final class PyronautTestMain implements Callable<Integer> {
     private static final String PYTEST_LAST_NODEID_REPORT = "pytest.report.nodeid";
     private static final String PYTEST_EVENTS_REPORT = "pytest.report.events";
     private static final String PYTEST_ARGS = "pytest.args";
+    private static final int PYTEST_NO_TESTS_EXIT_CODE = 5;
     private static final String PYTEST_PRECONDITION_EXCEPTION = "io.micronaut.test.pytest.execution.PytestPreconditionException";
     private static final List<TestResourcesProperty> TEST_RESOURCES_PROPERTIES = List.of(
         new TestResourcesProperty("MICRONAUT_TEST_RESOURCES_SERVER_URI", "micronaut.test.resources.server.uri"),
@@ -331,7 +332,7 @@ public final class PyronautTestMain implements Callable<Integer> {
                         }
                         pytestTests.ifPresent(value -> requestBuilder.configurationParameter(PYTEST_TESTS, value));
                         if (!pytestArguments.isEmpty()) {
-                            requestBuilder.configurationParameter(PYTEST_ARGS, String.join("\n", pytestArguments));
+                            requestBuilder.configurationParameter(PYTEST_ARGS, encodePytestArguments(pytestArguments));
                         }
                     }
                 } else {
@@ -435,6 +436,11 @@ public final class PyronautTestMain implements Callable<Integer> {
                 }
                 reporter.summary(publishReports ? reportsDir : null);
                 long failures = summary.getTotalFailureCount();
+                if (failures == 0 && !pytestArguments.isEmpty()
+                    && summary.getTestsStartedCount() == 0 && summary.getTestsSkippedCount() > 0) {
+                    // the pytest arguments deselected every test: exit as pytest does when no tests ran
+                    return PYTEST_NO_TESTS_EXIT_CODE;
+                }
                 return failures == 0 ? 0 : 7;
             } catch (Exception e) {
                 releaseConsole(capture, null);
@@ -1101,5 +1107,20 @@ public final class PyronautTestMain implements Callable<Integer> {
     }
 
     private record TestResourcesProperty(String environmentVariable, String systemProperty) {
+    }
+
+    /**
+     * Writes the pytest arguments as {@code PytestTestEngine.decodeArguments} reads them: each as its length, a colon
+     * and the argument, so empty and multi-line arguments keep their boundaries.
+     *
+     * @param arguments the arguments after {@code --}
+     * @return the {@code pytest.args} value
+     */
+    static String encodePytestArguments(List<String> arguments) {
+        StringBuilder encoded = new StringBuilder();
+        for (String argument : arguments) {
+            encoded.append(argument.length()).append(':').append(argument);
+        }
+        return encoded.toString();
     }
 }

@@ -159,7 +159,9 @@ pyronaut test -- -k create_book -x -vv
 
 Start them with an option: an argument after `--` that is a file or directory, as in `pyronaut test -- tests/`,
 runs a <<directJUnit5Tests,direct JUnit 5 test>> instead. A test the arguments deselect, or that pytest does not reach
-after `-x` stops it, is reported as skipped. With `pyronaut test -t`, pytest arguments start a test process for every
+after `-x` stops it, is reported as skipped. When the arguments deselect every test, `pyronaut test` exits with
+status 5, as pytest does when no tests ran. Pyronaut's own options go before `--`: after it, an option such as `--mode`
+or `--native` is pytest's. With `pyronaut test -t`, pytest arguments start a test process for every
 run. Options that read from the terminal, such as `--pdb`, are not supported yet.
 
 == Reports
