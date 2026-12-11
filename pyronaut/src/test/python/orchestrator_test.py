@@ -8177,8 +8177,11 @@ additional-test-resources = ["test-fixtures"]
     @patch.object(cli, "_ensure_project_virtualenv", return_value=cli.SUCCESS)
     def test_build_docker_announces_the_builder_pull_only_for_a_dockerfile_that_uses_the_builder(self, _venv):
         inspected = []
+        docker_builds = []
 
         def runner_with_env(command_line, env):
+            if len(command_line) >= 2 and command_line[1] == "build":
+                docker_builds.append(command_line)
             return 0
 
         def capture(command_line, timeout=None):
@@ -8239,6 +8242,14 @@ additional-test-resources = ["test-fixtures"]
             output = build()
             self.assertEqual([cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE], inspected)
             self.assertIn(f"The native builder image {cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE} is not among Docker's local images", output)
+
+            # a Latin-1 byte in a comment does not stop the build before Docker reads the file
+            docker_builds.clear()
+            dockerfile.write_bytes(
+                "# Gr\xe9goire's builder\nARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n".encode("latin-1")
+            )
+            self.assertIn("native builder image", build())
+            self.assertTrue(docker_builds)
 
     def test_build_docker_reuses_configured_base_with_custom_runtime_dockerfile(self):
         captured: dict[str, object] = {}

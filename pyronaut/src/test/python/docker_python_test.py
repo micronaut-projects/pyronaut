@@ -90,6 +90,13 @@ class DockerPythonTest(unittest.TestCase):
         self.assertEqual(expected, notice(f"FROM {image} AS builder\nRUN true\n", missing))
         self.assertEqual(["image", "inspect", image], probes[-1])
         self.assertEqual(expected, notice("ARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM --platform=linux/amd64 ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n", missing))
+        # an instruction continued onto the next line, with a comment line between, is read as one
+        self.assertEqual(expected, notice(f"FROM --platform=linux/amd64 \\\n# the builder\n    {image} AS builder\n", missing))
+        # bytes that are not UTF-8, here a Latin-1 comment, do not stop the probe
+        dockerfile.write_bytes(f"# Gr\xe9goire's builder\nFROM {image} AS builder\n".encode("latin-1"))
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=inspect(missing)):
+            self.assertEqual(expected, cli._native_builder_pull_notice(dockerfile, image))
         # Podman words a missing image differently
         self.assertEqual(expected, notice(f"FROM {image}\n", (125, "", f"Error: {image}: image not known\n")))
 

@@ -5294,12 +5294,30 @@ _NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAG
 
 
 def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
-    """Whether a ``FROM`` line of ``dockerfile`` names ``image``, or the build argument Pyronaut passes it in."""
+    """Whether a ``FROM`` instruction of ``dockerfile`` names ``image``, or the build argument Pyronaut passes it in.
+
+    The probe only decides whether to print a note, so it never stops the build: bytes that are not UTF-8, in a
+    comment say, are read as replacement characters, and Docker reports a Dockerfile it cannot read itself. An
+    instruction continued with ``\\`` is read as one, comment lines within it skipped, as Docker reads it.
+    """
     try:
-        text = dockerfile.read_text(encoding="utf-8")
+        text = dockerfile.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return False
-    for line in text.splitlines():
+    instructions: list[str] = []
+    continued = ""
+    for physical in text.splitlines():
+        stripped = physical.strip()
+        if continued and stripped.startswith("#"):
+            continue
+        if stripped.endswith("\\"):
+            continued += stripped[:-1] + " "
+            continue
+        instructions.append(continued + stripped)
+        continued = ""
+    if continued:
+        instructions.append(continued)
+    for line in instructions:
         words = line.split()
         if not words or words[0].upper() != "FROM":
             continue
