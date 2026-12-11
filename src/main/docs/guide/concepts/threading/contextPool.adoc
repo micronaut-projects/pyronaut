@@ -24,11 +24,22 @@ prestart = 1
 ----
 
 `enabled`:: Defaults to `true`.
-`size`:: The number of additional contexts. `0` selects the default of twice the number of available processors. The runtime creates contexts lazily, and each one costs memory and start-up work.
+`size`:: The number of additional contexts. `0` selects the default: half the number of available processors, at least 2 and at most 8. The runtime creates contexts lazily, and each one costs memory and start-up work.
 `warn-wait`:: Log a warning when a request waits longer than this for a free context. Use it as the signal for tuning `size`.
 `prestart`:: The number of contexts to create on a background thread as soon as the application has started, at most `size`. Defaults to `1`, and to `0` when the `test` environment is active (for example under `pyronaut test`) unless you set it. `0` creates every context on demand.
 
-For CPU-bound Python code, start with a size close to the number of processors and increase it only when the wait warnings show that requests are queuing. For I/O-heavy code a larger pool can raise throughput, but keep it bounded by the concurrency the downstream systems can sustain.
+For CPU-bound Python code, start with the default and increase the size towards the number of processors only when the wait warnings show that requests are queuing. For I/O-heavy code a larger pool can raise throughput, but keep it bounded by the concurrency the downstream systems can sustain.
+
+== Memory
+
+Each context holds its own interpreter, its own copy of every module the application imports and the objects those modules create, so the pool's memory grows with its size and with the application. Measure your own application, because the cost depends on what it imports. As an indication, in one review of a small web application on the JVM, the process used 791 MB idle and 857 MB after load without the pool, and 1,041 MB idle and 2,188 MB after load with the default pool: roughly 150 MB for each context in use.
+
+Contexts beyond the pool add to that:
+
+* Each Netty event loop that runs `async def` routes gets a context of its own for its asyncio loop. `micronaut.python.pool.max-event-loop-contexts` caps how many event loops get one; `0`, the default, gives every event loop one.
+* The primary context, which the application starts with, exists whether or not the pool is enabled.
+
+Size the heap for the contexts that load can bring into use: the pool `size` plus the event-loop contexts, times the cost of one context, plus what the application needs without the pool. Set the maximum heap with `-Xmx`: `JAVA_TOOL_OPTIONS=-Xmx3g` for a JVM process, or `-Xmx3g` as an argument of a native executable, and check the memory under load before going to production. Contexts are created on demand, so a heap sized only for an idle application fails under load, not at startup. With `prestart` equal to `size`, the whole pool is created right after startup, so the memory it needs is in use, and any shortfall shows, before traffic arrives.
 
 Disable the pool for applications that deliberately keep everything in one context, for example when a Python library holds process-wide state:
 
