@@ -1,0 +1,67 @@
+An application's Python code runs in GraalPy contexts that Micronaut creates inside the JVM. These contexts give Python
+less of the operating system than a standalone interpreter does, so some packages and standard-library features that
+work in `graalpy` or CPython fail inside an application. This page lists the known limits and what to use instead.
+
+TIP: Check a package in the application, through a route or a `pyronaut test` test, not only in the `graalpy` of the
+virtual environment. The standalone interpreter has none of these limits.
+
+== Standard library
+
+|===
+|Feature |Inside an application |Use instead
+
+|Sockets: `socket`, `select`, `ssl`, DNS lookups, and the clients built on them, such as `urllib.request`,
+`http.client`, `requests`, `httpx` and `aiohttp`
+|Not available. The context has no network access of its own (https://github.com/micronaut-projects/micronaut-core/issues/14725[micronaut-core#14725]).
+|`from pyronaut import requests` (see <<pyronautRequests,Pyronaut Requests>>), a declarative Micronaut HTTP client
+(`@http.client.client`), and Micronaut Data for databases.
+
+|Threads: `threading.Thread`, `concurrent.futures.ThreadPoolExecutor`
+|Refused by default: starting a thread fails with an error that thread creation is not allowed. Set
+`graalpy.context.allow-create-thread = true` to allow it.
+|Micronaut executors and `@scheduling.executeOn`; see <<blockingWork,Running Blocking Code>>.
+
+|`asyncio.run()` and starting your own event loop
+|Not needed, and it fails in a coroutine, as in CPython, because the application already runs an event loop.
+|`async def` routes and methods; see <<asyncAwait,Using async/await>>.
+
+|C extensions such as NumPy
+|Need `allow-native-access = true` under `[graalpy.context]`. GraalPy loads a native module in one context per
+process unless native module isolation is enabled, which limits the context pool.
+|See <<pooled-c-extensions,C extensions such as NumPy>>.
+|===
+
+== Packages
+
+The table records what was observed with GraalPy 25.4.4. Check the
+https://www.graalvm.org/python/compatibility/[GraalPy package compatibility checker] for newer versions.
+
+|===
+|Package |Status |Use instead
+
+|`requests`
+|Installs, but cannot open connections inside an application.
+|`from pyronaut import requests`, which offers a subset of the same API on the Micronaut HTTP client.
+
+|`httpx`
+|Fails before it reaches the network: h11 assigns `__class__` on its `Sentinel` type, which the application's
+contexts reject (https://github.com/micronaut-projects/pyronaut/issues/517[#517]).
+|`from pyronaut import requests` or a declarative Micronaut HTTP client.
+
+|SQLAlchemy 2.0 and 2.1, and SQLModel, which builds on it
+|Fails at import with `TypeError: immutabledict object is immutable` (https://github.com/micronaut-projects/pyronaut/issues/518[#518]).
+|Micronaut Data repositories, or JDBC from Python.
+
+|`psycopg[binary]`, Pillow 13
+|Do not install: there is no GraalPy wheel, and Pillow's source build fails (https://github.com/micronaut-projects/pyronaut/issues/518[#518]).
+|Micronaut Data with the PostgreSQL JDBC driver; a Java imaging library.
+
+|NumPy
+|Works with `allow-native-access = true`. With the context pool, a second context fails to load it unless native
+module isolation is enabled (https://github.com/micronaut-projects/pyronaut/issues/437[#437]).
+|See <<pooled-c-extensions,C extensions such as NumPy>>.
+|===
+
+Pure-Python packages that do not need sockets, threads or native code, such as data-handling and formatting
+libraries, generally work. Report a package that fails inside an application but works in standalone GraalPy as an
+issue, with the error and the package version.

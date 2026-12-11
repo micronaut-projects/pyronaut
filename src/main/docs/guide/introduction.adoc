@@ -103,8 +103,8 @@ checked when the source is processed, before the server starts.
 |Database access
 |Add-on packages such as SQLAlchemy
 |Add-on packages such as SQLAlchemy or SQLModel
-|Micronaut Data repositories or JDBC from Python, or pure-Python database libraries. Connection pools and transactions
-come from configuration.
+|Micronaut Data repositories or JDBC from Python. Connection pools and transactions come from configuration.
+SQLAlchemy does not work yet; see <<pythonCompatibility,What Works Inside an Application>>.
 
 |Testing
 |pytest with the Flask test client

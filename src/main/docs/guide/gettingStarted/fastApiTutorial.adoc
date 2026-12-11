@@ -206,8 +206,8 @@ hello-pyronaut/
 ----
 
 `pyproject.toml` lists the Java libraries the application uses, grouped by when they are needed: `runtime` for the
-running application, `build` for code generation during processing, and `test` for tests. A Python package such as
-`httpx` would go in the usual `[project] dependencies` list.
+running application, `build` for code generation during processing, and `test` for tests. A Python package would go in the usual `[project] dependencies` list; <<pythonCompatibility,What Works Inside an
+Application>> lists the packages that do not work inside an application, such as `httpx`.
 
 .pyproject.toml
 [source,toml]
