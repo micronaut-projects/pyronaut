@@ -5414,6 +5414,34 @@ type = "{toolchain}"
                     ],
                     cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
                 )
+            # a processor of another version that the override names gives way to the one of the dev jar's
+            override = os.pathsep.join([
+                str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                "/elsewhere/micronaut-pyronaut-processor-0.0.3.jar",
+            ])
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
+                found = cli._pyronaut_dev_entries(lambda name: None)  # noqa: SLF001
+                self.assertEqual(
+                    [
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    found,
+                )
+                # on the launch classpath, the matching processor stays and the other version goes
+                classpath = cli._with_dev_entries(  # noqa: SLF001
+                    ["/app/app.jar", str(lib / "micronaut-pyronaut-processor-0.0.8.jar")], found
+                )
+                self.assertEqual(
+                    [
+                        "/app/app.jar",
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    classpath,
+                )
             # without them beside it, the jar joins alone
             (lib / "micronaut-pyronaut-processor-0.0.8.jar").unlink()
             (lib / "micronaut-pyronaut-report-0.0.8.jar").unlink()

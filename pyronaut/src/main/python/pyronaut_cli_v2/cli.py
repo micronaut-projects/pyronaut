@@ -7774,7 +7774,8 @@ def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | 
     pyronaut-processor and pyronaut-report jars, at its own version, to render
     the static compilation report after each compilation; the rest of that
     distribution stays out of the application. An override that names the
-    pyronaut-dev jar alone takes those two from beside it, at its version. An
+    pyronaut-dev jar takes those two at its version: the ones it names, or else
+    those beside the pyronaut-dev jar; one at another version stays out. An
     override that names no pyronaut-dev jar, such as a module's class
     directories, joins whole.
     """
@@ -7784,7 +7785,13 @@ def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | 
         dev_jar = next((entry for entry in entries if _PYRONAUT_DEV_JAR.match(Path(entry).name)), None)
         if dev_jar is None:
             return entries or None
-        named = [entry for entry in entries if _PYRONAUT_DEV_LAUNCHER_JAR.match(Path(entry).name)]
+        version = _VERSIONED_JAR.match(Path(dev_jar).name).group(2)
+        # the processor and report jars it names count at the version of the pyronaut-dev jar only
+        named = [
+            entry for entry in entries
+            if _PYRONAUT_DEV_LAUNCHER_JAR.match(Path(entry).name)
+            and _VERSIONED_JAR.match(Path(entry).name).group(2) == version
+        ]
         return [*named, *_dev_jar_companions(dev_jar, named)]
     executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
     if executable is None:
