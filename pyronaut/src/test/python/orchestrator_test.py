@@ -1771,6 +1771,17 @@ class OrchestratorTest(unittest.TestCase):
             handler(signal.SIGTERM, None)
         self.assertIs(previous, signal.getsignal(signal.SIGTERM))
 
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_of_a_closed_terminal_takes_the_interrupt_path(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        previous = signal.getsignal(signal.SIGHUP)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            handler = signal.getsignal(signal.SIGHUP)
+            with self.assertRaises(KeyboardInterrupt):
+                handler(signal.SIGHUP, None)
+            self.assertEqual(signal.SIGHUP, cli._terminating_signal)  # noqa: SLF001
+        self.assertIs(previous, signal.getsignal(signal.SIGHUP))
+
     @staticmethod
     def _sigterm_recording_child(directory: Path) -> Path:
         """A child that records its PID once running and records SIGTERM before exiting."""

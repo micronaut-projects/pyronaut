@@ -1344,7 +1344,7 @@ _SIGTERM_STOP_TIMEOUT_SECONDS = 15.0
 
 @contextlib.contextmanager
 def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
-    """Route SIGTERM through the Ctrl-C path so child processes and atexit cleanup run.
+    """Route SIGTERM and SIGHUP through the Ctrl-C path so child processes and atexit cleanup run.
 
     The default SIGTERM action terminates the interpreter without running atexit
     handlers, which leaks the Test Resources server and leaves launchers running
@@ -1364,11 +1364,14 @@ def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
         _terminating_signal = signum
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, _interrupt)
+    # A closed terminal sends SIGHUP; without a handler it ends the interpreter like SIGTERM does.
+    signals = [signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])]
+    previous = {signum: signal.signal(signum, _interrupt) for signum in signals}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def _stop_direct_source_test_resources_server(
@@ -15705,6 +15708,7 @@ class _OwnedTestResourcesSession:
                 str(self._project_dir),
                 "--owner-token",
                 self._owner_token,
+                *([] if self._shared_server else ["--owner-pid", str(self._owner_pid)]),
             ],
             runner=runner,
             resolver=resolver,
