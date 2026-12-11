@@ -2901,6 +2901,10 @@ class PyronautInstallMainTest {
                 public class Source {
                     public String $anchor;
                     public String name;
+                    public String \u037Avalue;
+
+                    public void set(String None, boolean True, boolean False) {
+                    }
 
                     public Object $unbox() {
                         return null;
@@ -2923,7 +2927,7 @@ class PyronautInstallMainTest {
                 package io.micronaut.http;
 
                 public enum Kind {
-                    PLAIN, None, $SPECIAL
+                    PLAIN, None, None_, $SPECIAL
                 }
                 """,
             "io.micronaut.core.async.Signal", """
@@ -2939,6 +2943,13 @@ class PyronautInstallMainTest {
                     public io.micronaut.core.async.Signal signal() {
                         return null;
                     }
+                }
+                """,
+            "io.micronaut.http.Flag", """
+                package io.micronaut.http;
+
+                public enum Flag {
+                    None
                 }
                 """,
             "io.micronaut.http.Only", """
@@ -2974,7 +2985,11 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("    name: str"), httpStub);
         assertTrue(httpStub.contains("def value(self) -> str"), httpStub);
         assertTrue(httpStub.contains("    PLAIN = ..."), httpStub);
-        assertTrue(httpStub.contains("    None_ = ..."), httpStub);
+        assertTrue(httpStub.contains("def set(self, None_: str, True_: bool, False_: bool) -> None"), httpStub);
+        assertFalse(httpStub.contains("value: str"), httpStub);
+        // Kind declares None_ itself, so its None has no free alias; Flag.None_ resolves to Flag.None at runtime
+        assertTrue(httpStub.contains("class Kind(Enum):\n    PLAIN = ...\n    None_ = ...\n\n"), httpStub);
+        assertTrue(httpStub.contains("class Flag(Enum):\n    None_ = ...\n"), httpStub);
         // a type in a package whose name is a Python keyword is imported from the escaped module
         assertTrue(httpStub.contains("from micronaut.core.async_ import Signal"), httpStub);
         assertTrue(Files.exists(stubs.resolve("micronaut/core/async_/__init__.pyi")));
@@ -2987,6 +3002,34 @@ class PyronautInstallMainTest {
                 assertFalse(text.contains("$"), () -> stub + " names a member Python cannot parse:\n" + text);
             }
         }
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    /**
+     * Parse every stub with Python's {@code ast} module, when a {@code python3} is on the path; the
+     * orchestrator e2e suite parses the stubs of real dependencies in any case.
+     */
+    private static void assertStubsParseWherePythonIsAvailable(Path stubs) throws Exception {
+        String script = """
+            import ast, pathlib, sys
+            failures = []
+            for stub in sorted(pathlib.Path(sys.argv[1]).rglob("*.pyi")):
+                try:
+                    ast.parse(stub.read_text(encoding="utf-8"), filename=str(stub))
+                except SyntaxError as error:
+                    failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
+            print("\\n".join(failures))
+            sys.exit(1 if failures else 0)
+            """;
+        Process process;
+        try {
+            process = new ProcessBuilder("python3", "-I", "-c", script, stubs.toString()).redirectErrorStream(true).start();
+        } catch (IOException noPython) {
+            return;
+        }
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES), output);
+        assertEquals(0, process.exitValue(), output);
     }
 
     @Test

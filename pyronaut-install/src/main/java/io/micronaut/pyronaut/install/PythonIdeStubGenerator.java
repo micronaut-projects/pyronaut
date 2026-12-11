@@ -50,6 +50,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -745,18 +746,19 @@ final class PythonIdeStubGenerator {
             return new TypeDescriptor(module, simpleName, annotationStub.toString(),
                 Set.of(), Set.of(), true, false);
         }
+        Set<String> declaredNames = declaredMemberNames(model);
         if (model.flags().has(AccessFlag.ENUM)) {
             StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
             appendDocstring(enumStub, documentation.classDocumentation(), "    ");
             enumStub.append(nested);
             model.fields().stream()
-                .filter(field -> field.flags().has(AccessFlag.ENUM) && isPythonIdentifier(field.fieldName().stringValue()))
+                .filter(field -> field.flags().has(AccessFlag.ENUM) && hasPythonName(field.fieldName().stringValue(), declaredNames))
                 .forEach(field -> {
                 enumStub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(" = ...\n");
                 appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
             });
             if (!hasNested && model.fields().stream()
-                .noneMatch(field -> field.flags().has(AccessFlag.ENUM) && isPythonIdentifier(field.fieldName().stringValue()))) {
+                .noneMatch(field -> field.flags().has(AccessFlag.ENUM) && hasPythonName(field.fieldName().stringValue(), declaredNames))) {
                 enumStub.append("    ...\n");
             }
             return new TypeDescriptor(module, simpleName, enumStub.toString(),
@@ -789,7 +791,7 @@ final class PythonIdeStubGenerator {
         boolean members = hasNested;
         for (FieldModel field : model.fields().stream().sorted(Comparator.comparing(f -> f.fieldName().stringValue())).toList()) {
             if (!field.flags().has(AccessFlag.PUBLIC) || field.flags().has(AccessFlag.SYNTHETIC)
-                || !isPythonIdentifier(field.fieldName().stringValue())) {
+                || !hasPythonName(field.fieldName().stringValue(), declaredNames)) {
                 continue;
             }
             stub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(": ");
@@ -841,7 +843,7 @@ final class PythonIdeStubGenerator {
         model.methods().stream()
             .filter(method -> !method.methodName().equalsString("<init>") && !method.methodName().equalsString("<clinit>"))
             .filter(method -> method.flags().has(AccessFlag.PUBLIC) && !method.flags().has(AccessFlag.SYNTHETIC) && !method.flags().has(AccessFlag.BRIDGE))
-            .filter(method -> isPythonIdentifier(method.methodName().stringValue()))
+            .filter(method -> hasPythonName(method.methodName().stringValue(), declaredNames))
             .sorted(Comparator.comparing((MethodModel method) -> method.methodName().stringValue()).thenComparing(method -> method.methodType().stringValue()))
             .forEach(method -> methodGroups.computeIfAbsent(
                 new MethodGroupKey(method.methodName().stringValue(), method.flags().has(AccessFlag.STATIC)),
@@ -1528,7 +1530,7 @@ final class PythonIdeStubGenerator {
         Object[] constants = type.getEnumConstants();
         List<String> names = constants == null ? List.of() : Arrays.stream(constants)
             .map(constant -> ((Enum<?>) constant).name())
-            .filter(PythonIdeStubGenerator::isPythonIdentifier)
+            .filter(name -> hasPythonName(name, declaredMemberNames(type)))
             .toList();
         if (names.isEmpty()) {
             builder.append("    ...\n");
@@ -1622,9 +1624,10 @@ final class PythonIdeStubGenerator {
                                         SourceDocumentationParser.ParsedSourceDocumentation documentation) {
         Field[] fields = type.getDeclaredFields();
         Arrays.sort(fields, Comparator.comparing(Field::getName));
+        Set<String> declaredNames = declaredMemberNames(type);
         boolean emittedAny = false;
         for (Field field : fields) {
-            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic() || !isPythonIdentifier(field.getName())) {
+            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic() || !hasPythonName(field.getName(), declaredNames)) {
                 continue;
             }
             MappedType mappedType = mapType(field.getGenericType(), currentModule, symbolRegistry, genericContext);
@@ -1713,8 +1716,9 @@ final class PythonIdeStubGenerator {
             .thenComparingInt(Method::getParameterCount)
             .thenComparing(method -> erasedDescriptor(method.getParameterTypes(), method.getReturnType())));
         Map<MethodGroupKey, List<Method>> grouped = new LinkedHashMap<>();
+        Set<String> declaredNames = declaredMemberNames(type);
         for (Method method : methods) {
-            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge() || !isPythonIdentifier(method.getName())) {
+            if (!Modifier.isPublic(method.getModifiers()) || method.isSynthetic() || method.isBridge() || !hasPythonName(method.getName(), declaredNames)) {
                 continue;
             }
             grouped.computeIfAbsent(
@@ -1890,13 +1894,10 @@ final class PythonIdeStubGenerator {
             || !isPythonIdentifier(candidate)) {
             return "arg" + index;
         }
-        String sanitized = candidate;
-        return switch (sanitized) {
-            case "class", "def", "lambda", "from", "global", "nonlocal", "pass", "raise", "import", "return",
-                "in", "is", "or", "and", "not", "as", "if", "else", "elif", "while", "for", "with", "try",
-                "except", "finally", "yield", "del", "assert", "break", "continue", "await", "async", "match", "case" -> sanitized + "_";
-            default -> sanitized;
-        };
+        // the soft keywords match and case are valid names, escaped as they always were
+        return PYTHON_KEYWORDS.contains(candidate) || "match".equals(candidate) || "case".equals(candidate)
+            ? candidate + "_"
+            : candidate;
     }
 
     private static String erasedDescriptor(Class<?>[] parameterTypes, Class<?> returnType) {
@@ -2239,7 +2240,9 @@ final class PythonIdeStubGenerator {
      * @return Whether Python accepts it as an identifier
      */
     static boolean isPythonIdentifier(String name) {
-        if (name == null || name.isEmpty()) {
+        // Python reads identifiers NFKC-normalized, so a name normalization changes (U+037A) names another
+        // attribute than the Java member, or is not an identifier at all
+        if (name == null || name.isEmpty() || !Normalizer.isNormalized(name, Normalizer.Form.NFKC)) {
             return false;
         }
         int first = name.codePointAt(0);
@@ -2254,6 +2257,37 @@ final class PythonIdeStubGenerator {
             i += Character.charCount(codePoint);
         }
         return true;
+    }
+
+    /**
+     * Whether a member keeps a name in the stubs: a Python identifier, escaped with a trailing underscore
+     * when it is a keyword, which the runtime resolves to the member. The escaped name must not be
+     * another member's own, or the stub would describe two members under one name.
+     *
+     * @param name The Java member name
+     * @param declaredNames The names of the class's members
+     * @return Whether the member is rendered
+     */
+    static boolean hasPythonName(String name, Set<String> declaredNames) {
+        return isPythonIdentifier(name) && !(PYTHON_KEYWORDS.contains(name) && declaredNames.contains(name + "_"));
+    }
+
+    private static Set<String> declaredMemberNames(ClassModel model) {
+        Set<String> names = new HashSet<>();
+        model.fields().forEach(field -> names.add(field.fieldName().stringValue()));
+        model.methods().forEach(method -> names.add(method.methodName().stringValue()));
+        return names;
+    }
+
+    private static Set<String> declaredMemberNames(Class<?> type) {
+        Set<String> names = new HashSet<>();
+        try {
+            Arrays.stream(type.getDeclaredFields()).forEach(field -> names.add(field.getName()));
+            Arrays.stream(type.getMethods()).forEach(method -> names.add(method.getName()));
+        } catch (LinkageError ignored) {
+            // members whose types cannot be resolved are not rendered either
+        }
+        return names;
     }
 
     static String escapeKeyword(String name) {
