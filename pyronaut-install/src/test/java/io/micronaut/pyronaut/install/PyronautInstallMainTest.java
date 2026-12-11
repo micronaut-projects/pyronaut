@@ -2992,6 +2992,10 @@ class PyronautInstallMainTest {
 
                     String None() default "";
 
+                    String arg1() default "";
+
+                    String arg2() default "";
+
                     /**
                      * The literal member.
                      */
@@ -3033,7 +3037,7 @@ class PyronautInstallMainTest {
         String annotationStub = Files.readString(stubs.resolve("micronaut/http/annotation/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(annotationStub.contains("title: str = ..."), annotationStub);
         // members keep their own names; None has no free alias next to None_, and its docs go to None_
-        assertTrue(annotationStub.contains("def Marked(*, None_: str = ..., self: bool = ...)"), annotationStub);
+        assertTrue(annotationStub.contains("def Marked(*, None_: str = ..., arg1: str = ..., arg2: str = ..., self: bool = ...)"), annotationStub);
         assertTrue(annotationStub.contains(":param None_: The literal member."), annotationStub);
         // a nested annotation's receiver takes a name its members leave free
         assertTrue(httpStub.contains("def Tag(_self, *, self: bool = ...)"), httpStub);

@@ -1012,7 +1012,8 @@ final class PythonIdeStubGenerator {
             if (!isPythonIdentifier(member)) {
                 continue;
             }
-            String keyword = sanitizeParameterName(member, 0);
+            // the declared name, a keyword escaped: an annotation member is passed by its name, so it is never renamed
+            String keyword = escapeKeyword(member);
             if (keyword.equals(member) || !declared.contains(keyword)) {
                 keywords.put(member, keyword);
             }
