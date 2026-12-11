@@ -1,7 +1,7 @@
 = Installing Pyronaut
 
 Install the Pyronaut CLI, then run `pyronaut setup` to provision the SDK that runs Pyronaut applications. Setup
-downloads a Java runtime and GraalPy, a few hundred megabytes in total; see <<setupSize,Download and disk size>>.
+downloads a Java runtime and GraalPy, about 475 MB that take about 1.2 GB on disk; see <<setupSize,Download and disk size>>.
 
 == Install the Pyronaut CLI
 
@@ -23,13 +23,26 @@ Install the CLI as a tool rather than adding it to a project's own dependencies.
 project's `.venv` with GraalPy, and `uv run` in a project would otherwise create that `.venv` with CPython; see
 <<python-uv-projects,uv projects>> for how Pyronaut works with uv-managed projects.
 
-Alternatively, install the CLI with `pip`:
+https://pipx.pypa.io/[pipx] gives the CLI an isolated environment in the same way:
+
+[source,bash]
+----
+pipx install pyronaut
+pyronaut --version
+----
+
+Alternatively, install the CLI with `pip` into a virtual environment of your own:
 
 [source,bash,subs="attributes"]
 ----
-python3 -m pip install --upgrade 'pyronaut=={projectVersion}'
-pyronaut --version
+python3 -m venv ~/.venvs/pyronaut
+~/.venvs/pyronaut/bin/python -m pip install --upgrade 'pyronaut=={projectVersion}'
+~/.venvs/pyronaut/bin/pyronaut --version
 ----
+
+A `pip install` into the system Python fails with `error: externally-managed-environment` on Homebrew and on most
+Linux distributions, which mark their Python as managed by the system package manager
+(https://peps.python.org/pep-0668/[PEP 668]). That is why uv, pipx, or a virtual environment is needed.
 
 The same wheel is also attached to its https://github.com/{githubSlug}/releases[GitHub release]. To install it
 directly from the release instead of PyPI, point `pip` at the release assets:
@@ -104,8 +117,9 @@ pyronaut update
 
 The command also removes the launchers and cached artifacts of older versions. See <<pyronautCliV2,Pyronaut CLI Reference>> for its options.
 
-`pyronaut update` installs the new wheel with `pip` from the CLI's own Python environment. A `uv tool` environment has
-no `pip`, so if you installed the CLI with uv, upgrade with uv and then provision the new version:
+`pyronaut update` installs the new wheel with the installer that manages the CLI's environment: uv for a
+`uv tool install`, pipx for a `pipx install`, and `pip` otherwise. When that installer is not on the `PATH`, it prints
+the command to run instead. Upgrading with the installer directly works as well, followed by `pyronaut setup`:
 
 [source,bash]
 ----
@@ -189,6 +203,35 @@ implementation that runs your code. Skipped when a matching GraalPy is already i
 With the native launchers and one project, expect about 3.4 GiB on disk in total. `pyronaut update` removes the
 launchers and cached artifacts of older versions, and `pyronaut clean --full` removes a project's `.venv` and
 `__pyronaut__`.
+
+[[ciSetup]]
+== Pyronaut in CI
+
+A CI job that starts from an empty machine downloads the CLI, the Java runtime, GraalPy and the project's Maven
+artifacts on every run. In the review of Pyronaut 0.1.2 a cold job took about six minutes and 1.2 GB of downloads,
+and a restored cache saved about four of those minutes.
+
+On GitHub Actions, the https://github.com/micronaut-projects/setup-pyronaut[setup-pyronaut] action installs the CLI,
+a GraalVM JDK and GraalPy, creates the project's `.venv` with `pytest`, runs `pyronaut setup`, and caches all of it:
+
+[source,yaml]
+----
+- uses: actions/checkout@v5
+- uses: micronaut-projects/setup-pyronaut@v1
+- run: pyronaut install
+- run: pyronaut test
+----
+
+On other CI systems, install the CLI with uv or pipx, run `pyronaut setup`, and cache these directories between jobs,
+keyed on the Pyronaut version and on `pyproject.toml`:
+
+* the Pyronaut data directory: `~/.local/share/pyronaut` on Linux (see <<pyronautHome,Relocate Pyronaut state>>), or
+  `~/.pyronaut` where the XDG layout is not in use. It holds the JDK, the SDK tool runtime and the setup records.
+  Leave out its `bin` directory unless the job uses the native launchers, which are large.
+* the local Maven repository, `~/.m2/repository`, which holds the SDK classpath and the project's Java dependencies.
+
+A stale cache costs one extra `pyronaut setup`: Pyronaut checks its setup records on every run and provisions again
+whatever no longer matches.
 
 [[pyronautHome]]
 == Relocate Pyronaut state
