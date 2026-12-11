@@ -77,6 +77,7 @@ public class PytestTestExecutor {
     private final String htmlReportPath;
     private final String lastNodeIdReportPath;
     private final String eventsReportPath;
+    private final List<String> pytestArguments;
 
     public PytestTestExecutor(
         Context context,
@@ -86,6 +87,28 @@ public class PytestTestExecutor {
         String lastNodeIdReportPath,
         String eventsReportPath
     ) {
+        this(context, listener, junitXmlReportPath, htmlReportPath, lastNodeIdReportPath, eventsReportPath, List.of());
+    }
+
+    /**
+     * @param context The GraalPy context that runs pytest
+     * @param listener The JUnit listener told of each test
+     * @param junitXmlReportPath The JUnit XML report, or null for the default
+     * @param htmlReportPath The HTML report, or null for the default
+     * @param lastNodeIdReportPath The report of the last pytest node id, or null for the default
+     * @param eventsReportPath The events report, or null for the default
+     * @param pytestArguments Arguments added to every pytest run, such as {@code -k} or {@code -x}
+     */
+    public PytestTestExecutor(
+        Context context,
+        EngineExecutionListener listener,
+        String junitXmlReportPath,
+        String htmlReportPath,
+        String lastNodeIdReportPath,
+        String eventsReportPath,
+        List<String> pytestArguments
+    ) {
+        this.pytestArguments = List.copyOf(pytestArguments);
         this.listener = listener;
         this.context = context;
         Path reportsDir = resolveReportsDir();
@@ -181,12 +204,16 @@ public class PytestTestExecutor {
     private void runPytest(Set<? extends TestDescriptor> descriptors, String[] arguments) throws Exception {
         JUnitPytestTestListener testListener = new JUnitPytestTestListener(
             listener, descriptors, htmlReportPath, lastNodeIdReportPath, eventsReportPath);
+        // pytest arguments such as -k or -x leave some selected tests unrun: report them as skipped, not passed
+        testListener.reportUnrunTestsAsSkipped(!pytestArguments.isEmpty());
         TestExecutionResult result = TestExecutionResult.successful();
         try {
             if (arguments.length == 0) {
                 testListener.onResult(result);
             } else {
-                Value exitCode = pytestRunner().execute(arguments, testListener, junitXmlReportPath);
+                Value exitCode = pytestArguments.isEmpty()
+                    ? pytestRunner().execute(arguments, testListener, junitXmlReportPath)
+                    : pytestRunner().execute(arguments, testListener, junitXmlReportPath, pytestArguments.toArray(String[]::new));
                 failIfPytestFailed(testListener, exitCode);
             }
         } catch (Exception e) {

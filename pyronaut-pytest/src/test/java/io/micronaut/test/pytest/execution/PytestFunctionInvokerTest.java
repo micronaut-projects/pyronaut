@@ -28,6 +28,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -443,6 +444,14 @@ class PytestFunctionInvokerTest {
             assertEquals("no:cacheprovider", recordedArgs.getArrayElement(2).asString());
             assertEquals("--capture=sys", recordedArgs.getArrayElement(3).asString());
             assertEquals("tests/test_demo.py", recordedArgs.getArrayElement(4).asString());
+
+            // the arguments of pyronaut test -- ... come before the test files
+            context.eval("python", """
+                recorded_args.clear()
+                run_pytest(["tests/test_demo.py"], object(), None, ["-k", "create_book", "-x"])
+                """);
+            assertEquals(List.of("--assert=plain", "-p", "no:cacheprovider", "--capture=sys", "-k", "create_book", "-x", "tests/test_demo.py"),
+                recordedArgs.as(List.class));
         }
     }
 

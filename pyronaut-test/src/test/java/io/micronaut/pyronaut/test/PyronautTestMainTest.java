@@ -35,6 +35,15 @@ class PyronautTestMainTest {
     }
 
     @Test
+    void argumentsAfterTheSeparatorAreForPytest() {
+        PyronautTestMain command = newCommand();
+        new picocli.CommandLine(command).parseArgs("--tests", "*books*", "--", "-k", "create_book", "-x");
+
+        assertEquals(List.of("*books*"), command.tests);
+        assertEquals(List.of("-k", "create_book", "-x"), command.pytestArguments);
+    }
+
+    @Test
     void launcherRuntimeCanResolveContextPythonHttpHelpers() {
         assertDoesNotThrow(() ->
             Class.forName("io.micronaut.http.HttpResponse", false, PyronautTestMain.class.getClassLoader())

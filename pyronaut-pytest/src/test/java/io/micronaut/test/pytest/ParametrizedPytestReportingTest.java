@@ -52,6 +52,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -232,6 +233,55 @@ class ParametrizedPytestReportingTest {
                     () -> assertEquals(List.of(TestExecutionResult.Status.SUCCESSFUL, TestExecutionResult.Status.FAILED), statuses),
                     () -> assertTrue(finished.stream().allMatch(descriptor -> descriptor.getSource().equals(source.getSource()))),
                     () -> assertEquals(2, source.getChildren().size())
+                );
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
+    void pytestArgumentsReachPytestAndTestsTheyDeselectAreSkipped() throws Exception {
+        Path file = tempDir.resolve("test_selection.py");
+        Files.writeString(file, """
+            def test_create_book():
+                assert True
+
+            def test_delete_book():
+                assert False
+            """);
+        UniqueId sourceId = UniqueId.forEngine("pytest-engine").append("source", file.getFileName().toString());
+        var create = new PytestTestDescriptor(sourceId.append("test", "test_create_book"),
+            file + "::test_create_book", MethodSource.from(file.toString(), "test_create_book"), file, 1, 2, 0, 0);
+        var delete = new PytestTestDescriptor(sourceId.append("test", "test_delete_book"),
+            file + "::test_delete_book", MethodSource.from(file.toString(), "test_delete_book"), file, 4, 5, 0, 0);
+        Map<String, TestExecutionResult.Status> finished = new HashMap<>();
+        Map<String, String> skipped = new HashMap<>();
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                var listener = new JUnitPytestTestListener(new EngineExecutionListener() {
+                    @Override
+                    public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                        finished.put(descriptor.getUniqueId().getLastSegment().getValue(), result.getStatus());
+                    }
+
+                    @Override
+                    public void executionSkipped(TestDescriptor descriptor, String reason) {
+                        skipped.put(descriptor.getUniqueId().getLastSegment().getValue(), reason);
+                    }
+                }, Set.of(create, delete));
+                listener.reportUnrunTestsAsSkipped(true);
+                var runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
+                // -k deselects the failing test, so the run passes
+                assertEquals(0, runner.execute(new String[]{file.toString()}, listener,
+                    tempDir.resolve("pytest-junit.xml").toString(), new String[]{"-k", "create_book"}).asInt());
+                listener.finishSources(TestExecutionResult.successful());
+                assertAll(
+                    () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get("test_create_book")),
+                    () -> assertFalse(finished.containsKey("test_delete_book")),
+                    () -> assertTrue(skipped.get("test_delete_book").contains("deselected"), skipped.toString())
                 );
             } finally {
                 PythonContextRuntime.resetContext();

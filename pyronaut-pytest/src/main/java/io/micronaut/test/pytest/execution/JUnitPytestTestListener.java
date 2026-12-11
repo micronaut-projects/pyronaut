@@ -76,6 +76,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
     private TestExecutionResult sessionResult = TestExecutionResult.successful();
     private boolean failedTestReported;
     private boolean nonTestFailureReported;
+    private boolean unrunTestsSkipped;
 
     public JUnitPytestTestListener(
         EngineExecutionListener junitListener,
@@ -263,9 +264,22 @@ public class JUnitPytestTestListener implements PytestTestListener {
      *
      * @param result the validated session result
      */
+    /**
+     * @param skipped Whether a test pytest did not run finishes as skipped, rather than with the result of the run:
+     *                true when pytest arguments, such as {@code -k} or {@code -x}, deselect tests or stop early.
+     */
+    public void reportUnrunTestsAsSkipped(boolean skipped) {
+        this.unrunTestsSkipped = skipped;
+    }
+
     public void finishSources(TestExecutionResult result) {
         for (TestDescriptor descriptor : allDescriptors) {
             if (descriptor instanceof PytestTestDescriptor source && finishedSources.add(source)) {
+                if (unrunTestsSkipped && !startedSources.contains(source)
+                    && result.getStatus() == TestExecutionResult.Status.SUCCESSFUL) {
+                    junitListener.executionSkipped(source, "Not run by pytest: deselected or stopped by the pytest arguments");
+                    continue;
+                }
                 if (startedSources.add(source)) {
                     junitListener.executionStarted(source);
                 }

@@ -124,6 +124,7 @@ public final class PyronautTestMain implements Callable<Integer> {
     private static final String PYTEST_HTML_REPORT = "pytest.report.html";
     private static final String PYTEST_LAST_NODEID_REPORT = "pytest.report.nodeid";
     private static final String PYTEST_EVENTS_REPORT = "pytest.report.events";
+    private static final String PYTEST_ARGS = "pytest.args";
     private static final String PYTEST_PRECONDITION_EXCEPTION = "io.micronaut.test.pytest.execution.PytestPreconditionException";
     private static final List<TestResourcesProperty> TEST_RESOURCES_PROPERTIES = List.of(
         new TestResourcesProperty("MICRONAUT_TEST_RESOURCES_SERVER_URI", "micronaut.test.resources.server.uri"),
@@ -151,6 +152,9 @@ public final class PyronautTestMain implements Callable<Integer> {
 
     @CommandLine.Option(names = "--tests", description = "Select tests (Gradle-like). Repeatable.")
     List<String> tests = List.of();
+
+    @CommandLine.Parameters(paramLabel = "PYTEST_ARG", description = "Arguments for pytest, after --, such as -k create_book -x")
+    List<String> pytestArguments = List.of();
 
     @CommandLine.Option(
         names = "--debug-vm",
@@ -326,6 +330,9 @@ public final class PyronautTestMain implements Callable<Integer> {
                             }
                         }
                         pytestTests.ifPresent(value -> requestBuilder.configurationParameter(PYTEST_TESTS, value));
+                        if (!pytestArguments.isEmpty()) {
+                            requestBuilder.configurationParameter(PYTEST_ARGS, String.join("\n", pytestArguments));
+                        }
                     }
                 } else {
                     for (String className : selectClasses) {

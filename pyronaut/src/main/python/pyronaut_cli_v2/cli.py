@@ -7027,7 +7027,10 @@ def _read_test_continuous(project_dir: Path) -> str:
 
 def _test_reload_supports_args(args: Sequence[str]) -> bool:
     """Whether test mode supports every option the test command would receive."""
-    option_args, _ = _split_application_args(_strip_orchestrator_only_args(args))
+    option_args, pytest_args = _split_application_args(_strip_orchestrator_only_args(args))
+    if pytest_args:
+        # pytest arguments after --: each run starts a test process that passes them on
+        return False
     skip_next = False
     for token in option_args:
         if skip_next:
@@ -11629,7 +11632,8 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
     while index < len(argv):
         arg = argv[index]
         if arg == "--":
-            return len(argv) > index + 1
+            # test sources follow --; an option there is a pytest argument of a project test run (#507)
+            return len(argv) > index + 1 and not argv[index + 1].startswith("-")
         if arg in {"--native", "--jvm"}:
             index += 1
             continue
@@ -15496,6 +15500,7 @@ def _print_test_usage(stream=None) -> None:
             "                     [--select-class=<selectClasses>]",
             "                     [--test-classes-dir=<testClassesDir>]",
             "                     [--tests=<tests>] [--tests-dir=<testsDir>]",
+            "                     [-- <pytest-args>...]",
             "       pyronaut test <source>",
             "       pyronaut test <source> -- <test-source>",
             "                       [-D<name=value>] [--config=<file-or-dir>]",
@@ -15508,6 +15513,7 @@ def _print_test_usage(stream=None) -> None:
         options=[
             ("<source.java|source.py|source-dir>...", "Java or Python application sources for direct source test execution"),
             ("<test-source.java|test-source.py|test-dir>...", "Explicit Java or Python JUnit 5 test sources after --; omitted sources default to **Test.java or **Test.py"),
+            ("-- <pytest-args>...", "In a project, arguments for pytest, starting with an option, such as -- -k create_book -x"),
             ("-D<name=value>", "Set a Micronaut/system property for direct source execution"),
             ("--classes-dir=<classesDir>", "Processed classes directory"),
             ("--config=<file-or-dir>", "Configuration file or directory for direct source execution"),

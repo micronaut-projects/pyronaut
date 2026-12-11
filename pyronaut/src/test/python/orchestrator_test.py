@@ -6571,6 +6571,35 @@ additional-test-resources = ["test-fixtures"]
         self._assert_test_delegate(executed[3], "/tmp/demo", ["--tests", "tests/test_math.py::test_add", "--tests", "*test_add*"])
         self._assert_test_resources_stop(executed[4], "/tmp/demo")
 
+    def test_test_forwards_pytest_arguments_after_the_separator(self):
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        exit_code = cli.run(
+            ["test", "--project-dir", "/tmp/demo", "--", "-k", "create_book", "-x"],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(5, len(executed))
+        self._assert_test_delegate(executed[3], "/tmp/demo", ["--", "-k", "create_book", "-x"])
+
+    def test_pytest_arguments_after_the_separator_are_not_direct_test_sources(self):
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--", "-k", "create_book"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--project-dir", "/tmp/demo", "--", "-x"]))
+        # test sources after the separator keep selecting a direct-source run
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--", "tests/test_books.py"]))
+
+    def test_continuous_tests_start_a_test_process_per_run_for_pytest_arguments(self):
+        self.assertTrue(cli._test_reload_supports_args(["--tests", "*books*"]))
+        # in-process test mode cannot pass them to pytest
+        self.assertFalse(cli._test_reload_supports_args(["--tests", "*books*", "--", "-k", "create_book"]))
+
     def test_run_debug_vm_sets_jvm_arg_and_forwards_flag(self):
         executed = []
         project_dir = Path("/tmp/demo")
