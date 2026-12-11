@@ -57,7 +57,7 @@ def _watch(seconds):
             frontier = {row[0] for row in children}
         print("--- process tree", file=out)
         for row in tree:
-            print(" ".join(row)[:400], file=out)
+            print(" ".join((*row[:3], row[3].split(" ", 1)[0])), file=out)
         java_home = os.environ.get("JAVA_HOME")
         jcmd = os.path.join(java_home, "bin", "jcmd") if java_home else "jcmd"
         for row in tree:
@@ -551,6 +551,7 @@ class ReloadController:
             project_dir = Path(temp_dir)
             shutil.copy2(fixture, project_dir / "App.java")
             port = self._allocate_port()
+            startup_timeout = 180
             process = self._start_cli(
                 "dev",
                 "App.java",
@@ -559,6 +560,7 @@ class ReloadController:
                 extra_env={"PYTHONUNBUFFERED": "1"},
                 output=output,
                 cwd=project_dir,
+                startup_timeout=startup_timeout,
             )
             server_uri = ""
             try:
@@ -566,7 +568,7 @@ class ReloadController:
                     "0",
                     self._wait_for_http(
                         f"http://localhost:{port}/books/count",
-                        timeout_seconds=180,
+                        timeout_seconds=startup_timeout,
                     ),
                 )
                 server_uri, _ = self._wait_for_test_resources_server(project_dir)
@@ -648,11 +650,13 @@ class ReloadController:
         capture_output: bool = False,
         cwd: Path | None = None,
         output: IO[str] | None = None,
+        startup_timeout: int | None = None,
     ) -> subprocess.Popen[str]:
         stdout = output or (subprocess.PIPE if capture_output else subprocess.DEVNULL)
         stderr = subprocess.STDOUT if output or capture_output else subprocess.DEVNULL
+        command = self._watched_command(startup_timeout, *args) if startup_timeout is not None else self._base_command(*args)
         return subprocess.Popen(
-            self._base_command(*args),
+            command,
             stdout=stdout,
             stderr=stderr,
             text=True,

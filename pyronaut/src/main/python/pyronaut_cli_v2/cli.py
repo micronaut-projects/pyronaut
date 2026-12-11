@@ -768,6 +768,7 @@ def run(
                 process_pass="main",
                 no_install=no_install,
                 processor_args=processor_args,
+                no_validate=no_validate,
             )
 
         if command in {"dev", "run"}:
@@ -3847,21 +3848,16 @@ def _toml_parser(source: str) -> ModuleType:
         raise RuntimeError(f"{source} cannot be read: {_TOML_PARSER_FIX}") from exc
 
 
-def _read_pyproject_data(project_dir: Path) -> dict[str, object] | None:
-    """Parse ``pyproject.toml``; ``None`` only when the file does not exist.
-
-    A file that cannot be read or parsed raises ``RuntimeError`` rather than being treated as empty,
-    because ignoring it would silently drop every ``[tool.pyronaut]`` setting.
-    """
-    pyproject = project_dir / "pyproject.toml"
-    if not pyproject.exists():
-        return None
-    tomllib = _toml_parser("pyproject.toml")
+def _read_pyproject_data(project_dir: Path, *, descriptor_name: str = "pyproject.toml") -> dict[str, object] | None:
+    """Parse the project descriptor, returning ``None`` only when it does not exist."""
+    descriptor = project_dir / descriptor_name
     try:
-        with pyproject.open("rb") as fp:
-            data = tomllib.load(fp)
+        with descriptor.open("rb") as fp:
+            data = _toml_parser(descriptor_name).load(fp)
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
-        raise RuntimeError(f"{pyproject} cannot be read: {exc}") from exc
+        raise RuntimeError(f"{descriptor} cannot be read: {exc}") from exc
     return data if isinstance(data, dict) else None
 
 
@@ -5788,8 +5784,10 @@ def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
     return selected
 
 
-def _read_pyproject_pyronaut_table(project_dir: Path) -> dict[str, object] | None:
-    data = _read_pyproject_data(project_dir)
+def _read_pyproject_pyronaut_table(
+    project_dir: Path, *, descriptor_name: str = "pyproject.toml"
+) -> dict[str, object] | None:
+    data = _read_pyproject_data(project_dir, descriptor_name=descriptor_name)
     if not isinstance(data, dict):
         return None
 
@@ -5833,12 +5831,16 @@ def _read_pyproject_string_list(table: dict[str, object], *keys: str) -> tuple[s
     return ()
 
 
+def _external_layout_paths(value: str) -> tuple[str, ...]:
+    return tuple(path.replace("\\=", "=").replace("\\\\", "\\") for path in value.split(os.pathsep) if path.strip())
+
+
 def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
     if _is_external_build_project(project_dir):
         # External Maven/Gradle builds may configure non-standard resource roots.
         # The install layout is the authoritative list used by processing and
         # validation, so include those roots in the dev restart snapshot too.
-        layout_file = project_dir / "__pyronaut__" / "project-layout.properties"
+        layout_file = _pyronaut_output_dir(project_dir) / "project-layout.properties"
         if layout_file.is_file():
             values: dict[str, str] = {}
             try:
@@ -5846,14 +5848,16 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
                     if "=" in line and not line.lstrip().startswith("#"):
                         key, value = line.split("=", 1)
                         values[key.strip()] = value.strip()
-                main = values.get("mainResources")
-                test = values.get("testResources")
+                main = _external_layout_paths(values.get("mainResources", ""))
+                test = _external_layout_paths(values.get("testResources", ""))
                 if main or test:
                     return _ProjectLayout(
                         java_source_dir="src/main/java",
                         java_test_dir="src/test/java",
-                        resources_dir=main or "src/main/resources",
-                        test_resources_dir=test or "src/test/resources",
+                        resources_dir=main[0] if main else "src/main/resources",
+                        test_resources_dir=test[0] if test else "src/test/resources",
+                        additional_resources_dirs=main[1:],
+                        additional_test_resources_dirs=test[1:],
                     )
             except OSError:
                 pass
@@ -6382,8 +6386,8 @@ def _run_with_auto_restart(
     process_pass: str | None = None,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    no_validate: bool = False,
 ) -> int:
-    validate_on_restart = True
     if poll_interval <= 0:
         poll_interval = 0.25
     if debounce_seconds < 0:
@@ -6393,18 +6397,22 @@ def _run_with_auto_restart(
     # On the JVM toolchain the application runs in the reloading development
     # runtime, which watches and compiles the sources itself: only a change to
     # the dependencies needs a new process.
-    source_snapshotter = snapshotter
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
+    source_inputs = snapshotter
+
+    def source_snapshotter(root: Path) -> tuple[tuple[str, int, int], ...]:
+        return source_inputs(root) + project_files.validation_snapshot(honor_restart_excludes=True)
+
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-    snapshot = snapshotter(project_root)
+    snapshot = _snapshot_if_readable(snapshotter, project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides)
     changed_at: float | None = None
     started = False
 
     def _recovery_inputs(root: Path) -> tuple[tuple[str, int, int], ...]:
-        # Once the child is down, a source edit or a dependency edit may repair the failure.
-        return source_snapshotter(root) + _snapshot_dependency_inputs(root)
+        # Once the child is down, even a validation file excluded from live restarts may repair it.
+        return source_inputs(root) + project_files.validation_snapshot() + _snapshot_dependency_inputs(root)
 
     def _poll_for_change(
         watch: Callable[[Path], tuple[tuple[str, int, int], ...]],
@@ -6455,7 +6463,7 @@ def _run_with_auto_restart(
             java_home_provider=java_home_provider,
             processor_args=processor_args,
         )
-        if code == SUCCESS and validate_on_restart:
+        if code == SUCCESS and not no_validate:
             code = _run_lifecycle_validation(
                 project_dir=str(project_root), scenario="dev",
                 runner=execute, resolver=resolver,
@@ -6493,6 +6501,7 @@ def _run_with_auto_restart(
         if initial_preflight_done:
             initial_preflight_done = False
         else:
+            recovery_before_preflight = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
             preflight_code = _run_preflight(
                 str(project_root),
                 no_cache,
@@ -6505,7 +6514,13 @@ def _run_with_auto_restart(
                 processor_args=processor_args,
             )
             if preflight_code != SUCCESS:
-                return preflight_code
+                if not started:
+                    return preflight_code
+                print(f"Failed to refresh artifacts for restart (exit code {preflight_code}).", file=sys.stderr)
+                if not _refresh_on_each_change(recovery_before_preflight):
+                    return 130
+                initial_preflight_done = True
+                continue
 
         # A change to pyproject.toml may switch the toolchain, the reload mode or
         # the dependencies that provide micronaut-dev: decide again, and watch
@@ -6514,7 +6529,7 @@ def _run_with_auto_restart(
         if reload_now != reload_in_process:
             reload_in_process = reload_now
             snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-            snapshot = snapshotter(project_root)
+            snapshot = _snapshot_if_readable(snapshotter, project_root)
 
         recovery_before_launch = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
         try:
@@ -6561,7 +6576,15 @@ def _run_with_auto_restart(
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        next_snapshot = snapshotter(project_root)
+                        recovery_before_relaunch = _snapshot_if_readable(_recovery_inputs, project_root)
+                        next_snapshot = _snapshot_if_readable(snapshotter, project_root)
+                        if project_files.unreadable():
+                            recovery_before_relaunch = None
+                        if next_snapshot is None or recovery_before_relaunch is None:
+                            if not _refresh_on_each_change(recovery_before_relaunch):
+                                return 130
+                            initial_preflight_done = True
+                            break
                         if next_snapshot != snapshot:
                             install_code = _ensure_install_current(
                                 project_root,
@@ -6574,7 +6597,10 @@ def _run_with_auto_restart(
                                 java_home_provider=java_home_provider,
                             )
                             if install_code != SUCCESS:
-                                return install_code
+                                if not _refresh_on_each_change(recovery_before_relaunch):
+                                    return 130
+                                initial_preflight_done = True
+                                break
                         snapshot = next_snapshot
                         initial_preflight_done = False
                         break
@@ -6592,7 +6618,7 @@ def _run_with_auto_restart(
                 # application first so the install owns the terminal alone.
                 try:
                     reinstall = _stale_install_reason(project_root) is not None
-                except (RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError):
                     # changed again since the poll: the next poll reports it
                     continue
 
@@ -6664,8 +6690,10 @@ class _ProjectFiles:
         *,
         tests: bool = False,
         env_overrides: dict[str, str] | None = None,
+        validate_dev: bool = False,
     ) -> None:
         self._project_dir = project_dir
+        self._validate_dev = validate_dev
         default_environment = "test" if tests else "dev"
         configured = _micronaut_environments_property(args)
         if configured is None:
@@ -6695,22 +6723,66 @@ class _ProjectFiles:
             layout = _read_pyproject_sources(self._project_dir)
             _read_pyproject_toolchain_spec(self._project_dir)
             _read_pyproject_toolchain_type(self._project_dir)
-        except (RuntimeError, ValueError) as exc:
+            main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+            config_inputs = {(root, name) for root in roots for name in self._config_names}
+            config_files = {_resolve_layout_dir(self._project_dir, root) / name for root, name in config_inputs}
+            config_files.update(self._validation_configs(layout))
+        except (OSError, RuntimeError, ValueError) as exc:
             return (str(exc),)
-        roots = (layout.resources_dir, *layout.additional_resources_dirs, layout.test_resources_dir,
-                 *layout.additional_test_resources_dirs)
         problems: list[str] = []
-        for root in dict.fromkeys(roots):
-            for name in self._config_names:
-                config = _resolve_layout_dir(self._project_dir, root) / name
-                try:
-                    with config.open("rb") as fp:
-                        _toml_parser(name).load(fp)
-                except (FileNotFoundError, IsADirectoryError):
-                    continue
-                except (OSError, RuntimeError, ValueError) as exc:
-                    problems.append(f"{config} cannot be read: {exc}.")
+        for config in sorted(config_files):
+            try:
+                with config.open("rb") as fp:
+                    _toml_parser(config.name).load(fp)
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
+
+
+    def _validation_configs(self, layout: _ProjectLayout) -> set[Path]:
+        if not self._validate_dev:
+            return set()
+        external = _is_external_build_project(self._project_dir)
+        descriptor = "project.toml" if external else "pyproject.toml"
+        pyronaut = _read_pyproject_pyronaut_table(self._project_dir, descriptor_name=descriptor) or {}
+        validation = pyronaut.get("validation")
+        if not isinstance(validation, dict):
+            validation = {}
+        run = validation.get("run")
+        if not isinstance(run, dict):
+            run = {}
+        if validation.get("enabled") is False or run.get("enabled") is False:
+            return set()
+
+        # The dev validator uses its own run profile and resource layout.
+        main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+        if external:
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+        else:
+            roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs") or (*main_roots, "src/main/resources")
+        profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
+        names = ("application.toml", *(f"application-{name}.toml" for name in profiles))
+        return {_resolve_layout_dir(self._project_dir, root) / name for root in roots for name in names}
+
+    def validation_snapshot(self, *, honor_restart_excludes: bool = False) -> tuple[tuple[str, int, int], ...]:
+        if not self._validate_dev:
+            return ()
+        paths = self._validation_configs(_read_pyproject_sources(self._project_dir))
+        if _is_external_build_project(self._project_dir):
+            paths.add(self._project_dir / "project.toml")
+        excludes = _read_dev_restart_excludes(self._project_dir) if honor_restart_excludes else ()
+        entries = []
+        for path in sorted(paths):
+            if _is_restart_excluded(_watched_path_name(self._project_dir, path), excludes):
+                continue
+            try:
+                entries.append(_file_stamp(self._project_dir, path))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return tuple(entries)
 
 
 def _run_test_cycle(
@@ -7532,7 +7604,7 @@ def _build_dev_delegate_invocation(
             ("micronaut.control-panel.security.access", "ANONYMOUS"),
         )):
             command_line.insert(command_line.index("-cp"), f"-D{property_name}={value}")
-    for jvm_arg in reversed(dev_jvm_args):
+    for jvm_arg in dev_jvm_args:
         command_line.insert(command_line.index("-cp"), jvm_arg)
     command_line.insert(command_line.index("-cp"), "-Dpyronaut.external.development=true")
     if reload_in_process:
@@ -7865,9 +7937,12 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     entries: list[tuple[str, int, int]] = []
     for file_path in _dependency_state_files(project_dir):
         try:
-            entries.append(_file_stamp(project_dir, file_path))
+            name, _, _ = _file_stamp(project_dir, file_path)
+            content = file_path.read_bytes()
         except FileNotFoundError:
             continue
+        # A file restored to its original contents needs no new process.
+        entries.append((name, int.from_bytes(hashlib.sha256(content).digest()[:8], "big"), len(content)))
     for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
@@ -8081,13 +8156,13 @@ def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]
             values[name] = str(value)
 
 
+def _watched_path_name(project_dir: Path, file_path: Path) -> str:
+    return file_path.relative_to(project_dir).as_posix() if file_path.is_relative_to(project_dir) else file_path.as_posix()
+
+
 def _file_stamp(project_dir: Path, file_path: Path) -> tuple[str, int, int]:
     stat = file_path.stat()
-    try:
-        name = file_path.relative_to(project_dir).as_posix()
-    except ValueError:
-        name = file_path.as_posix()
-    return (name, stat.st_mtime_ns, stat.st_size)
+    return (_watched_path_name(project_dir, file_path), stat.st_mtime_ns, stat.st_size)
 
 
 def _read_dev_restart_excludes(project_dir: Path) -> tuple[str, ...]:
@@ -8170,10 +8245,7 @@ def _snapshot_watched_files(project_dir: Path) -> tuple[tuple[str, int, int], ..
                     stat = file_path.stat()
                 except OSError:
                     continue
-                try:
-                    relative = file_path.relative_to(project_dir).as_posix()
-                except ValueError:
-                    relative = file_path.as_posix()
+                relative = _watched_path_name(project_dir, file_path)
                 if _is_restart_excluded(relative, restart_excludes):
                     continue
                 entries.append((relative, int(stat.st_mtime_ns), int(stat.st_size)))
