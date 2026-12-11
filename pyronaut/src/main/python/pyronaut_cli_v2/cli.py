@@ -1344,7 +1344,7 @@ _SIGTERM_STOP_TIMEOUT_SECONDS = 15.0
 
 @contextlib.contextmanager
 def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
-    """Route SIGTERM through the Ctrl-C path so child processes and atexit cleanup run.
+    """Route SIGTERM and SIGHUP through the Ctrl-C path so child processes and atexit cleanup run.
 
     The default SIGTERM action terminates the interpreter without running atexit
     handlers, which leaks the Test Resources server and leaves launchers running
@@ -1364,11 +1364,17 @@ def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
         _terminating_signal = signum
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, _interrupt)
+    # A closed terminal sends SIGHUP; without a handler it ends the interpreter like SIGTERM does. A command
+    # started with nohup inherits SIGHUP ignored and was detached on purpose, so it keeps ignoring it.
+    signals = [signal.SIGTERM]
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signals.append(signal.SIGHUP)
+    previous = {signum: signal.signal(signum, _interrupt) for signum in signals}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def _stop_direct_source_test_resources_server(
@@ -1553,6 +1559,9 @@ def _build_direct_source_native_jvm_args(
         jvm_args.append("-Dmicronaut.graalvm.imagesingletons.enabled=false")
     if command in {"dev", "test"}:
         jvm_args.append("-Dpyronaut.dev.direct.restartable=true")
+        # The launcher restarts on changes, but this command lives as long as the session: the test resources
+        # server the launcher starts stops once this process is gone, even when it is killed (#515).
+        jvm_args.append(f"-Dpyronaut.dev.owner-pid={os.getpid()}")
     if "--control-panel" in args or any(value == "-Dmicronaut.control-panel.enabled=true" for value in args):
         jvm_args.append("-Dmicronaut.control-panel.enabled=true")
         jvm_args.append("-Dmicronaut.control-panel.path=/control-panel")
@@ -15705,6 +15714,7 @@ class _OwnedTestResourcesSession:
                 str(self._project_dir),
                 "--owner-token",
                 self._owner_token,
+                *([] if self._shared_server else ["--owner-pid", str(self._owner_pid)]),
             ],
             runner=runner,
             resolver=resolver,

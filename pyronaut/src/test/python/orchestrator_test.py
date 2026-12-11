@@ -1079,7 +1079,7 @@ class OrchestratorTest(unittest.TestCase):
 
         self.assertEqual(0, exit_code)
         self.assertEqual(
-            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
+            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", f"-Dpyronaut.dev.owner-pid={os.getpid()}", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
             executed,
         )
 
@@ -1699,6 +1699,7 @@ class OrchestratorTest(unittest.TestCase):
                 "-Dmicronaut.control-panel.enabled=false",
                 "-Dmicronaut.graalvm.imagesingletons.enabled=false",
                 "-Dpyronaut.dev.direct.restartable=true",
+                f"-Dpyronaut.dev.owner-pid={os.getpid()}",
                 str(source),
             ],
             started[0],
@@ -1770,6 +1771,34 @@ class OrchestratorTest(unittest.TestCase):
             # A second SIGTERM must not interrupt the cleanup already running.
             handler(signal.SIGTERM, None)
         self.assertIs(previous, signal.getsignal(signal.SIGTERM))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_of_a_closed_terminal_takes_the_interrupt_path(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        # a runner started under nohup inherits an ignored SIGHUP, which the CLI keeps: start from the default
+        inherited = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, inherited)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            handler = signal.getsignal(signal.SIGHUP)
+            with self.assertRaises(KeyboardInterrupt):
+                handler(signal.SIGHUP, None)
+            self.assertEqual(signal.SIGHUP, cli._terminating_signal)  # noqa: SLF001
+        self.assertIs(signal.SIG_DFL, signal.getsignal(signal.SIGHUP))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_stays_ignored_for_a_command_started_with_nohup(self):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+            self.assertIsNot(signal.SIG_IGN, signal.getsignal(signal.SIGTERM))
+        self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+
+    def test_direct_source_dev_and_test_name_this_command_as_the_test_resources_owner(self):
+        owner = f"-Dpyronaut.dev.owner-pid={os.getpid()}"
+        for command in ("dev", "test"):
+            self.assertIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command=command))  # noqa: SLF001
+        self.assertNotIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command="run"))  # noqa: SLF001
 
     @staticmethod
     def _sigterm_recording_child(directory: Path) -> Path:
