@@ -143,9 +143,9 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
         // options, as pyronaut test -t may run it for a launch of its own meanwhile
         try (ProcessedOutputLock.Hold _ = ProcessedOutputLock.lock(classes, () -> { })) {
-            // from here on the development runtime writes the processed classes: the next pyronaut process must not
-            // take them for its own output, by its source fingerprint or its incremental state
-            DevReloadFiles.forgetProcessorState(pyronautDir, MAIN_PASS);
+            // the processor's source fingerprint and incremental state still describe the processed classes: the
+            // compilers forget them as they first write there, so that a launch that compiles nothing leaves the
+            // next pyronaut process a cache hit
             buildDependencies = DevReloadFiles.readLines(pyronautDir.resolve(DevReloadFiles.BUILD_DEPENDENCIES_MANIFEST));
             options = DevReloadFiles.withOpenApiAdoc(
                 DevReloadFiles.withPythonBytecode(DevReloadFiles.readStrings(pyronautDir.resolve(DevReloadFiles.PROCESSOR_OPTIONS)), model),
@@ -264,7 +264,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
     protected Map<SourceKind, SourceCompiler> createCompilers(DevManifest manifest) {
         return StaticCompilationReportRefresh.refreshingAfterCompilation(DevReloadFiles.forgettingProcessorState(
             LauncherProcessorState.releasingAfterCompilation(super.createCompilers(manifest)),
-            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), MAIN_PASS));
+            manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), DevReloadFiles.processedOutputs(manifest), MAIN_PASS));
     }
 
     @Override
@@ -291,9 +291,6 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
 
     @Override
     protected DevClassLoader createClassLoader(DevManifest manifest) {
-        // under the runtime's own lock of the processed classes: a pyronaut process that ran after start released
-        // the lock, and before the runtime took it, wrote its state again
-        DevReloadFiles.forgetProcessorStateUnchecked(manifest.projectDir().resolve(DevReloadFiles.PYRONAUT_DIR), MAIN_PASS);
         // the generations live under __pyronaut__ rather than build/
         List<Path> live = new ArrayList<>();
         for (ResourceRoot resourceRoot : manifest.resourceRoots()) {
