@@ -516,7 +516,7 @@ complete file tree.</p>
 <div class="sectionbody">
 <div class="paragraph">
 <p>Install the Pyronaut CLI, then run <code>pyronaut setup</code> to provision the SDK that runs Pyronaut applications. Setup
-downloads a Java runtime and GraalPy, a few hundred megabytes in total; see <a href="#setupSize">Download and disk size</a>.</p>
+downloads a Java runtime and GraalPy, about 475 MB that take about 1.2 GB on disk; see <a href="#setupSize">Download and disk size</a>.</p>
 </div>
 </div>
 </div>
@@ -546,17 +546,37 @@ project&#8217;s <code>.venv</code> with GraalPy, and <code>uv run</code> in a pr
 <a href="#python-uv-projects">uv projects</a> for how Pyronaut works with uv-managed projects.</p>
 </div>
 <div class="paragraph">
-<p>Alternatively, install the CLI with <code>pip</code>:</p>
+<p><a href="https://pipx.pypa.io/">pipx</a> gives the CLI an isolated environment in the same way:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">python3 -m pip install --upgrade 'pyronaut==0.2.0-SNAPSHOT'
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pipx install pyronaut
 pyronaut --version</code></pre>
 </div>
 </div>
 <div class="paragraph">
+<p>Alternatively, install the CLI with <code>pip</code> into a virtual environment of your own, and activate it:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">python3 -m venv ~/.venvs/pyronaut
+source ~/.venvs/pyronaut/bin/activate
+python -m pip install --upgrade 'pyronaut==0.2.0-SNAPSHOT'
+pyronaut --version</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Run later <code>pyronaut</code> commands, such as <code>pyronaut setup</code> below, with the environment activated, or add
+<code>~/.venvs/pyronaut/bin</code> to your <code>PATH</code>.</p>
+</div>
+<div class="paragraph">
+<p>A <code>pip install</code> into the system Python fails with <code>error: externally-managed-environment</code> on Homebrew and on most
+Linux distributions, which mark their Python as managed by the system package manager
+(<a href="https://peps.python.org/pep-0668/">PEP 668</a>). That is why uv, pipx, or a virtual environment is needed.</p>
+</div>
+<div class="paragraph">
 <p>The same wheel is also attached to its <a href="https://github.com/micronaut-projects/pyronaut/releases">GitHub release</a>. To install it
-directly from the release instead of PyPI, point <code>pip</code> at the release assets:</p>
+directly from the release instead of PyPI, point <code>pip</code> at the release assets, in the activated virtual environment:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -644,8 +664,24 @@ Help and version commands remain available before setup.</p>
 <p>The command also removes the launchers and cached artifacts of older versions. See <a href="#pyronautCliV2">Pyronaut CLI Reference</a> for its options.</p>
 </div>
 <div class="paragraph">
-<p><code>pyronaut update</code> installs the new wheel with <code>pip</code> from the CLI&#8217;s own Python environment. A <code>uv tool</code> environment has
-no <code>pip</code>, so if you installed the CLI with uv, upgrade with uv and then provision the new version:</p>
+<p><code>pyronaut update</code> installs the new wheel with the installer that manages the CLI&#8217;s environment:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>for a <code>uv tool install</code>, or a virtual environment uv created, uv;</p>
+</li>
+<li>
+<p>for a <code>pipx install</code>, the pip that pipx shares with the environment, and <code>pipx runpip</code> only when that pip is not
+available, so an update works even when the <code>pipx</code> executable is not on the <code>PATH</code>;</p>
+</li>
+<li>
+<p>otherwise, the <code>pip</code> of the CLI&#8217;s own interpreter, or uv when that interpreter has no pip.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>When none of these is available, it prints the command to run instead. Upgrading with the installer directly works as well, followed by <code>pyronaut setup</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -765,6 +801,56 @@ implementation that runs your code. Skipped when a matching GraalPy is already i
 <p>With the native launchers and one project, expect about 3.4 GiB on disk in total. <code>pyronaut update</code> removes the
 launchers and cached artifacts of older versions, and <code>pyronaut clean --full</code> removes a project&#8217;s <code>.venv</code> and
 <code><em>pyronaut</em></code>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="ciSetup">Pyronaut in CI</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A CI job that starts from an empty machine downloads the CLI, the Java runtime, GraalPy and the project&#8217;s Maven
+artifacts on every run. In the review of Pyronaut 0.1.2 a cold job took about six minutes and 1.2 GB of downloads,
+and a restored cache saved about four of those minutes.</p>
+</div>
+<div class="paragraph">
+<p>On GitHub Actions, the <a href="https://github.com/micronaut-projects/setup-pyronaut">setup-pyronaut</a> action installs the CLI,
+a GraalVM JDK and GraalPy, creates the project&#8217;s <code>.venv</code> with <code>pytest</code> and runs <code>pyronaut setup</code>. It installs the CLI
+on every job, and caches the GraalPy installation with the project&#8217;s <code>.venv</code>, the Pyronaut SDK state (the native
+launchers in a cache of their own) and the local Maven repository:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">- uses: actions/checkout@v5
+- uses: micronaut-projects/setup-pyronaut@v1
+  with:
+    pyronaut-version: '0.2.0-SNAPSHOT'
+- run: pyronaut install
+- run: pyronaut test</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>@v1</code> selects the version of the action, not of Pyronaut. Set <code>pyronaut-version</code> to the Pyronaut release the project
+uses, so that CI tests the same CLI and SDK as development; without it the job gets the action&#8217;s default version.</p>
+</div>
+<div class="paragraph">
+<p>On other CI systems, install the CLI with uv or pipx, run <code>pyronaut setup</code>, and cache these directories between jobs,
+keyed on the Pyronaut version and on <code>pyproject.toml</code>:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>the Pyronaut data directory: <code>~/.local/share/pyronaut</code> on Linux (see <a href="#pyronautHome">Relocate Pyronaut state</a>), or
+<code>~/.pyronaut</code> where the XDG layout is not in use. It holds the JDK, the SDK tool runtime and the setup records.
+Leave out its <code>bin</code> directory unless the job uses the native launchers, which are large.</p>
+</li>
+<li>
+<p>the local Maven repository, <code>~/.m2/repository</code>, which holds the SDK classpath and the project&#8217;s Java dependencies.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>A stale cache costs one extra <code>pyronaut setup</code>: Pyronaut checks its setup records on every run and provisions again
+whatever no longer matches.</p>
 </div>
 </div>
 </div>
