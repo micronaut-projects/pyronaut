@@ -83,7 +83,6 @@ final class PythonIdeStubGenerator {
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
     private static final String GENERATOR_VERSION = "17";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
-    private static final String JAVA_UTIL_MODULE = "java.util";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
 
@@ -98,36 +97,46 @@ final class PythonIdeStubGenerator {
         def add_to_classpath(*paths: str) -> None: ...
         def __getattr__(name: str) -> Any: ...
         """;
-    // java.util.Optional as Python receives it: an object, never None, whose value the Java methods return
+    // java.util.Optional as Python receives it: an object, never None, whose value the Java methods return.
+    // GraalPy passes arguments to Java methods by position only, and Optional has no public constructor.
     private static final String JAVA_UTIL_MODULE_STUB = """
         from __future__ import annotations
 
-        from typing import Any, Callable, Generic, TypeVar
+        from typing import Any, Callable, Generic, NoReturn, TypeVar
 
         _T = TypeVar("_T")
         _U = TypeVar("_U")
 
         class Optional(Generic[_T]):
+            def __init__(self, no_public_constructor: NoReturn, /) -> None: ...
             @staticmethod
             def empty() -> Optional[Any]: ...
             @staticmethod
-            def of(value: _U) -> Optional[_U]: ...
+            def of(value: _U, /) -> Optional[_U]: ...
             @staticmethod
-            def ofNullable(value: _U | None) -> Optional[_U]: ...
+            def ofNullable(value: _U | None, /) -> Optional[_U]: ...
             def get(self) -> _T: ...
-            def orElseThrow(self, exception_supplier: Callable[[], BaseException] = ...) -> _T: ...
-            def orElse(self, other: _U) -> _T | _U: ...
-            def orElseGet(self, supplier: Callable[[], _U]) -> _T | _U: ...
+            def orElseThrow(self, exception_supplier: Callable[[], BaseException] = ..., /) -> _T: ...
+            def orElse(self, other: _U, /) -> _T | _U: ...
+            def orElseGet(self, supplier: Callable[[], _U], /) -> _T | _U: ...
             def isPresent(self) -> bool: ...
             def isEmpty(self) -> bool: ...
-            def ifPresent(self, action: Callable[[_T], Any]) -> None: ...
-            def ifPresentOrElse(self, action: Callable[[_T], Any], empty_action: Callable[[], Any]) -> None: ...
-            def map(self, mapper: Callable[[_T], _U | None]) -> Optional[_U]: ...
-            def flatMap(self, mapper: Callable[[_T], Optional[_U]]) -> Optional[_U]: ...
-            def filter(self, predicate: Callable[[_T], bool]) -> Optional[_T]: ...
+            def ifPresent(self, action: Callable[[_T], Any], /) -> None: ...
+            def ifPresentOrElse(self, action: Callable[[_T], Any], empty_action: Callable[[], Any], /) -> None: ...
+            def map(self, mapper: Callable[[_T], _U | None], /) -> Optional[_U]: ...
+            def flatMap(self, mapper: Callable[[_T], Optional[_U]], /) -> Optional[_U]: ...
+            def filter(self, predicate: Callable[[_T], bool], /) -> Optional[_T]: ...
+            def stream(self) -> Any: ...
+            def equals(self, obj: object, /) -> bool: ...
+            def hashCode(self) -> int: ...
+            def toString(self) -> str: ...
 
         def __getattr__(name: str) -> Any: ...
         """;
+    // the name a generated stub gives java.util.Optional, which no generated io.micronaut or jakarta type shares
+    private static final String JAVA_OPTIONAL_ALIAS = "_JavaOptional";
+    private static final ImportRef JAVA_OPTIONAL_IMPORT = new ImportRef("java.util", "Optional as " + JAVA_OPTIONAL_ALIAS);
+    private static final Pattern JAVA_OPTIONAL_REFERENCE = Pattern.compile("(?<![\\w.])" + JAVA_OPTIONAL_ALIAS + "\\b");
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -948,6 +957,7 @@ final class PythonIdeStubGenerator {
             stub.append("    ...\n");
         }
         Set<ImportRef> imports = new LinkedHashSet<>(classModelImports(model, module));
+        imports.addAll(javaOptionalImports(stub));
         imports.addAll(nestedImports);
         typeVarBindings.addAll(nestedTypeVars);
         return new TypeDescriptor(module, simpleName, stub.toString(), Set.copyOf(imports),
@@ -1277,7 +1287,7 @@ final class PythonIdeStubGenerator {
                 String declaration = "Any".equals(bound)
                     ? alias + " = TypeVar(\"" + alias + "\")"
                     : alias + " = TypeVar(\"" + alias + "\", bound=" + bound + ")";
-                bindings.add(new TypeVarBinding(alias, declaration, Set.of()));
+                bindings.add(new TypeVarBinding(alias, declaration, javaOptionalImports(declaration)));
             }
         }
         return bindings;
@@ -1298,6 +1308,9 @@ final class PythonIdeStubGenerator {
                 case "java/util/List", "java/util/Collection", "java/util/Set", "java/lang/Iterable" -> "list";
                 case "java/util/Map" -> "dict";
                 case "java/lang/String", "java/lang/CharSequence" -> "str";
+                // java.util.Optional, which Python receives as is: typing's Optional would tell a type checker
+                // the value is T or None (#505). The alias leaves the name Optional to io.micronaut and jakarta types
+                case "java/util/Optional" -> JAVA_OPTIONAL_ALIAS;
                 default -> qualifiedReferenceName(type.className().replace('/', '.'));
             };
             if (type.typeArgs().isEmpty()) {
@@ -1306,6 +1319,14 @@ final class PythonIdeStubGenerator {
             return raw + "[" + type.typeArgs().stream().map(argument -> renderTypeArgument(argument, typeVariables)).collect(java.util.stream.Collectors.joining(", ")) + "]";
         }
         return "Any";
+    }
+
+    /**
+     * The import of {@code java.util.Optional} that a rendered stub or {@code TypeVar} declaration needs: it is
+     * needed where the rendering of a Java signature produced its alias, which no generated type is named.
+     */
+    private static Set<ImportRef> javaOptionalImports(CharSequence rendered) {
+        return JAVA_OPTIONAL_REFERENCE.matcher(rendered).find() ? Set.of(JAVA_OPTIONAL_IMPORT) : Set.of();
     }
 
     private static String renderTypeArgument(Signature.TypeArg argument, Map<String, String> typeVariables) {
@@ -2105,7 +2126,12 @@ final class PythonIdeStubGenerator {
                     }
                     if (java.util.Optional.class.isAssignableFrom(rawClass)) {
                         MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
-                        return new MappedType("Optional[" + firstType.rendered() + "]", firstType.imports());
+                        // java.util.Optional, which Python receives as is: typing's Optional would tell a type
+                        // checker the value is T or None (#505). It is imported under its own alias, so that an
+                        // io.micronaut or jakarta type named Optional keeps its name
+                        Set<ImportRef> imports = new LinkedHashSet<>(firstType.imports());
+                        imports.add(JAVA_OPTIONAL_IMPORT);
+                        return new MappedType(JAVA_OPTIONAL_ALIAS + "[" + firstType.rendered() + "]", Set.copyOf(imports));
                     }
                     if (rawClass == Class.class) {
                         MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
@@ -2439,12 +2465,6 @@ final class PythonIdeStubGenerator {
         StringBuilder builder = new StringBuilder();
         builder.append("from __future__ import annotations\n\n");
         builder.append("from typing import Any, Callable, ClassVar, Generic, Protocol, TypeVar, overload\n");
-        // Optional[T] in a signature is java.util.Optional, which Python receives as is: typing's Optional
-        // would tell a type checker the value is T or None (#505)
-        if (!JAVA_UTIL_MODULE.equals(moduleName)
-            && symbols.values().stream().anyMatch(descriptor -> descriptor.renderedStub().contains("Optional["))) {
-            builder.append("from java.util import Optional\n");
-        }
         if (hasAnnotations) {
             builder.append("from typing_extensions import TypeVar as _TypeVarWithDefault\n");
         }

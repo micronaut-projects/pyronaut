@@ -2904,6 +2904,32 @@ class PyronautInstallMainTest {
                     Optional<E> findById(Long id);
 
                     Optional<String> title();
+
+                    io.micronaut.http.Optional<String> local();
+                }
+                """,
+            // a type of its own named Optional, which the module and those importing it keep
+            "io.micronaut.http.Optional", """
+                package io.micronaut.http;
+
+                public interface Optional<T> {
+                    T value();
+                }
+                """,
+            "io.micronaut.data.Repo", """
+                package io.micronaut.data;
+
+                public interface Repo {
+                    io.micronaut.http.Optional<String> imported();
+
+                    java.util.Optional<String> java();
+                }
+                """,
+            // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures
+            "io.micronaut.http.Lookup", """
+                package io.micronaut.http;
+
+                public class Lookup<T extends java.util.Optional<String>> {
                 }
                 """
         ));
@@ -2920,14 +2946,32 @@ class PyronautInstallMainTest {
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
         Path stubs = project.resolve("__pyronaut__/ide-stubs");
         String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
-        // Optional is java.util's, not typing's, which a type checker would read as "the value or None"
-        assertTrue(httpStub.contains("from java.util import Optional\n"), httpStub);
+        // Optional is java.util's, not typing's, which a type checker would read as "the value or None",
+        // under an alias that leaves the name Optional to the types of the module and those it imports
+        assertTrue(httpStub.contains("from java.util import Optional as _JavaOptional\n"), httpStub);
         assertFalse(httpStub.contains("from typing import Any, Callable, ClassVar, Generic, Optional"), httpStub);
-        assertTrue(httpStub.contains("-> Optional[str]"), httpStub);
+        assertFalse(httpStub.contains("from java.util import Optional\n"), httpStub);
+        assertTrue(httpStub.contains("def title(self) -> _JavaOptional[str]: ..."), httpStub);
+        assertTrue(httpStub.contains("def local(self) -> Optional[str]: ..."), httpStub);
+        String dataStub = Files.readString(stubs.resolve("micronaut/data/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(dataStub.contains("from java.util import Optional as _JavaOptional\n"), dataStub);
+        assertTrue(dataStub.contains("from micronaut.http import Optional\n"), dataStub);
+        assertTrue(dataStub.contains("def imported(self) -> Optional[str]: ..."), dataStub);
+        assertTrue(dataStub.contains("def java(self) -> _JavaOptional[str]: ..."), dataStub);
+        // the bound of the type parameter gets the import too
+        assertTrue(httpStub.contains("_Lookup_T = TypeVar(\"_Lookup_T\", bound=_JavaOptional[str])"), httpStub);
         String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
-        assertTrue(javaUtilStub.contains("def orElse(self, other: _U) -> _T | _U: ..."), javaUtilStub);
+        // GraalPy passes arguments to Java methods by position only
+        assertTrue(javaUtilStub.contains("def orElse(self, other: _U, /) -> _T | _U: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def of(value: _U, /) -> Optional[_U]: ..."), javaUtilStub);
         assertTrue(javaUtilStub.contains("def isPresent(self) -> bool: ..."), javaUtilStub);
+        // the Java methods Python can call, and no public constructor
+        assertTrue(javaUtilStub.contains("def stream(self) -> Any: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def equals(self, obj: object, /) -> bool: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def hashCode(self) -> int: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def toString(self) -> str: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def __init__(self, no_public_constructor: NoReturn, /) -> None: ..."), javaUtilStub);
         // the stub of the java package keeps java.type(...) typed
         assertTrue(Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8).contains("def type(name: str) -> Any: ..."));
         assertStubsParseWherePythonIsAvailable(stubs);
