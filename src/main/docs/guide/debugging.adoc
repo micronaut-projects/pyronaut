@@ -1,0 +1,72 @@
+Python code in a Pyronaut application runs on GraalPy, inside a JVM. It is debugged through GraalPy's https://www.graalvm.org/latest/tools/dap/[Debug Adapter Protocol (DAP) server], which editors and other DAP clients attach to. Java code is debugged through the JVM, with `--debug-vm`.
+
+[[debugPython]]
+== Start the application with the debug adapter
+
+Run the application in development mode with `--debug-python`:
+
+[source,bash]
+----
+pyronaut dev --debug-python
+----
+
+The application starts on the JVM, whatever toolchain the project selects, because the JVM launcher holds GraalPy's debug adapter and the native one does not. The adapter listens on `127.0.0.1:4711`:
+
+----
+[Graal DAP] Starting server and listening on /127.0.0.1:4711
+----
+
+The application does not wait for a debugger: it serves requests at once, and a debugger can attach at any time. To listen on another port, give it with the flag, for example `--debug-python=5678`. `pyronaut dev` stops with an error when the port is in use.
+
+The flag sets two options of the application's GraalPy engine, so the same server can be started with configuration, for example in `application-dev.toml`:
+
+[source,toml]
+----
+[graalpy.engine.options]
+dap = "127.0.0.1:4711"
+"dap.Suspend" = "false"
+----
+
+NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` system property. Every GraalPy engine in the process reads `polyglot.*` system properties, including the one that compiles sources in development mode, and a second server cannot listen on the same port.
+
+[[debugPythonVsCode]]
+== Attach from VS Code
+
+`pyronaut install` adds an attach configuration to `.vscode/launch.json` when it configures VS Code for a project. Other configurations in the file are kept:
+
+[source,json]
+----
+{
+  "name": "Pyronaut: Attach to Python",
+  "type": "node",
+  "request": "attach",
+  "debugServer": 4711
+}
+----
+
+`debugServer` tells VS Code to connect to a debug adapter that is already running rather than start one, as the https://www.graalvm.org/latest/tools/dap/[GraalVM documentation of the debug adapter] shows. Start the application with `pyronaut dev --debug-python`, then run the configuration. If you chose another port, change `debugServer` to match.
+
+[[debugPythonPaths]]
+== Source paths and `breakpoint()`
+
+The debugger reports each Python file at its path in GraalPy's virtual file system, under `/graalpy_vfs/src/`, rather than at its path on disk. A controller in `hello.py` is `/graalpy_vfs/src/hello.py`. A breakpoint that an editor sets on the file on disk therefore stays unverified and is never hit, and the editor cannot open the source of a paused frame. Reporting the files at their real paths is https://github.com/micronaut-projects/micronaut-core/issues/14721[micronaut-core#14721].
+
+Until then, pause the code with a `breakpoint()` call:
+
+[source,python]
+----
+@http.get
+def index(self) -> str:
+    greeting = "hi"
+    breakpoint()  # pauses here while a debugger is attached
+    return greeting
+----
+
+While a debugger is attached, `breakpoint()` pauses the request in the debugger, which shows the stack and the local variables and lets the request continue. A DAP client that sets breakpoints by path can also use the `/graalpy_vfs/src/` path.
+
+WARNING: Without a debugger attached, `breakpoint()` starts `pdb`, which reads commands from the standard input of the application. When there is no terminal to read from, `pdb` quits and the request fails with `BdbQuit`. Remove `breakpoint()` calls when you are done debugging.
+
+[[debugJava]]
+== Debug Java code
+
+`--debug-vm` starts the JVM with a JDWP agent on port 5005, which suspends the application until a Java debugger attaches. It is supported by `pyronaut dev`, `pyronaut run` and `pyronaut test`, and also selects the JVM toolchain.

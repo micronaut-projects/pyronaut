@@ -43,6 +43,7 @@ packaging:
   title: Packaging and Deployment
 logging:
   title: Python Logging with Logback
+debugging: Debugging Python Code
 testing:
   title: Testing
   micronautTest: Using MicronautTest

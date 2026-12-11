@@ -138,6 +138,9 @@ _SHORT_LIVED_JVM_FLAGS = (
     "-XX:+UseParallelGC",
 )
 _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
+DEBUG_PYTHON_FLAG = "--debug-python"
+# The port of GraalPy's Debug Adapter Protocol server, as in the GraalVM documentation.
+DEFAULT_DEBUG_PYTHON_PORT = 4711
 _TEST_RESOURCES_ENV_TO_PROPERTY = {
     "MICRONAUT_TEST_RESOURCES_SERVER_URI": "micronaut.test.resources.server.uri",
     "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN": "micronaut.test.resources.server.access.token",
@@ -445,6 +448,32 @@ def run(
     except ValueError as exc:
         return _usage_error(str(exc))
     forwarded_args = _remove_debug_vm(forwarded_args)
+    try:
+        debug_python_port = _extract_debug_python(forwarded_args)
+    except ValueError as exc:
+        return _usage_error(str(exc))
+    forwarded_args = _remove_debug_python(forwarded_args)
+    if debug_python_port is not None:
+        if command != "dev":
+            return _usage_error(f"{DEBUG_PYTHON_FLAG} is supported by pyronaut dev only")
+        try:
+            build_mode = _extract_build_mode_flag(forwarded_args)
+        except ValueError as exc:
+            return _usage_error(str(exc))
+        if build_mode == TOOLCHAIN_TYPE_NATIVE:
+            return _usage_error(
+                f"{DEBUG_PYTHON_FLAG} runs the application on the JVM, whose launcher holds GraalPy's debug adapter; "
+                "remove --native"
+            )
+        port_ok, error = _check_port_available(debug_python_port)
+        if not port_ok:
+            print(
+                f"Cannot enable {DEBUG_PYTHON_FLAG} because port {debug_python_port} is already in use."
+                + (f" ({error})" if error else ""),
+                file=sys.stderr,
+            )
+            return PRECONDITION_FAILED
+        forwarded_args = [*_debug_python_args(debug_python_port), *forwarded_args]
     # --type-check and --compile-static (and their negations) are processor
     # settings: they reach processing, not the application, the test runner or
     # the packager. Take them out before anything reads the arguments, so a
@@ -10080,6 +10109,46 @@ def _extract_debug_vm(args: Sequence[str]) -> bool:
     return False
 
 
+def _extract_debug_python(args: Sequence[str]) -> int | None:
+    """The port of ``--debug-python[=PORT]``, or None when Python debugging is not requested."""
+    port: int | None = None
+    for token in _orchestrator_args(args):
+        if token == DEBUG_PYTHON_FLAG:
+            port = DEFAULT_DEBUG_PYTHON_PORT
+        elif token.startswith(f"{DEBUG_PYTHON_FLAG}="):
+            value = token.split("=", 1)[1].strip()
+            if not value.isdigit() or not 0 < int(value) < 65536:
+                raise ValueError(f"Invalid value for {DEBUG_PYTHON_FLAG}. Use a port number, such as {DEBUG_PYTHON_FLAG}=4711")
+            port = int(value)
+    return port
+
+
+def _remove_debug_python(args: list[str]) -> list[str]:
+    option_args, application_args = _split_application_args(args)
+    normalized = [
+        token
+        for token in option_args
+        if token != DEBUG_PYTHON_FLAG and not token.startswith(f"{DEBUG_PYTHON_FLAG}=")
+    ]
+    return normalized + application_args
+
+
+def _debug_python_args(port: int) -> list[str]:
+    """The arguments that start GraalPy's debug adapter in the application on the JVM.
+
+    The adapter is an engine option of the application's own GraalPy engine,
+    set through graalpy.engine.options rather than a polyglot.* system
+    property, which every engine in the process would read: the compiler's
+    engine would then start a second server on the same port. The application
+    does not wait for a debugger to attach.
+    """
+    return [
+        "--jvm",
+        f"-Dgraalpy.engine.options.dap=127.0.0.1:{port}",
+        "-Dgraalpy.engine.options.dap.Suspend=false",
+    ]
+
+
 def _remove_debug_vm(args: list[str]) -> list[str]:
     option_args, application_args = _split_application_args(args)
     normalized: list[str] = []
@@ -15429,7 +15498,7 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
         stream,
         usage_lines=[
             f"Usage: pyronaut {command} [-hV] [--debug-vm] [--no-cache] [--no-install] [--no-validate]"
-            + (" [--control-panel]" if command == "dev" else ""),
+            + (" [--control-panel] [--debug-python[=<port>]]" if command == "dev" else ""),
             "                    [--classes-dir=<classesDir>]",
             "                    [--config-dir=<configDir>]",
             "                    [--main-class=<mainClass>]",
@@ -15461,6 +15530,14 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
             *( [("--control-panel", "Enable the development Control Panel")] if command == "dev" else [] ),
             ("--config=<file-or-dir>", "Configuration file or directory for direct source execution"),
             ("--config-dir=<configDir>", "Processed application configuration directory"),
+            *(
+                [(
+                    "--debug-python[=<port>]",
+                    f"Debug Python code: run on the JVM with GraalPy's Debug Adapter Protocol server on 127.0.0.1:<port> (default {DEFAULT_DEBUG_PYTHON_PORT})",
+                )]
+                if command == "dev"
+                else []
+            ),
             ("--debug-vm", "Enable JVM JDWP debugging on port 5005"),
             *(
                 [("--disable-test-resources", "Disable configured and conditionally inferred Test Resources")]

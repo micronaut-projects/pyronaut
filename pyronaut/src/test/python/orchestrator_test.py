@@ -6773,6 +6773,95 @@ additional-test-resources = ["test-fixtures"]
         self.assertNotEqual(0, exit_code)
         self.assertIn("port 5005", stderr.getvalue().lower())
 
+    def test_debug_python_reads_the_default_or_the_given_port(self):
+        self.assertIsNone(cli._extract_debug_python(["--project-dir", "/tmp/demo"]))  # noqa: SLF001
+        self.assertEqual(4711, cli._extract_debug_python(["--debug-python"]))  # noqa: SLF001
+        self.assertEqual(5678, cli._extract_debug_python(["--debug-python=5678"]))  # noqa: SLF001
+        # an application argument after -- is the application's own
+        self.assertIsNone(cli._extract_debug_python(["--", "--debug-python"]))  # noqa: SLF001
+        for value in ("abc", "0", "65536", ""):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                cli._extract_debug_python([f"--debug-python={value}"])  # noqa: SLF001
+        self.assertEqual(
+            ["--project-dir", "/tmp/demo", "--", "--debug-python"],
+            cli._remove_debug_python(["--debug-python=5678", "--project-dir", "/tmp/demo", "--", "--debug-python"]),  # noqa: SLF001
+        )
+
+    def test_debug_python_sets_the_engine_options_of_the_application_only(self):
+        args = cli._debug_python_args(5678)  # noqa: SLF001
+        self.assertEqual("jvm", cli._extract_build_mode_flag(args))  # noqa: SLF001
+        delegated, jvm_args = cli._split_dev_delegate_options(args)  # noqa: SLF001
+        self.assertEqual(["--jvm"], delegated)
+        self.assertEqual(
+            ["-Dgraalpy.engine.options.dap=127.0.0.1:5678", "-Dgraalpy.engine.options.dap.Suspend=false"],
+            jvm_args,
+        )
+        # a polyglot.* system property would reach the compiler's engine too
+        self.assertFalse(any("polyglot." in value for value in args))
+
+    def test_debug_python_is_refused_outside_dev_and_with_the_native_toolchain(self):
+        for argv, expected in (
+            (["run", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),
+            (["test", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),
+            (["dev", "--project-dir", "/tmp/demo", "--native", "--debug-python"], "remove --native"),
+            (["dev", "--project-dir", "/tmp/demo", "--debug-python=port"], "Use a port number"),
+        ):
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                    exit_code = cli.run(argv, runner=self._runner_ok(), resolver=self._resolver(), platform_name="linux")
+                self.assertEqual(cli.USAGE_ERROR, exit_code)
+                self.assertIn(expected, stderr.getvalue())
+
+    def test_debug_python_fails_fast_when_its_port_is_busy(self):
+        stderr = io.StringIO()
+        with patch.object(cli, "_check_port_available", return_value=(False, "already in use")) as check:
+            with redirect_stderr(stderr):
+                exit_code = cli.run(
+                    ["dev", "--project-dir", "/tmp/demo", "--debug-python=5678"],
+                    runner=self._runner_ok(),
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                )
+
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        check.assert_called_once_with(5678)
+        self.assertIn("port 5678 is already in use", stderr.getvalue())
+
+    def test_dev_direct_source_debug_python_runs_the_jvm_launcher_with_the_debug_adapter(self):
+        started = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            native_dev = Path(temp_dir) / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            source = Path(temp_dir) / "controller.py"
+            source.write_text("print('ok')\n", encoding="utf-8")
+
+            def auto_restart(executable_path, command, args, env, *rest, **kwargs):
+                started.append((executable_path, command, list(args)))
+                return 0
+
+            with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+            ), patch.object(cli, "_run_direct_source_with_auto_restart", side_effect=auto_restart):
+                exit_code = cli.run(
+                    ["dev", "--debug-python", str(source)],
+                    runner_with_env=lambda command_line, env=None: 0,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/java-home",
+                )
+
+        self.assertEqual(0, exit_code)
+        executable_path, command, args = started[0]
+        self.assertEqual("dev", command)
+        # the JVM launcher, not the native image, which has no debug adapter
+        self.assertEqual(str(self._fake_dev_delegate_root / "bin" / "pyronaut-dev"), executable_path)
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
+        self.assertIn("-Dgraalpy.engine.options.dap.Suspend=false", args)
+        self.assertNotIn("--debug-python", args)
+        self.assertEqual(str(source), args[-1])
+
     def test_run_restarts_after_src_change_and_replays_preflight(self):
         executed = []
         started = []

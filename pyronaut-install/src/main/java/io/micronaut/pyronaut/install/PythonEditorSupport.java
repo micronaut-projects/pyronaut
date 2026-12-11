@@ -37,6 +37,7 @@ final class PythonEditorSupport {
     private final EditorSettingsWriter pyCharmSettingsWriter;
     private final EditorArtifactManifest editorArtifactManifest;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
+    private final VsCodeLaunchWriter vsCodeLaunchWriter = new VsCodeLaunchWriter();
 
     PythonEditorSupport() {
         this(
@@ -164,6 +165,10 @@ final class PythonEditorSupport {
         if (stubs.status() != PythonIdeStubGenerator.Status.NONE) {
             EditorSettingsWriter.SettingsResult settings = settingsWriter(ideStubs.ide()).ensureConfigured(projectDir, ideStubs.destinationDir());
             warnings.addAll(settings.warnings());
+            if (settingsWriter(ideStubs.ide()) == vsCodeSettingsWriter) {
+                // pyronaut dev --debug-python starts the debug adapter this configuration attaches to
+                vsCodeLaunchWriter.ensureAttachPythonWritten(projectDir);
+            }
             Path warningReport = writeWarningReport(cacheDir, warnings);
             return new EditorSupportResult(
                 stubs.status(),

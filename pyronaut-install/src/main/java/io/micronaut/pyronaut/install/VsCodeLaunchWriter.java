@@ -34,6 +34,11 @@ final class VsCodeLaunchWriter {
     static final String LAUNCH_FILE = "launch.json";
     static final String RUN_NAME = "Pyronaut: Run Direct Sources";
     static final String TEST_NAME = "Pyronaut: Test Direct Sources";
+    static final String ATTACH_PYTHON_NAME = "Pyronaut: Attach to Python";
+    /**
+     * The port of GraalPy's Debug Adapter Protocol server that {@code pyronaut dev --debug-python} starts by default.
+     */
+    static final int DEBUG_PYTHON_PORT = 4711;
     private static final Set<String> MANAGED_NAMES = Set.of(RUN_NAME, TEST_NAME);
 
     private final JsonMapper jsonMapper;
@@ -56,7 +61,7 @@ final class VsCodeLaunchWriter {
         if (configurations == null) {
             return;
         }
-        configurations.removeIf(VsCodeLaunchWriter::isManaged);
+        configurations.removeIf(candidate -> isNamed(candidate, MANAGED_NAMES));
         DirectSourceLaunchCommand.Commands commands = DirectSourceLaunchCommand.build(projectDir, sourceFiles);
         configurations.add(configuration(
             RUN_NAME,
@@ -65,6 +70,39 @@ final class VsCodeLaunchWriter {
         if (commands.test() != null) {
             configurations.add(configuration(TEST_NAME, commands.test()));
         }
+        write(launchFile, launch, configurations);
+    }
+
+    /**
+     * Writes the configuration that attaches VS Code to GraalPy's Debug Adapter Protocol server, which
+     * {@code pyronaut dev --debug-python} starts. VS Code connects to the running server through
+     * {@code debugServer}, as the GraalVM documentation of the debug adapter shows. Other configurations
+     * are kept.
+     *
+     * @param projectDir The project directory
+     * @throws IOException If the file cannot be written
+     */
+    void ensureAttachPythonWritten(Path projectDir) throws IOException {
+        Path launchFile = projectDir.resolve(VsCodeSettingsWriter.VSCODE_DIR).resolve(LAUNCH_FILE);
+        Map<String, Object> launch = readLaunch(launchFile);
+        if (launch == null) {
+            return;
+        }
+        List<Object> configurations = configurations(launch);
+        if (configurations == null) {
+            return;
+        }
+        configurations.removeIf(candidate -> isNamed(candidate, Set.of(ATTACH_PYTHON_NAME)));
+        Map<String, Object> attach = new LinkedHashMap<>();
+        attach.put("name", ATTACH_PYTHON_NAME);
+        attach.put("type", "node");
+        attach.put("request", "attach");
+        attach.put("debugServer", DEBUG_PYTHON_PORT);
+        configurations.add(attach);
+        write(launchFile, launch, configurations);
+    }
+
+    private void write(Path launchFile, Map<String, Object> launch, List<Object> configurations) throws IOException {
         launch.putIfAbsent("version", "0.2.0");
         launch.put("configurations", configurations);
         String content = jsonMapper.writeValueAsString(launch);
@@ -104,8 +142,8 @@ final class VsCodeLaunchWriter {
         return null;
     }
 
-    private static boolean isManaged(Object candidate) {
-        return candidate instanceof Map<?, ?> map && MANAGED_NAMES.contains(map.get("name"));
+    private static boolean isNamed(Object candidate, Set<String> names) {
+        return candidate instanceof Map<?, ?> map && names.contains(map.get("name"));
     }
 
     private static Map<String, Object> configuration(String name, String command) {
