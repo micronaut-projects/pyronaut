@@ -3701,14 +3701,42 @@ mode = "jvm"
                 self.assertEqual(1, reads.count(settings.resolve()))
                 settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
 
-                # a named pipe at the settings path is skipped, not opened: opening it would wait for a writer
+                # a named pipe at the settings path is skipped, not opened: opening it would wait for a writer.
+                # The parser fails at once if it is handed the pipe, so a regression fails rather than hangs.
                 if hasattr(os, "mkfifo"):
                     settings.unlink()
                     os.mkfifo(settings)
-                    launch_text, env = launch(project_dir)
+                    real_parser = cli._parse_properties_file
+
+                    def refuse_the_pipe(path):
+                        if Path(path).resolve() == settings.resolve():
+                            raise AssertionError(f"the named pipe {path} was opened")
+                        return real_parser(path)
+
+                    with patch.object(cli, "_parse_properties_file", side_effect=refuse_the_pipe):
+                        launch_text, env = launch(project_dir)
                     self.assertIn(disabled, launch_text)
                     settings.unlink()
                     settings.write_text(f"server.uri={live_uri}\nserver.access.token=project-token\n", encoding="utf-8")
+
+                # a settings directory that denies traversal: is_file() raises PermissionError before Python 3.14,
+                # and run goes on to the next candidate instead of failing
+                real_is_file = Path.is_file
+
+                def deny_the_project_settings(path):
+                    if Path(path).resolve() == settings.resolve():
+                        raise PermissionError(13, "Permission denied", str(path))
+                    return real_is_file(path)
+
+                shared_default = home / ".micronaut" / "test-resources" / "test-resources.properties"
+                shared_default.parent.mkdir(parents=True, exist_ok=True)
+                shared_default.write_text(f"server.uri={live_uri}\nserver.access.token=shared-token\n", encoding="utf-8")
+                with patch.object(Path, "is_file", autospec=True, side_effect=deny_the_project_settings):
+                    launch_text, env = launch(project_dir)
+                self.assertNotIn(disabled, launch_text)
+                self.assertEqual("shared-token", env.get("MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN"))
+                shared_default.unlink()
+                shared_default.parent.rmdir()
 
                 # a Gradle build with shared-server = true still uses the project's settings, as the server does
                 (project_dir / "pyproject.toml").write_text(

@@ -11902,11 +11902,12 @@ def _run_test_resources_env_overrides(
         client = {name: os.environ[name] for name in _TEST_RESOURCES_ENV_TO_PROPERTY if (os.environ.get(name) or "").strip()}
     else:
         for settings_file in _test_resources_settings_candidates(project_dir):
-            # only a regular file: opening a named pipe at the settings path would wait for a writer
-            if not settings_file.is_file():
-                continue
-            # parsed once: the probe and the launch use the same values, even if the server rewrites the file
+            # parsed once: the probe and the launch use the same values, even if the server rewrites the file.
+            # Only a regular file: opening a named pipe at the settings path would wait for a writer. is_file()
+            # itself raises PermissionError before Python 3.14 when a parent directory denies traversal.
             try:
+                if not settings_file.is_file():
+                    continue
                 settings = _parse_properties_file(settings_file)
             except (OSError, UnicodeDecodeError, ValueError):
                 continue
