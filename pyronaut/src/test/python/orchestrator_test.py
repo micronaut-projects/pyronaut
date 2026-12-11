@@ -39,6 +39,10 @@ cli = importlib.util.module_from_spec(_CLI_SPEC)
 _CLI_SPEC.loader.exec_module(cli)
 
 
+# setUp stubs cli._python_has_pip; the tests of the function itself call it through this.
+_PYTHON_HAS_PIP = cli._python_has_pip  # noqa: SLF001
+
+
 class OrchestratorTest(unittest.TestCase):
     _RUN_MAIN = "io.micronaut.pyronaut.run.PyronautRunMain"
     _TEST_MAIN = "io.micronaut.pyronaut.test.PyronautTestMain"
@@ -76,6 +80,11 @@ class OrchestratorTest(unittest.TestCase):
         xdg = patch.dict(os.environ, {"PYRONAUT_XDG": "false"})
         xdg.start()
         self.addCleanup(xdg.stop)
+        # Wheel builds run pip wheel when the interpreter has pip; the tests that expect it must not depend on
+        # whether the machine running them has pip or uv. Tests of the fallback patch this themselves.
+        pip = patch.object(cli, "_python_has_pip", return_value=True)
+        pip.start()
+        self.addCleanup(pip.stop)
         self._previous_run_jar = os.environ.get("PYRONAUT_RUN_JAR")
         self._previous_test_jar = os.environ.get("PYRONAUT_TEST_JAR")
         os.environ["PYRONAUT_RUN_JAR"] = "/tmp/pyronaut-run.jar"
@@ -7621,9 +7630,46 @@ additional-test-resources = ["test-fixtures"]
 
     def test_python_has_pip_checks_the_interpreter_that_builds(self):
         self.assertEqual(
-            importlib.util.find_spec("pip") is not None, cli._python_has_pip(cli.sys.executable)  # noqa: SLF001
+            importlib.util.find_spec("pip") is not None, _PYTHON_HAS_PIP(cli.sys.executable)
         )
-        self.assertFalse(cli._python_has_pip("/nonexistent/python"))  # noqa: SLF001
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        self.assertFalse(_PYTHON_HAS_PIP("/nonexistent/python"))
+
+    def test_python_has_pip_asks_another_environment_that_links_to_the_same_binary(self):
+        # Two virtual environments link to one Python binary and hold different packages: only the CLI's own
+        # path is answered in process, and the other environment is asked.
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            without_pip = Path(temp_dir) / "without-pip" / "bin" / "python"
+            without_pip.parent.mkdir(parents=True)
+            without_pip.symlink_to(os.path.realpath(cli.sys.executable))
+            probes = []
+
+            def run(command_line, **kwargs):
+                probes.append(command_line)
+                return subprocess.CompletedProcess(command_line, 1, b"", b"ModuleNotFoundError: No module named 'pip'")
+
+            with patch.object(cli.subprocess, "run", side_effect=run), \
+                    patch.object(cli.importlib.util, "find_spec", return_value=object()):
+                self.assertFalse(_PYTHON_HAS_PIP(str(without_pip)))
+                self.assertEqual([[str(without_pip), "-c", "import pip"]], probes)
+                # the CLI's own interpreter has pip, and is not asked
+                self.assertTrue(_PYTHON_HAS_PIP(cli.sys.executable))
+                self.assertEqual(1, len(probes))
+
+    def test_a_wheel_built_with_uv_is_installed_with_uv(self):
+        dist = Path("/tmp/dist")
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+            self.assertEqual(
+                "Install with: uv pip install --python /envs/tool/bin/python /tmp/dist/*.whl",
+                cli._wheel_install_hint("/envs/tool/bin/python", dist),  # noqa: SLF001
+            )
+        self.assertEqual(
+            "Install with: python3 -m pip install /tmp/dist/*.whl",
+            cli._wheel_install_hint("python3", dist),  # noqa: SLF001
+        )
 
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []

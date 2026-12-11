@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import filecmp
 import fnmatch
 from functools import lru_cache
@@ -3525,7 +3526,7 @@ def _run_build(
                 if wheel_exit == SUCCESS:
                     console = _progress_console()
                     console.success(f"Native wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                    console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                    console.hint(_wheel_install_hint(python_exec, dist_dir))
                     console.hint(f"Native binary staged from: {_display_path(output_binary)}")
                 return wheel_exit
 
@@ -3551,7 +3552,7 @@ def _run_build(
             if exit_code == SUCCESS:
                 console = _progress_console()
                 console.success(f"Wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                console.hint(_wheel_install_hint(python_exec, dist_dir))
                 console.hint(f"Run the project with: {project_name}")
             return exit_code
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
@@ -3597,8 +3598,19 @@ def _build_wheel(
 
 
 def _python_has_pip(python_exec: str) -> bool:
-    if os.path.realpath(python_exec) == os.path.realpath(sys.executable):
+    """Whether ``python_exec`` can run ``-m pip``.
+
+    Only the very executable path the CLI runs from is answered in process. Two virtual environments can
+    link to the same Python binary and still hold different packages, so any other path, even one that
+    resolves to the same binary, is asked.
+    """
+    if os.path.abspath(python_exec) == os.path.abspath(sys.executable):
         return importlib.util.find_spec("pip") is not None
+    return _probe_pip(python_exec)
+
+
+@functools.lru_cache(maxsize=8)
+def _probe_pip(python_exec: str) -> bool:
     try:
         completed = subprocess.run(
             [python_exec, "-c", "import pip"], check=False, capture_output=True, timeout=60,
@@ -3606,6 +3618,16 @@ def _python_has_pip(python_exec: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return completed.returncode == 0
+
+
+def _wheel_install_hint(python_exec: str, dist_dir: Path) -> str:
+    """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none."""
+    wheels = f"{_display_path(dist_dir)}/*.whl"
+    if not _python_has_pip(python_exec):
+        uv = _find_uv()
+        if uv is not None:
+            return f"Install with: uv pip install --python {shlex.quote(python_exec)} {wheels}"
+    return f"Install with: {python_exec} -m pip install {wheels}"
 
 
 def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:
