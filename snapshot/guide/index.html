@@ -2739,7 +2739,7 @@ Pyright accept the marker in their standard and strict modes, and completion and
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Dependency injection (DI)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Micronaut looks at the type hints of a bean&#8217;s <code><em>init</em></code> parameters (or of <code>Annotated[&#8230;&#8203;, Inject]</code> attributes) and passes in the matching beans automatically. It replaces module-level globals and FastAPI&#8217;s <code>Depends()</code>.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Micronaut looks at the type hints of a bean&#8217;s <code><em>init</em></code> parameters (or of attributes assigned <code>context.Inject()</code>) and passes in the matching beans automatically. It replaces module-level globals and FastAPI&#8217;s <code>Depends()</code>.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Scope</p></td>
@@ -2934,15 +2934,13 @@ class GreetingController:
 <div class="sect2">
 <h3 id="_attribute_injection">Attribute injection</h3>
 <div class="paragraph">
-<p>Annotate a class attribute with <code>context.Inject</code>:</p>
+<p>Assign <code>context.Inject()</code> to a module attribute to inject it:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from typing import Annotated
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from pyronaut import context, http
 
-from pyronaut import context, http
-
-service: Annotated[GreetingService, context.Inject]
+service: GreetingService = context.Inject()
 
 
 @http.get("/greet/{name}")
@@ -2951,7 +2949,12 @@ def greet(name: str) -&gt; str:
 </div>
 </div>
 <div class="paragraph">
-<p>Class attributes work too:</p>
+<p>Assigning the attribute keeps linters such as ruff from reporting it as an undefined name (F821) wherever it is
+used; a bare annotation such as <code>service: Annotated[GreetingService, context.Inject]</code> still works, but declares a
+name that is never assigned. See <a href="#lintersAndTypeCheckers">Linters and type checkers</a>.</p>
+</div>
+<div class="paragraph">
+<p>Class attributes keep the <code>Annotated</code> form, because a dataclass would take an assigned value as the field&#8217;s default:</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -4647,7 +4650,6 @@ async def slow_hello() -&gt; str:
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">from abc import ABC, abstractmethod
-from typing import Annotated
 
 from pyronaut import context, http
 
@@ -4660,7 +4662,7 @@ class BackendClient(ABC):
         ...
 
 
-backend: Annotated[BackendClient, context.Inject]
+backend: BackendClient = context.Inject()
 
 
 @http.get("/proxy-message")
@@ -6643,6 +6645,38 @@ Non-interactive builds such as CI or sandboxed packaging that have no use for ed
 <div class="paragraph">
 <p>When <code>ide = "pycharm"</code>, Pyronaut writes a generated <code>.idea/pyronaut-editor-stubs.iml</code> module and registers it in <code>.idea/modules.xml</code>.
 The generated module marks the stub directory as a source root without rewriting the main PyCharm project module.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="lintersAndTypeCheckers">Linters and type checkers</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Pyronaut applications are ordinary Python source, so ruff, Pyright and mypy run over them as over any project. Point
+the type checker at the generated stubs so that it knows the Java types:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Pyright and Pylance: the <code>.vscode/settings.json</code> that Pyronaut writes already sets <code>python.analysis.extraPaths</code>.
+Outside VS Code, add <code>stubPath = "<em>pyronaut</em>/ide-stubs"</code> to <code>[tool.pyright]</code>.</p>
+</li>
+<li>
+<p>mypy: set <code>mypy_path = "<em>pyronaut</em>/ide-stubs"</code> under <code>[tool.mypy]</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Inject module attributes by assignment, <code>service: GreetingService = context.Inject()</code>, rather than with a bare
+annotation. A bare <code>service: Annotated[GreetingService, context.Inject]</code> declares a name it never assigns, so ruff
+reports <code>F821 undefined name</code> wherever the module uses it. With the assignment, ruff reports nothing and Pyright
+types <code>service</code> as <code>GreetingService</code>.</p>
+</div>
+<div class="paragraph">
+<p>mypy does not yet accept the assignment with the current stubs: it reports <code>Incompatible types in assignment</code>
+because it types <code>context.Inject()</code> as an annotation, and it reports names the stubs of some Java packages leave
+undefined. Prefer Pyright, or exclude <code><em>pyronaut</em>/ide-stubs</code> from mypy&#8217;s own checks and silence the assignment with
+<code># type: ignore[assignment]</code>.</p>
 </div>
 </div>
 </div>
