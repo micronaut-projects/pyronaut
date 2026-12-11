@@ -691,16 +691,16 @@ def run(
             # The flag is stripped from delegated_args; carry it to the
             # launch builders so they disable the client explicitly.
             test_resources_env_overrides = dict(_TEST_RESOURCES_DISABLED_OVERRIDES)
-        if command in {"dev", "test"} and test_resources_enabled and enforce_setup:
-            docker_problem = _test_resources_docker_problem()
-            if docker_problem is not None:
-                print(docker_problem, file=sys.stderr)
-                return PRECONDITION_FAILED
         if command in {"dev", "test"} and test_resources_enabled:
             tr_session = _OwnedTestResourcesSession(
                 project_dir=Path(project_dir).resolve(),
                 owner_command=shlex.join(["pyronaut", command, *forwarded_args]),
             )
+            if enforce_setup:
+                docker_problem = _test_resources_start_problem(tr_session)
+                if docker_problem is not None:
+                    print(docker_problem, file=sys.stderr)
+                    return PRECONDITION_FAILED
 
         if auto_restart_mode:
             # The validator reads the configuration metadata processing generates:
@@ -11809,11 +11809,25 @@ def _test_resources_docker_problem() -> str | None:
     result = _doctor_check_docker()
     if result.status == _doctor.PASS or result.data.get("executable") is None:
         return None
+    # computed outside the f-string: Python before 3.12 rejects a backslash in an f-string expression
+    detail = re.sub(r" \(needed only[^)]*\)", "", result.detail)
     return (
         "Test resources need Docker to start their containers, but Docker is not running: "
-        f"{re.sub(r' \(needed only[^)]*\)', '', result.detail)}.\n"
+        f"{detail}.\n"
         f"{result.fix}, or pass --disable-test-resources to run without test resources."
     )
+
+
+def _test_resources_start_problem(session: "_OwnedTestResourcesSession") -> str | None:
+    """Why ``session`` cannot provide test resources, or ``None``.
+
+    A session that attaches to a live server named in ``.micronaut/test-resources/test-resources.properties``
+    starts no containers locally, so it needs no local Docker: the Docker check applies only when the
+    session would start a server of its own.
+    """
+    if session.attaches_to_running_server():
+        return None
+    return _test_resources_docker_problem()
 
 
 def _test_resources_enabled(project_dir: Path) -> bool:
@@ -15867,13 +15881,19 @@ class _OwnedTestResourcesSession:
             return
         _progress_console().note(line)
 
-    def _should_attach_to_external_server(self) -> bool:
+    def _names_external_server(self) -> bool:
         if self._shared_server:
             return False
         if not self._settings_file.exists():
             return False
-        env = _test_resources_client_env_from_settings(self._settings_file)
-        if env is None:
+        return _test_resources_client_env_from_settings(self._settings_file) is not None
+
+    def attaches_to_running_server(self) -> bool:
+        """Whether :meth:`ensure_started` would attach to a live server the settings file names, and start none."""
+        return self._names_external_server() and _test_resources_server_available(self._settings_file)
+
+    def _should_attach_to_external_server(self) -> bool:
+        if not self._names_external_server():
             return False
         if _test_resources_server_available(self._settings_file):
             return True

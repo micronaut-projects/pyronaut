@@ -874,6 +874,27 @@ class DoctorChecksTest(unittest.TestCase):
             with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
                 self.assertIsNone(cli._test_resources_docker_problem())
 
+    def test_a_live_server_in_the_settings_file_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test")
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # no settings file: the session starts a server of its own, which needs Docker
+                self.assertIsNotNone(cli._test_resources_start_problem(session))
+                settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+                settings_file.parent.mkdir(parents=True)
+                settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+                # pyronaut dev left a server running: pyronaut test attaches to it, with Docker stopped since
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # the server named there is gone: the session would start its own
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
     # -- probes --------------------------------------------------------------
 
     def test_doctor_capture_never_raises(self):
