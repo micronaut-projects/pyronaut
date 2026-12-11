@@ -131,7 +131,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     }
 
     private static PyprojectModel.TestResources defaultTestResourcesConfig() {
-        return new PyprojectModel.TestResources(true, true, null, null, true, List.of(), 60,
+        return new PyprojectModel.TestResources(true, true, null, null, true, List.of(),
+            DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             false, null, null, null, java.util.Map.of(), java.util.Map.of(), false, null, "none", List.of());
     }
 
