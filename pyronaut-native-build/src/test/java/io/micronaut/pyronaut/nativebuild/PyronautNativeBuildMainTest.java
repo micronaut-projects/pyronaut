@@ -520,6 +520,48 @@ class PyronautNativeBuildMainTest {
     }
 
     @Test
+    void decidesTheExclusionByTheMetadataOfTheResolvedJarVersion() throws Exception {
+        // declared 1.0.0, resolved 2.0.0: the classpath has the 2.0.0 jar
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["org.example:driver:1.0.0"]
+            """);
+        Path driverJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/org/example/driver/2.0.0/driver-2.0.0.jar"),
+            "META-INF/native-image/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(driverJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the declared version's metadata overrides; the resolved version's adds to the jar's own configuration
+            createModuleMetadata(extractedRoot, "org.example", "driver", "1.0.0", Set.of("1.0.0"), false, true);
+            createModuleMetadata(extractedRoot, "org.example", "driver", "2.0.0", Set.of("2.0.0"), true, false);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.contains("driver-2.0.0.jar\\E")),
+            "the 2.0.0 jar's bundled configuration is kept: " + nativeCommand);
+        assertTrue(nativeCommand.stream().anyMatch(argument -> argument.startsWith("-H:ConfigurationFileDirectories=")
+                && argument.contains("2.0.0")),
+            "the 2.0.0 metadata applies: " + nativeCommand);
+    }
+
+    @Test
     void replacesBundledNativeImageConfigWhenBuildingReusableNativeBase() throws Exception {
         Path project = prepareProject("""
             [project]
