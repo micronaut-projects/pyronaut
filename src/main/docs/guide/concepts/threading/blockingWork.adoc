@@ -125,4 +125,4 @@ This is similar to FastAPI's `BackgroundTasks`. Because the method runs on anoth
 
 == Threads and `threading`
 
-The standard `threading` module works on GraalPy, and threads created this way execute Python code subject to the interpreter lock described in <<contextPool,The GIL and the Context Pool>>. Prefer Micronaut executors over creating threads by hand: they are sized through configuration, shut down with the application, and are visible to Micronaut's metrics and management endpoints.
+An application's GraalPy contexts refuse to create threads by default: `threading.Thread.start()` fails with an error that thread creation is not allowed. Set `graalpy.context.allow-create-thread = true` to allow it; threads created this way execute Python code subject to the interpreter lock described in <<contextPool,The GIL and the Context Pool>>. Prefer Micronaut executors over creating threads by hand: they are sized through configuration, shut down with the application, and are visible to Micronaut's metrics and management endpoints.

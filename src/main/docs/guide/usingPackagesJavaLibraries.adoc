@@ -31,6 +31,8 @@ Create the virtual environment with GraalPy; Pyronaut cannot use packages from a
 
 WARNING: Package compatibility depends on the GraalPy version, native extensions, threading, and deployment mode. Test the exact package versions and deployment mode used by your application.
 
+<<pythonCompatibility,What Works Inside an Application>> lists the standard-library features and packages known not to work inside an application, and what to use instead.
+
 Support for packages containing native extensions remains experimental.
 Native wheels that target CPython are not binary-compatible with GraalPy. Use a GraalPy-specific wheel for native extensions or build the extensions with GraalPy.
 See the https://www.graalvm.org/python/compatibility/[GraalPy package compatibility checker] and https://www.graalvm.org/reference-manual/graalpy/[GraalPy reference documentation] for current compatibility and native-extension guidance.

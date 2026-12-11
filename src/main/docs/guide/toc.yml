@@ -25,6 +25,7 @@ concepts:
 projectStructure:
   title: Pyronaut Project Layout and Generated State
 usingPackagesJavaLibraries: Using Python Packages and Java Libraries
+pythonCompatibility: What Works Inside an Application
 configuration:
   title: Configure a Pyronaut Project
   pyproject: Configuring pyproject.toml
