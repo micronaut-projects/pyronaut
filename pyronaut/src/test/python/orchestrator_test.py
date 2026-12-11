@@ -1775,13 +1775,15 @@ class OrchestratorTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
     def test_sighup_of_a_closed_terminal_takes_the_interrupt_path(self):
         self.addCleanup(setattr, cli, "_terminating_signal", None)
-        previous = signal.getsignal(signal.SIGHUP)
+        # a runner started under nohup inherits an ignored SIGHUP, which the CLI keeps: start from the default
+        inherited = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, inherited)
         with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
             handler = signal.getsignal(signal.SIGHUP)
             with self.assertRaises(KeyboardInterrupt):
                 handler(signal.SIGHUP, None)
             self.assertEqual(signal.SIGHUP, cli._terminating_signal)  # noqa: SLF001
-        self.assertIs(previous, signal.getsignal(signal.SIGHUP))
+        self.assertIs(signal.SIG_DFL, signal.getsignal(signal.SIGHUP))
 
     @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
     def test_sighup_stays_ignored_for_a_command_started_with_nohup(self):
