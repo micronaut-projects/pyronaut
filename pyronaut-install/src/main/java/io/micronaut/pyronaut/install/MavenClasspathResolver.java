@@ -103,6 +103,7 @@ final class MavenClasspathResolver {
     private static final String MICRONAUT_OPENAPI_PROCESSOR_MODULE = "io.micronaut.openapi:micronaut-openapi";
     private static final String MICRONAUT_OPENAPI_ANNOTATIONS_MODULE = "io.micronaut.openapi:micronaut-openapi-annotations";
     private static final String MICRONAUT_CONTEXT_PYTHON_MODULE = "io.micronaut:micronaut-context-python";
+    private static final String MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE = "io.micronaut:micronaut-context-python-netty";
     private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
@@ -687,6 +688,10 @@ final class MavenClasspathResolver {
                 runtime.addAll(dependencies.runtime());
             }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
+            // The Netty-backed asyncio event loop: without it streaming from an async generator,
+            // asyncio subprocesses and TLS connections fail. Every launcher must see it, not only
+            // the ones that bundle it, so it is part of the project's own runtime classpath.
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
             String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
@@ -1201,11 +1206,6 @@ final class MavenClasspathResolver {
     }
 
     /**
-     * Adds a default module unless the project excludes it globally, so that an
-     * exclusion keeps the module off the classpath rather than only removing it
-     * as a transitive dependency.
-     */
-    /**
      * Adds the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on, for a
      * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
      * {@code [project]}, and that build's versions must not be mixed with the SDK's.
@@ -1223,6 +1223,11 @@ final class MavenClasspathResolver {
         }
     }
 
+    /**
+     * Adds a default module unless the project excludes it globally, so that an
+     * exclusion keeps the module off the classpath rather than only removing it
+     * as a transitive dependency.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              PyprojectModel.Dependencies dependencies,
                                              String module,
@@ -1233,11 +1238,33 @@ final class MavenClasspathResolver {
         addDefaultCoordinate(coordinates, module, managedVersions);
     }
 
+    /**
+     * Adds a default module at its managed version, unless the coordinates already
+     * declare the module's jar: the project's own declaration, with or without a
+     * version, then stays the only one, rather than a second coordinate of the same
+     * module that the resolver has to reconcile with it.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates, String module, Map<String, String> managedVersions) {
+        if (declaresJar(coordinates, module)) {
+            return;
+        }
         String coordinate = defaultManagedCoordinate(module, managedVersions);
         if (coordinate != null) {
             coordinates.add(coordinate);
         }
+    }
+
+    // group:artifact[:version] and group:artifact:jar:version name the module's jar; a
+    // classifier or another extension names a different artifact of the module.
+    private static boolean declaresJar(Set<String> coordinates, String module) {
+        for (String coordinate : coordinates) {
+            String[] parts = coordinate.split(":");
+            boolean jar = parts.length <= 3 || (parts.length == 4 && "jar".equals(parts[2]));
+            if (jar && module.equals(moduleKey(coordinate))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addDefaultCacheImplementationIfMissing(Set<String> coordinates, Map<String, String> managedVersions) {

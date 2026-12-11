@@ -136,4 +136,10 @@ Pyronaut enables the asyncio bridge by default. You can switch it off; in that c
 enabled = false
 ----
 
-The `micronaut-context-python-netty` module provides the Netty-backed event loop. The launchers used by `pyronaut dev`, `pyronaut run` and `pyronaut test`, and the artifacts `pyronaut build` produces, include it, so you do not need to declare a dependency.
+The `io.micronaut:micronaut-context-python-netty` module provides the Netty-backed event loop. Streaming from an `async def` generator, asyncio subprocesses and TLS connections need it. `pyronaut install` adds it to the `runtime` dependencies of every project, at the version the Micronaut core BOM manages, so it is on the classpath whichever launcher `pyronaut dev`, `pyronaut run` or `pyronaut test` selects, including the one for projects with Java sources, and in the artifacts `pyronaut build` produces. You do not need to declare it; if you do, your declaration and its version are used instead of the default. To leave it out, list it under `exclusions`:
+
+[source,toml]
+----
+[tool.pyronaut.dependencies]
+exclusions = ["io.micronaut:micronaut-context-python-netty"]
+----

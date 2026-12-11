@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +79,50 @@ class MavenClasspathResolverScopeTest {
         assertFalse(projectCoordinates(project, InstallScope.TEST).stream().anyMatch(c -> c.startsWith(MICRONAUT_DEV + ":")));
         // the development support resolved for an external build has no [project]
         assertFalse(projectCoordinates(null, InstallScope.DEVELOPMENT_RUNTIME).stream().anyMatch(c -> c.startsWith(MICRONAUT_DEV + ":")));
+    }
+
+    private static final String CONTEXT_PYTHON_NETTY = "io.micronaut:micronaut-context-python-netty";
+
+    private static List<String> nettyCoordinates(List<String> runtime, List<String> exclusions, InstallScope scope) {
+        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+            null, null, List.of(),
+            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of(), List.of(), exclusions, Map.of()),
+            null, null, null, null, null, null, null, null, null, null, false));
+        return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(CONTEXT_PYTHON_NETTY, "5.3.0")).stream()
+            .filter(c -> c.startsWith(CONTEXT_PYTHON_NETTY + ":") || c.equals(CONTEXT_PYTHON_NETTY))
+            .toList();
+    }
+
+    @Test
+    void addsTheNettyEventLoopToEveryRuntimeScope() {
+        // Streaming from an async generator, asyncio subprocesses and TLS connections need the Netty-backed event
+        // loop, whichever launcher runs the application, so the project's own classpath carries it.
+        for (InstallScope scope : List.of(InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+            assertEquals(List.of(CONTEXT_PYTHON_NETTY + ":5.3.0"), nettyCoordinates(List.of(), List.of(), scope),
+                scope.cliValue());
+        }
+        assertEquals(List.of(), nettyCoordinates(List.of(), List.of(), InstallScope.BUILD));
+    }
+
+    @Test
+    void keepsTheProjectsOwnDeclarationOfTheNettyEventLoop() {
+        for (String declared : List.of(CONTEXT_PYTHON_NETTY, CONTEXT_PYTHON_NETTY + ":5.3.1", CONTEXT_PYTHON_NETTY + ":jar:5.3.1")) {
+            for (InstallScope scope : List.of(InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+                assertEquals(List.of(declared), nettyCoordinates(List.of(declared), List.of(), scope),
+                    declared + " in " + scope.cliValue());
+            }
+        }
+        // another artifact of the module is not its jar
+        String testJar = CONTEXT_PYTHON_NETTY + ":jar:tests:5.3.1";
+        assertEquals(List.of(testJar, CONTEXT_PYTHON_NETTY + ":5.3.0"),
+            nettyCoordinates(List.of(testJar), List.of(), InstallScope.RUNTIME));
+    }
+
+    @Test
+    void anExclusionKeepsTheNettyEventLoopOff() {
+        for (InstallScope scope : List.of(InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+            assertEquals(List.of(), nettyCoordinates(List.of(), List.of(CONTEXT_PYTHON_NETTY), scope), scope.cliValue());
+        }
     }
 
     @Test
