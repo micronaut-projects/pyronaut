@@ -50,8 +50,8 @@ class PythonFailureReportingTest {
         import pytest
 
 
-        def helper(values):
-            return {"total": sum(values)}
+        def check_total(values):
+            assert sum(values) == 4
 
 
         def test_plain_assert():
@@ -65,8 +65,8 @@ class PythonFailureReportingTest {
 
 
         def test_nested_call():
-            result = helper([1, 2])
-            assert result["total"] == 4
+            values = [1, 2]
+            check_total(values)
 
 
         def test_key_error():
@@ -109,6 +109,24 @@ class PythonFailureReportingTest {
 
         def test_two_finalizers_fail(first_cleanup, second_cleanup):
             pass
+
+
+        @pytest.fixture
+        def failing_cleanup():
+            yield
+            pytest.fail("cleanup gave up")
+
+
+        def test_fail_and_raise_finalizers(first_cleanup, failing_cleanup):
+            pass
+
+
+        def test_group_with_a_constructed_member():
+            try:
+                raise ValueError("raised first")
+            except ValueError as raised:
+                caught = raised
+            raise ExceptionGroup("several", [caught, KeyError("constructed")])
         """;
 
     @TempDir
@@ -151,9 +169,12 @@ class PythonFailureReportingTest {
     void framesListTheInnermostCallFirst() throws Exception {
         PythonAssertionError failure = failure(run(false), "test_nested_call");
 
-        assertEquals("assert result[\"total\"] == 4", failure.getMessage());
-        assertEquals("test_nested_call", failure.getStackTrace()[0].getMethodName());
-        assertEquals(20, failure.getStackTrace()[0].getLineNumber());
+        assertEquals("assert sum(values) == 4", failure.getMessage());
+        StackTraceElement[] stack = failure.getStackTrace();
+        assertEquals("check_total", stack[0].getMethodName());
+        assertEquals(5, stack[0].getLineNumber());
+        assertEquals("test_nested_call", stack[1].getMethodName());
+        assertEquals(20, stack[1].getLineNumber());
     }
 
     @Test
@@ -197,7 +218,7 @@ class PythonFailureReportingTest {
 
     @Test
     void unprintableFixtureErrorFailsOnlyItsTest() throws Exception {
-        List<Finished> results = run(FIXTURE_SOURCE, false, 3);
+        List<Finished> results = run(FIXTURE_SOURCE, false, 5);
 
         PythonAssertionError failure = failure(results, "test_unprintable_fixture_error");
         assertTrue(failure.getMessage().contains("Unprintable"), failure.getMessage());
@@ -211,7 +232,7 @@ class PythonFailureReportingTest {
 
     @Test
     void everyFailingFinalizerIsReported() throws Exception {
-        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 3), "test_two_finalizers_fail");
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 5), "test_two_finalizers_fail");
 
         String message = failure.getMessage();
         assertTrue(message.contains("ValueError: first cleanup failed"), message);
@@ -219,6 +240,29 @@ class PythonFailureReportingTest {
         assertTrue(message.contains("test_failures.py:17 in first_cleanup"), message);
         assertTrue(message.contains("test_failures.py:23 in second_cleanup"), message);
         assertTrue(failure.getStackTrace().length > 0, message);
+    }
+
+    @Test
+    void aFinalizerCallingPytestFailKeepsItsLocation() throws Exception {
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 5), "test_fail_and_raise_finalizers");
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("ValueError: first cleanup failed"), message);
+        assertTrue(message.contains("test_failures.py:17 in first_cleanup"), message);
+        assertTrue(message.contains("cleanup gave up"), message);
+        assertTrue(message.contains("test_failures.py:41 in failing_cleanup"), message);
+    }
+
+    @Test
+    void aGroupMemberThatWasNeverRaisedIsReportedWithItsSiblings() throws Exception {
+        PythonAssertionError failure = failure(run(FIXTURE_SOURCE, false, 5), "test_group_with_a_constructed_member");
+
+        String message = failure.getMessage();
+        assertTrue(message.contains("[1] ValueError: raised first\n  at "), message);
+        assertTrue(message.contains("test_failures.py:50 in test_group_with_a_constructed_member"), message);
+        assertTrue(message.endsWith("[2] KeyError: 'constructed'"), message);
+        assertEquals("test_group_with_a_constructed_member", failure.getStackTrace()[0].getMethodName());
+        assertEquals(50, failure.getStackTrace()[0].getLineNumber());
     }
 
     private static PythonAssertionError failure(List<Finished> results, String testName) {

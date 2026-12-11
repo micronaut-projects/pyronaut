@@ -233,6 +233,31 @@ def _group_members(exc):
     return list(members)
 
 
+def _group_member_failure(item, member):
+    """The message and frames of one member of an exception group.
+
+    A member constructed inside the group was never raised, so it has no traceback: it is reported
+    with its type and message alone. A pytest outcome, such as ``pytest.fail()`` in a finalizer,
+    keeps its own message and location.
+    """
+    plain = f"{type(member).__name__}: {_safe_str(member)}" if _safe_str(member) else type(member).__name__
+    if getattr(member, "__traceback__", None) is None:
+        return plain, []
+    try:
+        member_info = pytest.ExceptionInfo.from_exception(member)
+    except Exception:
+        return plain, []
+    if _is_pytest_outcome(member):
+        _, frames = _python_frames(item, member_info)
+        try:
+            message = member_info.exconly(tryshort=True)
+        except Exception:
+            message = plain
+        return message, frames
+    failure = _python_failure(item, member_info)
+    return failure if failure is not None else (plain, [])
+
+
 def _python_failure(item, excinfo):
     """The message and the traceback frames of an exception Python code raised during a test phase.
 
@@ -250,12 +275,7 @@ def _python_failure(item, excinfo):
         sections = [f"{type(exc).__name__}: {_safe_str(exc)}" if _safe_str(exc) else type(exc).__name__]
         first_frames = None
         for index, member in enumerate(members, start=1):
-            member_info = pytest.ExceptionInfo.from_exception(member)
-            member_failure = _python_failure(item, member_info)
-            if member_failure is None:
-                sections.append(f"[{index}] {type(member).__name__}: {_safe_str(member)}")
-                continue
-            member_message, member_frames = member_failure
+            member_message, member_frames = _group_member_failure(item, member)
             location = f"\n  at {member_frames[-1][2]}:{member_frames[-1][3]} in {member_frames[-1][1]}" if member_frames else ""
             sections.append(f"[{index}] {member_message}{location}")
             if first_frames is None and member_frames:
