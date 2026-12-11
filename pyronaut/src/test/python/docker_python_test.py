@@ -28,6 +28,60 @@ class DockerPythonTest(unittest.TestCase):
         self.pyproject = self.project / "pyproject.toml"
         self.pyproject.write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
 
+    def test_native_build_notices_warn_about_memory_and_the_builder_image_pull(self):
+        gib = 1024 ** 3
+        probes = []
+
+        def docker(memory, image_present):
+            def capture(command_line, timeout=None):
+                probes.append(command_line[1:3])
+                if command_line[1] == "info":
+                    return 0, f"{memory}\n", ""
+                return (0, "[]", "") if image_present else (1, "", "Error: No such image")
+            return capture
+
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=docker(8 * gib, False)):
+            notices = cli._native_build_notices(self.project, docker_build=True, static_native=False)
+        self.assertEqual([["info", "--format"], ["image", "inspect"]], probes)
+        self.assertEqual(2, len(notices))
+        self.assertIn("at least 16 GB of memory, and the Docker VM has 8.0 GB", notices[0])
+        self.assertIn("Docker Desktop (Settings > Resources)", notices[0])
+        self.assertEqual(
+            f"Pulling the native builder image {cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE}. It is large, so the first "
+            "native build waits for the download before native-image starts.",
+            notices[1],
+        )
+
+        # a configured builder image is the one checked
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n\n[tool.pyronaut.build.docker]\n'
+            'native-builder-image = "example.com/builder:1"\n',
+            encoding="utf-8",
+        )
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=docker(32 * gib, False)):
+            notices = cli._native_build_notices(self.project, docker_build=True, static_native=False)
+        self.assertEqual(1, len(notices))
+        self.assertIn("example.com/builder:1", notices[0])
+
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=docker(32 * gib, True)):
+            self.assertEqual([], cli._native_build_notices(self.project, docker_build=True, static_native=False))
+
+        # a host build reads the host memory and never calls Docker
+        with patch.object(cli, "_host_memory_bytes", return_value=12 * gib), \
+                patch.object(cli, "_doctor_capture", side_effect=AssertionError("no Docker probe")):
+            notices = cli._native_build_notices(self.project, docker_build=False, static_native=False)
+            self.assertEqual(1, len(notices))
+            self.assertIn("this machine has 12.0 GB", notices[0])
+            with patch.object(cli, "_host_memory_bytes", return_value=None):
+                self.assertEqual([], cli._native_build_notices(self.project, docker_build=False, static_native=False))
+
+        # no docker CLI: nothing to probe, and the build reports the missing CLI itself
+        with patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual([], cli._native_build_notices(self.project, docker_build=True, static_native=False))
+
     def test_requirements_include_constraints_and_local_dependencies(self):
         (self.project / "requirements.txt").write_text('-r requirements/runtime.txt\n-c constraints.txt\n', encoding="utf-8")
         (self.project / "requirements").mkdir()

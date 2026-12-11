@@ -633,6 +633,7 @@ def run(
                 java_home_provider=effective_java_home_provider,
                 platform_name=current_platform,
                 processor_args=processor_args,
+                check_build_resources=enforce_setup,
             )
         return _run_build(
             args=forwarded_args,
@@ -643,6 +644,7 @@ def run(
             java_home_provider=effective_java_home_provider,
             platform_name=current_platform,
             processor_args=processor_args,
+            check_build_resources=enforce_setup,
         )
 
     if command == "test-resources-server" and _is_test_resources_start(forwarded_args):
@@ -3053,6 +3055,7 @@ def _run_direct_source_build(
     java_home_provider: JavaHomeProvider | None,
     platform_name: str | None,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     root = Path(_extract_project_dir(args)).resolve()
     selectors = _direct_build_source_selectors(args)
@@ -3207,6 +3210,7 @@ def _run_direct_source_build(
             # The staged pyproject.toml is regenerated for every direct build.
             record_native_base=False,
             processor_args=processor_args,
+            check_build_resources=check_build_resources,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -3226,6 +3230,7 @@ def _run_build(
     dist_dir: Path | None = None,
     record_native_base: bool = True,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         _print_build_usage()
@@ -3352,6 +3357,10 @@ def _run_build(
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
+
+    if check_build_resources and (packaging_format in {"wheel-native", "docker-native"} or custom_native_base_build):
+        for notice in _native_build_notices(project_dir, docker_build=docker_build, static_native=static_native):
+            print(notice, file=sys.stderr)
 
     if custom_native_base_build and not docker_build:
         native_base_exit = _run_native_base_build(
@@ -5228,6 +5237,61 @@ def _copy_dockerfile_into_context(source: Path, context_dir: Path) -> Path:
     return target
 
 
+def _docker_native_builder_image(docker_config: dict[str, str], static_native: bool) -> str:
+    return docker_config.get(
+        "static_native_builder_image" if static_native else "native_builder_image"
+    ) or (
+        _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
+    )
+
+
+# native-image used 15 to 18 GB for small applications in an external review (#523).
+_NATIVE_BUILD_RECOMMENDED_MEMORY = 16 * 1024 ** 3
+
+
+def _host_memory_bytes() -> int | None:
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _native_build_notices(project_dir: Path, *, docker_build: bool, static_native: bool) -> list[str]:
+    """What to tell the user before a build that runs native-image: too little memory, an image to pull.
+
+    The checks only inform. They never stop the build, and a probe that fails says nothing.
+    """
+    notices: list[str] = []
+    docker = shutil.which("docker") if docker_build else None
+    if docker_build:
+        memory = None
+        if docker is not None:
+            code, out, _ = _doctor_capture([docker, "info", "--format", "{{.MemTotal}}"])
+            if code == 0 and out.strip().isdigit():
+                memory = int(out.strip())
+        where = "the Docker VM has"
+        fix = ("Raise the memory limit of Docker Desktop (Settings > Resources) or of the Podman machine "
+               "(podman machine set --memory) to at least 16 GB.")
+    else:
+        memory = _host_memory_bytes()
+        where = "this machine has"
+        fix = "Close other applications, or build on a machine with more memory."
+    if memory is not None and memory < _NATIVE_BUILD_RECOMMENDED_MEMORY:
+        notices.append(
+            f"Warning: a native build usually needs at least 16 GB of memory, and {where} "
+            f"{memory / 1024 ** 3:.1f} GB. native-image may fail with an out-of-memory error or run very slowly. {fix}"
+        )
+    if docker is not None:
+        image = _docker_native_builder_image(_read_pyproject_build_docker_config(project_dir), static_native)
+        code, _, _ = _doctor_capture([docker, "image", "inspect", image])
+        if code != 0:
+            notices.append(
+                f"Pulling the native builder image {image}. It is large, so the first native build waits for the "
+                "download before native-image starts."
+            )
+    return notices
+
+
 def _build_docker_command(
     *,
     dockerfile: Path,
@@ -5287,11 +5351,7 @@ def _run_docker_build(
             if value := os.environ.get(name):
                 build_args[name] = value
         if mode == "native":
-            builder_image = docker_config.get(
-                "static_native_builder_image" if static_native else "native_builder_image"
-            ) or (
-                _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
-            )
+            builder_image = _docker_native_builder_image(docker_config, static_native)
             runtime_image = docker_config.get(
                 "static_native_base_image" if static_native else "native_base_image"
             ) or (

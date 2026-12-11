@@ -251,6 +251,28 @@ stage. Both the native build stage and the final runtime image use the resulting
 GraalPy environment. The final container launches the native executable directly
 and requires no JDK or Python package installation at startup.
 
+[[native-build-resources]]
+=== Build time and memory
+
+native-image analyses the whole application, so plan for these resources when a build compiles one: `wheel-native`,
+`docker-native`, and a custom native base built with `--native-base`.
+
+* *Memory:* about 15 to 18 GB for a small application. Give the build at least 16 GB.
+* *Time:* about 5 minutes for a small application on a recent laptop, and longer as the application grows.
+* *The first container build* also pulls the native builder image, which is several gigabytes. Pass `--verbose` to see
+  Docker's plain progress output while it downloads.
+
+A container build runs inside the Docker or Podman VM, which often has less memory than the machine. Raise it to at
+least 16 GB: in Docker Desktop under *Settings > Resources > Memory limit*, and for Podman with
+`podman machine set --memory 16384` while the machine is stopped.
+
+Before a build that runs native-image, Pyronaut warns when the machine, or the Docker VM for a container build, has
+less than 16 GB, and says when it is about to pull the builder image. The warnings never stop the build.
+
+`wheel-crema` and `docker-crema` with the bundled default native base do not run native-image analysis of the
+application, so they need neither the memory nor the time; see <<crema-runtimes,Crema production runtimes and base
+images>>.
+
 [[docker-python-dependencies]]
 === Python dependencies in Docker images
 
