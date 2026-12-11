@@ -2963,6 +2963,10 @@ class PyronautInstallMainTest {
 
                     public static class None_ {
                     }
+
+                    public @interface Tag {
+                        boolean self() default false;
+                    }
                 }
                 """,
             "io.micronaut.http.Only", """
@@ -2978,6 +2982,20 @@ class PyronautInstallMainTest {
                 public @interface Schema {
                     String $anchor() default "";
                     String title() default "";
+                }
+                """,
+            "io.micronaut.http.annotation.Marked", """
+                package io.micronaut.http.annotation;
+
+                public @interface Marked {
+                    boolean self();
+
+                    String None() default "";
+
+                    /**
+                     * The literal member.
+                     */
+                    String None_() default "";
                 }
                 """
         ));
@@ -3014,6 +3032,11 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("class Only(Enum):\n    ...\n"), httpStub);
         String annotationStub = Files.readString(stubs.resolve("micronaut/http/annotation/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(annotationStub.contains("title: str = ..."), annotationStub);
+        // members keep their own names; None has no free alias next to None_, and its docs go to None_
+        assertTrue(annotationStub.contains("def Marked(*, None_: str = ..., self: bool = ...)"), annotationStub);
+        assertTrue(annotationStub.contains(":param None_: The literal member."), annotationStub);
+        // a nested annotation's receiver takes a name its members leave free
+        assertTrue(httpStub.contains("def Tag(_self, *, self: bool = ...)"), httpStub);
         try (var files = Files.walk(stubs)) {
             for (Path stub : files.filter(file -> file.toString().endsWith(".pyi")).toList()) {
                 String text = Files.readString(stub, StandardCharsets.UTF_8);

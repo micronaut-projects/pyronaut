@@ -696,7 +696,8 @@ final class PythonIdeStubGenerator {
         Set<TypeVarBinding> nestedTypeVars = new LinkedHashSet<>();
         boolean nestedAnnotations = false;
         boolean nestedEnums = false;
-        for (PendingType child : nestedTypes(className, pending)) {
+        List<PendingType> children = nestedTypes(className, pending);
+        for (PendingType child : children) {
             TypeDescriptor rendered = describeClassModel(child, pending, true);
             nested.append(indentBlock(rendered.renderedStub(), "    "));
             nestedImports.addAll(rendered.imports());
@@ -709,10 +710,13 @@ final class PythonIdeStubGenerator {
         boolean hasNested = !nested.isEmpty();
 
         if (model.flags().has(AccessFlag.ANNOTATION)) {
-            String invocation = renderAnnotationInvocation(model);
+            List<MethodModel> members = annotationMembers(model);
+            Map<String, String> keywords = annotationKeywords(members.stream().map(member -> member.methodName().stringValue()).toList());
+            String invocation = renderAnnotationInvocation(members, keywords);
             // IDEs resolve hover documentation against the matched overload, so every signature carries the docstring.
-            String annotationDocumentation = annotationDocumentation(model, documentation);
-            String receiver = asMember ? "self" : "";
+            String annotationDocumentation = annotationDocumentation(members, keywords, documentation);
+            String receiverName = receiverName(keywords.values());
+            String receiver = asMember ? receiverName : "";
             String separator = asMember && !invocation.isBlank() ? ", " : "";
             if (hasNested) {
                 // An annotation that carries nested types cannot stay a bare `def`, because a
@@ -723,7 +727,7 @@ final class PythonIdeStubGenerator {
                 StringBuilder annotationStub = new StringBuilder("class ").append(holder).append("(Protocol):\n");
                 appendDocstring(annotationStub, annotationDocumentation, "    ");
                 annotationStub.append(nested);
-                annotationStub.append("    @overload\n    def __call__(self");
+                annotationStub.append("    @overload\n    def __call__(").append(receiverName);
                 if (!invocation.isBlank()) {
                     annotationStub.append(", ").append(invocation);
                 }
@@ -748,7 +752,7 @@ final class PythonIdeStubGenerator {
         }
         Set<String> declaredNames = declaredMemberNames(model);
         // a nested type is a member of the enclosing class too, so a keyword alias cannot take its name
-        nestedTypes(className, pending).forEach(child -> declaredNames.add(simpleName(child.className())));
+        children.forEach(child -> declaredNames.add(simpleName(child.className())));
         if (model.flags().has(AccessFlag.ENUM)) {
             StringBuilder enumStub = new StringBuilder("class ").append(simpleName).append("(Enum):\n");
             appendDocstring(enumStub, documentation.classDocumentation(), "    ");
@@ -982,25 +986,65 @@ final class PythonIdeStubGenerator {
         return List.copyOf(bases);
     }
 
-    private static String renderAnnotationInvocation(ClassModel model) {
-        String positional = null;
-        List<String> keywordMembers = new ArrayList<>();
-        Set<String> usedNames = reservedParameterNames();
-        for (MethodModel method : model.methods().stream()
+    /**
+     * The members of an annotation, {@code value} first and the rest by name.
+     */
+    private static List<MethodModel> annotationMembers(ClassModel model) {
+        return model.methods().stream()
             .filter(candidate -> candidate.flags().has(AccessFlag.PUBLIC))
             .filter(candidate -> candidate.methodTypeSymbol().parameterCount() == 0)
             .filter(candidate -> !candidate.methodName().equalsString("<init>") && !candidate.methodName().equalsString("<clinit>"))
-            // a member Python cannot name as a keyword argument ($anchor) is left out
-            .filter(candidate -> isPythonIdentifier(candidate.methodName().stringValue()))
             .sorted(Comparator
                 .comparing((MethodModel candidate) -> !candidate.methodName().equalsString("value"))
                 .thenComparing(candidate -> candidate.methodName().stringValue()))
-            .toList()) {
+            .toList();
+    }
+
+    /**
+     * The keyword each annotation member is passed by, keyed by the member's name. A member keeps its
+     * own name, a keyword escaped ({@code None_}) unless another member already has that name; a member
+     * Python cannot name ({@code $anchor}), or whose escaped name is taken, has none and is left out.
+     */
+    private static Map<String, String> annotationKeywords(List<String> memberNames) {
+        Set<String> declared = new HashSet<>(memberNames);
+        Map<String, String> keywords = new LinkedHashMap<>();
+        for (String member : memberNames) {
+            if (!isPythonIdentifier(member)) {
+                continue;
+            }
+            String keyword = sanitizeParameterName(member, 0);
+            if (keyword.equals(member) || !declared.contains(keyword)) {
+                keywords.put(member, keyword);
+            }
+        }
+        return keywords;
+    }
+
+    /**
+     * A name for the receiver of an annotation call that no keyword of the call takes: {@code self},
+     * unless the annotation has a member of that name.
+     */
+    private static String receiverName(Collection<String> keywords) {
+        String name = "self";
+        while (keywords.contains(name)) {
+            name = "_" + name;
+        }
+        return name;
+    }
+
+    private static String renderAnnotationInvocation(List<MethodModel> members, Map<String, String> keywords) {
+        String positional = null;
+        List<String> keywordMembers = new ArrayList<>();
+        for (MethodModel method : members) {
+            String keyword = keywords.get(method.methodName().stringValue());
+            if (keyword == null) {
+                continue;
+            }
             MethodSignature signature = method.findAttribute(Attributes.signature()).map(SignatureAttribute::asMethodSignature).orElse(null);
             String type = signature == null
                 ? renderAnnotationMemberType(method.methodTypeSymbol().returnType())
                 : renderAnnotationMemberSignature(signature.result());
-            String member = uniqueParameterName(method.methodName().stringValue(), keywordMembers.size(), usedNames) + ": " + type + " = ...";
+            String member = keyword + ": " + type + " = ...";
             if (method.methodName().equalsString("value")) {
                 positional = member;
             } else {
@@ -1020,24 +1064,18 @@ final class PythonIdeStubGenerator {
         return invocation.toString();
     }
 
-    private static String annotationDocumentation(ClassModel model,
+    private static String annotationDocumentation(List<MethodModel> annotationMembers,
+                                                  Map<String, String> keywords,
                                                   SourceDocumentationParser.ParsedSourceDocumentation documentation) {
         StringBuilder text = new StringBuilder();
         if (documentation.classDocumentation() != null) {
             text.append(documentation.classDocumentation());
         }
-        List<MethodModel> annotationMembers = model.methods().stream()
-            .filter(candidate -> candidate.flags().has(AccessFlag.PUBLIC))
-            .filter(candidate -> candidate.methodTypeSymbol().parameterCount() == 0)
-            .filter(candidate -> !candidate.methodName().equalsString("<init>") && !candidate.methodName().equalsString("<clinit>"))
-            .sorted(Comparator
-                .comparing((MethodModel candidate) -> !candidate.methodName().equalsString("value"))
-                .thenComparing(candidate -> candidate.methodName().stringValue()))
-            .toList();
-        Set<String> usedNames = reservedParameterNames();
-        for (int index = 0; index < annotationMembers.size(); index++) {
-            String memberName = annotationMembers.get(index).methodName().stringValue();
-            if (!isPythonIdentifier(memberName)) {
+        for (MethodModel member : annotationMembers) {
+            String memberName = member.methodName().stringValue();
+            // documented under the keyword the call signature gives the member
+            String parameterName = keywords.get(memberName);
+            if (parameterName == null) {
                 continue;
             }
             String memberDocumentation = annotationMemberDocumentation(
@@ -1045,7 +1083,6 @@ final class PythonIdeStubGenerator {
             if (memberDocumentation == null) {
                 continue;
             }
-            String parameterName = uniqueParameterName(memberName, index, usedNames);
             if (text.indexOf(":param " + parameterName + ":") >= 0) {
                 continue;
             }
@@ -1456,17 +1493,20 @@ final class PythonIdeStubGenerator {
             return includeReceiver ? "self" : null;
         }
         Arrays.sort(members, Comparator.comparing(Method::getName));
+        List<Method> annotationMembers = Arrays.stream(members)
+            .filter(member -> Modifier.isPublic(member.getModifiers()) && !member.isSynthetic() && member.getParameterCount() == 0)
+            .toList();
+        Map<String, String> keywords = annotationKeywords(annotationMembers.stream().map(Method::getName).toList());
         List<String> keywordArguments = new ArrayList<>();
-        Set<String> usedNames = reservedParameterNames();
         String positional = null;
-        for (Method member : members) {
-            if (!Modifier.isPublic(member.getModifiers()) || member.isSynthetic() || member.getParameterCount() != 0
-                || !isPythonIdentifier(member.getName())) {
+        for (Method member : annotationMembers) {
+            String keyword = keywords.get(member.getName());
+            if (keyword == null) {
                 continue;
             }
             MappedType mappedType = mapAnnotationMemberType(member.getGenericReturnType(), currentModule, symbolRegistry);
             imports.addAll(mappedType.imports());
-            String rendered = uniqueParameterName(member.getName(), keywordArguments.size(), usedNames) + ": " + mappedType.rendered();
+            String rendered = keyword + ": " + mappedType.rendered();
             if (member.getDefaultValue() != null) {
                 rendered += " = ...";
             }
@@ -1478,7 +1518,7 @@ final class PythonIdeStubGenerator {
         }
         StringBuilder builder = new StringBuilder();
         if (includeReceiver) {
-            builder.append("self");
+            builder.append(receiverName(keywords.values()));
         }
         if (positional != null) {
             if (!builder.isEmpty()) {
