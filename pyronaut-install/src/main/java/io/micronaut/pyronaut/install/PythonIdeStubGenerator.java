@@ -87,9 +87,10 @@ final class PythonIdeStubGenerator {
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
 
     private static final String MICRONAUT_JAVA_PACKAGE = "io.micronaut";
+    private static final String JAKARTA_JAVA_PACKAGE = "jakarta";
     private static final List<PackageMapping> SUPPORTED_PACKAGE_MAPPINGS = List.of(
         new PackageMapping(MICRONAUT_JAVA_PACKAGE, "micronaut"),
-        new PackageMapping("jakarta", "jakarta")
+        new PackageMapping(JAKARTA_JAVA_PACKAGE, JAKARTA_JAVA_PACKAGE)
     );
     private static final Set<String> EXCLUDED_PACKAGE_SEGMENTS = Set.of(".internal.", ".impl.");
     private static final String INTERNAL_ANNOTATION_NAME = "io.micronaut.core.annotation.Internal";
@@ -761,13 +762,13 @@ final class PythonIdeStubGenerator {
             appendDocstring(enumStub, documentation.classDocumentation(), "    ");
             enumStub.append(nested);
             model.fields().stream()
-                .filter(field -> field.flags().has(AccessFlag.ENUM) && hasPythonName(field.fieldName().stringValue(), declaredNames))
+                .filter(field -> isNamedEnumConstant(field, declaredNames))
                 .forEach(field -> {
                 enumStub.append("    ").append(escapeKeyword(field.fieldName().stringValue())).append(" = ...\n");
                 appendDocstring(enumStub, documentation.fieldDocumentation(field.fieldName().stringValue()), "    ");
             });
             if (!hasNested && model.fields().stream()
-                .noneMatch(field -> field.flags().has(AccessFlag.ENUM) && hasPythonName(field.fieldName().stringValue(), declaredNames))) {
+                .noneMatch(field -> isNamedEnumConstant(field, declaredNames))) {
                 enumStub.append("    ...\n");
             }
             return new TypeDescriptor(module, simpleName, enumStub.toString(),
@@ -953,7 +954,7 @@ final class PythonIdeStubGenerator {
         // A nested type is imported by the outermost type enclosing it; that is the only
         // module-level name, and the one the reference `Mapper.Mapping` is resolved against.
         String symbolName = importedName(dottedName.substring(separator + 1));
-        if (!(packageName.startsWith(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("jakarta"))) {
+        if (!(packageName.startsWith(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE))) {
             return;
         }
         // the module a stub is written to escapes keywords (io.micronaut.core.async is micronaut.core.async_)
@@ -1029,11 +1030,11 @@ final class PythonIdeStubGenerator {
      * unless the annotation has a member of that name.
      */
     private static String receiverName(Collection<String> keywords) {
-        String name = "self";
-        while (keywords.contains(name)) {
-            name = "_" + name;
+        StringBuilder name = new StringBuilder("self");
+        while (keywords.contains(name.toString())) {
+            name.insert(0, '_');
         }
-        return name;
+        return name.toString();
     }
 
     private static String renderAnnotationInvocation(List<MethodModel> members, Map<String, String> keywords) {
@@ -1079,15 +1080,9 @@ final class PythonIdeStubGenerator {
             String memberName = member.methodName().stringValue();
             // documented under the keyword the call signature gives the member
             String parameterName = keywords.get(memberName);
-            if (parameterName == null) {
-                continue;
-            }
-            String memberDocumentation = annotationMemberDocumentation(
+            String memberDocumentation = parameterName == null ? null : annotationMemberDocumentation(
                 documentation.methodDocumentation(memberName, 0, List.of()));
-            if (memberDocumentation == null) {
-                continue;
-            }
-            if (text.indexOf(":param " + parameterName + ":") >= 0) {
+            if (memberDocumentation == null || text.indexOf(":param " + parameterName + ":") >= 0) {
                 continue;
             }
             if (!text.isEmpty()) {
@@ -1289,7 +1284,7 @@ final class PythonIdeStubGenerator {
     private static String mappedClassDescriptorName(ClassDesc type) {
         String packageName = type.packageName();
         return packageName.equals(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("io.micronaut.")
-            || packageName.equals("jakarta") || packageName.startsWith("jakarta.")
+            || packageName.equals(JAKARTA_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE + ".")
             ? referenceName(type.displayName())
             : "Any";
     }
@@ -1926,11 +1921,6 @@ final class PythonIdeStubGenerator {
     }
 
     /**
-     * A parameter name Python accepts. A name that is no Python identifier is a compiler's
-     * ({@code this$0}, the enclosing instance) or one only Java can spell, so the parameter is
-     * positional and named by its index.
-     */
-    /**
      * The names a signature cannot give a parameter: {@code self}, the receiver of a method.
      */
     private static Set<String> reservedParameterNames() {
@@ -1948,13 +1938,18 @@ final class PythonIdeStubGenerator {
         if (usedNames.add(name)) {
             return name;
         }
-        name = "arg" + index;
-        while (!usedNames.add(name)) {
-            name += "_";
+        StringBuilder unique = new StringBuilder("arg").append(index);
+        while (!usedNames.add(unique.toString())) {
+            unique.append('_');
         }
-        return name;
+        return unique.toString();
     }
 
+    /**
+     * A parameter name Python accepts. A name that is no Python identifier is a compiler's
+     * ({@code this$0}, the enclosing instance) or one only Java can spell, so the parameter is
+     * positional and named by its index.
+     */
     private static String sanitizeParameterName(String candidate, int index) {
         if (candidate == null || candidate.isBlank() || SYNTHETIC_PARAMETER_NAME.matcher(candidate).matches()
             || !isPythonIdentifier(candidate)) {
@@ -2318,14 +2313,15 @@ final class PythonIdeStubGenerator {
         if (first != '_' && !Character.isUnicodeIdentifierStart(first)) {
             return false;
         }
-        for (int i = Character.charCount(first); i < name.length(); ) {
-            int codePoint = name.codePointAt(i);
-            if (codePoint != '_' && (!Character.isUnicodeIdentifierPart(codePoint) || Character.isIdentifierIgnorable(codePoint))) {
-                return false;
-            }
-            i += Character.charCount(codePoint);
-        }
-        return true;
+        return name.codePoints().skip(1).allMatch(codePoint -> codePoint == '_'
+            || Character.isUnicodeIdentifierPart(codePoint) && !Character.isIdentifierIgnorable(codePoint));
+    }
+
+    /**
+     * Whether a field is an enum constant that keeps a name in the stubs (see {@link #hasPythonName}).
+     */
+    private static boolean isNamedEnumConstant(FieldModel field, Set<String> declaredNames) {
+        return field.flags().has(AccessFlag.ENUM) && hasPythonName(field.fieldName().stringValue(), declaredNames);
     }
 
     /**
