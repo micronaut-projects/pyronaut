@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import sysconfig
+import unicodedata
 import socket
 import os
 import platform
@@ -10134,21 +10135,26 @@ def _remove_debug_python(args: list[str]) -> list[str]:
     return normalized + application_args
 
 
-def _expand_source_selector(token: str) -> list[Path]:
+def _expand_source_selector(token: str, canonical_equivalence: bool = sys.platform == "darwin") -> list[Path]:
     """The paths a source selector names, expanded as ``PyronautDevMain.addSourceSelector`` expands them.
 
     A selector with ``*``, ``?`` or ``[`` is a pattern, in the syntax of Java's ``glob:`` path matcher, on the
-    names in the directory it names.
+    names in the directory it names. On macOS Java matches by canonical equivalence, so an ``é`` and an ``e``
+    followed by a combining accent are the same character: both the pattern and the names are compared composed.
     """
     selector = Path(token)
     if not any(character in token for character in "*?["):
         return [selector]
     parent = selector.parent
-    pattern = _java_glob_regex(selector.name)
+
+    def comparable(name: str) -> str:
+        return unicodedata.normalize("NFC", name) if canonical_equivalence else name
+
+    pattern = _java_glob_regex(comparable(selector.name))
     if pattern is None or not parent.is_dir():
         return [selector]
     try:
-        matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(path.name))
+        matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(comparable(path.name)))
     except OSError:
         return [selector]
     return matches or [selector]

@@ -10,6 +10,7 @@ import subprocess
 import shutil
 import tarfile
 import tempfile
+import unicodedata
 import time
 import types
 import unittest
@@ -6865,6 +6866,33 @@ additional-test-resources = ["test-fixtures"]
                 os.chdir(previous)
         # the launcher stages api-one/handler.py as handler.py: the debugger finds it under api-one
         self.assertEqual([work / "app", work / "services" / "api-one", work / "services" / "api-two"], roots)
+
+    def test_debug_python_roots_a_directory_a_pattern_selects_in_another_unicode_normalization(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            # the directory's é is an e and a combining accent, the selector's a single character
+            service = work / "services" / unicodedata.normalize("NFD", "café-api")
+            service.mkdir(parents=True)
+            (service / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                selector = unicodedata.normalize("NFC", "../services/café-*")
+                # on macOS Java matches by canonical equivalence, ? included, which takes the e and its accent
+                matched = cli._expand_source_selector(selector, canonical_equivalence=True)  # noqa: SLF001
+                one_character = cli._expand_source_selector("../services/caf?-*", canonical_equivalence=True)  # noqa: SLF001
+                two_characters = cli._expand_source_selector("../services/caf??-*", canonical_equivalence=True)  # noqa: SLF001
+                # elsewhere it compares the characters as they are
+                exact = cli._expand_source_selector(selector, canonical_equivalence=False)  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual(1, len(matched), matched)
+        self.assertEqual(unicodedata.normalize("NFC", "café-api"), unicodedata.normalize("NFC", matched[0].name))
+        self.assertEqual(Path("../services"), matched[0].parent)
+        self.assertEqual(matched, one_character)
+        self.assertEqual([Path("../services/caf??-*")], two_characters)
+        self.assertEqual([Path(selector)], exact)
 
     def test_source_patterns_match_as_the_java_glob_matcher_does(self):
         names = ["a.py", "b.py", "^.py", "-.py", "a*.py", "ab.py", "*.py", ".py", "api-one", "web-x"]
