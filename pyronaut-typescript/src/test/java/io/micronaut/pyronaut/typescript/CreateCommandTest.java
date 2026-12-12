@@ -1,0 +1,359 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.typescript;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CreateCommandTest {
+
+    @TempDir
+    Path directory;
+
+    private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    private PrintStream originalOut;
+    private PrintStream originalErr;
+
+    @BeforeEach
+    void captureOutput() {
+        originalOut = System.out;
+        originalErr = System.err;
+        System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+    }
+
+    @AfterEach
+    void restoreOutput() {
+        System.setOut(originalOut);
+        System.setErr(originalErr);
+    }
+
+    @Test
+    void theUsageIsPrintedWhereItIsAskedForOrTheArgumentsAreWrong() throws Exception {
+        assertEquals(0, CreateCommand.run(List.of("--help"), directory, null));
+        assertTrue(out().startsWith("Usage: micronaut create <name>"), this::out);
+
+        assertEquals(2, CreateCommand.run(List.of("library", "--other"), directory, "launch"));
+        assertTrue(err().startsWith("Unknown argument: --other"), this::err);
+        assertTrue(err().contains("Usage: micronaut create <name>"), this::err);
+    }
+
+    @Test
+    void theOfflineStarterListsTheOneFeatureItHas() throws Exception {
+        assertEquals(0, CreateCommand.run(List.of("--list-features"), directory, " "));
+        assertTrue(out().contains("  typescript-minimal - "), this::out);
+    }
+
+    @Test
+    void theOfflineStarterCreatesTheProjectInTheWorkingDirectoryAndSaysWhatIsNext() throws Exception {
+        assertEquals(0, CreateCommand.run(List.of("shop"), directory, null));
+        assertEquals("shop", Project.load(directory.resolve("shop")).name());
+        assertTrue(out().contains("  cd shop\n"), this::out);
+        assertTrue(out().contains("  npm test\n"), this::out);
+
+        // a directory that is there is left as it is
+        assertEquals(2, CreateCommand.run(List.of("shop"), directory, null));
+        assertTrue(err().startsWith("micronaut: " + directory.resolve("shop").toAbsolutePath().normalize() + " is there already"), this::err);
+
+        // the minimal project has no tests to run
+        out.reset();
+        assertEquals(0, CreateCommand.run(List.of("try", "--minimal"), directory, null));
+        assertFalse(out().contains("npm test"), this::out);
+    }
+
+    @Test
+    void theOfflineStarterHasNoFeatureButTheMinimalOne() throws Exception {
+        assertEquals(8, CreateCommand.run(List.of("library", "-f", "data-jdbc,typescript-minimal,postgres"), directory, null));
+        assertTrue(err().contains("set MICRONAUT_LAUNCH to create a project with features: data-jdbc, postgres"), this::err);
+        assertFalse(Files.exists(directory.resolve("library")));
+    }
+
+    @Test
+    void nothingIsLeftOfAProjectThatCouldNotBeCreatedWhole() throws IOException {
+        Path project = Files.createDirectories(directory.resolve("shop"));
+        // where the directory of the tests is to be, a file is
+        Files.writeString(project.resolve("test"), "");
+        assertThrows(IOException.class, () -> CreateCommand.createOfflineStarter(project, CreateCommand.Request.parse(List.of("shop"))));
+        assertFalse(Files.exists(project));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void launchCreatesTheProjectAndItIsOneForThisCommand() throws Exception {
+        String launch = launch().toString();
+        assertEquals(0, CreateCommand.run(List.of("library", "-f", "data-jdbc,postgres"), directory, launch));
+        assertEquals("create-app library --lang typescript --build npm --test vitest --features data-jdbc,postgres",
+            Files.readString(directory.resolve("arguments.txt")).strip());
+        String description = Files.readString(directory.resolve("library/package.json"));
+        assertTrue(description.contains("\"core\": \"" + CommandVersions.CORE + "\""), description);
+        assertTrue(description.contains("\"platform\": \"" + CommandVersions.PLATFORM + "\""), description);
+        assertTrue(out().contains("  cd library\n"), this::out);
+
+        // a project Launch wrote with what this command has is left as it was written
+        assertEquals(0, CreateCommand.run(List.of("current"), directory, launch));
+        assertEquals("create-app current --lang typescript --build npm --test vitest", Files.readString(directory.resolve("arguments.txt")).strip());
+        assertEquals("{\"micronaut\": \"none\"}\n", Files.readString(directory.resolve("current/package.json")));
+
+        assertEquals(0, CreateCommand.run(List.of("--list-features"), directory, launch));
+        assertEquals("create-app --list-features --lang typescript --build npm --test vitest", Files.readString(directory.resolve("arguments.txt")).strip());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void whatLaunchCouldNotCreateIsSaid() throws Exception {
+        String launch = launch().toString();
+        assertEquals(3, CreateCommand.run(List.of("failing"), directory, launch));
+
+        assertEquals(1, CreateCommand.run(List.of("empty"), directory, launch));
+        assertTrue(err().contains("micronaut: Micronaut Launch wrote no package.json in " + directory.resolve("empty").toAbsolutePath().normalize()), this::err);
+
+        assertEquals(2, CreateCommand.run(List.of("empty"), directory, launch));
+        assertTrue(err().contains(" is there already"), this::err);
+    }
+
+    @Test
+    void theVersionOfTheCommandIsThatOfTheNpmPackageItsExecutableIsIn() throws IOException {
+        Path bin = Files.createDirectories(directory.resolve("node_modules/@micronaut/cli/bin"));
+        Path executable = Files.writeString(bin.resolve("micronaut"), "");
+        assertEquals(Optional.empty(), CreateCommand.packageVersion(executable));
+        Files.writeString(bin.resolveSibling("package.json"), "{\"name\": \"@micronaut/cli\", \"version\": \"0.4.1\"}");
+        assertEquals(Optional.of("0.4.1"), CreateCommand.packageVersion(executable));
+        Files.writeString(bin.resolveSibling("package.json"), "{\"name\": \"@micronaut/cli\"}");
+        assertEquals(Optional.empty(), CreateCommand.packageVersion(executable));
+        // an executable in no directory of a package
+        assertEquals(Optional.empty(), CreateCommand.packageVersion(Path.of("/micronaut")));
+    }
+
+    @Test
+    void theMicronautObjectIsTheOneOfTheTopLevelObject() {
+        assertEquals(0, CreateCommand.objectOfKey("[{\"micronaut\": {}}]", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("   ", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"micronaut\": \"5.2.1\"}", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"a\": {\"micronaut\": {}}}", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"names\": [\"micronaut\", {}]}", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"micronaut\"", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"micronaut\": {\"core\": \"5", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"micronaut\": {\"core\": {}", "micronaut").length);
+        assertEquals(0, CreateCommand.objectOfKey("{\"unclosed", "micronaut").length);
+
+        String json = "{\"a\": \"{\\\"}\", \"b\": {\"micronaut\": 1}, \"micronaut\" : {\"core\": \"}\"}}";
+        int[] span = CreateCommand.objectOfKey(json, "micronaut");
+        assertEquals("{\"core\": \"}\"}", json.substring(span[0], span[1]));
+    }
+
+    @Test
+    void aDescriptionWithoutAMicronautObjectHasOnlyTheCommandAligned() {
+        String written = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.3.0\"}}", CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6"));
+        assertEquals("{\"micronaut\": {}}", CreateCommand.align("{\"micronaut\": {}}", "0.3.0", "5.4.0", "5.2.6"));
+        // a platform that Launch wrote newer than the command's stays
+        String newer = "{\"micronaut\": {\"core\": \"5.2.1\", \"platform\": \"9.0.0\"}}";
+        assertEquals("{\"micronaut\": {\"core\": \"5.4.0\", \"platform\": \"9.0.0\"}}", CreateCommand.align(newer, null, "5.4.0", "5.2.6"));
+    }
+
+    @Test
+    void preReleasesAreOrderedByTheirIdentifiers() {
+        assertTrue(CreateCommand.older("1.0.0-alpha", "1.0.0-alpha.1"));
+        assertTrue(CreateCommand.older("1.0.0-alpha.1", "1.0.0-alpha.beta"));
+        assertTrue(CreateCommand.older("1.0.0-alpha.beta", "1.0.0-beta"));
+        assertTrue(CreateCommand.older("1.0.0-beta.2", "1.0.0-beta.11"));
+        assertTrue(CreateCommand.older("1.0.0-M", "1.0.0-M1"));
+        assertTrue(CreateCommand.older("1.0.0-rc1", "1.0.0-RC2"));
+        assertTrue(CreateCommand.older("1.0.0-RC1.1", "1.0.0-RC1.2"));
+        assertEquals(new CreateCommand.SemVer(1, 2, 3, "rc.1"), CreateCommand.SemVer.parse(" 1.2.3-rc.1+build.5 "));
+        assertFalse(CreateCommand.older(null, "1.0.0"));
+        assertFalse(CreateCommand.older("", "1.0.0"));
+        assertFalse(CreateCommand.older("1.0", "1.0.1"));
+        assertFalse(CreateCommand.older("99999999999.0.0", "1.0.1"));
+        for (String range : Set.of("1.x", "1.0.0 - 2.0.0", "~1.0.0", "<2.0.0", "(1.0,2.0]", "*")) {
+            assertFalse(CreateCommand.older(range, "9.0.0"), range);
+        }
+    }
+
+    @Test
+    void aProjectIsNamedAndItsFeaturesAreListsOfNames() {
+        CreateCommand.Request request = CreateCommand.Request.parse(List.of("library", "--features", "data-jdbc, postgres", "-f", "flyway"));
+        assertEquals("library", request.name());
+        assertEquals(List.of("data-jdbc", "postgres", "flyway"), request.features());
+        assertFalse(request.listFeatures());
+
+        assertEquals(List.of("flyway", "typescript-minimal"), CreateCommand.Request.parse(List.of("try", "--minimal", "-f", "flyway")).features());
+        assertEquals(List.of("typescript-minimal"), CreateCommand.Request.parse(List.of("try", "--minimal", "-f", "typescript-minimal")).features());
+        assertTrue(CreateCommand.Request.parse(List.of("--list-features")).listFeatures());
+        assertTrue(CreateCommand.Request.parse(List.of("--help")).help());
+        assertEquals("No name for the project", assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of())).getMessage());
+        assertEquals("Unknown argument: other", assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("library", "other"))).getMessage());
+        // the name becomes a directory and the name of an npm package
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("../elsewhere")));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("a..b")));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("--features")));
+    }
+
+    @Test
+    void semVerOrdersSnapshotsMilestonesReleaseCandidatesAndRejectsRanges() {
+        assertTrue(CreateCommand.older("5.2.1", "5.3.0-SNAPSHOT"));
+        assertTrue(CreateCommand.older("5.3.0-SNAPSHOT", "5.3.0-M1"));
+        assertTrue(CreateCommand.older("5.3.0-M1", "5.3.0-M2"));
+        assertTrue(CreateCommand.older("5.3.0-M2", "5.3.0-RC1"));
+        assertTrue(CreateCommand.older("5.3.0-RC1", "5.3.0-RC2"));
+        assertTrue(CreateCommand.older("5.3.0-RC2", "5.3.0"));
+        assertTrue(CreateCommand.older("5.2.9", "5.10.0"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0-SNAPSHOT"));
+        assertFalse(CreateCommand.older("5.3.0-RC1", "5.3.0-M2"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0"));
+        assertFalse(CreateCommand.older("6.0.0", "5.9.9"));
+        assertFalse(CreateCommand.older("^5.0.0", "5.4.0"));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.SemVer.parse(">=5.0.0"));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.SemVer.parse("[5.0.0,6.0.0)"));
+    }
+
+    @Test
+    void alignScopesCoreAndPlatformToMicronautObjectOnly() {
+        String written = """
+            {
+              "name": "library",
+              "dependencies": {
+                "core": "1.0.0"
+              },
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1"
+              },
+              "micronaut": {
+                "core": "5.2.1",
+                "platform": "5.2.4"
+              }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6");
+        assertTrue(aligned.contains("\"dependencies\": {\n    \"core\": \"1.0.0\"\n  }"), aligned);
+        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"core\": \"5.4.0\""), aligned);
+        assertTrue(aligned.contains("\"platform\": \"5.2.6\""), aligned);
+    }
+
+    @Test
+    void offlineStarterCreatesFullAndMinimalProjectsForDottedAndUppercaseNames(@TempDir Path tempDir) throws Exception {
+        Path fullDir = tempDir.resolve("My.Demo");
+        CreateCommand.createOfflineStarter(fullDir, CreateCommand.Request.parse(List.of("My.Demo")));
+        Project loadedFull = Project.load(fullDir);
+        assertEquals("my.demo", loadedFull.name());
+        assertEquals(CommandVersions.CORE, loadedFull.model().settings().coreVersion());
+        assertEquals(CommandVersions.PLATFORM, loadedFull.model().settings().platformVersion());
+        assertTrue(Files.isRegularFile(fullDir.resolve("src/main.ts")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("src/hello/hello.ts")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("test/hello/hello.test.ts")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("test/tsconfig.json")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("resources/application.json")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("resources/logback.xml")));
+        assertTrue(Files.isRegularFile(fullDir.resolve("tsconfig.json")));
+
+        Path minimalDir = tempDir.resolve("try-min");
+        CreateCommand.createOfflineStarter(minimalDir, CreateCommand.Request.parse(List.of("try-min", "--minimal")));
+        Project loadedMinimal = Project.load(minimalDir);
+        assertEquals("try-min", loadedMinimal.name());
+        assertTrue(Files.isRegularFile(minimalDir.resolve("src/main.ts")));
+        assertFalse(Files.exists(minimalDir.resolve("src/hello/hello.ts")));
+        assertFalse(Files.exists(minimalDir.resolve("test")));
+        String minimalMain = Files.readString(minimalDir.resolve("src/main.ts"));
+        assertTrue(minimalMain.contains("@Controller"));
+    }
+
+    @Test
+    void theProjectIsOneForTheCommandThatCreatedIt() {
+        String written = """
+            {
+              "name": "library",
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1",
+                "vitest": "5.1.0"
+              },
+              "micronaut": {
+                "core": "5.2.1",
+                "platform": "5.2.4"
+              }
+            }
+            """;
+
+        String aligned = CreateCommand.align(written, "0.3.0", "5.3.0-SNAPSHOT");
+        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"core\": \"5.3.0-SNAPSHOT\""), aligned);
+        // and nothing else of it is other than it was
+        assertEquals(written.replace("0.0.1", "0.3.0").replace("5.2.1", "5.3.0-SNAPSHOT"), aligned);
+
+        // a command that is not installed from npm leaves the name of the package, and a Core that Launch wrote
+        // newer than the command's stays
+        assertEquals(written, CreateCommand.align(written, null, "5.2.0"));
+        assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+    }
+
+    @Test
+    void aVersionComesBeforeANewerOneAndASnapshotBeforeItsRelease() {
+        assertTrue(CreateCommand.older("5.2.1", "5.3.0-SNAPSHOT"));
+        assertTrue(CreateCommand.older("5.3.0-SNAPSHOT", "5.3.0"));
+        assertTrue(CreateCommand.older("5.2.9", "5.10.0"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0-SNAPSHOT"));
+        assertFalse(CreateCommand.older("5.3.0", "5.3.0"));
+        assertFalse(CreateCommand.older("6.0.0", "5.9.9"));
+    }
+
+    // A Launch that writes what it was asked for: a package.json of older versions, one of no versions for the project
+    // current, none for empty, and an error for failing
+    private Path launch() throws IOException {
+        Path script = directory.resolve("launch.sh");
+        Files.writeString(script, """
+            #!/bin/sh
+            echo "$@" > arguments.txt
+            case "$2" in
+              --list-features) exit 0 ;;
+              failing) exit 3 ;;
+              empty) mkdir empty; exit 0 ;;
+              current) mkdir current; echo '{"micronaut": "none"}' > current/package.json; exit 0 ;;
+            esac
+            mkdir "$2"
+            printf '{\\n  "micronaut": {\\n    "core": "1.0.0",\\n    "platform": "1.0.0"\\n  }\\n}\\n' > "$2/package.json"
+            """);
+        assertTrue(script.toFile().setExecutable(true));
+        return script;
+    }
+
+    private String out() {
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private String err() {
+        return err.toString(StandardCharsets.UTF_8);
+    }
+}

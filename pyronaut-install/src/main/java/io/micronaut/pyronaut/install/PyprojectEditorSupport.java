@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
 import io.micronaut.pyronaut.config.model.python.PyprojectSchema;
 import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

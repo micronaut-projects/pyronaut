@@ -29,6 +29,34 @@ application {
     mainClass = "io.micronaut.pyronaut.typescript.MicronautMain"
 }
 
+// What the command was built with, as a class: a project it creates is one for the Micronaut Core it compiles and
+// runs the project with. A class and no resource, so that a native executable has it without being told.
+val commandVersions = tasks.register("commandVersions") {
+    group = "build"
+    description = "Writes the versions of Micronaut the command is built with as a class."
+    val core = providers.gradleProperty("pyronaut.micronaut.core.version")
+    val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
+    val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
+    inputs.property("core", core)
+    inputs.property("platform", platform)
+    outputs.dir(generated)
+    doLast {
+        val file = generated.get().file("io/micronaut/pyronaut/typescript/CommandVersions.java").asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            "package io.micronaut.pyronaut.typescript;\n\n" +
+                "/** The versions of Micronaut this command was built with. Written by the build. */\n" +
+                "final class CommandVersions {\n" +
+                "    static final String CORE = \"${core.get()}\";\n" +
+                "    static final String PLATFORM = \"${platform.get()}\";\n\n" +
+                "    private CommandVersions() {\n    }\n}\n"
+        )
+    }
+}
+sourceSets.main {
+    java.srcDir(commandVersions)
+}
+
 tasks {
     startScripts {
         applicationName = "micronaut"
