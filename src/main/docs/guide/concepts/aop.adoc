@@ -31,28 +31,28 @@ The following decorators are built in and require no code from you. Each is list
 |===
 |Decorator |Effect
 
-|`@validation.Validated` (`micronaut.validation`) with `jakarta.validation` constraints
+|`@validation.validated` (`micronaut.validation`) with `jakarta.validation` constraints
 |Validates method arguments before the method runs and raises a `ConstraintViolationException` (a `400 Bad Request` in controllers). Module-level routes enable validation automatically when a constraint is present.
 
-|`@retry.Retryable` and `@retry.CircuitBreaker` (`micronaut.retry.annotation`)
+|`@retry.retryable` and `@retry.circuit_breaker` (`micronaut.retry.annotation`)
 |Retry a failing call with configurable attempts and delay, optionally opening a circuit after repeated failures.
 
-|`@scheduling.Scheduled` (`micronaut.scheduling.annotation`)
+|`@scheduling.scheduled` (`micronaut.scheduling.annotation`)
 |Run the method on a fixed rate, fixed delay or cron schedule. Replaces Celery beat or APScheduler for in-process jobs.
 
 |`@scheduling.Async` (`micronaut.scheduling.annotation`)
 |Run the method on a background executor and return immediately. Replaces FastAPI's `BackgroundTasks` for fire-and-forget work.
 
-|`@scheduling.ExecuteOn` (`micronaut.scheduling.annotation`)
+|`@scheduling.execute_on` (`micronaut.scheduling.annotation`)
 |Run the method on a named thread pool. See <<blockingWork,Running Blocking Code>>.
 
-|`@cache.Cacheable`, `@cache.CachePut`, `@cache.CacheInvalidate` (`micronaut.cache.annotation`)
+|`@cache.cacheable`, `@cache.cache_put`, `@cache.cache_invalidate` (`micronaut.cache.annotation`)
 |Cache the return value keyed by the arguments. Requires a cache implementation such as `io.micronaut.cache:micronaut-cache-caffeine` in `[tool.pyronaut.dependencies].runtime`.
 
-|`@tx.Transactional` (`micronaut.transaction.annotation`)
+|`@tx.transactional` (`micronaut.transaction.annotation`)
 |Wrap the method in a database transaction when using Micronaut Data.
 
-|`@http.client.Client` (`micronaut.http.client.annotation`)
+|`@http.client.client` (`micronaut.http.client.annotation`)
 |Turn an abstract class into an HTTP client. Micronaut implements its declared client methods. See <<httpApis,Building HTTP APIs>>.
 |===
 
@@ -63,9 +63,9 @@ For example, a retrying service needs only a decorator:
 from pyronaut import context, retry
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
-    @retry.Retryable(attempts="5", delay="2s")
+    @retry.retryable(attempts="5", delay="2s")
     def find_book(self, isbn: str) -> Book:
         ...
 ----
@@ -74,7 +74,7 @@ Annotation members accept configuration placeholders, so you can tune the retry 
 
 [source,python]
 ----
-@retry.Retryable(attempts="${catalog.retry.attempts:3}", delay="${catalog.retry.delay:1s}")
+@retry.retryable(attempts="${catalog.retry.attempts:3}", delay="${catalog.retry.delay:1s}")
 def find_book(self, isbn: str) -> Book:
     ...
 ----
@@ -86,24 +86,24 @@ A scheduled job is a bean with a decorated method:
 from pyronaut import context, scheduling
 
 
-@context.Singleton
+@context.singleton
 class ReportJob:
-    @scheduling.Scheduled(fixedRate="10m", initialDelay="1m")
+    @scheduling.scheduled(fixedRate="10m", initialDelay="1m")
     def generate(self) -> None:
         print("generating report")
 
-    @scheduling.Scheduled(cron="0 15 10 ? * MON")
+    @scheduling.scheduled(cron="0 15 10 ? * MON")
     def weekly(self) -> None:
         print("it is Monday")
 ----
 
-NOTE: Annotation member names keep their Java spelling (`fixedRate`, not `fixed_rate`). Members that clash with Python keywords take a trailing underscore, for example `@http.Error(global_=True)`.
+NOTE: Annotation member names keep their Java spelling (`fixedRate`, not `fixed_rate`). Members that clash with Python keywords take a trailing underscore, for example `@http.error(global_=True)`.
 
 == Writing your own advice
 
 Custom advice has two parts: a decorator that marks the methods to intercept, and an interceptor bean that implements the behaviour.
 
-First define the decorator. It is a plain function that returns its argument unchanged; the `@Around` decorator tells Micronaut it is an AOP marker and `@context.Executable` makes the target methods callable through the proxy. No facade covers `micronaut.aop`, so its types keep their direct imports:
+First define the decorator. It is a plain function that returns its argument unchanged; the `@Around` decorator tells Micronaut it is an AOP marker and `@context.executable` makes the target methods callable through the proxy. No facade covers `micronaut.aop`, so its types keep their direct imports:
 
 [source,python]
 ----
@@ -111,7 +111,7 @@ from micronaut.aop import Around
 from pyronaut import context
 
 
-@context.Executable
+@context.executable
 @Around
 def Timed(func):
     return func
@@ -139,7 +139,7 @@ class TimedInterceptor(MethodInterceptor):
             return context.proceed()
         finally:
             elapsed = time.perf_counter() - started
-            print(f"{context.getMethodName()} took {elapsed:.3f}s")
+            print(f"{context.method_name} took {elapsed:.3f}s")
 ----
 
 Finally apply the decorator to any bean method:
@@ -151,7 +151,7 @@ from pyronaut import context
 from .Timed import Timed
 
 
-@context.Singleton
+@context.singleton
 class BookService:
     @Timed
     def list_books(self) -> list[Book]:
@@ -162,4 +162,4 @@ The interceptor is a bean, so it can receive dependencies through its constructo
 
 == Introduction advice
 
-_Around_ advice wraps an existing implementation. _Introduction_ advice supplies the implementation of an abstract method. `@http.client.Client` is the best-known example: you declare an abstract class describing the remote API and the processor generates the code that performs the HTTP calls. Micronaut Data repositories work the same way. Writing your own introduction advice is rarely necessary; the https://docs.micronaut.io/latest/guide/#introductionAdvice[Micronaut guide] shows how.
+_Around_ advice wraps an existing implementation. _Introduction_ advice supplies the implementation of an abstract method. `@http.client.client` is the best-known example: you declare an abstract class describing the remote API and the processor generates the code that performs the HTTP calls. Micronaut Data repositories work the same way. Writing your own introduction advice is rarely necessary; the https://docs.micronaut.io/latest/guide/#introductionAdvice[Micronaut guide] shows how.

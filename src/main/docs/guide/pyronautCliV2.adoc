@@ -621,7 +621,7 @@ Some changes need a new process even with `restart`, and `pyronaut dev` starts o
 - the application runs in direct-source mode (`pyronaut dev main.py`), or the project is a Gradle or Maven build;
 - a `restart-excludes` entry can match a file in a source, resources or test resources directory, including an entry naming one of those directories or a parent of one, and a pattern such as `*.log`. The development runtime watches each of those directories whole, so `pyronaut dev` watches them itself to honor the exclusion.
 
-On the JVM toolchain the reloading launcher comes from the `pyronaut-dev` distribution that `pyronaut setup` installs, or from the jar that `PYRONAUT_DEV_JAR` names.
+On the JVM toolchain the reloading launcher comes from the `pyronaut-dev` distribution that `pyronaut setup` installs, or from the jar that `PYRONAUT_DEV_JAR` names. The launcher also needs the `micronaut-pyronaut-processor` and `micronaut-pyronaut-report` jars at its version to render the static compilation report: `PYRONAUT_DEV_JAR` can name them too, or they are taken from the directory of the `pyronaut-dev` jar.
 
 === `pyronaut run`
 
