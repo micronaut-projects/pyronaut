@@ -135,6 +135,13 @@ class ManagedProcess:
         self._process = process
         self._launch = launch
 
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    def send_signal(self, signal_number: int) -> None:
+        self._process.send_signal(signal_number)
+
     def poll(self) -> int | None:
         code = self._process.poll()
         if code is not None:
