@@ -1279,6 +1279,16 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self.assertTrue(undecodable.fix.startswith(f"Save {prod} as UTF-8\n"), undecodable.fix)
             self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} is not valid UTF-8") for problem in runtime.problems), runtime.problems)
             prod.unlink()
+            # a properties file is ISO-8859-1, as Micronaut reads it, so a Latin-1 comment is valid and its setting applies
+            prod_properties = self.project / "config" / "application-prod.properties"
+            prod_properties.write_bytes("# caf\u00e9\ngraalpy.context.allow-native-access=false\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                latin1 = check()
+            self.assertEqual("disabled", latin1.data["nativeAccess"])
+            self.assertIn(f"but {prod_properties} sets graalpy.context.allow-native-access to false", latin1.detail)
+            self.assertFalse(any("does not parse" in problem for problem in runtime.problems), runtime.problems)
+            prod_properties.unlink()
             config_file.unlink()
             yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
 

@@ -14979,7 +14979,8 @@ def _read_application_config(project_dir: Path, name: str = "application") -> tu
         return (data if isinstance(data, dict) else {}), toml_file, []
     properties_file = first(f"{name}.properties")
     if properties_file is not None:
-        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="utf-8"))), properties_file, []
+        # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1
+        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="iso-8859-1"))), properties_file, []
     unparsed = [str(found) for suffix in (".yml", ".yaml", ".json") if (found := first(f"{name}{suffix}")) is not None]
     return {}, None, unparsed
 
@@ -15066,10 +15067,8 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
                 raise _ConfigParseError(found, str(exc), encoding=True) from exc
             sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
         elif suffix == ".properties":
-            try:
-                text = found.read_text(encoding="utf-8")
-            except UnicodeDecodeError as exc:
-                raise _ConfigParseError(found, str(exc), encoding=True) from exc
+            # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1 and never fails to decode
+            text = found.read_text(encoding="iso-8859-1")
             sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(text)), found))
         else:
             sources.append(_ConfigSource(label, None, found))
