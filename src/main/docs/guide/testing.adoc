@@ -81,10 +81,10 @@ application_context: Annotated[context.ApplicationContext, context.Inject]
 
 @BeforeEach
 def verify_context():
-    assert application_context.isRunning()
+    assert application_context.running
 
 def test_context():
-    assert application_context.isRunning()
+    assert application_context.running
 ----
 
 JUnit module tests can run in direct-source mode. They do not use pytest fixtures or require a Python virtual environment.
