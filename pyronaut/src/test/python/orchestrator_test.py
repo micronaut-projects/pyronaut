@@ -13448,6 +13448,109 @@ java-version = 25
         self.assertEqual(2, wl.call_count)
         self.assertTrue(all(call.kwargs.get("shell") is True for call in run.call_args_list))
 
+    def test_is_java_subprocess_recognizes_quoted_str_and_list_invocations(self):
+        self.assertTrue(cli._is_java_subprocess(Mock(args=['C:\\jdk\\bin\\java.exe', '@args'])))
+        self.assertTrue(cli._is_java_subprocess(Mock(args='"C:\\Program Files\\Java\\bin\\javaw.exe" -cp a.jar Main')))
+        self.assertFalse(cli._is_java_subprocess(Mock(args=['C:\\venv\\Scripts\\python.exe', '-m', 'pytest'])))
+        self.assertFalse(cli._is_java_subprocess(Mock(args=None)))
+
+    def test_windows_java_launcher_spills_long_delegated_arguments_into_argfile(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            script = bin_dir / "pyronaut-processor.bat"
+            script.write_text(
+                "@rem  pyronaut-processor startup script for Windows\r\n"
+                'set DEFAULT_JVM_OPTS="-Ddefault=1"\r\n'
+                "set CLASSPATH=%APP_HOME%\\lib\\app.jar\r\n"
+                'endlocal & "%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %PYRONAUT_PROCESSOR_OPTS% '
+                '-classpath "%CLASSPATH%" example.ProcessorMain %* & call :exitWithErrorLevel & goto exitWithErrorLevel\r\n',
+                encoding="utf-8",
+            )
+            long_cp = ";".join(f"C:\\m2\\dep-{i}.jar" for i in range(1200))
+            with patch.object(cli.sys, "platform", "win32"):
+                launched = cli._windows_java_launcher(
+                    [str(script), "--classpath", long_cp],
+                    {"JAVA_HOME": temp_dir},
+                )
+            self.assertIsNotNone(launched)
+            self.assertLess(len(launched), cli._WINDOWS_COMMAND_LINE_LIMIT)
+            at_token = next(part for part in launched.split() if part.startswith("@"))
+            args_file = Path(at_token[1:].strip('"'))
+            try:
+                content = args_file.read_text(encoding="utf-8")
+                self.assertIn("example.ProcessorMain", content)
+                self.assertIn('"--classpath"', content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+    def test_stage_runner_runtime_dependencies_writes_posix_manifest_entries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runner_dir = root / "runner"
+            (runner_dir / "bin").mkdir(parents=True)
+            (runner_dir / "lib").mkdir()
+            runner_exe = runner_dir / "bin" / "pyronaut-run"
+            runner_exe.write_text("", encoding="utf-8")
+            (runner_dir / "lib" / "helper-1.0.jar").write_bytes(b"jar")
+            pyronaut_dir = root / "app" / "__pyronaut__"
+            pyronaut_dir.mkdir(parents=True)
+            with patch.object(cli, "_delegate_lib_entries", return_value=[str(runner_dir / "lib" / "helper-1.0.jar")]):
+                cli._stage_runner_runtime_dependencies(pyronaut_dir, str(runner_exe))
+            entries = (pyronaut_dir / "resolved-runtime-dependencies").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(["__pyronaut__/m2-repository/helper-1.0.jar"], entries)
+
+    def test_probe_graalpy_and_run_showing_output_use_windows_launch(self):
+        spec = cli._GraalPySpec("graalpy3.13-25.6.5", "25.6.5.1", "graal-25.6.5")
+        probe_json = cli.json.dumps({"implementation": "graalpy", "prefix": "C:\\gp", "basePrefix": "C:\\gp", "sitePackages": "C:\\gp\\Lib\\site-packages"})
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["graalpy.bat", "--version"], {"shell": True})) as wl,
+            patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess(["graalpy.bat"], 0, "Python 3.13.14 (GraalPy 25.6.5.1)\n", ""),
+                    subprocess.CompletedProcess(["graalpy.bat"], 0, probe_json + "\n", ""),
+                ],
+            ) as run,
+        ):
+            info = cli._probe_graalpy(Path("C:\\gp\\bin\\graalpy.bat"), spec)
+        self.assertIsNotNone(info)
+        self.assertEqual(2, wl.call_count)
+        self.assertTrue(all(c.kwargs.get("shell") is True for c in run.call_args_list))
+
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["pip.bat"], {"shell": True})) as wl2,
+            patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(["pip.bat"], 0, "", "")) as run2,
+        ):
+            code = cli._run_showing_output_on_failure(cli._run_subprocess, ["pip.bat", "list"], None)
+        self.assertEqual(0, code)
+        wl2.assert_called_once()
+        self.assertTrue(run2.call_args.kwargs.get("shell"))
+
+    def test_properties_helpers_unescape_windows_java_properties_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "build" / "pyronaut").mkdir(parents=True)
+            (root / "settings.gradle").write_text("", encoding="utf-8")
+            classes_dir = root / "build" / "classes"
+            classes_dir.mkdir(parents=True)
+            escaped_classes = str(classes_dir.resolve()).replace("\\", "\\\\").replace(":", "\\:")
+            (root / "build" / "pyronaut" / "project-layout.properties").write_text(
+                f"kind=gradle\nclasses={escaped_classes}\n",
+                encoding="iso-8859-1",
+            )
+            layout = cli._read_external_layout(root)
+            self.assertEqual({"classes": [str(classes_dir.resolve())]}, layout)
+
+            props = root / "test-resources.properties"
+            props.write_text("server.uri=http\\://localhost\\:54321\nproject.dir=C\\:\\\\app\\\\demo\n", encoding="iso-8859-1")
+            self.assertEqual(
+                {"server.uri": "http://localhost:54321", "project.dir": "C:\\app\\demo"},
+                cli._parse_properties_file(props),
+            )
+
     @staticmethod
     def _resolver():
         def resolve(command_name):
