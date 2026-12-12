@@ -10135,13 +10135,25 @@ def _remove_debug_python(args: list[str]) -> list[str]:
     return normalized + application_args
 
 
-def _expand_source_selector(token: str, canonical_equivalence: bool = sys.platform == "darwin") -> list[Path]:
+# How the launcher's java.nio glob matcher compares names: by canonical equivalence on macOS, ignoring case on Windows
+_SOURCE_PATTERNS_CANONICAL_EQUIVALENCE = sys.platform == "darwin"
+_SOURCE_PATTERNS_IGNORE_CASE = os.name == "nt"
+
+
+def _expand_source_selector(token: str,
+                            canonical_equivalence: bool | None = None,
+                            ignore_case: bool | None = None) -> list[Path]:
     """The paths a source selector names, expanded as ``PyronautDevMain.addSourceSelector`` expands them.
 
     A selector with ``*``, ``?`` or ``[`` is a pattern, in the syntax of Java's ``glob:`` path matcher, on the
     names in the directory it names. On macOS Java matches by canonical equivalence, so an ``é`` and an ``e``
     followed by a combining accent are the same character: both the pattern and the names are compared composed.
+    On Windows it ignores case, so ``[a]pi`` selects ``API``.
     """
+    if canonical_equivalence is None:
+        canonical_equivalence = _SOURCE_PATTERNS_CANONICAL_EQUIVALENCE
+    if ignore_case is None:
+        ignore_case = _SOURCE_PATTERNS_IGNORE_CASE
     selector = Path(token)
     if not any(character in token for character in "*?["):
         return [selector]
@@ -10150,7 +10162,7 @@ def _expand_source_selector(token: str, canonical_equivalence: bool = sys.platfo
     def comparable(name: str) -> str:
         return unicodedata.normalize("NFC", name) if canonical_equivalence else name
 
-    pattern = _java_glob_regex(comparable(selector.name))
+    pattern = _java_glob_regex(comparable(selector.name), ignore_case)
     if pattern is None or not parent.is_dir():
         return [selector]
     try:
@@ -10160,7 +10172,7 @@ def _expand_source_selector(token: str, canonical_equivalence: bool = sys.platfo
     return matches or [selector]
 
 
-def _java_glob_regex(glob: str) -> re.Pattern[str] | None:
+def _java_glob_regex(glob: str, ignore_case: bool = False) -> re.Pattern[str] | None:
     """A file name pattern of Java's ``glob:`` path matcher as a regular expression, or None when Java rejects it.
 
     A port of the JDK's ``sun.nio.fs.Globs.toRegexPattern`` for a single name: ``{a,b}`` is a group of
@@ -10249,7 +10261,8 @@ def _java_glob_regex(glob: str) -> re.Pattern[str] | None:
     if in_group:
         return None
     try:
-        return re.compile("".join(regex), re.DOTALL)
+        # Java's Windows matcher compiles with CASE_INSENSITIVE and UNICODE_CASE, which IGNORECASE does on str
+        return re.compile("".join(regex), re.DOTALL | (re.IGNORECASE if ignore_case else 0))
     except re.error:
         return None
 

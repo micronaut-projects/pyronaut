@@ -6894,6 +6894,28 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual([Path("../services/caf??-*")], two_characters)
         self.assertEqual([Path(selector)], exact)
 
+    def test_debug_python_roots_a_directory_a_pattern_selects_in_another_case_on_windows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            (work / "services" / "API").mkdir(parents=True)
+            (work / "services" / "API" / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                # Java's Windows matcher ignores case, Unicode included; elsewhere it compares as written
+                windows = cli._expand_source_selector("../services/[a]pi", ignore_case=True)  # noqa: SLF001
+                accented = cli._java_glob_regex("café", ignore_case=True)  # noqa: SLF001
+                elsewhere = cli._expand_source_selector("../services/[a]pi", ignore_case=False)  # noqa: SLF001
+                with patch.object(cli, "_SOURCE_PATTERNS_IGNORE_CASE", True):
+                    roots = cli._debug_python_source_roots(["../services/[a]pi"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([Path("../services/API")], windows)
+        self.assertIsNotNone(accented.fullmatch("CAFÉ"))
+        self.assertEqual([Path("../services/[a]pi")], elsewhere)
+        self.assertEqual([work / "app", work / "services" / "API"], roots)
+
     def test_source_patterns_match_as_the_java_glob_matcher_does(self):
         names = ["a.py", "b.py", "^.py", "-.py", "a*.py", "ab.py", "*.py", ".py", "api-one", "web-x"]
         # what java.nio's glob: path matcher selects, and None where it rejects the pattern
