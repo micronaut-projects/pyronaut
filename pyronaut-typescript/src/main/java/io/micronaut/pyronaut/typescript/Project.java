@@ -60,6 +60,9 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
+    // the names npm gives Windows and 64-bit ARM in the names of the packages of a platform
+    private static final String WINDOWS = "win32";
+    private static final String ARM64 = "arm64";
     // a name something is imported by: from "name", import "name", import("name") and require("name")
     // the words after which a slash starts a regular expression rather than divides
     private static final Set<String> EXPRESSION_KEYWORDS = Set.of("return", "typeof", "instanceof", "in", "of", "new",
@@ -545,6 +548,11 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             arguments.addAll(List.of("--tests-in", tests.toString()));
             // what the configuration switches on, for a processor that reads it as the application is built
             arguments.addAll(processorOptions);
+            Path client = clientDirectory();
+            if (client != null) {
+                // where the front end keeps the client the build writes from the routes, for a page to import
+                arguments.add("-Amicronaut.http.browser.client.directory=" + client);
+            }
         }
         if (application && library()) {
             // what depends on the library imports its sources by the name of the package
@@ -604,6 +612,49 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return the directory of the front end of the project, or null where it names none
+     */
+    Path web() {
+        String web = typescript().webDirectory();
+        return web == null || web.isBlank() ? null : directory.resolve(web).normalize();
+    }
+
+    /**
+     * @return the directory the build writes the client for the browser to: the one the project names, or else the
+     *     directory {@code generated} of its front end, or null where it has neither
+     */
+    Path clientDirectory() {
+        String client = typescript().clientDirectory();
+        if (client != null && !client.isBlank()) {
+            return directory.resolve(client).normalize();
+        }
+        Path web = web();
+        return web == null ? null : web.resolve("generated");
+    }
+
+    /**
+     * @return the directory the bundles of the front end are written to, which is one of the resources of the
+     *     application where the project has a front end
+     */
+    Path webOutput() {
+        return state().resolve("web");
+    }
+
+    /**
+     * @return the executable of esbuild, of the package of the platform that the package esbuild installs
+     */
+    Path esbuild() {
+        String platform = platformOf(System.getProperty("os.name", ""));
+        Path installed = nodeModules().resolve("@esbuild").resolve(platform + "-" + cpuOf(System.getProperty("os.arch", "")));
+        Path executable = platform.equals(WINDOWS) ? installed.resolve("esbuild.exe") : installed.resolve("bin").resolve("esbuild");
+        if (!Files.isRegularFile(executable)) {
+            throw new IllegalStateException("The front end is bundled with esbuild, which is not installed: " + executable
+                + " is missing. Run `npm install --save-dev esbuild`");
+        }
+        return executable;
+    }
+
+    /**
      * @return the tsc executable of the typescript package the project has installed
      */
     Path tsc() {
@@ -611,22 +662,33 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         if (configured != null && !configured.isBlank()) {
             return Path.of(configured);
         }
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        String platform = platformOf(os);
-        String arch = System.getProperty("os.arch", "");
-        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
-        Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpu).resolve("lib").resolve(platform.equals("win32") ? "tsc.exe" : "tsc");
+        String platform = platformOf(System.getProperty("os.name", ""));
+        Path executable = nodeModules().resolve("@typescript").resolve("typescript-" + platform + "-" + cpuOf(System.getProperty("os.arch", ""))).resolve("lib")
+            .resolve(platform.equals(WINDOWS) ? "tsc.exe" : "tsc");
         if (!Files.isRegularFile(executable)) {
             throw new IllegalStateException("The TypeScript compiler is not installed: " + executable + " is missing. Run `npm install`; the project needs the typescript package among its devDependencies.");
         }
         return executable;
     }
 
-    // The name of the operating system in the names of the packages of the TypeScript compiler
-    private static String platformOf(String os) {
+    /**
+     * @param osName the name of an operating system, as the system property {@code os.name} gives it
+     * @return its name in the names of the npm packages of a platform, as those of esbuild and of the TypeScript
+     *     compiler: {@code darwin}, {@code win32} or {@code linux}
+     */
+    static String platformOf(String osName) {
+        String os = osName.toLowerCase(Locale.ROOT);
         if (os.contains("mac")) {
             return "darwin";
         }
-        return os.contains("win") ? "win32" : "linux";
+        return os.contains("win") ? WINDOWS : "linux";
+    }
+
+    /**
+     * @param arch the architecture of a machine, as the system property {@code os.arch} gives it
+     * @return its name in the names of the npm packages of a platform: {@code arm64} or {@code x64}
+     */
+    static String cpuOf(String arch) {
+        return arch.equals("aarch64") || arch.equals(ARM64) ? ARM64 : "x64";
     }
 }

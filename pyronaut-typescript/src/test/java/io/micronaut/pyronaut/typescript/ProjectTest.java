@@ -34,6 +34,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -219,6 +220,59 @@ class ProjectTest {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--nope"}));
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--project-dir"}));
     }
+    @Test
+    void theProcessorsAreToldWhereTheFrontEndKeepsTheClientForTheBrowser() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"client\": { \"directory\": \"web/generated\" } } }");
+        for (String platform : List.of("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64")) {
+            Path lib = Files.createDirectories(directory.resolve("node_modules/@typescript/typescript-" + platform + "/lib"));
+            Files.writeString(lib.resolve(platform.startsWith("win32") ? "tsc.exe" : "tsc"), "");
+        }
+        Project project = Project.load(directory);
+        String option = "-Amicronaut.http.browser.client.directory=" + directory.toAbsolutePath().normalize().resolve("web/generated");
+        // for the sources of the application, whose routes the client is written from, and not for those of its tests
+        assertTrue(project.compilerOptions(true).contains(option), project.compilerOptions(true).toString());
+        assertFalse(project.compilerOptions(false).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertFalse(Project.load(directory).compilerOptions(true).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+        assertNull(Project.load(directory).web());
+        assertNull(Project.load(directory).clientDirectory());
+
+        // a project with a front end has the client in it, unless it names another directory
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" } } }");
+        Project withFrontEnd = Project.load(directory);
+        Path root = directory.toAbsolutePath().normalize();
+        assertEquals(root.resolve("web"), withFrontEnd.web());
+        assertEquals(root.resolve("web/generated"), withFrontEnd.clientDirectory());
+        assertTrue(withFrontEnd.compilerOptions(true).contains("-Amicronaut.http.browser.client.directory=" + root.resolve("web/generated")));
+        assertEquals(root.resolve(".micronaut/web"), withFrontEnd.webOutput());
+        IllegalStateException missing = assertThrows(IllegalStateException.class, withFrontEnd::esbuild);
+        assertTrue(missing.getMessage().contains("npm install --save-dev esbuild"), missing.getMessage());
+
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" }, \"client\": { \"directory\": \"web/api\" } } }");
+        assertEquals(root.resolve("web/api"), Project.load(directory).clientDirectory());
+    }
+
+    @Test
+    void theExecutablesOfEsbuildAndOfTheCompilerAreThoseOfThePackageOfThisMachine() throws IOException {
+        // the names npm gives the platforms in the names of their packages
+        assertEquals("darwin", Project.platformOf("Mac OS X"));
+        assertEquals("win32", Project.platformOf("Windows 11"));
+        assertEquals("linux", Project.platformOf("Linux"));
+        assertEquals("arm64", Project.cpuOf("aarch64"));
+        assertEquals("arm64", Project.cpuOf("arm64"));
+        assertEquals("x64", Project.cpuOf("amd64"));
+
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"web\": { \"directory\": \"web\" } } }");
+        String platform = Project.platformOf(System.getProperty("os.name", ""));
+        Path installed = directory.resolve("node_modules/@esbuild/" + platform + "-" + Project.cpuOf(System.getProperty("os.arch", "")));
+        Path esbuild = platform.equals("win32") ? installed.resolve("esbuild.exe") : installed.resolve("bin/esbuild");
+        Files.createDirectories(esbuild.getParent());
+        Files.writeString(esbuild, "");
+        assertEquals(esbuild.toAbsolutePath().normalize(), Project.load(directory).esbuild().toAbsolutePath().normalize());
+    }
+
     @Test
     void theTestsAreInADirectoryOfTheirOwnWhichTheCompilerOfTheApplicationIsTold() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescriptTest\": \"spec\" } } }");
