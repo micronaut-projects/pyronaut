@@ -258,19 +258,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
         // before the totals and the reports: a test pytest did not run counts as skipped in them too
         if (unrunTestsSkipped && !nonTestFailureReported
             && (result.getStatus() == TestExecutionResult.Status.SUCCESSFUL || failedTestReported)) {
-            // each collected test, each parameter case of a source that ran others included
-            for (String testId : collectedTests) {
-                PytestTestDescriptor source = invocations.containsKey(testId) ? null : findDescriptor(testId);
-                if (source != null) {
-                    skip(testId, source, NOT_RUN_REASON);
-                }
-            }
-            // a source whose tests pytest did not report collecting
-            for (TestDescriptor descriptor : allDescriptors) {
-                if (descriptor instanceof PytestTestDescriptor source && !startedSources.contains(source)) {
-                    skip(source.getPytestNodeId(), source, NOT_RUN_REASON);
-                }
-            }
+            skipUnrunTests();
         }
         long passed = outcomes.stream().filter(outcome -> outcome.result().getStatus() == TestExecutionResult.Status.SUCCESSFUL).count();
         long failed = outcomes.stream().filter(outcome -> outcome.result().getStatus() == TestExecutionResult.Status.FAILED).count();
@@ -282,6 +270,22 @@ public class JUnitPytestTestListener implements PytestTestListener {
         payload.put("skipped", Long.toString(skipped));
         writeEvent("session_finished", null, result.getStatus().name(), payload);
         writeHtmlReport();
+    }
+
+    private void skipUnrunTests() {
+        // each collected test, each parameter case of a source that ran others included
+        for (String testId : collectedTests) {
+            PytestTestDescriptor source = invocations.containsKey(testId) ? null : findDescriptor(testId);
+            if (source != null) {
+                skip(testId, source, NOT_RUN_REASON);
+            }
+        }
+        // a source whose tests pytest did not report collecting
+        for (TestDescriptor descriptor : allDescriptors) {
+            if (descriptor instanceof PytestTestDescriptor source && !startedSources.contains(source)) {
+                skip(source.getPytestNodeId(), source, NOT_RUN_REASON);
+            }
+        }
     }
 
     @Override

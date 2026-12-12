@@ -197,6 +197,31 @@ public final class PyronautTestMain implements Callable<Integer> {
         this.contextBootstrapper = contextBootstrapper;
     }
 
+    /**
+     * The report entry of a test that never ran, such as a pytest case the pytest arguments deselected.
+     */
+    private static JUnitReportWriter.TestResult skippedResult(TestIdentifier identifier, String reason) {
+        return new JUnitReportWriter.TestResult(TestProgressReporter.name(identifier),
+            JUnitReportWriter.Status.SKIPPED, reason == null ? "" : reason, "", "");
+    }
+
+    /**
+     * Adds the classes of {@code --include-class} to the discovery request.
+     *
+     * @return false when one of them cannot be loaded, which is reported on the console
+     */
+    private boolean selectIncludedClasses(LauncherDiscoveryRequestBuilder requestBuilder, ClassLoader classLoader, PrintStream console) {
+        for (String className : includeClasses) {
+            try {
+                requestBuilder.selectors(DiscoverySelectors.selectClass(Class.forName(className, false, classLoader)));
+            } catch (ClassNotFoundException _) {
+                console.println("Unable to load test class: " + className);
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public Integer call() {
         initializeJavaHomeIfMissing(() -> System.getenv("JAVA_HOME"));
@@ -321,14 +346,8 @@ public final class PyronautTestMain implements Callable<Integer> {
                             requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
                         }
                     }
-                    for (String className : includeClasses) {
-                        try {
-                            requestBuilder.selectors(DiscoverySelectors.selectClass(
-                                Class.forName(className, false, applicationClassLoader)));
-                        } catch (ClassNotFoundException e) {
-                            console.println("Unable to load test class: " + className);
-                            return 7;
-                        }
+                    if (!selectIncludedClasses(requestBuilder, applicationClassLoader, console)) {
+                        return 7;
                     }
                     if (junitEnabled && !classpathRoots.isEmpty()) {
                         requestBuilder.selectors(DiscoverySelectors.selectClasspathRoots(classpathRoots));
@@ -370,16 +389,8 @@ public final class PyronautTestMain implements Callable<Integer> {
                 launcher.registerTestExecutionListeners(listener);
                 List<JUnitReportWriter.TestResult> testResults = new CopyOnWriteArrayList<>();
                 launcher.registerTestExecutionListeners(reporter);
-                List<Integer> pytestExitStatuses = new CopyOnWriteArrayList<>();
-                launcher.registerTestExecutionListeners(new TestExecutionListener() {
-                    @Override
-                    public void reportingEntryPublished(TestIdentifier identifier, ReportEntry entry) {
-                        String status = entry.getKeyValuePairs().get(PytestTestExecutor.EXIT_STATUS_REPORT_KEY);
-                        if (status != null) {
-                            pytestExitStatuses.add(Integer.parseInt(status));
-                        }
-                    }
-                });
+                PytestExitStatuses pytestExitStatuses = new PytestExitStatuses();
+                launcher.registerTestExecutionListeners(pytestExitStatuses);
                 if (ExternalProjectLayout.isExternal(root) || junitEnabled) {
                     launcher.registerTestExecutionListeners(new TestExecutionListener() {
                         // The pytest engine publishes each test's captured
@@ -406,8 +417,7 @@ public final class PyronautTestMain implements Callable<Integer> {
                             // a skipped test never finishes: the reports name it all the same, such as a pytest
                             // case the pytest arguments deselected
                             if (identifier.isTest()) {
-                                testResults.add(new JUnitReportWriter.TestResult(TestProgressReporter.name(identifier),
-                                    JUnitReportWriter.Status.SKIPPED, reason == null ? "" : reason, "", ""));
+                                testResults.add(skippedResult(identifier, reason));
                             }
                         }
 
@@ -474,8 +484,7 @@ public final class PyronautTestMain implements Callable<Integer> {
                 }
                 reporter.summary(publishReports ? reportsDir : null);
                 long failures = summary.getTotalFailureCount();
-                if (failures == 0 && summary.getTestsStartedCount() == 0 && !pytestExitStatuses.isEmpty()
-                    && pytestExitStatuses.stream().allMatch(status -> status == PYTEST_NO_TESTS_EXIT_CODE)) {
+                if (failures == 0 && summary.getTestsStartedCount() == 0 && pytestExitStatuses.noTestsRan()) {
                     // the pytest arguments deselected every test: exit as pytest does when no tests ran, but not when
                     // pytest itself succeeded without running any, as --collect-only does
                     return PYTEST_NO_TESTS_EXIT_CODE;
@@ -1146,6 +1155,28 @@ public final class PyronautTestMain implements Callable<Integer> {
     }
 
     private record TestResourcesProperty(String environmentVariable, String systemProperty) {
+    }
+
+    /**
+     * The exit statuses of the pytest sessions of a run, which the pytest engine publishes as report entries.
+     */
+    private static final class PytestExitStatuses implements TestExecutionListener {
+        private final List<Integer> statuses = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void reportingEntryPublished(TestIdentifier identifier, ReportEntry entry) {
+            String status = entry.getKeyValuePairs().get(PytestTestExecutor.EXIT_STATUS_REPORT_KEY);
+            if (status != null) {
+                statuses.add(Integer.parseInt(status));
+            }
+        }
+
+        /**
+         * @return Whether pytest ran and every session exited with pytest's status for no tests run
+         */
+        boolean noTestsRan() {
+            return !statuses.isEmpty() && statuses.stream().allMatch(status -> status == PYTEST_NO_TESTS_EXIT_CODE);
+        }
     }
 
     /**
