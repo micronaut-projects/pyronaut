@@ -2923,6 +2923,9 @@ class PyronautInstallMainTest {
                     io.micronaut.http.Optional<String> imported();
 
                     java.util.Optional<String> java();
+
+                    @SuppressWarnings("rawtypes")
+                    java.util.Optional raw();
                 }
                 """,
             // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures,
@@ -2967,6 +2970,8 @@ class PyronautInstallMainTest {
         assertTrue(dataStub.contains("from micronaut.http import Optional\n"), dataStub);
         assertTrue(dataStub.contains("def imported(self) -> Optional[str]: ..."), dataStub);
         assertTrue(dataStub.contains("def java(self) -> _JavaOptional[str]: ..."), dataStub);
+        // a raw Optional has no generic signature, and is still java.util's
+        assertTrue(dataStub.contains("def raw(self) -> _JavaOptional[Any]: ..."), dataStub);
         // the bound of a type parameter and an annotation member get the import too
         String lookupStub = Files.readString(stubs.resolve("micronaut/lookup/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(lookupStub.contains("from java.util import Optional as _JavaOptional\n"), lookupStub);

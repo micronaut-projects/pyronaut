@@ -1455,6 +1455,8 @@ final class PythonIdeStubGenerator {
             case "F", "D" -> "float";
             case "C", "Ljava/lang/String;", "Ljava/lang/CharSequence;" -> "str";
             case "Ljava/lang/Object;" -> "Any";
+            // a raw java.util.Optional, declared without type arguments, so without a generic signature
+            case "Ljava/util/Optional;" -> JAVA_OPTIONAL_ALIAS + "[Any]";
             default -> mappedClassDescriptorName(type);
         };
     }
