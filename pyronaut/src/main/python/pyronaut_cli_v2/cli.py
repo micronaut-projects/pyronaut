@@ -405,12 +405,13 @@ def run(
         _print_version()
         return SUCCESS
 
-    if "--tui" in argv or argv[0] == "--tui":
+    # only among the options: after -- it is an argument of pytest or the application
+    if "--tui" in option_args:
         if (not any(value in {"-h", "--help", "-V", "--version"} for value in option_args)
                 and enforce_setup and _setup_is_required()):
             if not _require_setup(argv):
                 return PRECONDITION_FAILED
-        tui_args = _split_tui_mode_token([value for value in argv if value != "--tui"])[1]
+        tui_args = _split_tui_mode_token(_without_tui_flag(argv))[1]
         tui_project_dir = (
             Path.cwd()
             if _looks_like_direct_source_invocation(tui_args)
@@ -1059,7 +1060,7 @@ def _delegate(
             if command == "test":
                 env = _with_launcher_jvm_options(env, executable_path, _SHORT_LIVED_JVM_FLAGS)
             forwarded_args = _strip_orchestrator_only_args(
-                [value for value in args if value not in {"--jvm", "--native"}]
+                _without_mode_flags(args)
             )
             command_line = [executable_path, *forwarded_args]
             if _delegation_trace_enabled():
@@ -1090,7 +1091,7 @@ def _delegate(
             return runner(command_line, env) or SUCCESS
 
     if command in {"dev", "run", "test"}:
-        launcher_args = [value for value in args if value not in {"--jvm", "--native"}]
+        launcher_args = _without_mode_flags(args)
         return _delegate_via_java(
             command,
             launcher_args,
@@ -1111,9 +1112,9 @@ def _delegate(
         configured_local_repository = _read_env(LOCAL_REPOSITORY_ENV)
         if configured_local_repository:
             install_args.extend(["--local-repository", configured_local_repository])
-    command_line = [executable_path, *install_args]
     if debug_vm and command in {"run", "test"}:
-        command_line = [*command_line, "--debug-vm"]
+        install_args = _with_launcher_options(install_args, ["--debug-vm"])
+    command_line = [executable_path, *install_args]
     if _delegation_trace_enabled():
         print(shlex.join(command_line), file=sys.stderr)
     try:
@@ -1156,7 +1157,7 @@ def _delegate_direct_source(
     debug_vm: bool = False,
 ) -> int:
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
     try:
         # Select the launcher from the original arguments: forwarded_args no
@@ -1693,11 +1694,11 @@ def _build_java_delegate_invocation(
     jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides))
 
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
-    command_line = [java_exec, *jvm_args, "-cp", classpath, JAVA_MAIN_BY_COMMAND[command], *forwarded_args]
     if debug_vm:
-        command_line = [*command_line, "--debug-vm"]
+        forwarded_args = _with_launcher_options(forwarded_args, ["--debug-vm"])
+    command_line = [java_exec, *jvm_args, "-cp", classpath, JAVA_MAIN_BY_COMMAND[command], *forwarded_args]
     return command_line, env
 
 
@@ -5759,6 +5760,8 @@ def _resolve_packaging_format(project_dir: Path, args: Sequence[str]) -> str:
 
 
 def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
+    # after --, --mode, --jvm and --native belong to the application or to pytest
+    args = _orchestrator_args(args)
     selected: str | None = None
     index = 0
     while index < len(args):
@@ -7027,7 +7030,10 @@ def _read_test_continuous(project_dir: Path) -> str:
 
 def _test_reload_supports_args(args: Sequence[str]) -> bool:
     """Whether test mode supports every option the test command would receive."""
-    option_args, _ = _split_application_args(_strip_orchestrator_only_args(args))
+    option_args, pytest_args = _split_application_args(_strip_orchestrator_only_args(args))
+    if pytest_args[1:]:
+        # pytest arguments after --: each run starts a test process that passes them on
+        return False
     skip_next = False
     for token in option_args:
         if skip_next:
@@ -7233,7 +7239,7 @@ def _build_test_reload_invocation(
         return command_line, env
     command_line, env = _build_java_delegate_invocation(
         "test",
-        [value for value in args if value not in {"--jvm", "--native"}],
+        _without_mode_flags(args),
         resolver,
         debug_vm=debug_vm,
         env_overrides=env_overrides,
@@ -7458,7 +7464,7 @@ def _build_dev_delegate_invocation(
         java_home_provider=java_home_provider,
     )
     if dev_command_line is not None:
-        dev_command_line = [value for value in dev_command_line if value not in {"--jvm", "--native"}]
+        dev_command_line = _without_mode_flags(dev_command_line)
         # _pyronaut_dev_native_command_line adds the selected Control Panel
         # modules for the "dev" classpath command.
         command_index = dev_command_line.index("run")
@@ -10106,6 +10112,7 @@ def _check_port_available(port: int) -> tuple[bool, str | None]:
 
 
 def _normalize_project_flag(args: list[str]) -> list[str]:
+    args, application_args = _split_application_args(args)
     normalized: list[str] = []
     index = 0
     while index < len(args):
@@ -10120,7 +10127,7 @@ def _normalize_project_flag(args: list[str]) -> list[str]:
             continue
         normalized.append(token)
         index += 1
-    return normalized
+    return normalized + application_args
 
 
 def _normalize_no_cache_flag(args: list[str]) -> list[str]:
@@ -10177,7 +10184,7 @@ def _extract_no_cache(args: Sequence[str]) -> bool:
 
 
 def _extract_offline(args: Sequence[str]) -> bool:
-    return any(token == "--offline" for token in args)
+    return any(token == "--offline" for token in _orchestrator_args(args))
 
 
 def _is_test_resources_start(args: Sequence[str]) -> bool:
@@ -10347,6 +10354,24 @@ def _orchestrator_args(args: Sequence[str]) -> list[str]:
     return _split_application_args(args)[0]
 
 
+def _without_tui_flag(args: Sequence[str]) -> list[str]:
+    """Remove ``--tui`` from the options; after ``--`` it belongs to pytest or the application."""
+    option_args, application_args = _split_application_args(args)
+    return [value for value in option_args if value != "--tui"] + application_args
+
+
+def _with_launcher_options(args: Sequence[str], options: Sequence[str]) -> list[str]:
+    """Add launcher options ahead of the ``--`` separator, leaving the arguments after it as they are."""
+    option_args, application_args = _split_application_args(args)
+    return [*option_args, *options, *application_args]
+
+
+def _without_mode_flags(args: Sequence[str]) -> list[str]:
+    """Remove ``--jvm`` and ``--native`` from the options; after ``--`` they belong to the application or pytest."""
+    option_args, application_args = _split_application_args(args)
+    return [value for value in option_args if value not in {"--jvm", "--native"}] + application_args
+
+
 def _usage_error(message: str) -> int:
     print(message, file=sys.stderr)
     _print_usage(stream=sys.stderr)
@@ -10383,6 +10408,7 @@ def _remove_continuous(args: Sequence[str]) -> list[str]:
 
 
 def _extract_project_dir(args: Sequence[str]) -> str:
+    args = _orchestrator_args(args)
     for index, token in enumerate(args):
         if token == "--project-dir" and index + 1 < len(args):
             return args[index + 1]
@@ -11476,17 +11502,21 @@ def _pyronaut_dev_native_command_line(
     # do not understand those orchestration-only flags and must receive the
     # filtered form instead.
     forwarded_args = args if command == "install" else _strip_orchestrator_only_args(args)
-    command_args = [value for value in forwarded_args if value not in {"--jvm", "--native"}]
+    command_args = _without_mode_flags(forwarded_args)
     if command == "test" and _is_external_build_project(project_dir) and not any(
-        value == "--select-class" or value.startswith("--select-class=") for value in command_args
+        value == "--select-class" or value.startswith("--select-class=") for value in _orchestrator_args(command_args)
     ):
         test_classes_root = _pyronaut_output_dir(project_dir) / "test-classes"
         if test_classes_root.is_dir():
+            selected_classes: list[str] = []
             for class_file in sorted(test_classes_root.rglob("*.class")):
                 if "$" in class_file.name or class_file.name in {"module-info.class", "package-info.class"}:
                     continue
                 class_name = ".".join(class_file.relative_to(test_classes_root).with_suffix("").parts)
-                command_args.extend(["--select-class", class_name])
+                selected_classes.extend(["--include-class", class_name])
+            # --include-class, unlike --select-class, keeps the Python tests' discovery and the pytest
+            # arguments; ahead of --: the arguments after it are pytest's
+            command_args = _with_launcher_options(command_args, selected_classes)
     if command == "process":
         # Native images do not expose their launcher classpath to javac
         # automatically. Pass the API/compiler jars explicitly for processing;
@@ -11555,7 +11585,7 @@ def _pyronaut_run_native_command_line(
         control_panel_property,
         *_test_resources_disabled_jvm_args(project_dir, args, env_overrides),
         f"-Djava.class.path={classpath}",
-        *_strip_orchestrator_only_args([value for value in args if value not in {"--jvm", "--native"}]),
+        *_strip_orchestrator_only_args(_without_mode_flags(args)),
     ]
     return command_line
 
@@ -11629,7 +11659,8 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
     while index < len(argv):
         arg = argv[index]
         if arg == "--":
-            return len(argv) > index + 1
+            # test sources follow --; an option there is a pytest argument of a project test run (#507)
+            return len(argv) > index + 1 and not argv[index + 1].startswith("-")
         if arg in {"--native", "--jvm"}:
             index += 1
             continue
@@ -15496,6 +15527,7 @@ def _print_test_usage(stream=None) -> None:
             "                     [--select-class=<selectClasses>]",
             "                     [--test-classes-dir=<testClassesDir>]",
             "                     [--tests=<tests>] [--tests-dir=<testsDir>]",
+            "                     [-- <pytest-args>...]",
             "       pyronaut test <source>",
             "       pyronaut test <source> -- <test-source>",
             "                       [-D<name=value>] [--config=<file-or-dir>]",
@@ -15508,6 +15540,7 @@ def _print_test_usage(stream=None) -> None:
         options=[
             ("<source.java|source.py|source-dir>...", "Java or Python application sources for direct source test execution"),
             ("<test-source.java|test-source.py|test-dir>...", "Explicit Java or Python JUnit 5 test sources after --; omitted sources default to **Test.java or **Test.py"),
+            ("-- <pytest-args>...", "In a project, arguments for pytest, starting with an option, such as -- -k create_book -x"),
             ("-D<name=value>", "Set a Micronaut/system property for direct source execution"),
             ("--classes-dir=<classesDir>", "Processed classes directory"),
             ("--config=<file-or-dir>", "Configuration file or directory for direct source execution"),
@@ -15570,7 +15603,7 @@ def _run_tui(
     from .tui.app import TuiApp, TuiOptions
     from .tui.reports import render_summary_line
 
-    mode_token, args = _split_tui_mode_token([a for a in argv if a != "--tui"])
+    mode_token, args = _split_tui_mode_token(_without_tui_flag(argv))
 
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         return _delegate_to_tui_binary(["--help"], runner_with_env, resolver)

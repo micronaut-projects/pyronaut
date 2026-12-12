@@ -37,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -55,6 +56,12 @@ public class PytestTestEngine implements TestEngine {
     public static final String HTML_REPORT = "pytest.report.html";
     public static final String LAST_NODEID_REPORT = "pytest.report.nodeid";
     public static final String EVENTS_REPORT = "pytest.report.events";
+    /**
+     * Arguments passed to pytest: those after {@code --} on {@code pyronaut test}, each written as its length in
+     * characters, a colon and the argument, so empty and multi-line arguments keep their boundaries
+     * ({@code -k ''} is {@code 2:-k0:}).
+     */
+    public static final String ARGS = "pytest.args";
     private static final Logger LOG = LoggerFactory.getLogger(PytestTestEngine.class);
     private Context context = PythonContextRuntime.isInitialized() && PythonContextRuntime.isReuseContext() ? PythonContextRuntime.getContext() : null;
     private boolean ownsContext;
@@ -62,7 +69,39 @@ public class PytestTestEngine implements TestEngine {
     private String htmlReport;
     private String lastNodeIdReport;
     private String eventsReport;
+    private List<String> pytestArguments = List.of();
  
+    /**
+     * Reads the arguments of the {@link #ARGS} configuration parameter.
+     *
+     * @param encoded each argument as its length, a colon and the argument
+     * @return the arguments
+     * @throws IllegalArgumentException if the value is not in that form
+     */
+    public static List<String> decodeArguments(String encoded) {
+        List<String> arguments = new java.util.ArrayList<>();
+        int index = 0;
+        while (index < encoded.length()) {
+            int colon = encoded.indexOf(':', index);
+            if (colon <= index) {
+                throw new IllegalArgumentException("Malformed " + ARGS + " value at " + index + ": " + encoded);
+            }
+            int length;
+            try {
+                length = Integer.parseInt(encoded, index, colon, 10);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Malformed " + ARGS + " value at " + index + ": " + encoded, e);
+            }
+            int end = colon + 1 + length;
+            if (length < 0 || end > encoded.length()) {
+                throw new IllegalArgumentException("Malformed " + ARGS + " value at " + index + ": " + encoded);
+            }
+            arguments.add(encoded.substring(colon + 1, end));
+            index = end;
+        }
+        return List.copyOf(arguments);
+    }
+
     @Override
     public String getId() {
         return ENGINE_ID;
@@ -94,6 +133,9 @@ public class PytestTestEngine implements TestEngine {
         this.htmlReport = configurationParameters.get(HTML_REPORT).orElse(null);
         this.lastNodeIdReport = configurationParameters.get(LAST_NODEID_REPORT).orElse(null);
         this.eventsReport = configurationParameters.get(EVENTS_REPORT).orElse(null);
+        this.pytestArguments = configurationParameters.get(ARGS)
+            .map(PytestTestEngine::decodeArguments)
+            .orElse(List.of());
 
         var testSrc = configurationParameters.get(TEST_SOURCE_DIR).orElse(null);
         Path baseDirectory = null;
@@ -185,7 +227,8 @@ public class PytestTestEngine implements TestEngine {
                 junitXmlReport,
                 htmlReport,
                 lastNodeIdReport,
-                eventsReport
+                eventsReport,
+                pytestArguments
             );
 
             try {

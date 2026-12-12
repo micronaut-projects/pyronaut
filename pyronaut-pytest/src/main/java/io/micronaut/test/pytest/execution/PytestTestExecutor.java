@@ -24,6 +24,7 @@ import org.graalvm.polyglot.Value;
 import org.junit.platform.engine.EngineExecutionListener;
 import org.junit.platform.engine.TestDescriptor;
 import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.reporting.ReportEntry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +41,12 @@ import java.util.Set;
  * Executes Python tests using pytest via GraalPy.
  */
 public class PytestTestExecutor {
+    /**
+     * The key of the report entry, published on the descriptor pytest ran for, with pytest's exit status: 5 when no
+     * test ran, as when the pytest arguments deselect every test, and 0 when, say, {@code --collect-only} collected.
+     */
+    public static final String EXIT_STATUS_REPORT_KEY = "pytest.exitstatus";
+
     private static final Logger LOG = LoggerFactory.getLogger(PytestTestExecutor.class);
     private static final String DEFAULT_REPORTS_DIR = "__pyronaut__/reports/tests";
     private static final String DEFAULT_JUNIT_XML_REPORT = "junit.xml";
@@ -48,6 +55,7 @@ public class PytestTestExecutor {
     private static final String DEFAULT_EVENTS_REPORT = "events.ndjson";
     private static final String PYTEST_MISSING_MODULE = "No module named 'pytest'";
     private static final int PYTEST_TESTS_FAILED_EXIT_CODE = 1;
+    private static final int PYTEST_NO_TESTS_COLLECTED_EXIT_CODE = 5;
     private static final String PYTEST_SESSION_FAILED_PREFIX = "Pytest session failed with exit code: ";
     private static final String PYTEST_MISSING_MESSAGE = """
         Pytest is not installed in the Python environment used by Pyronaut.
@@ -77,6 +85,7 @@ public class PytestTestExecutor {
     private final String htmlReportPath;
     private final String lastNodeIdReportPath;
     private final String eventsReportPath;
+    private final List<String> pytestArguments;
 
     public PytestTestExecutor(
         Context context,
@@ -86,6 +95,28 @@ public class PytestTestExecutor {
         String lastNodeIdReportPath,
         String eventsReportPath
     ) {
+        this(context, listener, junitXmlReportPath, htmlReportPath, lastNodeIdReportPath, eventsReportPath, List.of());
+    }
+
+    /**
+     * @param context The GraalPy context that runs pytest
+     * @param listener The JUnit listener told of each test
+     * @param junitXmlReportPath The JUnit XML report, or null for the default
+     * @param htmlReportPath The HTML report, or null for the default
+     * @param lastNodeIdReportPath The report of the last pytest node id, or null for the default
+     * @param eventsReportPath The events report, or null for the default
+     * @param pytestArguments Arguments added to every pytest run, such as {@code -k} or {@code -x}
+     */
+    public PytestTestExecutor(
+        Context context,
+        EngineExecutionListener listener,
+        String junitXmlReportPath,
+        String htmlReportPath,
+        String lastNodeIdReportPath,
+        String eventsReportPath,
+        List<String> pytestArguments
+    ) {
+        this.pytestArguments = List.copyOf(pytestArguments);
         this.listener = listener;
         this.context = context;
         Path reportsDir = resolveReportsDir();
@@ -124,12 +155,14 @@ public class PytestTestExecutor {
         listener.executionStarted(descriptor);
 
         try {
+            int exitStatus;
             if (descriptor instanceof PytestFileDescriptor fileDescriptor) {
-                executeFile(fileDescriptor);
+                exitStatus = executeFile(fileDescriptor);
             } else {
                 // For the engine descriptor, run pytest on all discovered test files
-                runPytestForAllTests(descriptor);
+                exitStatus = runPytestForAllTests(descriptor);
             }
+            listener.reportingEntryPublished(descriptor, ReportEntry.from(EXIT_STATUS_REPORT_KEY, Integer.toString(exitStatus)));
 
             listener.executionFinished(descriptor, TestExecutionResult.successful());
 
@@ -142,24 +175,24 @@ public class PytestTestExecutor {
         }
     }
 
-    private void executeFile(PytestFileDescriptor fileDescriptor) throws Exception {
+    private int executeFile(PytestFileDescriptor fileDescriptor) throws Exception {
         LOG.debug("Executing Python file: {}", fileDescriptor.getDisplayName());
-        runPytestForFile(fileDescriptor);
+        return runPytestForFile(fileDescriptor);
     }
 
-    private void runPytestForFile(PytestFileDescriptor fileDescriptor) throws Exception {
+    private int runPytestForFile(PytestFileDescriptor fileDescriptor) throws Exception {
         LOG.debug("Running pytest for file: {}", fileDescriptor.getDisplayName());
 
         Path filePath = Paths.get(fileDescriptor.getUniqueId().getSegments().get(1).getValue());
-        runPytest(fileDescriptor.getChildren(),
+        return runPytest(fileDescriptor.getChildren(),
             pytestArgumentsForDescriptors(fileDescriptor.getChildren(), List.of(filePath.toString())));
     }
 
-    private void runPytestForAllTests(TestDescriptor engineDescriptor) throws Exception {
+    private int runPytestForAllTests(TestDescriptor engineDescriptor) throws Exception {
         LOG.debug("Running pytest for all discovered tests");
 
         String[] testArguments = pytestArgumentsForDescriptors(engineDescriptor.getChildren(), List.of());
-        runPytest(engineDescriptor.getChildren(), testArguments);
+        return runPytest(engineDescriptor.getChildren(), testArguments);
     }
 
     private void executeTest(PytestTestDescriptor testDescriptor) {
@@ -178,16 +211,25 @@ public class PytestTestExecutor {
         }
     }
 
-    private void runPytest(Set<? extends TestDescriptor> descriptors, String[] arguments) throws Exception {
+    /**
+     * @return pytest's exit status, 0 when there was nothing to run
+     */
+    private int runPytest(Set<? extends TestDescriptor> descriptors, String[] arguments) throws Exception {
         JUnitPytestTestListener testListener = new JUnitPytestTestListener(
             listener, descriptors, htmlReportPath, lastNodeIdReportPath, eventsReportPath);
+        // pytest arguments such as -k or -x leave some selected tests unrun: report them as skipped, not passed
+        testListener.reportUnrunTestsAsSkipped(!pytestArguments.isEmpty());
         TestExecutionResult result = TestExecutionResult.successful();
         try {
             if (arguments.length == 0) {
                 testListener.onResult(result);
+                return 0;
             } else {
-                Value exitCode = pytestRunner().execute(arguments, testListener, junitXmlReportPath);
+                Value exitCode = pytestArguments.isEmpty()
+                    ? pytestRunner().execute(arguments, testListener, junitXmlReportPath)
+                    : pytestRunner().execute(arguments, testListener, junitXmlReportPath, pytestArguments.toArray(String[]::new));
                 failIfPytestFailed(testListener, exitCode);
+                return pytestExitCode(exitCode);
             }
         } catch (Exception e) {
             result = TestExecutionResult.failed(compactFailure(e));
@@ -265,6 +307,11 @@ run_pytest
     }
 
     static void failIfPytestFailed(JUnitPytestTestListener testListener, Value result) {
+        int exitCode = pytestExitCode(result);
+        if (exitCode == PYTEST_NO_TESTS_COLLECTED_EXIT_CODE && testListener.hasDeselectedTests() && !testListener.hasNonTestFailures()) {
+            // the pytest arguments deselected every test: they finish as skipped, and the run did not fail
+            return;
+        }
         TestExecutionResult sessionResult = testListener.sessionResult();
         if (sessionResult.getStatus() == TestExecutionResult.Status.FAILED) {
             Throwable throwable = sessionResult.getThrowable()
@@ -274,7 +321,6 @@ run_pytest
             }
             throw new IllegalStateException(FailureDiagnostics.render(throwable), throwable);
         }
-        int exitCode = pytestExitCode(result);
         if (exitCode != 0) {
             if (isAlreadyReportedTestFailure(testListener, exitCode)) {
                 return;

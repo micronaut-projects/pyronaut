@@ -108,6 +108,22 @@ public interface PytestTestListener {
     void onResult(TestExecutionResult result);
 
     /**
+     * Called for each test the pytest arguments, such as {@code -k}, deselect.
+     *
+     * @param testId the pytest node id of the deselected test
+     */
+    default void deselected(String testId) {
+    }
+
+    /**
+     * Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.
+     *
+     * @param testId the pytest node id of the test
+     */
+    default void collected(String testId) {
+    }
+
+    /**
      * Build a successful test execution result without requiring Python-side class lookup.
      *
      * @return A successful result

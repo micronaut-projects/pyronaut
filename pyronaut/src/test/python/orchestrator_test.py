@@ -6571,6 +6571,106 @@ additional-test-resources = ["test-fixtures"]
         self._assert_test_delegate(executed[3], "/tmp/demo", ["--tests", "tests/test_math.py::test_add", "--tests", "*test_add*"])
         self._assert_test_resources_stop(executed[4], "/tmp/demo")
 
+    def test_test_forwards_pytest_arguments_after_the_separator(self):
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        exit_code = cli.run(
+            ["test", "--project-dir", "/tmp/demo", "--", "-k", "create_book", "-x"],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(5, len(executed))
+        self._assert_test_delegate(executed[3], "/tmp/demo", ["--", "-k", "create_book", "-x"])
+
+    def test_pytest_arguments_after_the_separator_are_not_direct_test_sources(self):
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--", "-k", "create_book"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--project-dir", "/tmp/demo", "--", "-x"]))
+        # test sources after the separator keep selecting a direct-source run
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--", "tests/test_books.py"]))
+
+    def test_continuous_tests_start_a_test_process_per_run_for_pytest_arguments(self):
+        self.assertTrue(cli._test_reload_supports_args(["--tests", "*books*"]))
+        # in-process test mode cannot pass them to pytest
+        self.assertFalse(cli._test_reload_supports_args(["--tests", "*books*", "--", "-k", "create_book"]))
+        # a bare separator passes nothing to pytest
+        self.assertTrue(cli._test_reload_supports_args(["--tests", "*books*", "--"]))
+
+    def test_pytest_arguments_are_not_read_as_pyronaut_options(self):
+        self.assertIsNone(cli._extract_build_mode_flag(["--", "--mode=fast"]))  # noqa: SLF001
+        self.assertIsNone(cli._extract_build_mode_flag(["--", "--mode", "fast", "--native"]))  # noqa: SLF001
+        self.assertEqual("jvm", cli._extract_build_mode_flag(["--jvm", "--", "--native"]))  # noqa: SLF001
+        self.assertEqual(".", cli._extract_project_dir(["--", "--project-dir", "elsewhere"]))  # noqa: SLF001
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        pytest_args = ["--", "--mode=fast", "--native", "--project", "x", "--offline", "--tui", "-k", ""]
+        exit_code = cli.run(
+            ["test", "--project-dir", "/tmp/demo", *pytest_args],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(5, len(executed))
+        self._assert_test_delegate(executed[3], "/tmp/demo", pytest_args)
+
+    def test_test_debug_vm_goes_before_the_pytest_arguments(self):
+        executed = []
+        project_dir = Path("/tmp/demo")
+        (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+        self._write_manifests(project_dir)
+
+        def runner_with_env(command_line, env):
+            executed.append((command_line, env))
+            return 0
+
+        with patch.object(cli, "_check_port_available", return_value=(True, None)):
+            exit_code = cli.run(
+                ["test", "--project-dir", "/tmp/demo", "--debug-vm", "--", "-k", "books"],
+                runner_with_env=runner_with_env,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+        self.assertEqual(0, exit_code)
+        self._assert_test_delegate(executed[3][0], "/tmp/demo", ["--debug-vm", "--", "-k", "books"])
+
+    def test_external_native_test_includes_classes_with_python_discovery_before_the_pytest_arguments(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir).resolve()
+            test_classes = project_dir / "__pyronaut__" / "test-classes" / "example"
+            test_classes.mkdir(parents=True)
+            (test_classes / "BooksTest.class").write_bytes(b"")
+            with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
+                    patch.object(cli, "_is_external_build_project", return_value=True), \
+                    patch.object(cli, "_pyronaut_output_dir", return_value=project_dir / "__pyronaut__"), \
+                    patch.object(cli, "_build_native_application_classpath", return_value="/tmp/app.jar"), \
+                    patch.object(cli, "_build_native_test_resources_client_classpath", return_value=None):
+                command_line = cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                    "test",
+                    ["--project-dir", str(project_dir), "--", "-k", "books"],
+                    self._resolver(),
+                )
+
+        assert command_line is not None
+        self.assertEqual(
+            # --include-class keeps the Python tests and the pytest arguments, which --select-class drops
+            ["test", "--project-dir", str(project_dir), "--include-class", "example.BooksTest", "--", "-k", "books"],
+            command_line[command_line.index("test"):],
+        )
+
     def test_run_debug_vm_sets_jvm_arg_and_forwards_flag(self):
         executed = []
         project_dir = Path("/tmp/demo")

@@ -227,6 +227,7 @@ class MicronautPytestPlugin:
         self.failure_messages = {}  # Store pytest-rendered failure details by test id
         self._failure_reported = set()  # Track tests for which failure block was forwarded
         self._finishing_items = {}  # Items whose result is published once the teardown report exists
+        self._deselected = False  # Whether the pytest arguments, such as -k, deselected any test
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -241,12 +242,24 @@ class MicronautPytestPlugin:
     def pytest_sessionfinish(self, session, exitstatus):
         """Called when pytest session finishes."""
         # Convert pytest exit status to JUnit TestExecutionResult
-        if exitstatus == pytest.ExitCode.OK:
+        if exitstatus == pytest.ExitCode.OK or (
+            # the pytest arguments deselected every test: not a failed session
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and self._deselected
+        ):
             result = self.listener.successfulResult()
         else:
             result = self.listener.failedResult(f"Pytest session failed with exit code: {exitstatus}")
 
         self.listener.onResult(result)
+
+    def pytest_deselected(self, items):
+        """Called for the tests the pytest arguments, such as ``-k``, deselect."""
+        self._deselected = True
+        deselected = getattr(self.listener, "deselected", None)
+        if deselected is None:
+            return
+        for item in items:
+            deselected(item.nodeid)
 
     def pytest_collectstart(self, collector):
         """Called when collection starts for a file."""
@@ -295,6 +308,11 @@ class MicronautPytestPlugin:
     def pytest_collection_finish(self, session):
         files = vars(sys).setdefault("_pyronaut_collected_test_files", set())
         files.update(str(item.path) for item in session.items)
+        # every test pytest is to run, after deselection: those it does not run, as when -x stops it, are skipped
+        collected = getattr(self.listener, "collected", None)
+        if collected is not None:
+            for item in session.items:
+                collected(self._get_test_id(item))
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):

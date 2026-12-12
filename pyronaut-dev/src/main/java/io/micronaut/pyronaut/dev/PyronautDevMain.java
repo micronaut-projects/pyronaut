@@ -468,7 +468,12 @@ public final class PyronautDevMain implements Callable<Integer> {
                 // selector such as `--tests tests/test_app.py` names a project test.
                 return false;
             }
-            if ("--".equals(argument) || isSourceSelector(argument) || isDirectory(argument)) {
+            if ("--".equals(argument)) {
+                // Test sources follow --. An option there is a pytest argument of a project test
+                // run, as the CLI decides: `pyronaut test -- -k create_book`.
+                return i + 1 < args.length && !args[i + 1].startsWith("-");
+            }
+            if (isSourceSelector(argument) || isDirectory(argument)) {
                 return true;
             }
         }

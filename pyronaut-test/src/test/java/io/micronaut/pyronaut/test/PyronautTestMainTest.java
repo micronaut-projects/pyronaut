@@ -35,6 +35,31 @@ class PyronautTestMainTest {
     }
 
     @Test
+    void argumentsAfterTheSeparatorAreForPytest() {
+        PyronautTestMain command = newCommand();
+        new picocli.CommandLine(command).parseArgs("--tests", "*books*", "--", "-k", "create_book", "-x");
+
+        assertEquals(List.of("*books*"), command.tests);
+        assertEquals(List.of("-k", "create_book", "-x"), command.pytestArguments);
+    }
+
+    @Test
+    void pytestArgumentsKeepTheirBoundariesOnTheWayToTheEngine() {
+        PyronautTestMain command = newCommand();
+        new picocli.CommandLine(command).parseArgs("--", "-k", "", "-m", "slow\nor fast", "1:x");
+
+        String encoded = PyronautTestMain.encodePytestArguments(command.pytestArguments);
+
+        assertEquals("2:-k0:2:-m12:slow\nor fast3:1:x", encoded);
+        assertEquals(List.of("-k", "", "-m", "slow\nor fast", "1:x"),
+            io.micronaut.test.pytest.PytestTestEngine.decodeArguments(encoded));
+        assertEquals(List.of(), io.micronaut.test.pytest.PytestTestEngine.decodeArguments(""));
+        for (String malformed : List.of("-k", "2-k", "5:-k", ":")) {
+            assertThrows(IllegalArgumentException.class, () -> io.micronaut.test.pytest.PytestTestEngine.decodeArguments(malformed), malformed);
+        }
+    }
+
+    @Test
     void launcherRuntimeCanResolveContextPythonHttpHelpers() {
         assertDoesNotThrow(() ->
             Class.forName("io.micronaut.http.HttpResponse", false, PyronautTestMain.class.getClassLoader())

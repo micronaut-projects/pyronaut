@@ -240,6 +240,209 @@ class ParametrizedPytestReportingTest {
     }
 
     @Test
+    void pytestArgumentsReachPytestAndTestsTheyDeselectAreSkipped() throws Exception {
+        Path file = tempDir.resolve("test_selection.py");
+        Files.writeString(file, """
+            def test_create_book():
+                assert True
+
+            def test_delete_book():
+                assert False
+            """);
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                // -k deselects the failing test, so the run passes; with no match, pytest exits with 5
+                for (String expression : List.of("create_book", "no_such_test")) {
+                    UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                    UniqueId sourceId = engineId.append("source", file.getFileName().toString());
+                    var create = new PytestTestDescriptor(sourceId.append("test", "test_create_book"),
+                        file + "::test_create_book", MethodSource.from(file.toString(), "test_create_book"), file, 1, 2, 0, 0);
+                    var delete = new PytestTestDescriptor(sourceId.append("test", "test_delete_book"),
+                        file + "::test_delete_book", MethodSource.from(file.toString(), "test_delete_book"), file, 4, 5, 0, 0);
+                    var root = new EngineDescriptor(engineId, "pytest");
+                    root.addChild(create);
+                    root.addChild(delete);
+                    Map<UniqueId, TestExecutionResult.Status> finished = new HashMap<>();
+                    Map<UniqueId, String> skipped = new HashMap<>();
+                    List<TestDescriptor> registered = new ArrayList<>();
+                    var events = new EngineExecutionListener() {
+                        @Override
+                        public void dynamicTestRegistered(TestDescriptor descriptor) {
+                            registered.add(descriptor);
+                        }
+
+                        @Override
+                        public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                            finished.put(descriptor.getUniqueId(), result.getStatus());
+                        }
+
+                        @Override
+                        public void executionSkipped(TestDescriptor descriptor, String reason) {
+                            assertEquals(TestDescriptor.Type.TEST, descriptor.getType(), "test summaries count only skipped tests");
+                            skipped.put(descriptor.getParent().orElseThrow().getUniqueId(), reason);
+                        }
+                    };
+                    var executor = new PytestTestExecutor(context, events, tempDir.resolve(expression + ".xml").toString(),
+                        null, null, null, List.of("-k", expression));
+                    executor.execute(root);
+
+                    boolean createSelected = expression.equals("create_book");
+                    assertAll(expression,
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(root.getUniqueId())),
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(create.getUniqueId())),
+                        () -> assertEquals(TestExecutionResult.Status.SUCCESSFUL, finished.get(delete.getUniqueId())),
+                        () -> assertEquals(createSelected ? Set.of(delete.getUniqueId()) : Set.of(create.getUniqueId(), delete.getUniqueId()),
+                            skipped.keySet()),
+                        () -> assertTrue(skipped.values().stream().allMatch(reason -> reason.contains("deselected")), skipped.toString()),
+                        () -> assertEquals(2, registered.size()),
+                        () -> assertEquals(createSelected ? TestExecutionResult.Status.SUCCESSFUL : null,
+                            create.getChildren().stream().findFirst().map(test -> finished.get(test.getUniqueId())).orElse(null))
+                    );
+                }
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
+    void eachDeselectedParameterCaseIsASkippedTestInEveryReport() throws Exception {
+        Path file = tempDir.resolve("test_cases.py");
+        Files.writeString(file, """
+            import pytest
+
+            @pytest.mark.parametrize("name", ["keep", "drop"])
+            def test_case(name):
+                assert True
+            """);
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                // pytest arguments, the passed and skipped tests, and pytest's exit status
+                record Run(List<String> arguments, long passed, long skipped, String exitStatus) {
+                }
+                for (Run run : List.of(
+                    new Run(List.of("-k", "keep"), 1, 1, "0"),
+                    new Run(List.of("-k", "no_such_case"), 0, 2, "5"),
+                    // collects without running: pytest succeeds, and each case it did not run is skipped
+                    new Run(List.of("--collect-only"), 0, 2, "0"))) {
+                    String name = String.join("-", run.arguments()).replace("-", "");
+                    UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                    var cases = new PytestTestDescriptor(
+                        engineId.append("source", file.getFileName().toString()).append("test", "test_case"),
+                        file + "::test_case", MethodSource.from(file.toString(), "test_case"), file, 3, 5, 0, 0);
+                    var root = new EngineDescriptor(engineId, "pytest");
+                    root.addChild(cases);
+                    Map<String, TestExecutionResult.Status> finished = new HashMap<>();
+                    Map<String, String> skipped = new HashMap<>();
+                    List<String> exitStatuses = new ArrayList<>();
+                    var events = new EngineExecutionListener() {
+                        @Override
+                        public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                            if (descriptor.getType() == TestDescriptor.Type.TEST) {
+                                finished.put(descriptor.getDisplayName(), result.getStatus());
+                            } else if (descriptor == root) {
+                                assertEquals(TestExecutionResult.Status.SUCCESSFUL, result.getStatus(), name);
+                            }
+                        }
+
+                        @Override
+                        public void executionSkipped(TestDescriptor descriptor, String reason) {
+                            skipped.put(descriptor.getDisplayName(), reason);
+                        }
+
+                        @Override
+                        public void reportingEntryPublished(TestDescriptor descriptor, ReportEntry entry) {
+                            String status = entry.getKeyValuePairs().get(PytestTestExecutor.EXIT_STATUS_REPORT_KEY);
+                            if (status != null) {
+                                exitStatuses.add(status);
+                            }
+                        }
+                    };
+                    Path html = tempDir.resolve(name + ".html");
+                    Path eventsReport = tempDir.resolve(name + ".ndjson");
+                    var executor = new PytestTestExecutor(context, events, tempDir.resolve(name + ".xml").toString(),
+                        html.toString(), null, eventsReport.toString(), run.arguments());
+                    executor.execute(root);
+
+                    List<String> eventLines = Files.readAllLines(eventsReport);
+                    String sessionFinished = eventLines.getLast();
+                    assertAll(name,
+                        () -> assertEquals(List.of(run.exitStatus()), exitStatuses),
+                        () -> assertEquals(run.passed(),
+                            finished.values().stream().filter(TestExecutionResult.Status.SUCCESSFUL::equals).count()),
+                        () -> assertEquals(run.skipped(), skipped.size(), skipped.toString()),
+                        () -> assertTrue(run.passed() == 0 || finished.containsKey("test_cases.py::test_case[keep]"), finished.toString()),
+                        // each case is a test of its own
+                        () -> assertTrue(run.skipped() < 2 || skipped.keySet().containsAll(
+                            Set.of("test_cases.py::test_case[keep]", "test_cases.py::test_case[drop]")), skipped.toString()),
+                        () -> assertTrue(run.arguments().getFirst().equals("--collect-only")
+                            || skipped.values().stream().allMatch(reason -> reason.contains("deselected")), skipped.toString()),
+                        // the final event and the HTML report count the skipped tests too: none is reported after them
+                        () -> assertTrue(sessionFinished.contains("\"eventType\":\"session_finished\""), sessionFinished),
+                        () -> assertTrue(sessionFinished.contains("\"passed\":\"" + run.passed() + "\"")
+                            && sessionFinished.contains("\"skipped\":\"" + run.skipped() + "\""), sessionFinished),
+                        () -> assertTrue(Files.readString(html).contains(
+                            run.passed() + " passed, 0 failed, " + run.skipped() + " skipped"), "HTML totals")
+                    );
+                }
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
+    void aCaseAnEarlyStopLeftUnrunIsASkippedTestOfItsOwn() throws Exception {
+        Path file = tempDir.resolve("test_stop.py");
+        Files.writeString(file, """
+            import pytest
+
+            @pytest.mark.parametrize("name", ["first", "second"])
+            def test_case(name):
+                assert name != "first"
+            """);
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                var cases = new PytestTestDescriptor(
+                    engineId.append("source", file.getFileName().toString()).append("test", "test_case"),
+                    file + "::test_case", MethodSource.from(file.toString(), "test_case"), file, 3, 5, 0, 0);
+                var root = new EngineDescriptor(engineId, "pytest");
+                root.addChild(cases);
+                Map<String, TestExecutionResult.Status> finished = new HashMap<>();
+                Map<String, String> skipped = new HashMap<>();
+                var events = new EngineExecutionListener() {
+                    @Override
+                    public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                        if (descriptor.getType() == TestDescriptor.Type.TEST) {
+                            finished.put(descriptor.getDisplayName(), result.getStatus());
+                        }
+                    }
+
+                    @Override
+                    public void executionSkipped(TestDescriptor descriptor, String reason) {
+                        skipped.put(descriptor.getDisplayName(), reason);
+                    }
+                };
+                // -x: pytest stops at the first case's failure, before the second runs
+                new PytestTestExecutor(context, events, tempDir.resolve("stop.xml").toString(), null, null, null, List.of("-x"))
+                    .execute(root);
+
+                assertEquals(Map.of("test_stop.py::test_case[first]", TestExecutionResult.Status.FAILED), finished);
+                assertEquals(Set.of("test_stop.py::test_case[second]"), skipped.keySet(), skipped.toString());
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
     void executorCompletesSourcesOnceAfterPartialCallbacksAndSessionErrors() throws Exception {
         PythonContextRuntime.setReuseContext(false);
         PythonContextRuntime.resetContext();
