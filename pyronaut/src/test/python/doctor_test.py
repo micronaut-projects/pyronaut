@@ -1,10 +1,12 @@
 import importlib.util
+import http.server
 import io
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -850,6 +852,240 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual("daemon reachable, server 27.1.1 (/usr/local/bin/docker)", up.detail)
         self.assertEqual([["/usr/local/bin/docker", "version", "--format", "{{.Server.Version}}"]], probes)
         self.assertEqual("27.1.1", up.data["serverVersion"])
+
+    def test_test_resources_stop_early_when_docker_is_not_running(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with patch.dict(os.environ, clean_env, clear=True):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                problem = cli._test_resources_docker_problem()
+            self.assertEqual(
+                "Test resources need Docker to start their containers, but Docker is not running: daemon not reachable via "
+                "/usr/local/bin/docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
+                "Start Docker Desktop (macOS) or the docker service (Linux); set DOCKER_HOST if the runtime uses a custom socket, "
+                "or pass --disable-test-resources to run without test resources.",
+                problem,
+            )
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=(0, "27.1.1\n", "")):
+                self.assertIsNone(cli._test_resources_docker_problem())
+            # without the docker CLI another container runtime may serve Testcontainers
+            with patch.object(shutil, "which", return_value=None):
+                self.assertIsNone(cli._test_resources_docker_problem())
+        # a shared test-resources server needs no local Docker
+        with patch.dict(os.environ, {"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:9999"}):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                self.assertIsNone(cli._test_resources_docker_problem())
+
+    def test_a_live_server_in_the_settings_file_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test")
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # no settings file: the session starts a server of its own, which needs Docker
+                self.assertIsNotNone(cli._test_resources_start_problem(session))
+                settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+                settings_file.parent.mkdir(parents=True)
+                settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+                # pyronaut dev left a server running: pyronaut test attaches to it, with Docker stopped since
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # the server named there is gone: the session would start its own
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
+    def test_the_owner_exiting_after_the_preflight_still_stops_the_session_before_it_starts_a_server(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+            settings_file.parent.mkdir(parents=True)
+            settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+            started = []
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # the preflight sees the server pyronaut dev left running
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # pyronaut dev exits before the session starts: it would start a server of its own, with Docker down
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, "Test resources need Docker"):
+                        session.ensure_started(runner=lambda command, env: started.append(command) or 0, resolver=lambda name: None)
+            self.assertEqual([], started)
+
+    def test_a_live_shared_server_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            home = Path(temp_dir) / "home"
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\n\n[tool.pyronaut.test-resources]\nenabled = true\n'
+                'shared-server = true\nshared-server-namespace = "team"\n',
+                encoding="utf-8",
+            )
+            with patch("pathlib.Path.home", return_value=home):
+                session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+                shared_settings = home / ".micronaut" / "test-resources-team" / "test-resources.properties"
+                with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                    # no shared server yet: the launcher would start one, which needs Docker
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    shared_settings.parent.mkdir(parents=True)
+
+                    def serve(status, content_type, body):
+                        """A local HTTP server answering every GET as given; returns its port."""
+                        tokens = []
+
+                        class Handler(http.server.BaseHTTPRequestHandler):
+                            def do_GET(self):
+                                tokens.append(self.headers.get("Access-Token"))
+                                payload = body.encode("utf-8")
+                                self.send_response(status)
+                                self.send_header("Content-Type", content_type)
+                                self.send_header("Content-Length", str(len(payload)))
+                                self.end_headers()
+                                self.wfile.write(payload)
+
+                            def log_message(self, *args):
+                                pass
+
+                        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                        threading.Thread(target=server.serve_forever, daemon=True).start()
+                        self.addCleanup(server.server_close)
+                        self.addCleanup(server.shutdown)
+                        shared_settings.write_text(
+                            f"server.uri=http\\://127.0.0.1\\:{server.server_address[1]}\nserver.access.token=shared\n",
+                            encoding="utf-8",
+                        )
+                        return tokens
+
+                    # stale shared settings whose port another service took since: the port accepts connections,
+                    # but the launcher rejects that service and starts a server, which needs Docker
+                    serve(200, "text/html", "<html>another service</html>")
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    serve(404, "application/json", "{}")
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    # a server that stops partway through its answer: a failed probe, so the Docker check applies
+                    class Truncating(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", "100")
+                            self.end_headers()
+                            self.wfile.write(b'["datasources')
+                            self.wfile.flush()
+                            self.close_connection = True
+
+                        def log_message(self, *args):
+                            pass
+
+                    truncating = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Truncating)
+                    threading.Thread(target=truncating.serve_forever, daemon=True).start()
+                    self.addCleanup(truncating.server_close)
+                    self.addCleanup(truncating.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{truncating.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
+                    # a redirect is not followed: the access token never reaches the address it names
+                    elsewhere = serve(200, "application/json", '["datasources.default.url"]')
+                    elsewhere_port = int(shared_settings.read_text(encoding="utf-8").split("\\:")[-1].split()[0])
+
+                    class Redirecting(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(307)
+                            self.send_header("Location", f"http://127.0.0.1:{elsewhere_port}/requirements/entries")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+
+                        def log_message(self, *args):
+                            pass
+
+                    redirecting = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+                    threading.Thread(target=redirecting.serve_forever, daemon=True).start()
+                    self.addCleanup(redirecting.server_close)
+                    self.addCleanup(redirecting.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{redirecting.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertEqual([], elsewhere)
+
+                    # a test-resources server the launcher reuses, asked with the settings' access token
+                    tokens = serve(200, "application/json", '["datasources.default.url"]')
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                    self.assertIn("shared", tokens)
+
+    def test_the_direct_source_tui_honours_the_test_resources_opt_out_with_docker_down(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            os.environ, {"PYRONAUT_TEST_RESOURCES_DISABLED": "true"}
+        ), patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "ensure_started", side_effect=AssertionError("session started")):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    control_panel=False,
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # no pyproject.toml, but the opt-out holds: no session, so no Docker check stops the TUI
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
+
+    def test_the_direct_source_tui_starts_without_docker_when_the_script_may_need_no_container(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYRONAUT_TEST_RESOURCES_DISABLED"}
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True), \
+                patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "_delegate_test_resources_server", return_value=cli.SUCCESS) as server, \
+                patch.object(cli._OwnedTestResourcesSession, "_report_started_server"), \
+                patch.object(cli._OwnedTestResourcesSession, "_register_shutdown"):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            (project_dir / "main.py").write_text("print(42)\n", encoding="utf-8")
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                code = cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    control_panel=False,
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # only the launcher knows whether main.py needs a container, so Docker being down does not stop the TUI
+            self.assertNotEqual(cli.PRECONDITION_FAILED, code)
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertEqual(["start", "stop"], [call.args[0][0] for call in server.call_args_list])
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
 
     # -- probes --------------------------------------------------------------
 

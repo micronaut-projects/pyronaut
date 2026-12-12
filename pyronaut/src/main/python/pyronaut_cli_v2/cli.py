@@ -6,6 +6,7 @@ import filecmp
 import fnmatch
 from functools import lru_cache
 import hashlib
+import http.client
 import importlib.metadata
 import importlib.util
 import json
@@ -26,6 +27,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
@@ -696,6 +698,11 @@ def run(
                 project_dir=Path(project_dir).resolve(),
                 owner_command=shlex.join(["pyronaut", command, *forwarded_args]),
             )
+            if enforce_setup:
+                docker_problem = _test_resources_start_problem(tr_session)
+                if docker_problem is not None:
+                    print(docker_problem, file=sys.stderr)
+                    return PRECONDITION_FAILED
 
         if auto_restart_mode:
             # The validator reads the configuration metadata processing generates:
@@ -6124,6 +6131,18 @@ def _read_pyproject_test_resources_shared(project_dir: Path) -> bool:
         return False
     shared_server = test_resources.get("shared-server", test_resources.get("sharedServer"))
     return isinstance(shared_server, bool) and shared_server
+
+
+def _shared_test_resources_settings_file(project_dir: Path) -> Path:
+    """The settings file of the shared test-resources server: ``~/.micronaut/test-resources[-<namespace>]``.
+
+    The server launcher keeps a shared server's settings there, as Micronaut's ``ServerUtils`` does, and reuses
+    the server they name when it is live.
+    """
+    test_resources = _read_pyproject_test_resources_table(project_dir) or {}
+    namespace = test_resources.get("shared-server-namespace", test_resources.get("sharedServerNamespace"))
+    directory = "test-resources" if not isinstance(namespace, str) or not namespace else f"test-resources-{namespace}"
+    return Path.home() / ".micronaut" / directory / "test-resources.properties"
 
 
 def _resolve_test_resources_logs_dir(project_dir: Path, settings_file: Path) -> Path:
@@ -11790,6 +11809,43 @@ def _test_resources_disabled() -> bool:
     return value.lower() in {"1", "true", "yes", "on"}
 
 
+def _test_resources_docker_problem() -> str | None:
+    """Why the test resources of ``pyronaut dev`` or ``test`` cannot start containers, or ``None``.
+
+    Test resources start their containers through Docker, and without a daemon every test fails with
+    the cause buried in a long traceback, repeated for each test (#512). The check is the one
+    ``pyronaut doctor`` makes. It reports a problem only when the ``docker`` CLI is installed and cannot
+    reach a daemon: without the CLI, a Testcontainers-compatible runtime may still serve the containers,
+    and a shared test-resources server named by ``MICRONAUT_TEST_RESOURCES_SERVER_URI`` needs no local one.
+    """
+    if (_read_env("MICRONAUT_TEST_RESOURCES_SERVER_URI") or "").strip():
+        return None
+    result = _doctor_check_docker()
+    if result.status == _doctor.PASS or result.data.get("executable") is None:
+        return None
+    # computed outside the f-string: Python before 3.12 rejects a backslash in an f-string expression
+    detail = re.sub(r" \(needed only[^)]*\)", "", result.detail)
+    return (
+        "Test resources need Docker to start their containers, but Docker is not running: "
+        f"{detail}.\n"
+        f"{result.fix}, or pass --disable-test-resources to run without test resources."
+    )
+
+
+def _test_resources_start_problem(session: "_OwnedTestResourcesSession") -> str | None:
+    """Why ``session`` cannot provide test resources, or ``None``.
+
+    A session that attaches to a live server named in ``.micronaut/test-resources/test-resources.properties``,
+    or reuses a live shared server, starts no containers locally, so it needs no local Docker: the Docker check
+    applies only when the session would start a server of its own. This early check stops the command before
+    it builds anything; :meth:`_OwnedTestResourcesSession.ensure_started` checks again when it decides to start
+    a server, because the server seen here may have exited by then.
+    """
+    if session.attaches_to_running_server():
+        return None
+    return _test_resources_docker_problem()
+
+
 def _test_resources_enabled(project_dir: Path) -> bool:
     if _test_resources_disabled():
         return False
@@ -15662,14 +15718,18 @@ def _run_tui(
 
 
 class _OwnedTestResourcesSession:
-    def __init__(self, *, project_dir: Path, owner_command: str, quiet: bool = False) -> None:
+    def __init__(self, *, project_dir: Path, owner_command: str, quiet: bool = False, require_docker: bool = True) -> None:
         self._project_dir = project_dir
+        # False when the launch may need no container at all: the server starts without Docker, and a container
+        # the application asks for later fails there with Testcontainers' own error
+        self._require_docker = require_docker
         self._session_file = _pyronaut_output_dir(project_dir) / "test-resources-session.json"
         self._settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
         self._owner_pid = os.getpid()
         self._owner_command = owner_command
         self._owner_token = self._new_owner_token()
         self._shared_server = _read_pyproject_test_resources_shared(project_dir)
+        self._shared_settings_file = _shared_test_resources_settings_file(project_dir)
         self._quiet = quiet
         self._started = False
         self._shutdown_registered = False
@@ -15696,6 +15756,12 @@ class _OwnedTestResourcesSession:
             return
 
         self._remove_session_file()
+
+        if self._require_docker and not self._reuses_shared_server():
+            # the decision to start a server: a server seen live earlier, by the preflight, may have exited since
+            docker_problem = _test_resources_docker_problem()
+            if docker_problem is not None:
+                raise RuntimeError(docker_problem)
 
         self._emit_status("[test-resources] start owned server")
         exit_code = self._delegate_test_resources_server(
@@ -15841,13 +15907,32 @@ class _OwnedTestResourcesSession:
             return
         _progress_console().note(line)
 
-    def _should_attach_to_external_server(self) -> bool:
+    def _names_external_server(self) -> bool:
         if self._shared_server:
             return False
         if not self._settings_file.exists():
             return False
-        env = _test_resources_client_env_from_settings(self._settings_file)
-        if env is None:
+        return _test_resources_client_env_from_settings(self._settings_file) is not None
+
+    def attaches_to_running_server(self) -> bool:
+        """Whether :meth:`ensure_started` would attach to a live server, and start none.
+
+        That is a live server the project's settings file names or, with ``shared-server = true``, a live
+        shared server, which the server launcher reuses rather than starting another.
+        """
+        if self._reuses_shared_server():
+            return True
+        return self._names_external_server() and _test_resources_server_available(self._settings_file)
+
+    def _reuses_shared_server(self) -> bool:
+        return (
+            self._shared_server
+            and self._shared_settings_file.exists()
+            and _test_resources_server_reusable(self._shared_settings_file)
+        )
+
+    def _should_attach_to_external_server(self) -> bool:
+        if not self._names_external_server():
             return False
         if _test_resources_server_available(self._settings_file):
             return True
@@ -15900,6 +15985,51 @@ def _json_loads(data: str):
     import json
 
     return json.loads(data)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects: the request fails with the redirect's status instead of following it with its headers."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _test_resources_server_reusable(settings_path: Path) -> bool:
+    """Whether the server ``settings_path`` names is one the server launcher reuses rather than starting another.
+
+    The probe ``ServerUtils.startOrConnectToExistingServer`` makes: ``GET /requirements/entries`` on the settings'
+    port of localhost, with the access token, answered with HTTP 200 and a JSON array of strings. A port that only
+    accepts connections, taken by another service since the settings were written, is not enough: the launcher
+    ignores such settings and starts a server, which needs Docker.
+    """
+    try:
+        settings = _parse_properties_file(settings_path)
+        port = urllib.parse.urlparse(settings.get("server.uri", "")).port
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    if port is None:
+        return False
+    request = urllib.request.Request(
+        f"http://localhost:{port}/requirements/entries", headers={"Accept": "application/json"}
+    )
+    token = settings.get("server.access.token")
+    if token:
+        request.add_header("Access-Token", token)
+    # localhost directly, and never anywhere else: a configured proxy must not answer for the server, and a redirect,
+    # which urllib would follow with the access token, is not a test-resources server answering
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    try:
+        with opener.open(request, timeout=1) as response:
+            if response.status != 200 or "application/json" not in (response.headers.get("Content-Type") or "").lower():
+                return False
+            entries = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except (OSError, ValueError, http.client.HTTPException):
+        # a server stopping partway through its answer (IncompleteRead) is no server to reuse either
+        return False
+    return isinstance(entries, list) and all(isinstance(entry, str) for entry in entries)
 
 
 def _test_resources_server_available(settings_path: Path) -> bool:
@@ -16010,11 +16140,15 @@ def _run_tamboui_tui(
     tr_session: _OwnedTestResourcesSession | None = None
     test_resources_env_overrides: dict[str, str] | None = None
     try:
-        if _test_resources_enabled(project_dir) or not (project_dir / "pyproject.toml").exists():
+        # a directory without pyproject.toml starts a session unless PYRONAUT_TEST_RESOURCES_DISABLED opts out
+        direct_source = not (project_dir / "pyproject.toml").exists()
+        if not _test_resources_disabled() and (_test_resources_enabled(project_dir) or direct_source):
             tr_session = _OwnedTestResourcesSession(
                 project_dir=project_dir.resolve(),
                 owner_command=shlex.join(["pyronaut", "--tui", f"--{initial_mode}", "--project-dir", str(project_dir)]),
                 quiet=True,
+                # only the launcher knows whether a script needs Test Resources, so Docker is not required up front
+                require_docker=not direct_source,
             )
             tr_session.ensure_started(runner=runner, resolver=resolver)
             test_resources_env_overrides = tr_session.client_env_overrides()
