@@ -3488,7 +3488,7 @@ def _run_build(
                     return PRECONDITION_FAILED
                 output_dir = project_dir / "__pyronaut__" / "native"
                 output_dir.mkdir(parents=True, exist_ok=True)
-                output_binary = output_dir / project_name
+                output_binary = output_dir / (f"{project_name}.exe" if sys.platform == "win32" else project_name)
                 configured_base = None
                 if packaging_format == "wheel-crema" and selected_native_base is not None and not default_native_base:
                     configured_base = selected_native_base
@@ -3676,7 +3676,10 @@ def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str
     if runner is not _run_subprocess:
         return runner(command_line, env)
     try:
-        completed = subprocess.run(command_line, check=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        launch_command, options = _windows_launch(command_line, env)
+        completed = subprocess.run(
+            launch_command, check=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options
+        )
     except KeyboardInterrupt:
         return 130
     except OSError as exception:
@@ -3767,8 +3770,9 @@ def _run_pip_install(runner: RunnerWithEnv, command_line: list[str], env: dict[s
     output: list[str] = []
     base_label = step.label
     try:
+        launch_command, options = _windows_launch(command_line, env)
         process = subprocess.Popen(
-            command_line, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            launch_command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **options
         )
     except OSError as exception:
         print(f"Failed executing delegated command: {exception}", file=sys.stderr)
@@ -3972,7 +3976,7 @@ def _prepare_build_wheel_staging(
         _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
 
     if mode == "native":
-        binary_name = project_name
+        binary_name = f"{project_name}.exe" if sys.platform == "win32" else project_name
         binary_path = project_dir / "__pyronaut__" / "native" / binary_name
         if not binary_path.exists():
             raise RuntimeError(f"Missing native binary for packaging: {binary_path}")
@@ -4133,10 +4137,10 @@ def _stage_manifest_artifacts(
             staged.parent.mkdir(parents=True, exist_ok=True)
             if resolved != staged.resolve():
                 shutil.copy2(resolved, staged)
-            rewritten.append(str(Path("__pyronaut__") / "m2-repository" / artifact_relative))
+            rewritten.append((Path("__pyronaut__") / "m2-repository" / artifact_relative).as_posix())
             continue
         with contextlib.suppress(ValueError):
-            rewritten.append(str(resolved.relative_to(project_root)))
+            rewritten.append(resolved.relative_to(project_root).as_posix())
             continue
         rewritten.append(entry)
     target.write_text("".join(f"{entry}\n" for entry in rewritten), encoding="utf-8")
@@ -5014,9 +5018,9 @@ def _stage_python_runner_runtime_dependencies(
             continue
         target = pyronaut_dir / "m2-repository" / jar.name
         shutil.copy2(jar, target)
-        relative = Path("__pyronaut__") / "m2-repository" / jar.name
-        if str(relative) not in entries:
-            entries.append(str(relative))
+        relative = (Path("__pyronaut__") / "m2-repository" / jar.name).as_posix()
+        if relative not in entries:
+            entries.append(relative)
     manifest.write_text("".join(f"{entry}\n" for entry in entries), encoding="utf-8")
 
 
@@ -5033,9 +5037,9 @@ def _stage_runner_runtime_dependencies(pyronaut_dir: Path, runner: str) -> None:
         target = pyronaut_dir / "m2-repository" / jar.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(jar, target)
-        relative = Path("__pyronaut__") / "m2-repository" / jar.name
-        if str(relative) not in entries:
-            entries.append(str(relative))
+        relative = (Path("__pyronaut__") / "m2-repository" / jar.name).as_posix()
+        if relative not in entries:
+            entries.append(relative)
     manifest.write_text("".join(f"{entry}\n" for entry in entries), encoding="utf-8")
 
 
@@ -7437,6 +7441,29 @@ def _continuous_input_context() -> Iterable[tuple[Callable[[float | None], str |
     stream = sys.stdin
     if not hasattr(stream, "isatty") or not stream.isatty() or not hasattr(stream, "fileno"):
         yield (lambda _timeout=None: None, False)
+        return
+
+    if sys.platform == "win32":
+        try:
+            import msvcrt
+        except ImportError:
+            yield (lambda _timeout=None: None, False)
+            return
+
+        def read_key(timeout: float | None = None) -> str | None:
+            deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+            while True:
+                if msvcrt.kbhit():
+                    key = msvcrt.getwch()
+                    if key in ("\x00", "\xe0") and msvcrt.kbhit():
+                        msvcrt.getwch()
+                        continue
+                    return "\n" if key == "\r" else key
+                if deadline is not None and time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.02)
+
+        yield read_key, True
         return
 
     try:
@@ -10908,7 +10935,8 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
 
 def _capture_subprocess(command_line: list[str]) -> tuple[int, str, str]:
     try:
-        completed = subprocess.run(command_line, check=False, capture_output=True, text=True)
+        launch_command, options = _windows_launch(command_line)
+        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, **options)
         return int(completed.returncode), completed.stdout or "", completed.stderr or ""
     except OSError as exc:
         return INTERNAL_ERROR, "", str(exc)
@@ -11390,9 +11418,10 @@ def _launcher_file_name(command_name: str) -> str:
 
 
 def _bundled_native_executable(command_name: str) -> Path | None:
-    if sys.platform.startswith("linux") or sys.platform == "darwin":
+    if sys.platform.startswith("linux") or sys.platform == "darwin" or sys.platform == "win32":
         package_root = Path(__file__).resolve().parent
-        return package_root / "tools" / command_name / "native" / command_name
+        binary_name = f"{command_name}.exe" if sys.platform == "win32" else command_name
+        return package_root / "tools" / command_name / "native" / binary_name
     return None
 
 
@@ -13352,12 +13381,14 @@ def _graalpy_executable_in(home: Path) -> Path | None:
 def _probe_graalpy(executable: Path, spec: _GraalPySpec) -> _GraalPyInstallation | None:
     """Return the installation when ``executable`` is the required GraalPy."""
     try:
+        launch_command, options = _windows_launch([str(executable), "--version"])
         version = subprocess.run(
-            [str(executable), "--version"],
+            launch_command,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **options,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -13367,12 +13398,14 @@ def _probe_graalpy(executable: Path, spec: _GraalPySpec) -> _GraalPyInstallation
     if (spec.version or spec.name) and not _graalpy_versions_match(version_line, spec.version, spec.name):
         return None
     try:
+        launch_probe, probe_options = _windows_launch([str(executable), "-c", _GRAALPY_PROBE])
         probe = subprocess.run(
-            [str(executable), "-c", _GRAALPY_PROBE],
+            launch_probe,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **probe_options,
         )
         details = json.loads(_last_line(probe.stdout)) if probe.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -13578,12 +13611,14 @@ def _validate_explicit_graalpy(executable: Path, source: str, spec: _GraalPySpec
     if installation is not None:
         return installation
     try:
+        launch_command, options = _windows_launch([str(executable), "--version"])
         version = subprocess.run(
-            [str(executable), "--version"],
+            launch_command,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **options,
         )
         version_line = _last_line(version.stdout) or _last_line(version.stderr) or f"exit code {version.returncode}"
     except (OSError, subprocess.SubprocessError) as exc:
@@ -14255,7 +14290,8 @@ def _lazy(factory: Callable[[], object]) -> Callable[[], object]:
 def _doctor_capture(command_line: list[str], timeout: float = _DOCTOR_SUBPROCESS_TIMEOUT) -> tuple[int, str, str]:
     """Run a probe command; never raises so a hung tool becomes a failed row."""
     try:
-        completed = subprocess.run(command_line, check=False, capture_output=True, text=True, timeout=timeout)
+        launch_command, options = _windows_launch(command_line)
+        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, timeout=timeout, **options)
         return int(completed.returncode), completed.stdout or "", completed.stderr or ""
     except subprocess.TimeoutExpired:
         return INTERNAL_ERROR, "", f"timed out after {timeout:.0f}s"
