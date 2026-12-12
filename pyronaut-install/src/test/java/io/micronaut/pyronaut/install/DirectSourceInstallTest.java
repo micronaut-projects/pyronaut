@@ -422,6 +422,9 @@ final class DirectSourceInstallTest {
         );
         assertTrue(Files.readString(project.resolve(".vscode/settings.json")).contains("__pyronaut__/ide-stubs"));
         assertTrue(Files.isDirectory(project.resolve("__pyronaut__/ide-stubs")));
+        // pyronaut dev --debug-python starts the debug adapter this configuration attaches to
+        assertTrue(Files.readString(project.resolve(".vscode/launch.json")).contains(
+            "{\"name\":\"Pyronaut: Attach to Python\",\"type\":\"node\",\"request\":\"attach\",\"debugServer\":4711}"));
         String editorArtifacts = Files.readString(project.resolve("__pyronaut__/resolved-editor-artifacts.json"));
         assertTrue(editorArtifacts.contains("python-direct-dependency"));
         assertTrue(editorArtifacts.contains("micronaut-context-python"));

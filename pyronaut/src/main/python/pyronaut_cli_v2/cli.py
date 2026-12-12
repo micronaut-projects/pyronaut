@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import sysconfig
+import unicodedata
 import socket
 import os
 import platform
@@ -138,6 +139,11 @@ _SHORT_LIVED_JVM_FLAGS = (
     "-XX:+UseParallelGC",
 )
 _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
+DEBUG_PYTHON_FLAG = "--debug-python"
+# The port of GraalPy's Debug Adapter Protocol server, as in the GraalVM documentation.
+DEFAULT_DEBUG_PYTHON_PORT = 4711
+# Names Python modules after their files on disk (micronaut-projects/micronaut-core#14721).
+DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY = "graalpy.context.source-roots"
 _TEST_RESOURCES_ENV_TO_PROPERTY = {
     "MICRONAUT_TEST_RESOURCES_SERVER_URI": "micronaut.test.resources.server.uri",
     "MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN": "micronaut.test.resources.server.access.token",
@@ -445,6 +451,23 @@ def run(
     except ValueError as exc:
         return _usage_error(str(exc))
     forwarded_args = _remove_debug_vm(forwarded_args)
+    try:
+        debug_python_port = _extract_debug_python(forwarded_args)
+    except ValueError as exc:
+        return _usage_error(str(exc))
+    forwarded_args = _remove_debug_python(forwarded_args)
+    if debug_python_port is not None:
+        if command != "dev":
+            return _usage_error(f"{DEBUG_PYTHON_FLAG} is supported by pyronaut dev only")
+        try:
+            build_mode = _extract_build_mode_flag(forwarded_args)
+        except ValueError as exc:
+            return _usage_error(str(exc))
+        if build_mode == TOOLCHAIN_TYPE_NATIVE:
+            return _usage_error(
+                f"{DEBUG_PYTHON_FLAG} runs the application on the JVM, whose launcher holds GraalPy's debug adapter; "
+                "remove --native"
+            )
     # --type-check and --compile-static (and their negations) are processor
     # settings: they reach processing, not the application, the test runner or
     # the packager. Take them out before anything reads the arguments, so a
@@ -507,6 +530,20 @@ def run(
                 file=sys.stderr,
             )
             return PRECONDITION_FAILED
+
+    if debug_python_port is not None:
+        port_ok, error = _check_port_available(debug_python_port)
+        if not port_ok:
+            print(
+                f"Cannot enable {DEBUG_PYTHON_FLAG} because port {debug_python_port} is already in use."
+                + (f" ({error})" if error else ""),
+                file=sys.stderr,
+            )
+            return PRECONDITION_FAILED
+        # the roots come from the arguments the launcher dispatches on: processor flags are out of them
+        debug_args = _debug_python_args(debug_python_port, _debug_python_source_roots(forwarded_args))
+        forwarded_args = [*debug_args, *forwarded_args]
+        direct_source_args = [*debug_args, *direct_source_args]
 
     if command == "dev" and not _looks_like_direct_source_invocation(forwarded_args):
         default_source = _default_dev_source(forwarded_args)
@@ -1059,7 +1096,7 @@ def _delegate(
             if command == "test":
                 env = _with_launcher_jvm_options(env, executable_path, _SHORT_LIVED_JVM_FLAGS)
             forwarded_args = _strip_orchestrator_only_args(
-                [value for value in args if value not in {"--jvm", "--native"}]
+                _without_mode_flags(args)
             )
             command_line = [executable_path, *forwarded_args]
             if _delegation_trace_enabled():
@@ -1090,7 +1127,7 @@ def _delegate(
             return runner(command_line, env) or SUCCESS
 
     if command in {"dev", "run", "test"}:
-        launcher_args = [value for value in args if value not in {"--jvm", "--native"}]
+        launcher_args = _without_mode_flags(args)
         return _delegate_via_java(
             command,
             launcher_args,
@@ -1156,7 +1193,7 @@ def _delegate_direct_source(
     debug_vm: bool = False,
 ) -> int:
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
     try:
         # Select the launcher from the original arguments: forwarded_args no
@@ -1190,11 +1227,7 @@ def _delegate_direct_source(
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
-    forwarded_args = [
-        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
-        for value in forwarded_args
-        if value not in {"--jvm", "--native"}
-    ]
+    forwarded_args = _direct_source_forwarded_args(forwarded_args)
     command_line = _direct_source_command_line(executable_path, jvm_args, forwarded_args)
     if _delegation_trace_enabled():
         print(shlex.join(command_line), file=sys.stderr)
@@ -1436,11 +1469,7 @@ def _run_direct_source_with_auto_restart(
         watch_debounce_seconds = 0.0
 
     direct_args = _strip_orchestrator_only_args(args)
-    forwarded_args = [
-        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
-        for value in direct_args
-        if value not in {"--jvm", "--native"}
-    ]
+    forwarded_args = _direct_source_forwarded_args(direct_args)
     try:
         command_line = _direct_source_command_line(
             executable_path,
@@ -1693,7 +1722,7 @@ def _build_java_delegate_invocation(
     jvm_args.extend(_test_resources_disabled_jvm_args(project_dir, args, env_overrides))
 
     forwarded_args = _strip_orchestrator_only_args(
-        [value for value in args if value not in {"--jvm", "--native"}]
+        _without_mode_flags(args)
     )
     command_line = [java_exec, *jvm_args, "-cp", classpath, JAVA_MAIN_BY_COMMAND[command], *forwarded_args]
     if debug_vm:
@@ -5759,6 +5788,8 @@ def _resolve_packaging_format(project_dir: Path, args: Sequence[str]) -> str:
 
 
 def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
+    # after --, --mode, --jvm and --native are the application's arguments
+    args = _orchestrator_args(args)
     selected: str | None = None
     index = 0
     while index < len(args):
@@ -7233,7 +7264,7 @@ def _build_test_reload_invocation(
         return command_line, env
     command_line, env = _build_java_delegate_invocation(
         "test",
-        [value for value in args if value not in {"--jvm", "--native"}],
+        _without_mode_flags(args),
         resolver,
         debug_vm=debug_vm,
         env_overrides=env_overrides,
@@ -7458,7 +7489,7 @@ def _build_dev_delegate_invocation(
         java_home_provider=java_home_provider,
     )
     if dev_command_line is not None:
-        dev_command_line = [value for value in dev_command_line if value not in {"--jvm", "--native"}]
+        dev_command_line = _without_mode_flags(dev_command_line)
         # _pyronaut_dev_native_command_line adds the selected Control Panel
         # modules for the "dev" classpath command.
         command_index = dev_command_line.index("run")
@@ -10080,6 +10111,224 @@ def _extract_debug_vm(args: Sequence[str]) -> bool:
     return False
 
 
+def _extract_debug_python(args: Sequence[str]) -> int | None:
+    """The port of ``--debug-python[=PORT]``, or None when Python debugging is not requested."""
+    port: int | None = None
+    for token in _orchestrator_args(args):
+        if token == DEBUG_PYTHON_FLAG:
+            port = DEFAULT_DEBUG_PYTHON_PORT
+        elif token.startswith(f"{DEBUG_PYTHON_FLAG}="):
+            value = token.split("=", 1)[1].strip()
+            if not value.isdigit() or not 0 < int(value) < 65536:
+                raise ValueError(f"Invalid value for {DEBUG_PYTHON_FLAG}. Use a port number, such as {DEBUG_PYTHON_FLAG}=4711")
+            port = int(value)
+    return port
+
+
+def _remove_debug_python(args: list[str]) -> list[str]:
+    option_args, application_args = _split_application_args(args)
+    normalized = [
+        token
+        for token in option_args
+        if token != DEBUG_PYTHON_FLAG and not token.startswith(f"{DEBUG_PYTHON_FLAG}=")
+    ]
+    return normalized + application_args
+
+
+# How the launcher's java.nio glob matcher compares names: by canonical equivalence on macOS, ignoring case on Windows
+_SOURCE_PATTERNS_CANONICAL_EQUIVALENCE = sys.platform == "darwin"
+_SOURCE_PATTERNS_IGNORE_CASE = os.name == "nt"
+
+
+def _expand_source_selector(token: str,
+                            canonical_equivalence: bool | None = None,
+                            ignore_case: bool | None = None) -> list[Path]:
+    """The paths a source selector names, expanded as ``PyronautDevMain.addSourceSelector`` expands them.
+
+    A selector with ``*``, ``?`` or ``[`` is a pattern, in the syntax of Java's ``glob:`` path matcher, on the
+    names in the directory it names. On macOS Java matches by canonical equivalence, so an ``é`` and an ``e``
+    followed by a combining accent are the same character: both the pattern and the names are compared composed.
+    On Windows it ignores case, so ``[a]pi`` selects ``API``.
+    """
+    if canonical_equivalence is None:
+        canonical_equivalence = _SOURCE_PATTERNS_CANONICAL_EQUIVALENCE
+    if ignore_case is None:
+        ignore_case = _SOURCE_PATTERNS_IGNORE_CASE
+    selector = Path(token)
+    if not any(character in token for character in "*?["):
+        return [selector]
+    parent = selector.parent
+
+    def comparable(name: str) -> str:
+        return unicodedata.normalize("NFC", name) if canonical_equivalence else name
+
+    pattern = _java_glob_regex(comparable(selector.name), ignore_case)
+    if pattern is None or not parent.is_dir():
+        return [selector]
+    try:
+        matches = sorted(path for path in parent.iterdir() if pattern.fullmatch(comparable(path.name)))
+    except OSError:
+        return [selector]
+    return matches or [selector]
+
+
+def _java_glob_regex(glob: str, ignore_case: bool = False) -> re.Pattern[str] | None:
+    """A file name pattern of Java's ``glob:`` path matcher as a regular expression, or None when Java rejects it.
+
+    A port of the JDK's ``sun.nio.fs.Globs.toRegexPattern`` for a single name: ``{a,b}`` is a group of
+    alternatives, ``[!a]`` negates a class while ``^`` in one is literal, ``**`` crosses separators, and ``\\``
+    escapes the next character.
+    """
+    regex: list[str] = []
+    in_group = False
+    index = 0
+    length = len(glob)
+
+    def peek(position: int) -> str:
+        return glob[position] if position < length else ""
+
+    while index < length:
+        character = glob[index]
+        index += 1
+        if character == "\\":
+            if index == length:
+                return None
+            regex.append(re.escape(glob[index]))
+            index += 1
+        elif character == "[":
+            class_body: list[str] = []
+            if peek(index) == "^":
+                class_body.append("\\^")
+                index += 1
+            else:
+                if peek(index) == "!":
+                    class_body.append("^")
+                    index += 1
+                if peek(index) == "-":
+                    class_body.append("\\-")
+                    index += 1
+            has_range_start = False
+            last = ""
+            closed = False
+            while index < length:
+                character = glob[index]
+                index += 1
+                if character == "]":
+                    closed = True
+                    break
+                if character == "/":
+                    return None
+                if character == "-":
+                    if not has_range_start:
+                        return None
+                    end = peek(index)
+                    index += 1
+                    if end in ("", "]"):
+                        class_body.append("\\-")
+                        closed = end == "]"
+                        break
+                    if end < last:
+                        return None
+                    class_body.append("-" + re.escape(end))
+                    has_range_start = False
+                else:
+                    class_body.append(re.escape(character))
+                    has_range_start = True
+                    last = character
+            if not closed:
+                return None
+            regex.append("(?!/)[" + "".join(class_body) + "]")
+        elif character == "{":
+            if in_group:
+                return None
+            regex.append("(?:(?:")
+            in_group = True
+        elif character == "}" and in_group:
+            regex.append("))")
+            in_group = False
+        elif character == "," and in_group:
+            regex.append(")|(?:")
+        elif character == "*":
+            if peek(index) == "*":
+                regex.append(".*")
+                index += 1
+            else:
+                regex.append("[^/]*")
+        elif character == "?":
+            regex.append("[^/]")
+        else:
+            regex.append(re.escape(character))
+    if in_group:
+        return None
+    try:
+        # Java's Windows matcher compiles with CASE_INSENSITIVE and UNICODE_CASE, which IGNORECASE does on str
+        return re.compile("".join(regex), re.DOTALL | (re.IGNORECASE if ignore_case else 0))
+    except re.error:
+        return None
+
+
+def _debug_python_args(port: int, source_roots: Sequence[Path] = ()) -> list[str]:
+    """The arguments that start GraalPy's debug adapter in the application on the JVM.
+
+    The adapter is an engine option of the application's own GraalPy engine,
+    set through graalpy.engine.options rather than a polyglot.* system
+    property, which every engine in the process would read: the compiler's
+    engine would then start a second server on the same port. The application
+    does not wait for a debugger to attach.
+
+    The source roots let a Micronaut runtime that supports
+    graalpy.context.source-roots name each module after its file on disk
+    rather than its path in GraalPy's virtual file system, so a breakpoint an
+    editor sets on the file binds. A runtime without the setting ignores it.
+    """
+    args = [
+        "--jvm",
+        f"-Dgraalpy.engine.options.dap=127.0.0.1:{port}",
+        "-Dgraalpy.engine.options.dap.Suspend=false",
+    ]
+    if source_roots:
+        args.append(f"-D{DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY}={','.join(str(root) for root in source_roots)}")
+    return args
+
+
+def _debug_python_source_roots(args: Sequence[str]) -> list[Path]:
+    """The directories that hold the application's Python sources on disk.
+
+    A project names them in pyproject.toml; direct sources are read from the
+    working directory or the directories they are given in. Only existing
+    directories are returned, without duplicates.
+    """
+    roots: list[Path] = []
+    project_dir = Path(_extract_project_dir(args)).resolve()
+    if (project_dir / "pyproject.toml").is_file() and not _looks_like_direct_source_invocation(args):
+        layout = _read_pyproject_sources(project_dir)
+        candidates = [project_dir / layout.python_source_dir, project_dir / layout.python_test_dir]
+    else:
+        candidates = [Path.cwd()]
+        options = _orchestrator_args(args)
+        index = 0
+        while index < len(options):
+            token = options[index]
+            index += 1
+            if token.startswith("-"):
+                # the value of an option, such as a property's, is not a source
+                if token in _DIRECT_SOURCE_VALUE_OPTIONS or token == "--mode":
+                    index += 1
+                continue
+            # a pattern the shell left alone is expanded as the launcher expands it: a matched directory is a
+            # root of its own, as the launcher stages its files relative to it, and a matched file's is its parent
+            for path in _expand_source_selector(token):
+                if path.suffix.lower() == ".py" and path.is_file():
+                    candidates.append(path.parent)
+                elif path.is_dir():
+                    candidates.append(path)
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.is_dir() and resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
 def _remove_debug_vm(args: list[str]) -> list[str]:
     option_args, application_args = _split_application_args(args)
     normalized: list[str] = []
@@ -10345,6 +10594,22 @@ def _split_application_args(args: Sequence[str]) -> tuple[list[str], list[str]]:
 
 def _orchestrator_args(args: Sequence[str]) -> list[str]:
     return _split_application_args(args)[0]
+
+
+def _without_mode_flags(args: Sequence[str]) -> list[str]:
+    """Remove ``--jvm`` and ``--native`` from the options; after ``--`` they belong to the application."""
+    option_args, application_args = _split_application_args(args)
+    return [value for value in option_args if value not in {"--jvm", "--native"}] + application_args
+
+
+def _direct_source_forwarded_args(args: Sequence[str]) -> list[str]:
+    """The launcher arguments of a direct-source run: toolchain flags removed and ``--control-panel`` as its
+    property, both only among the options, so the application's arguments after ``--`` reach it unchanged."""
+    option_args, application_args = _split_application_args(_without_mode_flags(args))
+    return [
+        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
+        for value in option_args
+    ] + application_args
 
 
 def _usage_error(message: str) -> int:
@@ -11476,7 +11741,7 @@ def _pyronaut_dev_native_command_line(
     # do not understand those orchestration-only flags and must receive the
     # filtered form instead.
     forwarded_args = args if command == "install" else _strip_orchestrator_only_args(args)
-    command_args = [value for value in forwarded_args if value not in {"--jvm", "--native"}]
+    command_args = _without_mode_flags(forwarded_args)
     if command == "test" and _is_external_build_project(project_dir) and not any(
         value == "--select-class" or value.startswith("--select-class=") for value in command_args
     ):
@@ -11555,7 +11820,7 @@ def _pyronaut_run_native_command_line(
         control_panel_property,
         *_test_resources_disabled_jvm_args(project_dir, args, env_overrides),
         f"-Djava.class.path={classpath}",
-        *_strip_orchestrator_only_args([value for value in args if value not in {"--jvm", "--native"}]),
+        *_strip_orchestrator_only_args(_without_mode_flags(args)),
     ]
     return command_line
 
@@ -11611,6 +11876,13 @@ def _use_pyronaut_dev_native_toolchain(
     return True
 
 
+# The options of a direct-source run that take the next argument as their value
+_DIRECT_SOURCE_VALUE_OPTIONS = frozenset({
+    "--port", "--property", "-D", "--config", "--setup", "--progress",
+    "--color", "--local-repository", "--local-repo",
+})
+
+
 def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
     if not argv:
         return False
@@ -11621,10 +11893,7 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
         "--color", "--local-repository", "--local-repo", "--offline", "--refresh",
         "--no-cache",
     }
-    value_options = {
-        "--port", "--property", "-D", "--config", "--setup", "--progress",
-        "--color", "--local-repository", "--local-repo",
-    }
+    value_options = _DIRECT_SOURCE_VALUE_OPTIONS
     index = 0
     while index < len(argv):
         arg = argv[index]
@@ -15429,7 +15698,7 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
         stream,
         usage_lines=[
             f"Usage: pyronaut {command} [-hV] [--debug-vm] [--no-cache] [--no-install] [--no-validate]"
-            + (" [--control-panel]" if command == "dev" else ""),
+            + (" [--control-panel] [--debug-python[=<port>]]" if command == "dev" else ""),
             "                    [--classes-dir=<classesDir>]",
             "                    [--config-dir=<configDir>]",
             "                    [--main-class=<mainClass>]",
@@ -15461,6 +15730,14 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
             *( [("--control-panel", "Enable the development Control Panel")] if command == "dev" else [] ),
             ("--config=<file-or-dir>", "Configuration file or directory for direct source execution"),
             ("--config-dir=<configDir>", "Processed application configuration directory"),
+            *(
+                [(
+                    "--debug-python[=<port>]",
+                    f"Debug Python code: run on the JVM with GraalPy's Debug Adapter Protocol server on 127.0.0.1:<port> (default {DEFAULT_DEBUG_PYTHON_PORT})",
+                )]
+                if command == "dev"
+                else []
+            ),
             ("--debug-vm", "Enable JVM JDWP debugging on port 5005"),
             *(
                 [("--disable-test-resources", "Disable configured and conditionally inferred Test Resources")]

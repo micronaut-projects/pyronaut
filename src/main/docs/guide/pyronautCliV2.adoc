@@ -571,6 +571,7 @@ Runs the processed application via `pyronaut-dev` in development mode.
 Common options:
 
 - `--project-dir <dir>`
+- `--debug-python[=<port>]`: runs the application on the JVM with GraalPy's Debug Adapter Protocol server on `127.0.0.1:<port>` (default 4711), without waiting for a debugger (see <<debugPython,Debugging Python Code>>)
 - `--debug-vm`: enables JDWP JVM debug flags (port 5005)
 - `--no-install`: does not install changed dependencies first; prints a warning instead (see <<autoInstall,Automatic install>> for the persistent settings)
 - `--no-validate`: explicitly bypasses lifecycle config validation
