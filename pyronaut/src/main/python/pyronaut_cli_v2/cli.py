@@ -2292,7 +2292,7 @@ def _read_external_layout(project_dir: Path) -> dict[str, list[str]] | None:
     if not layout_file.exists():
         return None
     result: dict[str, list[str]] = {}
-    for key, value in _parse_java_properties(layout_file.read_text(encoding="iso-8859-1")).items():
+    for key, value in _parse_java_properties(layout_file.read_text(encoding="utf-8")).items():
         if key == "kind":
             continue
         result[key] = [str(Path(entry).expanduser().resolve()) for entry in value.split(os.pathsep) if entry]
@@ -5932,7 +5932,7 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
         layout_file = _pyronaut_output_dir(project_dir) / "project-layout.properties"
         if layout_file.is_file():
             try:
-                values = _parse_java_properties(layout_file.read_text(encoding="iso-8859-1"))
+                values = _parse_java_properties(layout_file.read_text(encoding="utf-8"))
                 main = values.get("mainResources")
                 test = values.get("testResources")
                 if main or test:
@@ -7747,9 +7747,19 @@ def _forward_terminating_signal(process: ManagedProcess) -> bool:
 
 def _stop_managed_process(process: ManagedProcess, *, interrupted: bool = False) -> bool:
     with _suppress_sigint() if interrupted else contextlib.nullcontext():
-        if sys.platform == "win32":
-            return _stop_windows_process_tree(process)
         training = isinstance(process, _aot_cache.ManagedProcess)
+        if sys.platform == "win32":
+            if training and interrupted:
+                # A training JVM runs in the console group so Ctrl-C reaches
+                # it directly; give it time to write its AOT configuration.
+                try:
+                    process.wait(timeout=process.stop_timeout)
+                    return True
+                except Exception:
+                    process.abandon()
+            elif training:
+                process.abandon()
+            return _stop_windows_process_tree(process)
         terminated = interrupted and _forward_terminating_signal(process)
         if terminated and not training:
             # The child now has the SIGTERM; give a launcher time to stop the
@@ -8431,7 +8441,7 @@ def _spawn_subprocess(command_line: list[str], env: dict[str, str] | None = None
     launch = _launch_indicator(command_line)
     try:
         command_line, options = _windows_launch(command_line, env)
-        if sys.platform == "win32":
+        if sys.platform == "win32" and (aot.training is None or options.get("shell")):
             create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             if create_new_group:
                 options["creationflags"] = options.get("creationflags", 0) | create_new_group
@@ -11100,6 +11110,12 @@ _JVM_OPTIONS_FILE_PROPERTY = "pyronaut.jvm.options.file"
 _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH = 256
 
 
+def _windows_command_line_utf16_length(command_line: Sequence[str] | str) -> int:
+    """Return the serialized Windows command line length in UTF-16 code units, including NUL."""
+    serialized = command_line if isinstance(command_line, str) else subprocess.list2cmdline(command_line)
+    return len(serialized.encode("utf-16-le", errors="surrogatepass")) // 2 + 1
+
+
 def _windows_launch(command_line: list[str], env: dict[str, str] | None = None) -> tuple[list[str] | str, dict[str, bool]]:
     """Return the command line and Popen options for launching on the current platform."""
     if sys.platform != "win32":
@@ -11141,7 +11157,7 @@ def _write_java_args_file(entries: Sequence[str]) -> str:
 
 def _windows_java_command_argfile(command_line: list[str]) -> list[str] | None:
     """Spill long direct java.exe command lines into an @argfile on Windows."""
-    if not command_line or len(subprocess.list2cmdline(command_line)) < _WINDOWS_COMMAND_LINE_LIMIT:
+    if not command_line or _windows_command_line_utf16_length(command_line) <= _WINDOWS_COMMAND_LINE_LIMIT:
         return None
     executable = PureWindowsPath(command_line[0]).name.lower()
     if executable not in {"java", "java.exe", "javaw", "javaw.exe"}:
@@ -11189,7 +11205,7 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
     options = " ".join(value for value in (
         defaults.group(1), environment.get("JAVA_OPTS", ""), environment.get(invocation.group(1), ""),
     ) if value)
-    if len(subprocess.list2cmdline(command_line[1:])) >= _WINDOWS_COMMAND_LINE_LIMIT // 2:
+    if _windows_command_line_utf16_length(command_line[1:]) >= _WINDOWS_COMMAND_LINE_LIMIT // 2:
         args_file = _write_java_args_file(["-classpath", entries, invocation.group(2), *command_line[1:]])
         arguments = subprocess.list2cmdline([f"@{args_file}"])
     else:
@@ -11201,7 +11217,7 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
 
 def _spill_native_process_args(command_line: list[str], limit: int) -> list[str]:
     """Use picocli's argument file when process classpaths still exceed the Windows limit."""
-    if len(subprocess.list2cmdline(command_line)) < limit or "process" not in command_line:
+    if _windows_command_line_utf16_length(command_line) <= limit or "process" not in command_line:
         return command_line
     executable = PureWindowsPath(command_line[0]).name.lower().removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
     if executable not in _NATIVE_IMAGE_COMMANDS:
@@ -11235,7 +11251,7 @@ def _spill_native_system_properties(command_line: list[str], limit: int) -> list
     The native launchers load the file named by ``pyronaut.jvm.options.file``
     before reading any other system property.
     """
-    if not command_line or len(subprocess.list2cmdline(command_line)) < limit:
+    if not command_line or _windows_command_line_utf16_length(command_line) <= limit:
         return command_line
     executable = PureWindowsPath(command_line[0]).name.lower()
     for suffix in (".exe", ".cmd", ".bat"):
@@ -11245,7 +11261,11 @@ def _spill_native_system_properties(command_line: list[str], limit: int) -> list
     # Options after the subcommand belong to the launcher's own parser.
     index = next((i for i, value in enumerate(command_line[1:], start=1) if not value.startswith("-")), len(command_line))
     properties = [value for value in command_line[1:index] if value.startswith("-D")]
-    spilled_keys = {value[2:].split("=", 1)[0] for value in properties if len(value) >= _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH}
+    spilled_keys = {
+        value[2:].split("=", 1)[0]
+        for value in properties
+        if len(value.encode("utf-16-le", errors="surrogatepass")) // 2 >= _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH
+    }
     # The options file is line-based. Keep all occurrences of an unrepresentable
     # property inline, rather than corrupting its value or duplicate precedence.
     spilled_keys.difference_update(value[2:].split("=", 1)[0] for value in properties if "\n" in value or "\r" in value)

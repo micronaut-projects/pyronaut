@@ -164,6 +164,9 @@ class ManagedProcess:
         self._launch.abandon()
         self._process.kill()
 
+    def abandon(self) -> None:
+        self._launch.abandon()
+
     def __getattr__(self, name: str):
         return getattr(self._process, name)
 

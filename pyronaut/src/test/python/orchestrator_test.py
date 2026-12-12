@@ -6717,18 +6717,20 @@ additional-test-resources = ["test-fixtures"]
         launch = cli._aot_cache.Launch(["java"], None)  # noqa: SLF001
         managed = cli._aot_cache.ManagedProcess(process, launch)  # noqa: SLF001
 
-        self.assertTrue(cli._stop_managed_process(managed))  # noqa: SLF001
-        process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
+        with patch.object(cli.sys, "platform", "linux"):
+            self.assertTrue(cli._stop_managed_process(managed))  # noqa: SLF001
+            process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
 
-        plain = MagicMock()
-        self.assertTrue(cli._stop_managed_process(plain))  # noqa: SLF001
-        plain.wait.assert_called_once_with(timeout=3)
+            plain = MagicMock()
+            self.assertTrue(cli._stop_managed_process(plain))  # noqa: SLF001
+            plain.wait.assert_called_once_with(timeout=3)
 
     def test_interrupted_training_process_is_allowed_to_exit_on_its_own(self):
         process = MagicMock()
         managed = cli._aot_cache.ManagedProcess(process, cli._aot_cache.Launch(["java"], None))  # noqa: SLF001
 
-        self.assertTrue(cli._stop_managed_process(managed, interrupted=True))  # noqa: SLF001
+        with patch.object(cli.sys, "platform", "linux"):
+            self.assertTrue(cli._stop_managed_process(managed, interrupted=True))  # noqa: SLF001
 
         process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
         process.terminate.assert_not_called()
@@ -8833,6 +8835,129 @@ additional-test-resources = ["test-fixtures"]
             ],
             [tuple(c.args) for c in set_signal.call_args_list],
         )
+
+    def test_windows_dev_keyboard_interrupt_creates_aot_cache_for_training_process(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            jdk = root / "jdk"
+            (jdk / "bin").mkdir(parents=True)
+            java = jdk / "bin" / "java.exe"
+            java.write_text("", encoding="utf-8")
+            (jdk / "release").write_text('JAVA_VERSION="25.0.1"\n', encoding="utf-8")
+            jar = root / "app.jar"
+            jar.write_bytes(b"jar")
+            project_dir = root / "project"
+            project_dir.mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                "[project]\nname = 'demo'\n[tool.pyronaut.toolchain]\naot-cache = true\n",
+                encoding="utf-8",
+            )
+            cache_root = root / "aot-caches"
+
+            fake_child = Mock(pid=9876, args=[str(java), "-cp", str(jar), "example.Main"])
+            fake_child.poll.return_value = None
+
+            created_requests: list[Path] = []
+            spawned_commands: list[list[str]] = []
+            spawn_kwargs: list[dict[str, object]] = []
+            previous_project = cli._aot_cache_project_dir
+            cli._aot_cache_project_dir = project_dir
+            try:
+                with (
+                    patch.object(cli.sys, "platform", "win32"),
+                    patch.object(cli.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True),
+                    patch.object(cli._aot_cache, "_WINDOWS", True),
+                    patch.object(cli._aot_cache, "cache_root", return_value=cache_root),
+                    patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler),
+                ):
+                    def fake_popen(command, **kwargs):
+                        if len(command) >= 2 and Path(command[1]).name == "aot_cache.py":
+                            created_requests.append(Path(command[2]))
+                            return Mock(pid=1111)
+                        spawned_commands.append(list(command))
+                        spawn_kwargs.append(dict(kwargs))
+                        return fake_child
+
+                    def finish_training(timeout=None):
+                        del timeout
+                        conf = Path(
+                            next(
+                                arg.split("=", 1)[1]
+                                for arg in spawned_commands[0]
+                                if arg.startswith("-XX:AOTConfiguration=")
+                            )
+                        )
+                        conf.write_bytes(b"aot-configuration")
+                        return 0
+
+                    fake_child.wait.side_effect = finish_training
+
+                    with (
+                        patch.object(cli.subprocess, "Popen", side_effect=fake_popen),
+                        patch.object(
+                            cli,
+                            "_build_dev_delegate_invocation",
+                            return_value=([str(java), "-cp", str(jar), "example.Main"], {}),
+                        ),
+                    ):
+                        exit_code = cli._run_with_auto_restart(
+                            project_dir,
+                            run_args=("--project-dir", str(project_dir)),
+                            no_cache=False,
+                            execute=lambda cmd, env=None: 0,
+                            process_runner=cli._spawn_subprocess,
+                            resolver=lambda name: None,
+                            debug_vm=False,
+                            env_overrides=None,
+                            initial_preflight_done=True,
+                            poll_interval=0.25,
+                            debounce_seconds=0.0,
+                            snapshotter=lambda _root: (),
+                            monotonic=lambda: 0.0,
+                            sleep=Mock(side_effect=KeyboardInterrupt),
+                            java_home_provider=None,
+                            local_repository=None,
+                            no_install=True,
+                        )
+            finally:
+                cli._aot_cache_project_dir = previous_project
+
+            self.assertEqual(130, exit_code)
+            self.assertEqual(1, len(spawn_kwargs))
+            self.assertFalse(spawn_kwargs[0].get("creationflags", 0) & 0x200)
+            fake_child.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)
+            self.assertEqual(1, len(created_requests))
+
+            def run_create(command, **_kwargs):
+                if "-XX:AOTMode=create" in command:
+                    cache_arg = next(arg for arg in command if arg.startswith("-XX:AOTCache="))
+                    Path(cache_arg.split("=", 1)[1]).write_bytes(b"aot-cache")
+                    return subprocess.CompletedProcess(command, 0)
+                raise AssertionError(f"unexpected subprocess.run invocation: {command}")
+
+            with patch.object(cli._aot_cache.subprocess, "run", side_effect=run_create):
+                self.assertEqual(0, cli._aot_cache._create(created_requests[0]))
+            caches = list(cache_root.rglob("*.aot"))
+            self.assertEqual(1, len(caches))
+            self.assertEqual(b"aot-cache", caches[0].read_bytes())
+
+            timed_out = Mock(pid=9877, args=[str(java), "-cp", str(jar), "example.Main"])
+            timed_out.poll.side_effect = [None, 1]
+            timed_out.wait.side_effect = [subprocess.TimeoutExpired(str(java), 30), 1]
+            launch = cli._aot_cache.Launch([str(java)], None)
+            conf = root / "timed-out.aotconf"
+            conf.write_bytes(b"partial")
+            launch.training = cli._aot_cache.Training(conf, cache_root / "timed-out.aot", [str(java)], None)
+            managed = cli._aot_cache.ManagedProcess(timed_out, launch)
+            taskkill = subprocess.CompletedProcess(["taskkill"], 0)
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler),
+                patch.object(cli.subprocess, "run", return_value=taskkill) as run_taskkill,
+            ):
+                self.assertTrue(cli._stop_managed_process(managed, interrupted=True))
+            self.assertFalse(conf.exists())
+            run_taskkill.assert_called_once()
 
     def test_packaging_format_from_pyproject_defaults_to_native_wheel(self):
         executed = []
@@ -13534,15 +13659,33 @@ java-version = 25
             root = Path(temp_dir)
             (root / "build" / "pyronaut").mkdir(parents=True)
             (root / "settings.gradle").write_text("", encoding="utf-8")
-            classes_dir = root / "build" / "classes"
+            classes_dir = root / "café" / "build" / "classes"
+            resources_dir = root / "café" / "src" / "main" / "resources"
+            test_resources_dir = root / "café" / "src" / "test" / "resources"
             classes_dir.mkdir(parents=True)
-            escaped_classes = str(classes_dir.resolve()).replace("\\", "\\\\").replace(":", "\\:")
+            resources_dir.mkdir(parents=True)
+            test_resources_dir.mkdir(parents=True)
+            def _escape_prop(path: Path) -> str:
+                return str(path.resolve()).replace("\\", "\\\\").replace(":", "\\:")
             (root / "build" / "pyronaut" / "project-layout.properties").write_text(
-                f"kind=gradle\nclasses={escaped_classes}\n",
-                encoding="iso-8859-1",
+                f"kind=gradle\n"
+                f"classes={_escape_prop(classes_dir)}\n"
+                f"mainResources={_escape_prop(resources_dir)}\n"
+                f"testResources={_escape_prop(test_resources_dir)}\n",
+                encoding="utf-8",
             )
             layout = cli._read_external_layout(root)
-            self.assertEqual({"classes": [str(classes_dir.resolve())]}, layout)
+            self.assertEqual(
+                {
+                    "classes": [str(classes_dir.resolve())],
+                    "mainResources": [str(resources_dir.resolve())],
+                    "testResources": [str(test_resources_dir.resolve())],
+                },
+                layout,
+            )
+            sources = cli._read_pyproject_sources(root)
+            self.assertEqual(str(resources_dir.resolve()), sources.resources_dir)
+            self.assertEqual(str(test_resources_dir.resolve()), sources.test_resources_dir)
 
             props = root / "test-resources.properties"
             props.write_text("server.uri=http\\://localhost\\:54321\nproject.dir=C\\:\\\\app\\\\demo\n", encoding="iso-8859-1")
@@ -13550,6 +13693,44 @@ java-version = 25
                 {"server.uri": "http://localhost:54321", "project.dir": "C:\\app\\demo"},
                 cli._parse_properties_file(props),
             )
+
+    def test_windows_command_line_utf16_limit_spills_supplementary_unicode_characters(self):
+        supplementary_cp = "\U0001f600" * 20000
+        command_line = ["C:\\jdk\\bin\\java.exe", "-cp", supplementary_cp, "example.Main"]
+        # Code point count is well below 32767, but UTF-16 code units exceed 32767.
+        self.assertLess(len(subprocess.list2cmdline(command_line)), cli._WINDOWS_COMMAND_LINE_LIMIT)
+        self.assertGreater(cli._windows_command_line_utf16_length(command_line), cli._WINDOWS_COMMAND_LINE_LIMIT)
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+            patch.object(cli.os, "name", "posix"),
+        ):
+            launched = cli._windows_java_command_argfile(command_line)
+            self.assertIsNotNone(launched)
+            self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+            self.assertTrue(launched[1].startswith("@"))
+            args_file = Path(launched[1][1:])
+            try:
+                content = args_file.read_text(encoding="utf-8")
+                self.assertIn("example.Main", content)
+                self.assertIn("\U0001f600", content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+        native_cp = "\U0001f600" * 4500
+        native_cmd = ["C:\\tools\\pyronaut-dev.cmd", "process", "--classpath", native_cp]
+        self.assertLess(len(subprocess.list2cmdline(native_cmd)), cli._WINDOWS_BATCH_COMMAND_LINE_LIMIT)
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+        ):
+            spilled, options = cli._windows_launch(native_cmd)
+            self.assertEqual({"shell": True}, options)
+            self.assertEqual("process", spilled[1])
+            self.assertTrue(spilled[2].startswith("@"))
 
     @staticmethod
     def _resolver():
