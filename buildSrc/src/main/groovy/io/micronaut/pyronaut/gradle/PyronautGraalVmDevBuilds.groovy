@@ -205,16 +205,21 @@ final class PyronautGraalVmDevBuilds {
         if (!root.isDirectory()) {
             return null
         }
-        File directJava = new File(root, "bin/java")
+        String javaExecutable = isWindows() ? "java.exe" : "java"
+        File directJava = new File(root, "bin/${javaExecutable}")
         if (directJava.isFile()) {
             return root
         }
         try (def paths = Files.find(root.toPath(), 6, { Path path, attributes ->
-            attributes.isRegularFile() && path.fileName.toString() == "java" && path.parent?.fileName?.toString() == "bin"
+            attributes.isRegularFile() && path.fileName.toString() == javaExecutable && path.parent?.fileName?.toString() == "bin"
         })) {
             Path java = paths.findFirst().orElse(null)
             java == null ? null : java.parent.parent.toFile()
         }
+    }
+
+    private static boolean isWindows() {
+        System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")
     }
 
     static void ensureNativeImageLauncherIsUsable(File javaHome) {
@@ -222,8 +227,9 @@ final class PyronautGraalVmDevBuilds {
             return
         }
 
-        File launcher = new File(javaHome, "bin/native-image")
-        File realLauncher = new File(javaHome, "lib/svm/bin/native-image")
+        String nativeImageExecutable = isWindows() ? "native-image.exe" : "native-image"
+        File launcher = new File(javaHome, "bin/${nativeImageExecutable}")
+        File realLauncher = new File(javaHome, "lib/svm/bin/${nativeImageExecutable}")
         if (!realLauncher.isFile() || !realLauncher.canExecute()) {
             return
         }
