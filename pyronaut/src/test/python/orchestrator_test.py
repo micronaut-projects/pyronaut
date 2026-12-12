@@ -13346,6 +13346,102 @@ java-version = 25
         self.assertEqual(1, sum(1 for command, _ in delegated if command == "install"))
         self.assertEqual("test", delegated[-1][0])
 
+    def test_windows_continuous_input_context_reads_keys_via_msvcrt(self):
+        events = iter([True, True, True, False])
+        keys = iter(["\xe0", "H", "\r"])
+        fake_msvcrt = type(
+            "_FakeMsvcrt",
+            (),
+            {
+                "kbhit": staticmethod(lambda: next(events, False)),
+                "getwch": staticmethod(lambda: next(keys)),
+            },
+        )()
+        fake_stdin = type(
+            "_FakeStdin",
+            (),
+            {"isatty": staticmethod(lambda: True), "fileno": staticmethod(lambda: 0)},
+        )()
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.sys, "stdin", fake_stdin),
+            patch.dict(cli.sys.modules, {"msvcrt": fake_msvcrt}),
+        ):
+            with cli._continuous_input_context() as (read_key, interactive):
+                self.assertTrue(interactive)
+                self.assertEqual("\n", read_key(timeout=0.05))
+                self.assertIsNone(read_key(timeout=0.0))
+
+    def test_windows_native_wheel_staging_and_bundled_executable_use_exe_suffix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "pkg"
+            (package / "cli.py").parent.mkdir(parents=True)
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli, "__file__", str(package / "cli.py")),
+            ):
+                bundled = cli._bundled_native_executable("pyronaut-dev")
+                self.assertEqual(package / "tools" / "pyronaut-dev" / "native" / "pyronaut-dev.exe", bundled)
+
+            project = root / "app"
+            (project / "pyproject.toml").parent.mkdir(parents=True)
+            (project / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0"\n', encoding="utf-8")
+            (project / "__pyronaut__" / "classes").mkdir(parents=True)
+            (project / "__pyronaut__" / "native").mkdir(parents=True)
+            (project / "__pyronaut__" / "native" / "demo.exe").write_bytes(b"exe")
+            staging = root / "staging"
+            with patch.object(cli.sys, "platform", "win32"):
+                cli._prepare_build_wheel_staging(
+                    project_dir=project,
+                    staging_dir=staging,
+                    project_name="demo",
+                    project_version="1.0",
+                    mode="native",
+                    main_class="demo.App",
+                    runner_executable=None,
+                )
+            launcher_pkg = cli._launcher_package_name("demo")
+            self.assertTrue((staging / launcher_pkg / "app" / "__pyronaut__" / "native" / "demo.exe").is_file())
+            launcher = (staging / launcher_pkg / "launcher.py").read_text(encoding="utf-8")
+            self.assertIn("'demo.exe'", launcher)
+
+    def test_stage_manifest_artifacts_writes_posix_paths_for_docker_compatibility(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "app"
+            pyronaut_dir = root / "context" / "__pyronaut__"
+            pyronaut_dir.mkdir(parents=True)
+            jar = root / "repo" / "example-1.0.jar"
+            jar.parent.mkdir(parents=True)
+            jar.write_bytes(b"jar")
+            source = project / "__pyronaut__" / "resolved-runtime-dependencies"
+            source.parent.mkdir(parents=True)
+            source.write_text(f"{jar}\n", encoding="utf-8")
+            target = pyronaut_dir / "resolved-runtime-dependencies"
+            cli._stage_manifest_artifacts(
+                source=source,
+                target=target,
+                project_dir=project,
+                pyronaut_dir=pyronaut_dir,
+            )
+            lines = target.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(1, len(lines))
+            self.assertNotIn("\\", lines[0])
+            self.assertTrue(lines[0].startswith("__pyronaut__/m2-repository/"))
+
+    def test_helper_subprocess_wrappers_route_batch_commands_through_windows_launch(self):
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["cmd.bat"], {"shell": True})) as wl,
+            patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(["cmd.bat"], 0, "ok", "")) as run,
+        ):
+            code, out, err = cli._capture_subprocess(["cmd.bat", "--version"])
+            self.assertEqual((0, "ok", ""), (code, out, err))
+            code2, out2, err2 = cli._doctor_capture(["cmd.bat", "--version"], timeout=5)
+            self.assertEqual((0, "ok", ""), (code2, out2, err2))
+        self.assertEqual(2, wl.call_count)
+        self.assertTrue(all(call.kwargs.get("shell") is True for call in run.call_args_list))
+
     @staticmethod
     def _resolver():
         def resolve(command_name):

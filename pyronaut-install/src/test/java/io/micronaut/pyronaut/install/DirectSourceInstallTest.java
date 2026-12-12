@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -287,6 +289,10 @@ final class DirectSourceInstallTest {
 
     @Test
     void expandsGlobsAndCalculatesJavaPackageRoots(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeFalse(
+            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows"),
+            "Windows Path.of rejects literal '*' wildcard characters"
+        );
         Path project = tempDir.resolve("glob-project");
         Path sources = project.resolve("example");
         Path localRepository = tempDir.resolve("glob-maven-local");
@@ -348,10 +354,12 @@ final class DirectSourceInstallTest {
         missing.sources = List.of(Path.of("Missing.java"));
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), missing.call());
 
-        PyronautInstallMain unmatchedGlob = new PyronautInstallMain();
-        unmatchedGlob.projectDir = project;
-        unmatchedGlob.sources = List.of(Path.of("*.java"));
-        assertEquals(InstallExitCode.CONFIG_ERROR.code(), unmatchedGlob.call());
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            PyronautInstallMain unmatchedGlob = new PyronautInstallMain();
+            unmatchedGlob.projectDir = project;
+            unmatchedGlob.sources = List.of(Path.of("*.java"));
+            assertEquals(InstallExitCode.CONFIG_ERROR.code(), unmatchedGlob.call());
+        }
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
