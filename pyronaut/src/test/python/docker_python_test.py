@@ -73,14 +73,20 @@ class DockerPythonTest(unittest.TestCase):
     def test_local_package_cannot_copy_symlinks_outside_workspace(self):
         (self.root / "private.txt").write_text("private")
         (self.project / "library").mkdir()
-        (self.project / "library/secret.txt").symlink_to(self.root / "private.txt")
+        try:
+            (self.project / "library/secret.txt").symlink_to(self.root / "private.txt")
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"symlink creation is unavailable: {exc}")
         (self.project / "requirements.txt").write_text("./library\n")
         with self.assertRaisesRegex(RuntimeError, "outside the project/workspace"):
             cli._stage_python_package_inputs(self.project, self.context / "inputs", uv=False)
 
     def test_requirements_symlink_keeps_its_declared_name(self):
         (self.project / "runtime.txt").write_text('idna\n', encoding="utf-8")
-        (self.project / "requirements.txt").symlink_to('runtime.txt')
+        try:
+            (self.project / "requirements.txt").symlink_to('runtime.txt')
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"symlink creation is unavailable: {exc}")
         target = self.context / "inputs"
         cli._stage_python_package_inputs(self.project, target, uv=False)
         self.assertEqual('idna\n', (target / "requirements.txt").read_text())
@@ -174,7 +180,7 @@ class DockerPythonTest(unittest.TestCase):
         with self.installer_patches() as run:
             python_packages.install(self.project, ["packaging==25.0"], uv=False)
         args = run.call_args.args[0]
-        self.assertEqual([str(self.root / "venv/bin/python"), "-m", "pip", "install"], args[:4])
+        self.assertEqual([str(python_packages._venv_python(self.root / "venv")), "-m", "pip", "install"], args[:4])
         self.assertIn("requirements.txt", args)
         self.assertIn("packaging==25.0", args)
         self.assertNotIn("requirements-test.txt", args)
@@ -186,9 +192,19 @@ class DockerPythonTest(unittest.TestCase):
         command = run.call_args.args[0]
         for argument in ("--locked", "--no-dev", "--no-default-groups", "--no-editable", "--no-install-project"):
             self.assertIn(argument, command)
-        self.assertEqual(["--python", str(self.root / "venv/bin/python")], command[-2:])
+        self.assertEqual(["--python", str(python_packages._venv_python(self.root / "venv"))], command[-2:])
         self.assertEqual(str(self.root / "venv"), run.call_args.kwargs["env"]["UV_PROJECT_ENVIRONMENT"])
         self.assertEqual("never", run.call_args.kwargs["env"]["UV_PYTHON_DOWNLOADS"])
+
+    def test_windows_venv_python_resolves_python_or_graalpy_executable(self):
+        for name in ("python.exe", "graalpy.exe"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                venv = Path(temporary)
+                scripts = venv / "Scripts"
+                scripts.mkdir()
+                executable = scripts / name
+                executable.touch()
+                self.assertEqual(executable, python_packages._venv_python(venv))
 
     def test_installer_failure_is_not_ignored(self):
         with self.installer_patches() as run:
@@ -207,6 +223,7 @@ class DockerPythonTest(unittest.TestCase):
             self.assertEqual(installation, python_packages.provision())
             cli._download_and_install_graalpy.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "ldd and Linux shared-library paths are Linux-specific")
     def test_runtime_libraries_keep_the_base_images_glibc(self):
         library = self.root / "libstdc++.so.6"
         library.write_text("C++ runtime", encoding="utf-8")
@@ -229,7 +246,16 @@ class DockerPythonTest(unittest.TestCase):
             stack.enter_context(patch.object(cli, "_download_and_install_graalpy", return_value=installation))
             stack.enter_context(patch.object(cli, "_data_home", return_value=self.root))
             stack.enter_context(patch.object(cli, "_virtualenv_is_graalpy", return_value=True))
-            yield stack.enter_context(patch.object(python_packages.subprocess, "run"))
+            run = stack.enter_context(patch.object(python_packages.subprocess, "run"))
+
+            def create_fake_venv(command, **kwargs):
+                if command[1:3] == ["-m", "venv"]:
+                    executable = Path(command[-1]) / "Scripts" / "python.exe" if os.name == "nt" else Path(command[-1]) / "bin" / "python"
+                    executable.parent.mkdir(parents=True, exist_ok=True)
+                    executable.touch()
+
+            run.side_effect = create_fake_venv
+            yield run
 
 
 @unittest.skipUnless(os.environ.get("PYRONAUT_DOCKER_PYTHON_E2E") == "true",

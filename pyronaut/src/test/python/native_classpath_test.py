@@ -117,7 +117,10 @@ class NativeClasspathTest(unittest.TestCase):
             artifact.parent.mkdir(parents=True)
             source = root / "source-built.jar"
             source.write_bytes(b"source-built")
-            artifact.symlink_to(source)
+            try:
+                artifact.symlink_to(source)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             settings = self._report(root, [("org.graalvm.example", "language", "1.0", "jar", "", artifact, "1.0")])
             manifest = root / "resolved-runtime-dependencies"
             manifest.write_text(str(artifact) + "\n", encoding="utf-8")
@@ -209,9 +212,9 @@ class NativeClasspathTest(unittest.TestCase):
                 expected = hashlib.sha256(
                     str(settings.parent.resolve()).encode("utf-8")
                     + b"\0"
-                    + settings_contents.encode("utf-8")
+                    + settings.read_bytes()
                     + b"\0"
-                    + lock_contents.encode("utf-8")
+                    + lock.read_bytes()
                 ).hexdigest()
                 self.assertEqual(expected, cli._maven_settings_fingerprint())
                 lock.write_text(lock_contents + "# changed\n", encoding="utf-8")
@@ -227,7 +230,10 @@ class NativeClasspathTest(unittest.TestCase):
             entry = "\t".join(("maven", "org.graalvm.example", "language", "1.2-SNAPSHOT", "jar", "", "language-1.2-SNAPSHOT.jar"))
             normalized = root / "repository/org/graalvm/example/language/1.2-SNAPSHOT/language-1.2-SNAPSHOT.jar"
             normalized.parent.mkdir(parents=True)
-            normalized.symlink_to(artifact)
+            try:
+                normalized.symlink_to(artifact)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             report = root / "verified-maven-artifacts.json"
             parsed = json.loads(report.read_text(encoding="utf-8"))
             parsed["artifacts"][0]["file"] = str(normalized.absolute())

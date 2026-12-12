@@ -39,6 +39,19 @@ cli = importlib.util.module_from_spec(_CLI_SPEC)
 _CLI_SPEC.loader.exec_module(cli)
 
 
+def _fake_project_venv(project_dir: Path) -> tuple[Path, Path]:
+    windows = os.name == "nt"
+    venv_bin = project_dir / ".venv" / ("Scripts" if windows else "bin")
+    venv_python = venv_bin / ("python.bat" if windows else "python")
+    venv_bin.mkdir(parents=True, exist_ok=True)
+    if windows:
+        venv_python.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    else:
+        venv_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        venv_python.chmod(0o755)
+    return venv_bin, venv_python
+
+
 class OrchestratorTest(unittest.TestCase):
     _RUN_MAIN = "io.micronaut.pyronaut.run.PyronautRunMain"
     _TEST_MAIN = "io.micronaut.pyronaut.test.PyronautTestMain"
@@ -514,26 +527,29 @@ class OrchestratorTest(unittest.TestCase):
                 executed,
             )
 
-    def test_project_commands_are_supported_on_windows_with_native_launcher(self):
+    def test_project_commands_are_supported_on_windows(self):
         executed = []
-        with patch.dict(os.environ, {"PYRONAUT_DEV_NATIVE_EXECUTABLE": "C:/pyronaut-dev.cmd"}):
-            exit_code = cli.run(
-                ["install", "--project-dir", "C:/demo"],
-                runner=lambda command_line: executed.append(command_line) or 0,
-                resolver=self._resolver(),
-                platform_name="win32",
-            )
+        exit_code = cli.run(
+            ["install", "--project-dir", "C:/demo"],
+            runner=lambda command_line: executed.append(command_line) or 0,
+            resolver=self._resolver(),
+            platform_name="win32",
+            java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+        )
 
         self.assertEqual(cli.SUCCESS, exit_code)
         self.assertEqual([["/tmp/pyronaut-install", "--project-dir", "C:/demo"]], executed)
 
-    def test_windows_project_commands_require_native_launcher(self):
-        exit_code = cli.run(["install"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="win32")
-        self.assertEqual(cli.PLATFORM_UNSUPPORTED, exit_code)
-
-    def test_setup_remains_unsupported_on_windows(self):
-        exit_code = cli.run(["setup"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="win32")
-        self.assertEqual(cli.PLATFORM_UNSUPPORTED, exit_code)
+    def test_setup_dispatches_on_windows(self):
+        with patch.object(cli, "_run_setup", return_value=cli.SUCCESS) as setup:
+            exit_code = cli.run(
+                ["setup"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="win32",
+            )
+        self.assertEqual(cli.SUCCESS, exit_code)
+        setup.assert_called_once()
 
     def test_windows_batch_launchers_use_command_shell(self):
         with patch.object(cli.sys, "platform", "win32"):
@@ -1536,6 +1552,7 @@ class OrchestratorTest(unittest.TestCase):
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
                 )
 
         self.assertEqual(0, exit_code)
@@ -2026,6 +2043,25 @@ class OrchestratorTest(unittest.TestCase):
             native = ["/tools/pyronaut-dev", long_property, "install"]
             self.assertEqual((native, {}), cli._windows_launch(native))  # noqa: SLF001
 
+    def test_windows_launch_spills_long_direct_java_command_to_argfile(self):
+        long_cp = ";".join(f"C:\\m2\\dep-{i}\\dep-{i}.jar" for i in range(1500))
+        command_line = ["C:\\jdk\\bin\\java.exe", "-Dmicronaut.environments=dev", "-cp", long_cp, "example.Application"]
+        with patch.object(cli.sys, "platform", "win32"):
+            launched, options = cli._windows_launch(command_line)
+        self.assertEqual({}, options)
+        self.assertEqual(2, len(launched))
+        self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+        self.assertTrue(launched[1].startswith("@"))
+        args_file = Path(launched[1][1:])
+        try:
+            content = args_file.read_text(encoding="utf-8")
+            self.assertIn('"-Dmicronaut.environments=dev"', content)
+            self.assertIn('"-cp"', content)
+            self.assertIn("example.Application", content)
+            self.assertIn("C:\\\\m2\\\\dep-0\\\\dep-0.jar", content)
+        finally:
+            args_file.unlink(missing_ok=True)
+
     def test_windows_gradle_launchers_use_java_argfile_without_changing_options_or_arguments(self):
         commands = ("install", "processor", "validate-config", "run", "test", "native-build")
         wrappers = (
@@ -2251,7 +2287,10 @@ public class LauncherProbe {
             resolved_jar = root / "repository" / "runtime.jar"
             resolved_jar.parent.mkdir(parents=True)
             resolved_jar.write_text("shared", encoding="utf-8")
-            shared_jar.symlink_to(resolved_jar)
+            try:
+                shared_jar.symlink_to(resolved_jar)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             target = root / "context" / "tools" / "pyronaut-run"
 
             cli._stage_delegate_distribution(str(executable), target)  # noqa: SLF001
@@ -6136,10 +6175,7 @@ additional-test-resources = ["test-fixtures"]
                 with tempfile.TemporaryDirectory() as temp_dir:
                     project_dir = Path(temp_dir) / f"{command}-with-venv"
                     expected_project_dir = project_dir.resolve()
-                    venv_bin = project_dir / ".venv" / "bin"
-                    venv_bin.mkdir(parents=True, exist_ok=True)
-                    venv_python = venv_bin / "python"
-                    venv_python.write_text("", encoding="utf-8")
+                    venv_bin, venv_python = _fake_project_venv(project_dir)
                     (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
                     if command == "test":
                         (project_dir / "__pyronaut__" / "test-classes").mkdir(parents=True, exist_ok=True)
@@ -6148,8 +6184,10 @@ additional-test-resources = ["test-fixtures"]
                     # on the host providing one on PATH=/usr/bin.
                     java_home = Path(temp_dir) / "graalvm-jdk-25"
                     (java_home / "bin").mkdir(parents=True)
-                    (java_home / "bin" / "java").write_text("", encoding="utf-8")
-                    (java_home / "bin" / "java").chmod(0o755)
+                    java = java_home / "bin" / ("java.exe" if os.name == "nt" else "java")
+                    java.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    if os.name != "nt":
+                        java.chmod(0o755)
 
                     def runner_with_env(command_line, env):
                         executed.append((command_line, env))
@@ -6173,12 +6211,12 @@ additional-test-resources = ["test-fixtures"]
                 assert isinstance(env, dict)
                 self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
                 self.assertEqual(
-                    str(expected_project_dir / ".venv" / "bin" / "python"),
+                    str(venv_python),
                     env.get("PYRONAUT_PYTHON_EXECUTABLE"),
                 )
                 self.assertNotIn("PYTHONHOME", env)
                 self.assertTrue(
-                    env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep)
+                    env.get("PATH", "").startswith(str(venv_bin) + os.pathsep)
                 )
 
     def test_native_test_delegation_activates_project_virtualenv(self):
@@ -6189,18 +6227,16 @@ additional-test-resources = ["test-fixtures"]
             cache_dir = project_dir / "__pyronaut__"
             (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
             (cache_dir / "test-classes").mkdir(parents=True, exist_ok=True)
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            venv_python = venv_bin / "python"
-            venv_python.write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
             self._write_manifests(project_dir)
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut.test]\nmode = \"native\"\n",
                 encoding="utf-8",
             )
-            native_test = Path(temp_dir) / "pyronaut-test"
-            native_test.write_text("", encoding="utf-8")
-            native_test.chmod(0o755)
+            native_test = Path(temp_dir) / ("pyronaut-test.exe" if os.name == "nt" else "pyronaut-test")
+            native_test.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+            if os.name != "nt":
+                native_test.chmod(0o755)
 
             def runner_with_env(command_line, env):
                 executed.append((command_line, env))
@@ -6225,11 +6261,11 @@ additional-test-resources = ["test-fixtures"]
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_pyronaut_dev_native_test_delegation_activates_project_virtualenv(self):
         executed = []
@@ -6239,10 +6275,7 @@ additional-test-resources = ["test-fixtures"]
             cache_dir = project_dir / "__pyronaut__"
             (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
             (cache_dir / "test-classes").mkdir(parents=True, exist_ok=True)
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            venv_python = venv_bin / "python"
-            venv_python.write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
             self._write_manifests(project_dir)
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut.toolchain]\n"
@@ -6251,9 +6284,10 @@ additional-test-resources = ["test-fixtures"]
                 "enabled = false\n",
                 encoding="utf-8",
             )
-            native_dev = Path(temp_dir) / "pyronaut-dev"
-            native_dev.write_text("", encoding="utf-8")
-            native_dev.chmod(0o755)
+            native_dev = Path(temp_dir) / ("pyronaut-dev.exe" if os.name == "nt" else "pyronaut-dev")
+            native_dev.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+            if os.name != "nt":
+                native_dev.chmod(0o755)
 
             def runner_with_env(command_line, env):
                 executed.append((command_line, env))
@@ -6278,11 +6312,11 @@ additional-test-resources = ["test-fixtures"]
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_build_does_not_orchestrate_test_resources_lifecycle(self):
         executed = []
@@ -7563,6 +7597,7 @@ additional-test-resources = ["test-fixtures"]
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm",
                 )
 
         self.assertEqual(0, exit_code, stderr.getvalue())
@@ -8720,6 +8755,24 @@ additional-test-resources = ["test-fixtures"]
 
         self.assertFalse(cli._stop_managed_process(BrokenProcess()))
 
+    def test_windows_stop_managed_process_kills_the_process_tree(self):
+        process = Mock(pid=4321)
+        process.poll.return_value = None
+        taskkill = subprocess.CompletedProcess(["taskkill"], 0)
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.signal, "CTRL_BREAK_EVENT", 123, create=True),
+            patch.object(cli.subprocess, "run", return_value=taskkill) as run,
+        ):
+            self.assertTrue(cli._stop_managed_process(process))
+        process.send_signal.assert_called_once_with(123)
+        run.assert_called_once_with(
+            ["taskkill", "/F", "/T", "/PID", "4321"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
     def test_packaging_format_from_pyproject_defaults_to_native_wheel(self):
         executed = []
 
@@ -9802,6 +9855,66 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(1, counts["gradle"])
         self.assertEqual(1, counts["download"])
 
+    def test_windows_graalvm_zip_is_installed_and_reused_from_sdks(self):
+        archive_root = "graalvm-windows-bundle"
+        nested_home = "graalvm-jdk-25.0.3_windows-x64_bin"
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as archive:
+            archive.writestr(f"{archive_root}/{nested_home}/bin/java.exe", b"java")
+            archive.writestr(f"{archive_root}/{nested_home}/bin/native-image.exe", b"native-image")
+            archive.writestr(
+                f"{archive_root}/{nested_home}/release",
+                'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Oracle Corporation"\n',
+            )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            jdks_root = Path(temp_dir) / ".pyronaut" / "sdks"
+            commands = []
+
+            def fake_java_version(command, **_kwargs):
+                commands.append(command)
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="",
+                    stderr='java version "25.0.3"\nJava(TM) SE Runtime Environment Oracle GraalVM 25.0.3\n',
+                )
+
+            with (
+                patch.object(cli, "sys", wraps=cli.sys) as windows_sys,
+                patch.object(cli.subprocess, "run", side_effect=fake_java_version),
+                patch.object(cli, "_graalvm_jdks_root", return_value=jdks_root),
+                patch.object(cli, "_legacy_graalvm_jdks_root", return_value=jdks_root / "legacy"),
+                patch.object(cli, "_read_env", return_value=None),
+                patch.object(cli, "_install_with_sdkman", return_value=None),
+                patch.object(cli, "_find_with_jenv", return_value=None),
+                patch.object(cli, "_find_with_gradle_jdks", return_value=None),
+                patch.object(
+                    cli,
+                    "_resolve_graalvm_archive_url",
+                    return_value="https://example.invalid/graalvm-windows.zip",
+                ),
+                patch.object(
+                    cli,
+                    "_download_graalvm_archive",
+                    side_effect=lambda _url, destination: Path(destination).write_bytes(payload.getvalue()),
+                ) as download,
+                patch.object(cli, "_provisioned_graalvm_home", None),
+            ):
+                windows_sys.platform = "win32"
+                first = cli._ensure_graalvm_java_home()
+                cli._provisioned_graalvm_home = None
+                second = cli._ensure_graalvm_java_home()
+
+            expected_home = jdks_root / nested_home
+            self.assertEqual(str(expected_home), first)
+            self.assertEqual(first, second)
+            self.assertTrue((expected_home / "bin" / "native-image.exe").is_file())
+            self.assertTrue((expected_home / "release").is_file())
+            self.assertEqual(1, download.call_count)
+            self.assertTrue(commands)
+            self.assertTrue(all(Path(command[0]).name == "java.exe" for command in commands))
+
     def test_release_tagged_toolchain_rejects_untagged_local_graalvm(self):
         metadata = cli._GraalVmMetadata("25.0.3", 25, "ee")
         spec = cli._ToolchainSpec("ee", None, 25, "jdk-25e1-25.0.3-ea.32", None, True)
@@ -10470,8 +10583,38 @@ java-version = 25
         self.assertEqual(("linux", "amd64"), cli._native_image_platform(platform_name="Linux", machine_name="x86_64"))
         self.assertEqual(("linux", "aarch64"), cli._native_image_platform(platform_name="linux", machine_name="arm64"))
         self.assertEqual(("macos", "aarch64"), cli._native_image_platform(platform_name="Darwin", machine_name="aarch64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="win32", machine_name="AMD64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="Windows", machine_name="x86_64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="windows-amd64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="windows-x86_64"))
         with self.assertRaises(RuntimeError):
-            cli._native_image_platform(platform_name="Windows", machine_name="x86_64")
+            cli._native_image_platform(platform_name="Windows", machine_name="aarch64")
+        with self.assertRaises(RuntimeError):
+            cli._native_image_platform(platform_name="freebsd", machine_name="x86_64")
+
+    def test_native_image_archive_preserves_windows_executable_and_skips_chmod(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive_path = root / "pyronaut-dev-windows-amd64.tar.gz"
+            payload = b"native Windows executable"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                member = tarfile.TarInfo("pyronaut-dev.exe")
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+            executable = root / "bundle" / "pyronaut-dev.exe"
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(Path, "chmod", side_effect=AssertionError("chmod called on Windows")),
+            ):
+                cli._extract_native_image_archive(archive_path, executable, "pyronaut-dev")
+            self.assertEqual(payload, executable.read_bytes())
+            with patch.object(cli, "_data_home", return_value=root):
+                self.assertEqual(
+                    root / "bin" / "1.2.3" / "windows-amd64" / "pyronaut-dev.exe",
+                    cli._native_image_cache_path(
+                        "pyronaut-dev", version="1.2.3", os_segment="windows", arch="amd64"
+                    ),
+                )
 
     def test_create_sdk_platform_maps_published_native_archives(self):
         self.assertEqual(("darwin", "amd64", "mn"), cli._create_sdk_platform("darwin", "x86_64"))
@@ -10493,9 +10636,18 @@ java-version = 25
             other_bin.parent.mkdir(parents=True)
             other_bin.write_text("#!/bin/sh\necho 'Micronaut Version: 5.1.3'\n", encoding="utf-8")
             other_bin.chmod(0o755)
-            (exact.parent.parent.parent / "current").symlink_to(other)
+            try:
+                (exact.parent.parent.parent / "current").symlink_to(other)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
-                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False):
+                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", side_effect=lambda command: (
+                        0,
+                        "Micronaut Version: 5.2.0\n" if "5.2.0" in command[0] else "Micronaut Version: 5.1.3\n",
+                        "",
+                    )):
                 self.assertEqual(exact, cli._ensure_micronaut_launch("5.2.0", platform_name="darwin"))
 
     def test_create_sdk_reuses_pyronaut_cache_and_does_not_download_snapshot(self):
@@ -10507,6 +10659,8 @@ java-version = 25
             cached.chmod(0o755)
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
                     patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", return_value=(0, "Micronaut Version: 5.2.0-SNAPSHOT\n", "")), \
                     patch.object(cli, "_download_url_with_progress", side_effect=AssertionError("downloaded cached SDK")):
                 self.assertEqual(cached, cli._ensure_micronaut_launch("5.2.0-SNAPSHOT", platform_name="linux"))
 
@@ -10531,7 +10685,10 @@ java-version = 25
                     archive.writestr("mn-linux-amd64-v5.2.0/LICENSE", "license")
 
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
-                    patch.object(cli, "_download_url_with_progress", side_effect=download), redirect_stderr(io.StringIO()) as stderr:
+                    patch.object(cli, "_download_url_with_progress", side_effect=download), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", return_value=(0, "Micronaut Version: 5.2.0\n", "")), \
+                    redirect_stderr(io.StringIO()) as stderr:
                 executable = cli._ensure_micronaut_launch("5.2.0", platform_name="linux")
 
             self.assertEqual(1, len(downloaded))
@@ -10540,8 +10697,9 @@ java-version = 25
                 downloaded[0][0],
             )
             self.assertEqual("Downloading Micronaut Launch SDK", downloaded[0][1])
-            self.assertEqual("Micronaut Version: 5.2.0", subprocess.check_output([str(executable), "--version"], text=True).strip())
-            self.assertTrue(executable.stat().st_mode & 0o111)
+            self.assertTrue(executable.is_file())
+            if os.name != "nt":
+                self.assertTrue(executable.stat().st_mode & 0o111)
             self.assertTrue((executable.parent.parent / "LICENSE").is_file())
             self.assertIn("Project Creation Tooling is being installed", stderr.getvalue())
 
@@ -10853,6 +11011,7 @@ java-version = 25
                 runner_with_env=runner_with_env,
                 resolver=self._resolver(),
                 platform_name="linux",
+                java_home_provider=lambda: "/tmp/graalvm-jdk-25",
             )
 
         self.assertEqual(0, exit_code)
@@ -10899,9 +11058,7 @@ java-version = 25
             project_dir.mkdir(parents=True, exist_ok=True)
             self._write_test_resources_enabled(project_dir, enabled=False)
             expected_project_dir = project_dir.resolve()
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            (venv_bin / "python").write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
 
             with patch.dict(os.environ, {"PATH": "/usr/bin", "PYTHONHOME": "/tmp/python-home"}, clear=False):
                 exit_code = cli.run(
@@ -10909,6 +11066,7 @@ java-version = 25
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
                 )
 
         self.assertEqual(0, exit_code)
@@ -10918,11 +11076,11 @@ java-version = 25
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_tui_interactive_uses_native_run_toolchain(self):
         executed = []
@@ -12120,7 +12278,7 @@ java-version = 25
             (package / "version.properties").write_text("pyronaut=1.2.3\n", encoding="utf-8")
 
             cache = root / "home" / ".pyronaut" / "tools" / "1.2.3" / "current"
-            executable = cache / "tools" / "pyronaut-run" / "bin" / "pyronaut-run"
+            executable = cache / "tools" / "pyronaut-run" / "bin" / cli._launcher_file_name("pyronaut-run")
             executable.parent.mkdir(parents=True)
             executable.write_text("#!/bin/sh\n", encoding="utf-8")
             artifact = cache / "tools" / "shared" / "lib" / "micronaut-pyronaut-run-1.0.jar"
@@ -12146,10 +12304,72 @@ java-version = 25
                 artifact.unlink()
                 corrupt = root / "corrupt.jar"
                 corrupt.write_bytes(b"corrupt")
-                artifact.symlink_to(corrupt)
+                try:
+                    artifact.symlink_to(corrupt)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"symlink creation is unavailable: {exc}")
                 self.assertIsNone(cli._resolved_tool_executable("pyronaut-run"))
                 artifact.unlink()
                 self.assertIsNone(cli._resolved_tool_executable("pyronaut-run"))
+
+    def test_resolved_tools_cache_complete_handles_java_properties_escaped_windows_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "package"
+            tools = package / "tools"
+            descriptor = tools / "pyronaut-run" / "bin" / "pyronaut-tool-classpath.tsv"
+            descriptor.parent.mkdir(parents=True)
+            descriptor.write_text(
+                "maven\tcom.example\tlib\t1.0\tjar\t\tlib-1.0.jar\n",
+                encoding="utf-8",
+            )
+            local_repository = root / "m2" / "repository"
+            source_jar = local_repository / "com" / "example" / "lib" / "1.0" / "lib-1.0.jar"
+            source_jar.parent.mkdir(parents=True)
+            source_jar.write_bytes(b"jar-bytes")
+
+            digest = hashlib.sha256()
+            digest.update(b"pyronaut-run\0")
+            digest.update(descriptor.read_bytes())
+            digest.update(b"\0")
+            descriptor_sha256 = digest.hexdigest()
+
+            (tools / "tool-runtime.properties").write_text(
+                f"sdk.version=1.2.3\ndescriptor.sha256={descriptor_sha256}\n",
+                encoding="iso-8859-1",
+            )
+
+            cache = root / "home" / ".pyronaut" / "tools" / "1.2.3" / "current"
+            bat_executable = cache / "tools" / "pyronaut-run" / "bin" / "pyronaut-run.bat"
+            bat_executable.parent.mkdir(parents=True)
+            bat_executable.write_text("@echo off\r\n", encoding="utf-8")
+            cached_jar = cache / "tools" / "shared" / "lib" / "lib-1.0.jar"
+            cached_jar.parent.mkdir(parents=True)
+            cached_jar.write_bytes(b"jar-bytes")
+
+            escaped_local_repo = str(local_repository).replace("\\", "\\\\").replace(":", "\\:")
+            (cache / "tool-runtime.properties").write_text(
+                f"sdk.version=1.2.3\n"
+                f"descriptor.sha256={descriptor_sha256}\n"
+                f"local.repository={escaped_local_repo}\n",
+                encoding="iso-8859-1",
+            )
+
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli.os, "name", "nt"),
+                patch.object(cli, "__file__", str(package / "cli.py")),
+                patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
+                patch.object(cli, "_data_home", return_value=root / "home" / ".pyronaut"),
+                patch.object(cli, "_maven_verification", return_value=None),
+                patch.object(cli, "_maven_settings_fingerprint", return_value=""),
+            ):
+                self.assertTrue(cli._resolved_tools_cache_complete(cache, tools, "1.2.3"))
+                self.assertEqual(bat_executable, cli._resolved_tool_executable("pyronaut-run"))
+                self.assertEqual(
+                    {"pyronaut-run": str(bat_executable.resolve())},
+                    cli._resolved_tool_executables(cache),
+                )
 
     def test_setup_repositories_default_to_maven_central_and_snapshots_for_snapshot_sdk(self):
         with (
@@ -12211,7 +12431,7 @@ java-version = 25
 
         self.assertEqual(cli._SETUP_REQUIRED_MESSAGE + "\n", stderr.getvalue())
 
-    def test_setup_provisions_all_components_and_publishes_validated_manifest(self):
+    def test_setup_provisions_all_components_and_publishes_windows_manifest(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             home = root / "home"
@@ -12223,7 +12443,9 @@ java-version = 25
                 "sdk.version=1.2.3\ndescriptor.sha256=tool-hash\n", encoding="utf-8"
             )
             tool_root = home / ".pyronaut" / "tools" / "1.2.3" / "current"
-            tool_executable = tool_root / "tools" / "pyronaut-run" / "bin" / "pyronaut-run"
+            tool_executable = (
+                tool_root / "tools" / "pyronaut-run" / "bin" / cli._launcher_file_name("pyronaut-run")
+            )
             tool_executable.parent.mkdir(parents=True)
             tool_executable.write_text("#!/bin/sh\n", encoding="utf-8")
             tool_executable.chmod(0o755)
@@ -12246,18 +12468,19 @@ java-version = 25
                     "pyronaut-dev/lib/control-panel" if kind == "control-panel" else "shared/lib"
                 ) / filename
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.symlink_to(source)
+                shutil.copy2(source, destination)
             tool_descriptor.write_text("\n".join(descriptor_entries) + "\n", encoding="utf-8")
+            escaped_local_repository = str(local_repository).replace("\\", "\\\\").replace(":", "\\:")
             (tool_root / "tool-runtime.properties").write_text(
-                f"sdk.version=1.2.3\ndescriptor.sha256=tool-hash\nlocal.repository={local_repository}\n",
+                f"sdk.version=1.2.3\ndescriptor.sha256=tool-hash\nlocal.repository={escaped_local_repository}\n",
                 encoding="utf-8",
             )
 
-            installer = root / "pyronaut-install"
-            installer.write_text("#!/bin/sh\n", encoding="utf-8")
+            installer = root / cli._launcher_file_name("pyronaut-install")
+            installer.write_text("@echo off\n", encoding="utf-8")
             installer.chmod(0o755)
             java_home = root / "graalvm"
-            java = java_home / "bin" / "java"
+            java = cli._graalvm_bin_executable(java_home, "java")
             java.parent.mkdir(parents=True)
             java.write_text("#!/bin/sh\n", encoding="utf-8")
             java.chmod(0o755)
@@ -12274,11 +12497,11 @@ java-version = 25
                     [("com.example", f"{image_name}-compiler", "1.0", f"{image_name}-compiler-1.0.jar")],
                 )[0].resolve()
 
-            manifest_path = home / ".pyronaut" / "setup" / "1.2.3" / "linux-amd64" / "setup.json"
+            manifest_path = home / ".pyronaut" / "setup" / "1.2.3" / "windows-amd64" / "setup.json"
             expectation = {
                 "schemaVersion": 1,
                 "sdkVersion": "1.2.3",
-                "platform": "linux-amd64",
+                "platform": "windows-amd64",
                 "localRepository": str((home / ".m2" / "repository").resolve()),
                 "repositories": ["mavenCentral", cli._SONATYPE_SNAPSHOTS_REPOSITORY],
                 "sdkDescriptorSha256": "sdk-hash",
@@ -12294,7 +12517,7 @@ java-version = 25
             provisioning_order = []
             graalpy_home = home / ".pyronaut" / "sdks" / "graalpy3.13-25.4.4"
             graalpy = cli._GraalPyInstallation(
-                executable=graalpy_home / "bin" / "graalpy",
+                executable=graalpy_home / "bin" / "graalpy.exe",
                 home=graalpy_home,
                 site_packages=str(graalpy_home / "lib" / "python3.13" / "site-packages"),
                 version_line="GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)",
@@ -12328,7 +12551,10 @@ java-version = 25
             stderr = io.StringIO()
             with (
                 patch.object(cli, "__file__", str(package / "cli.py")),
-                patch.object(cli, "_setup_manifest_path", return_value=manifest_path),
+                patch.object(cli, "_native_image_platform", return_value=("windows", "amd64")),
+                patch.object(cli, "_data_home", return_value=home / ".pyronaut"),
+                patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
+                patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()),
                 patch.object(cli, "_setup_expectation", return_value=expectation),
                 patch.object(cli, "_read_valid_setup_manifest", side_effect=RuntimeError("missing")),
                 patch.object(cli, "_ensure_graalvm_java_home", side_effect=provision_jdk),
@@ -12388,6 +12614,7 @@ java-version = 25
                     patch.object(cli, "__file__", str(package / "cli.py")),
                     patch.object(cli, "_setup_manifest_path", return_value=manifest_path),
                     patch.object(cli, "_setup_expectation", return_value=expectation),
+                    patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
                     patch.object(cli, "_read_graalvm_metadata", return_value=metadata),
                     patch.object(cli, "_ensure_graalvm_java_home", side_effect=AssertionError("setup cache hit provisioned a JDK")),
                     patch("pathlib.Path.home", return_value=home),
@@ -12397,8 +12624,7 @@ java-version = 25
                     return cli._read_valid_setup_manifest([])
 
             graalpy.executable.parent.mkdir(parents=True)
-            graalpy.executable.write_text("#!/bin/sh\n", encoding="utf-8")
-            graalpy.executable.chmod(0o755)
+            graalpy.executable.write_text("fake graalpy executable\n", encoding="utf-8")
             # The state is valid although no native launcher was downloaded.
             self.assertEqual(state, validate_manifest())
             self.assertEqual(cli.SUCCESS, validate_manifest(reuse_offline=True))

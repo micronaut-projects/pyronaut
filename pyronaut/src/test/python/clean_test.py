@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import os
 import shutil
 import sys
 import tempfile
@@ -67,7 +68,7 @@ class CleanCommandTest(unittest.TestCase):
                      "resolved-test-dependencies", "m2-repository", "schemas", "daemon", "reports"):
             self.assertTrue((output / name).exists(), name)
         self.assertTrue((self.project / ".venv").is_dir())
-        self.assertIn("Removed __pyronaut__/classes", stderr)
+        self.assertIn(f"Removed __pyronaut__{os.sep}classes", stderr)
         self.assertNotIn("pyronaut install", stderr)
 
     def test_full_removes_generated_state_and_venv(self):
@@ -96,7 +97,10 @@ class CleanCommandTest(unittest.TestCase):
         target = Path(tempfile.mkdtemp(prefix="pyronaut-clean-venv-")).resolve()
         self.addCleanup(shutil.rmtree, target, True)
         _touch(target / "pyvenv.cfg")
-        (self.project / ".venv").symlink_to(target, target_is_directory=True)
+        try:
+            (self.project / ".venv").symlink_to(target, target_is_directory=True)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"symlink creation is unavailable: {exc}")
 
         code, _, _ = self._run("--full")
 
