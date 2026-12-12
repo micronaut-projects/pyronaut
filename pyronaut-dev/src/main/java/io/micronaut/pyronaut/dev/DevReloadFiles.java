@@ -19,6 +19,7 @@ import io.micronaut.dev.compile.CompilationRequest;
 import io.micronaut.dev.compile.CompilationResult;
 import io.micronaut.dev.compile.SourceCompiler;
 import io.micronaut.dev.compile.SourceKind;
+import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.PyronautHome;
@@ -35,12 +36,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -314,26 +317,64 @@ final class DevReloadFiles {
     }
 
     /**
-     * The compilers, each forgetting the processor's state of the passes before it compiles, under the lock of its
-     * output the development runtime holds across a compilation: a {@code pyronaut process} that ran meanwhile recorded
-     * the fingerprint of the sources it compiled, which the classes would no longer match, so that it would take a
-     * later return to those sources for a cache hit.
+     * The compilers, each forgetting the processor's state of the passes before it compiles into the processed classes,
+     * under the lock of its output the development runtime holds across a compilation: a {@code pyronaut process} that
+     * ran meanwhile recorded the fingerprint of the sources it compiled, which the classes would no longer match, so
+     * that it would take a later return to those sources for a cache hit. A compilation into an output of the runtime's
+     * own, such as that of the tests in test mode, leaves the state alone, as no {@code pyronaut process} writes there.
      *
      * @param compilers The compilers by language
      * @param pyronautDir The {@code __pyronaut__} directory
+     * @param processedOutputs The outputs {@code pyronaut process} writes
      * @param passes The passes whose output the compilers write
      * @return The compilers to use
      */
     static Map<SourceKind, SourceCompiler> forgettingProcessorState(Map<SourceKind, SourceCompiler> compilers,
                                                                     Path pyronautDir,
+                                                                    Set<Path> processedOutputs,
                                                                     String... passes) {
         Map<SourceKind, SourceCompiler> forgetting = new LinkedHashMap<>();
         // a compiler handling several languages is one compiler, wrapped once
         Map<SourceCompiler, SourceCompiler> wrapped = new IdentityHashMap<>();
+        Set<Path> outputs = new HashSet<>();
+        for (Path output : processedOutputs) {
+            outputs.add(output.toAbsolutePath().normalize());
+        }
         Runnable forget = () -> forgetProcessorStateUnchecked(pyronautDir, passes);
         compilers.forEach((kind, compiler) -> forgetting.put(kind,
-            wrapped.computeIfAbsent(compiler, delegate -> new ForgettingProcessorState(delegate, forget))));
+            wrapped.computeIfAbsent(compiler, delegate -> new ForgettingProcessorState(delegate, outputs, forget))));
         return forgetting;
+    }
+
+    /**
+     * The outputs of the manifest's sources, the processed classes {@code pyronaut process} writes, apart from those
+     * of the tests, which the development runtime compiles into an output of its own.
+     *
+     * @param manifest The development manifest
+     * @return The outputs
+     */
+    static Set<Path> processedOutputs(DevManifest manifest) {
+        Set<Path> outputs = new LinkedHashSet<>();
+        Set<Path> testOutputs = new HashSet<>();
+        for (SourceKind kind : SourceKind.values()) {
+            // a language the manifest declares no output for falls back to its first reloadable root, which may be
+            // the tests' output
+            outputOf(() -> manifest.classOutput(kind), outputs);
+            outputOf(() -> manifest.testClassOutput(kind), testOutputs);
+        }
+        outputs.removeAll(testOutputs);
+        return outputs;
+    }
+
+    private static void outputOf(Supplier<Path> output, Set<Path> outputs) {
+        try {
+            Path path = output.get();
+            if (path != null) {
+                outputs.add(path);
+            }
+        } catch (IllegalStateException _) {
+            // the manifest declares no output for the language
+        }
     }
 
     /**
@@ -369,12 +410,14 @@ final class DevReloadFiles {
     }
 
     /**
-     * A compiler that forgets the processor's state before each compilation.
+     * A compiler that forgets the processor's state before each compilation into the processed classes.
      *
      * @param delegate The compiler
+     * @param processedOutputs The outputs {@code pyronaut process} writes, absolute and normalized
      * @param forget What forgets it
      */
-    private record ForgettingProcessorState(SourceCompiler delegate, Runnable forget) implements SourceCompiler {
+    private record ForgettingProcessorState(SourceCompiler delegate, Set<Path> processedOutputs,
+                                            Runnable forget) implements SourceCompiler {
 
         @Override
         public Set<SourceKind> kinds() {
@@ -393,7 +436,9 @@ final class DevReloadFiles {
 
         @Override
         public CompilationResult compile(CompilationRequest request) {
-            forget.run();
+            if (processedOutputs.contains(request.classOutput().toAbsolutePath().normalize())) {
+                forget.run();
+            }
             return delegate.compile(request);
         }
 

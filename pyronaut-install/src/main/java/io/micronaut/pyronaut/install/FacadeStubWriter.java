@@ -129,7 +129,7 @@ final class FacadeStubWriter {
             # Pyronaut facades
 
             Import one module per feature area instead of one per Java package: `from pyronaut import http`, then
-            `@http.Get`, `http.HttpResponse`, `http.ok(...)`, `http.status.CREATED`. Each name resolves to the Java type,
+            `@http.get`, `http.HttpResponse`, `http.ok(...)`, `http.status.CREATED`. Each name resolves to the Java type,
             static method or constant listed here; the stubs of the Java packages document them.
 
             """);
