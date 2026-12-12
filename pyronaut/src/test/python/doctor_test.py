@@ -1245,6 +1245,21 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "true"}):
                 self.assertIn("which are experimental on GraalPy", check().detail)
 
+            # the environment variable overrides a file that enables native access, and the fix names it
+            yml.unlink()
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
+                overridden = check()
+            self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", overridden.detail)
+            self.assertTrue(overridden.fix.startswith("Set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true, or unset it\n"), overridden.fix)
+            # a file that disables it explicitly is the one to change
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            explicit = check()
+            self.assertIn(f"but {config_file} sets graalpy.context.allow-native-access to false", explicit.detail)
+            self.assertTrue(explicit.fix.startswith(f"Change it in {config_file} to:\n[graalpy.context]\nallow-native-access = true\n"), explicit.fix)
+            config_file.unlink()
+            yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+
             # a Gradle build may list a generated resource directory before src/main/resources:
             # each file is the first of its name on the recorded roots, in classpath order
             yml.unlink()
@@ -1260,6 +1275,9 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self.assertIn("which are experimental on GraalPy", check().detail)
             (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
             self.assertIn(f"but {(main_resources / 'application.toml').resolve()} does not set", check().detail)
+            # Micronaut loads the first file of each format, so a properties file on another root still applies
+            (generated / "application.properties").write_text("graalpy.context.allow-native-access=true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
 
     def _native_record(self, venv_dir, dist_info, files):
         site = venv_dir / "lib" / "python3.13" / "site-packages" / dist_info
@@ -1294,14 +1312,19 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         with patch.dict(os.environ, clean_env, clear=True):
             self._write_config("[micronaut.application]\nname = 'demo'\n")
             messages = launch_messages()
-            self.assertEqual(2, len(messages), messages)
+            self.assertEqual(5, len(messages), messages)
             self.assertEqual("warn", messages[0][0])
             self.assertIn("numpy ships C extensions, but config/application.toml does not set graalpy.context.allow-native-access = true", messages[0][1])
             self.assertIn("Cannot run any C extensions because native access is not allowed", messages[0][1])
+            # a TOML table header keeps its own line, so the snippet pastes as it reads
             self.assertEqual(
-                ("hint", "fix: add [graalpy.context] allow-native-access = true to config/application.toml "
-                         "(see https://pyronaut.io/docs/#packagesWithCExtensions)"),
-                messages[1],
+                [
+                    ("hint", "fix: add to config/application.toml:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", "     (see https://pyronaut.io/docs/#packagesWithCExtensions)"),
+                ],
+                messages[1:],
             )
 
             self._write_config("[graalpy.context]\nallow-native-access = true\n")
@@ -1319,8 +1342,13 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self._write_config("[graalpy.context]\nallow-native-access = false\n")
             self.assertEqual([], launch_messages("test", ["-t", "-Dgraalpy.context.allow-native-access=true"]))
             self.assertEqual(
-                ("hint", f"fix: set [graalpy.context] allow-native-access = true in config/application.toml {docs}"),
-                launch_messages()[1],
+                [
+                    ("hint", "fix: set in config/application.toml:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", f"     {docs}"),
+                ],
+                launch_messages()[1:],
             )
             self._write_config("[graalpy.context]\nallow-native-access = true\n")
             messages = launch_messages("run", ["-Dgraalpy.context.allow-native-access=false"])
@@ -1331,14 +1359,14 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
 
             # allow-all-access applies only where allow-native-access is set nowhere
             self._write_config("[graalpy.context]\nallow-all-access = true\nallow-native-access = false\n")
-            self.assertEqual(2, len(launch_messages()))
+            self.assertEqual(5, len(launch_messages()))
             self._write_config("[graalpy.context]\nallow-all-access = true\n")
             self.assertEqual([], launch_messages())
 
             # a file of an environment the launch activates, later environments first; a test runs in test first
             self._write_config("[micronaut.application]\nname = 'demo'\n")
             (self.project / "config" / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
-            self.assertEqual(2, len(launch_messages()))
+            self.assertEqual(5, len(launch_messages()))
             self.assertEqual([], launch_messages("test"))
             self.assertEqual([], launch_messages("test", ["-Dmicronaut.environments=integration"]))
             (self.project / "config" / "application-ci.properties").write_text("graalpy.context.allow-native-access=false\n", encoding="utf-8")
@@ -1358,10 +1386,10 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             test_resources.mkdir(parents=True, exist_ok=True)
             (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
             self.assertEqual([], launch_messages("test"))
-            self.assertEqual(2, len(launch_messages("run")))
+            self.assertEqual(5, len(launch_messages("run")))
             # the first file of a name on the classpath is the one Micronaut reads
             (self.project / "config" / "application-test.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
-            self.assertEqual(2, len(launch_messages("test")))
+            self.assertEqual(5, len(launch_messages("test")))
             (self.project / "config" / "application-test.toml").unlink()
             (test_resources / "application-test.toml").unlink()
 
@@ -1369,7 +1397,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self._write_config("[graalpy.context]\nallow-native-access = false\n")
             (test_resources / "application-test.yml").write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
             self.assertEqual([], launch_messages("test"))
-            self.assertEqual(2, len(launch_messages("run")))
+            self.assertEqual(5, len(launch_messages("run")))
             (test_resources / "application-test.yml").unlink()
 
             # the fix is given in the format of the file it names

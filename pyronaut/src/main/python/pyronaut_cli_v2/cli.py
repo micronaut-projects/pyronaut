@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
 from types import ModuleType
-from typing import Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
 
 from .progress import PROGRESS_EPOCH_ENV as _PROGRESS_EPOCH_ENV
 from .progress import LaunchIndicator as _LaunchIndicator
@@ -14887,6 +14887,8 @@ class _DoctorRuntimeConfig(NamedTuple):
     unparsed: tuple[str, ...]
     # "enabled", "disabled" or "unknown" (only YAML/JSON configuration, which doctor does not parse)
     native_access: str = "disabled"
+    # the source that disables native access explicitly, or the file doctor cannot parse when it is unknown
+    native_access_source: "_ConfigSource | None" = None
 
 
 def _canonical_package_name(name: str) -> str:
@@ -15142,7 +15144,11 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
             if isinstance(settings, dict):
                 executors[str(name)] = dict(settings)
 
-    native_access = _configured_native_access(config, config_file, unparsed)
+    try:
+        # every configuration file a run reads, as the launcher resolves it, not only the first format found
+        native_access = _resolve_native_access(_native_access_levels(project_dir, "run"))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        native_access = _NativeAccess("disabled")
 
     if not pool_enabled:
         probe_threads = 1
@@ -15162,7 +15168,8 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
         executors,
         tuple(problems),
         tuple(unparsed),
-        native_access,
+        native_access.state,
+        native_access.disabled_by if native_access.state == "disabled" else native_access.unparsed,
     )
 
 
@@ -15175,6 +15182,8 @@ class _NativeAccess(NamedTuple):
 
     state: str
     disabled_by: _ConfigSource | None = None
+    # the file the CLI cannot parse that leaves the result unknown
+    unparsed: _ConfigSource | None = None
 
 
 def _resolve_native_access(levels: Sequence[Sequence[_ConfigSource]]) -> _NativeAccess:
@@ -15186,37 +15195,25 @@ def _resolve_native_access(levels: Sequence[Sequence[_ConfigSource]]) -> _Native
     set either flag, so the result is then ``unknown``.
     """
 
-    def resolve(key: str) -> tuple[bool | None, _ConfigSource | None, bool]:
+    def resolve(key: str) -> tuple[bool | None, _ConfigSource | None, _ConfigSource | None]:
         for level in levels:
-            if any(source.values is None for source in level):
-                return None, None, True
+            if (unparsed := next((source for source in level if source.values is None), None)) is not None:
+                return None, None, unparsed
             for source in level:
                 raw = _config_value(source.values or {}, "graalpy", "context", key)
                 if raw is not None:
-                    return _truthy_setting(raw), source, False
-        return None, None, False
+                    return _truthy_setting(raw), source, None
+        return None, None, None
 
-    native_access, source, unknown = resolve("allow-native-access")
-    if unknown:
-        return _NativeAccess("unknown")
+    native_access, source, unparsed = resolve("allow-native-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
     if native_access is not None:
         return _NativeAccess("enabled") if native_access else _NativeAccess("disabled", source)
-    all_access, _, unknown = resolve("allow-all-access")
-    if unknown:
-        return _NativeAccess("unknown")
+    all_access, _, unparsed = resolve("allow-all-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
     return _NativeAccess("enabled" if all_access else "disabled")
-
-
-def _configured_native_access(config: dict[str, object], config_file: Path | None, unparsed: Sequence[str]) -> str:
-    """Whether the application configuration and the environment variables enable native access, for doctor."""
-    environment = [
-        [_ConfigSource(variable, _properties_to_nested({f"graalpy.context.{key}": os.environ[variable]}))]
-        for key in _NATIVE_ACCESS_KEYS
-        if (variable := _native_access_variable(key)) in os.environ and os.environ[variable].strip()
-    ]
-    base = [_ConfigSource(str(config_file), config, config_file)] if config_file is not None else []
-    base.extend(_ConfigSource(file, None, Path(file)) for file in unparsed)
-    return _resolve_native_access([*environment, base] if base else environment).state
 
 
 def _deployment_label(config: _DoctorRuntimeConfig) -> str:
@@ -15478,24 +15475,41 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
     detail = f"{len(packages)} declared package{'s' if len(packages) != 1 else ''} import cleanly under {threads_note} ({_deployment_label(config)})"
     if native and config.native_access != "enabled":
         failure = "\"Cannot run any C extensions because native access is not allowed\""
+        source = config.native_access_source
         if config.native_access == "unknown":
-            where = Path(config.unparsed[0])
+            where = source.path if source is not None and source.path is not None else Path(config.unparsed[0])
             state = (
                 f"doctor cannot tell whether {where.name} sets graalpy.context.allow-native-access = true; "
                 f"without it, importing them in the application fails with {failure}"
             )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
+        elif source is not None and source.path is None:
+            # an environment variable overrides the files, so adding the setting to one changes nothing
+            variable = source.label.split("=", 1)[0]
+            state = (
+                f"{source.label} disables graalpy.context.allow-native-access, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Set {variable}=true, or unset it"
+        elif source is not None:
+            where = source.path
+            state = (
+                f"{where} sets graalpy.context.allow-native-access to false, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Change it in {where} to:\n{_native_access_snippet(where)}"
         else:
             where = _native_access_config_target(project_dir, config.config_file)
             state = (
                 f"{where} does not set graalpy.context.allow-native-access = true, so importing them "
                 f"in the application fails with {failure}"
             )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
         data["nativeAccess"] = config.native_access
         return _doctor.CheckResult(
             "packages", "Python packages", _doctor.WARN,
             detail + f"; {', '.join(native)} contain native extensions, but {state}",
-            f"Add to {where}:\n{_native_access_snippet(where)}\n"
-            f"C extensions load in one GraalPy context per process; see {_C_EXTENSIONS_DOCS}",
+            f"{fix}\nC extensions load in one GraalPy context per process; see {_C_EXTENSIONS_DOCS}",
             data,
         )
     if native:
@@ -15592,12 +15606,11 @@ def _warn_native_extensions_without_native_access(
     if source is not None:
         console.warn(f"{ships}, but {source.label} disables graalpy.context.allow-native-access; {failure}")
         if source.path is not None:
-            fix = f"set {_native_access_snippet(source.path).replace(chr(10), ' ')} in {source.label}"
+            _hint_native_access_fix(console, "set", _native_access_snippet(source.path), f"in {source.label}")
         elif source.label.startswith("-D"):
-            fix = f"pass -Dgraalpy.context.allow-native-access=true instead of {source.label}"
+            console.hint(f"fix: pass -Dgraalpy.context.allow-native-access=true instead of {source.label} (see {_C_EXTENSIONS_DOCS})")
         else:
-            fix = f"set {source.label.split('=', 1)[0]}=true"
-        console.hint(f"fix: {fix} (see {_C_EXTENSIONS_DOCS})")
+            console.hint(f"fix: set {source.label.split('=', 1)[0]}=true (see {_C_EXTENSIONS_DOCS})")
         return
     try:
         _, config_file, _ = _read_application_config(project_dir)
@@ -15609,8 +15622,18 @@ def _warn_native_extensions_without_native_access(
     except ValueError:
         pass
     console.warn(f"{ships}, but {where} does not set graalpy.context.allow-native-access = true; {failure}")
-    snippet = _native_access_snippet(where).replace("\n", " ")
-    console.hint(f"fix: add {snippet} to {where} (see {_C_EXTENSIONS_DOCS})")
+    _hint_native_access_fix(console, "add", _native_access_snippet(where), f"to {where}")
+
+
+def _hint_native_access_fix(console: Any, verb: str, snippet: str, place: str) -> None:
+    """Hint the native access fix; a multi-line snippet keeps its lines, as a TOML table header needs its own."""
+    if "\n" not in snippet:
+        console.hint(f"fix: {verb} {snippet} {place} (see {_C_EXTENSIONS_DOCS})")
+        return
+    console.hint(f"fix: {verb} {place}:")
+    for line in snippet.splitlines():
+        console.hint(f"     {line}")
+    console.hint(f"     (see {_C_EXTENSIONS_DOCS})")
 
 
 def _graalpy_release_tag(version_line: str | None, expected: str | None) -> str | None:
