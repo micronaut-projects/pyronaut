@@ -101,7 +101,7 @@ final class PyronautGraalVmDevBuilds {
 
         File javaHome = findJavaHome(installRoot)
         if (javaHome == null) {
-            throw new GradleException("Downloaded GraalVM dev build '${tag}' did not contain a bin/java launcher")
+            throw new GradleException("Downloaded GraalVM dev build '${tag}' did not contain a bin/${javaExecutableName()} launcher")
         }
         ensureNativeImageLauncherIsUsable(javaHome)
         ensureMacOsGatekeeperDoesNotBlock(javaHome)
@@ -201,11 +201,11 @@ final class PyronautGraalVmDevBuilds {
         Files.move(temporaryFile.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private static File findJavaHome(File root) {
+    static File findJavaHome(File root) {
         if (!root.isDirectory()) {
             return null
         }
-        String javaExecutable = isWindows() ? "java.exe" : "java"
+        String javaExecutable = javaExecutableName()
         File directJava = new File(root, "bin/${javaExecutable}")
         if (directJava.isFile()) {
             return root
@@ -216,6 +216,10 @@ final class PyronautGraalVmDevBuilds {
             Path java = paths.findFirst().orElse(null)
             java == null ? null : java.parent.parent.toFile()
         }
+    }
+
+    private static String javaExecutableName() {
+        isWindows() ? "java.exe" : "java"
     }
 
     private static boolean isWindows() {
@@ -274,8 +278,10 @@ If permissions prevent that, rerun the same command with sudo."""
         }
     }
 
-    private static JavaLauncher javaLauncher(Project project, File javaHome, int javaVersion, String tag, String vendor) {
-        RegularFile executablePath = project.layout.file(project.providers.provider { new File(javaHome, "bin/java") }).get()
+    static JavaLauncher javaLauncher(Project project, File javaHome, int javaVersion, String tag, String vendor) {
+        RegularFile executablePath = project.layout.file(project.providers.provider {
+            new File(javaHome, "bin/${javaExecutableName()}")
+        }).get()
         Directory installationPath = project.layout.dir(project.providers.provider { javaHome }).get()
         JavaInstallationMetadata metadata = [
             getLanguageVersion: { JavaLanguageVersion.of(javaVersion) },
