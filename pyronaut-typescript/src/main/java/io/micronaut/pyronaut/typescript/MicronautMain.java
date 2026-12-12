@@ -2164,32 +2164,56 @@ public final class MicronautMain {
     }
 
     // Whether two copies of a package hold the same files, byte for byte, all that is in a node_modules of theirs
-    // among them: two archives can give the same name and version and hold other code, anywhere in them
+    // among them: two archives can give the same name and version and hold other code, anywhere in them. A link in a
+    // copy, such as the one npm makes for a linked dependency, is held to what it leads to: two links that lead to
+    // other code are other copies, though all the files of the copies themselves are the same
     private static boolean sameContents(Path selected, Path own) {
         try {
-            Path selectedRoot = selected.toRealPath();
-            Path ownRoot = own.toRealPath();
-            List<Path> files = packageFiles(selectedRoot);
-            if (!files.equals(packageFiles(ownRoot))) {
-                return false;
-            }
-            for (Path file : files) {
-                if (Files.mismatch(selectedRoot.resolve(file), ownRoot.resolve(file)) != -1) {
-                    return false;
-                }
-            }
-            return true;
+            return sameTree(selected.toRealPath(), own.toRealPath(), new HashSet<>());
         } catch (IOException _) {
-            // read as copies that differ
+            // read as copies that differ, a link that leads nowhere among them
             return false;
         }
     }
 
-    // The files of a copy of a package, by their path in it, those of the packages in a node_modules of its own
-    // among them: what npm put there from the archive cannot be told from what it installed beside it
-    private static List<Path> packageFiles(Path root) throws IOException {
+    private static boolean sameTree(Path selectedRoot, Path ownRoot, Set<List<Path>> compared) throws IOException {
+        if (selectedRoot.equals(ownRoot) || !compared.add(List.of(selectedRoot, ownRoot))) {
+            // one directory, or two that a link led back to, which the comparison under way holds to already
+            return true;
+        }
+        List<Path> entries = packageEntries(selectedRoot);
+        if (!entries.equals(packageEntries(ownRoot))) {
+            return false;
+        }
+        for (Path entry : entries) {
+            Path selected = selectedRoot.resolve(entry);
+            Path own = ownRoot.resolve(entry);
+            boolean link = Files.isSymbolicLink(selected);
+            if (link != Files.isSymbolicLink(own)) {
+                return false;
+            }
+            if (link ? !sameLinked(selected.toRealPath(), own.toRealPath(), compared) : Files.mismatch(selected, own) != -1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether two links lead to the same code: to one file or directory, or to two that hold the same
+    private static boolean sameLinked(Path selected, Path own, Set<List<Path>> compared) throws IOException {
+        if (Files.isDirectory(selected) && Files.isDirectory(own)) {
+            return sameTree(selected, own, compared);
+        }
+        return Files.isRegularFile(selected) && Files.isRegularFile(own) && (selected.equals(own) || Files.mismatch(selected, own) == -1);
+    }
+
+    // The files and links of a copy of a package, by their path in it, those of the packages in a node_modules of its
+    // own among them: what npm put there from the archive cannot be told from what it installed beside it. A link is
+    // not followed here: sameTree holds it to what it leads to
+    private static List<Path> packageEntries(Path root) throws IOException {
         try (Stream<Path> walked = Files.walk(root)) {
-            return walked.filter(Files::isRegularFile).map(root::relativize).sorted().toList();
+            return walked.filter(path -> Files.isSymbolicLink(path) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                .map(root::relativize).sorted().toList();
         }
     }
 
