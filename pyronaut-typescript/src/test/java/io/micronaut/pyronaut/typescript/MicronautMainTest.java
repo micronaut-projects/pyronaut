@@ -23,6 +23,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +32,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,7 +53,7 @@ class MicronautMainTest {
         String before = MicronautMain.jarsState(classpath);
 
         Files.write(jar, new byte[] {1, 2, 3, 4});
-        Files.setLastModifiedTime(jar, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
+        Files.setLastModifiedTime(jar, FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 2000));
 
         assertNotEquals(before, MicronautMain.jarsState(classpath));
         assertEquals(MicronautMain.jarsState(classpath), MicronautMain.jarsState(classpath));
@@ -200,6 +203,380 @@ class MicronautMainTest {
             assertTrue(MicronautMain.Options.parse(new String[] {"test", option}).watch(), option);
         }
         assertFalse(MicronautMain.Options.parse(new String[] {"test"}).watch());
+    }
+
+    @Test
+    void aPackageALibraryHasInstalledForItselfIsReadFromItsNodeModules() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "4.1.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "dayjs", "1.11.13");
+        Path other = directory.resolve("other");
+        installed(other.resolve("node_modules"), "zod", "4.1.0");
+
+        assertEquals(List.of(own, library.resolve("node_modules")),
+            MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.0.0", "dayjs", "^1.11.0"))).roots());
+        // a library whose packages npm put beside the application's adds nothing
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(other, ranges("zod", "^4.1.0"))).roots());
+    }
+
+    @Test
+    void aPackageTheApplicationHasInAVersionOutOfTheRangeOfALibraryIsRefusedWithBoth() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "4.0.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "4.5.1");
+
+        // the same major version, and yet the library compiled against what 4.5 added
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.5.0"))));
+        assertTrue(refused.getMessage().contains("zod is 4.0.0 in " + own.resolve("zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("library in " + library + " depends on it in ^4.5.0"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("4.5.1 in " + library.resolve("node_modules/zod")), refused.getMessage());
+
+        // a version in the range of the library is the one it is given
+        installed(own, "zod", "4.6.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^4.5.0"))).roots());
+        // and one the library has no copy of its own of is held to its range all the same
+        Path bare = Files.createDirectories(directory.resolve("bare"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("zod", "^3.0.0"))));
+    }
+
+    @Test
+    void aPackageTwoLibrariesHaveInVersionsTheOtherDoesNotAcceptIsRefused() throws IOException {
+        // the application has no copy: the first library's is the one both are given
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        Path first = directory.resolve("first");
+        installed(first.resolve("node_modules"), "zod", "3.24.2");
+        Path second = directory.resolve("second");
+        installed(second.resolve("node_modules"), "zod", "4.1.0");
+        Map<Path, Map<String, String>> libraries = new LinkedHashMap<>();
+        libraries.put(first, ranges("zod", "^3.24.0"));
+        libraries.put(second, ranges("zod", "^4.0.0"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, libraries));
+        assertTrue(refused.getMessage().contains("zod is 3.24.2 in " + first.resolve("node_modules/zod")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("library in " + second + " depends on it in ^4.0.0"), refused.getMessage());
+
+        // a version of the first that the second accepts is the one both are given
+        libraries.put(second, ranges("zod", "^3.20.0 || ^4.0.0"));
+        assertEquals(List.of(own, first.resolve("node_modules")), MicronautMain.npmRoots(own, libraries).roots());
+    }
+
+    @Test
+    void aPackageWhoseRangeCannotBeReadIsToBeTheVersionNpmInstalledForTheLibrary() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "4.1.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "4.1.1");
+
+        for (String range : new String[] {"latest", "file:../zod", "npm:zod@^4.0.0"}) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("zod", range))), range);
+            assertTrue(refused.getMessage().contains("4.1.0 in " + own.resolve("zod")), refused.getMessage());
+            assertTrue(refused.getMessage().contains("4.1.1 in " + library.resolve("node_modules/zod")), refused.getMessage());
+        }
+        installed(library.resolve("node_modules"), "zod", "4.1.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "latest"))).roots());
+    }
+
+    @Test
+    void aPackageNpmPutAtTheRootOfTheWorkspaceOfALinkedLibraryIsReadFromThere() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        // a library of a workspace of its own, to which the application is linked: npm hoisted its packages
+        Path workspace = directory.resolve("workspace");
+        Path library = Files.createDirectories(workspace.resolve("packages/library"));
+        installed(workspace.resolve("node_modules"), "dayjs", "1.11.13");
+
+        assertEquals(List.of(own, workspace.resolve("node_modules")),
+            MicronautMain.npmRoots(own, Map.of(library, ranges("dayjs", "^1.11.0"))).roots());
+        // and the hoisted copy is the one held against the application's
+        installed(own, "dayjs", "1.10.0");
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("dayjs", "^1.11.0"))));
+        assertTrue(refused.getMessage().contains("1.11.13 in " + workspace.resolve("node_modules/dayjs")), refused.getMessage());
+    }
+
+    @Test
+    void aScopedPackageNpmPutAtTheRootOfTheWorkspaceOfALinkedLibraryIsJoinedUnderItsScope() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        Path workspace = directory.resolve("workspace");
+        Path library = Files.createDirectories(workspace.resolve("packages/library"));
+        installed(workspace.resolve("node_modules"), "@acme/codec", "1.2.0");
+
+        MicronautMain.NpmRoots found = MicronautMain.npmRoots(own, Map.of(library, ranges("@acme/codec", "^1.0.0")));
+        // the node_modules it was found in, not the directory of its scope
+        assertEquals(List.of(own, workspace.resolve("node_modules")), found.roots());
+        assertEquals(Map.of("@acme/codec", workspace.resolve("node_modules/@acme/codec")), found.selected());
+        Path joined = directory.resolve("joined");
+        NodeModules.join(joined, found.roots(), found.selected());
+        assertTrue(Files.isDirectory(joined.resolve("@acme/codec")));
+        assertFalse(Files.exists(joined.resolve("codec")));
+    }
+
+    @Test
+    void aPackageOfALinkedLibraryIsItsOwnCopyAndNotOneThatIsBesideAnotherPackageItDependsOn() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        // npm hoisted dayjs to the root of the library's workspace, beside a zod 3 of another package of it, and
+        // installed the zod 4 of the library in its own node_modules
+        Path workspace = directory.resolve("workspace");
+        Path library = workspace.resolve("packages/library");
+        installed(workspace.resolve("node_modules"), "dayjs", "1.11.13");
+        installed(workspace.resolve("node_modules"), "zod", "3.24.2");
+        installed(library.resolve("node_modules"), "zod", "4.1.0");
+
+        for (String[] order : new String[][] {{"dayjs", "^1.11.0", "zod", "^4.0.0"}, {"zod", "^4.0.0", "dayjs", "^1.11.0"}}) {
+            MicronautMain.NpmRoots found = MicronautMain.npmRoots(own, Map.of(library, ranges(order)));
+            assertEquals(library.resolve("node_modules/zod"), found.selected().get("zod"), String.join(" ", order));
+            assertEquals(workspace.resolve("node_modules/dayjs"), found.selected().get("dayjs"), String.join(" ", order));
+            Path joined = directory.resolve("joined-" + order[0]);
+            NodeModules.join(joined, found.roots(), found.selected());
+            assertTrue(Files.readString(joined.resolve("zod/package.json")).contains("4.1.0"), String.join(" ", order));
+        }
+    }
+
+    @Test
+    void aPackageTheApplicationAndALibraryInstallFromTheSameFileIsTheSamePackage() throws IOException {
+        // npm installs a file dependency under the name it is declared as, with the name its description gives it
+        Path own = directory.resolve("app/node_modules");
+        installedAs(own, "codec", "codec-core", "1.0.0");
+        Path library = directory.resolve("library");
+        installedAs(library.resolve("node_modules"), "codec", "codec-core", "1.0.0");
+
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "file:../codec-core-1.0.0.tgz"))).roots());
+        // npm reads the name of an archive alone as a file too
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // one from another file is another package
+        installedAs(library.resolve("node_modules"), "codec", "codec-other", "1.0.0");
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "file:../codec-other-1.0.0.tgz"))));
+        assertTrue(refused.getMessage().contains("codec is codec-core in " + own.resolve("codec")), refused.getMessage());
+    }
+
+    @Test
+    void twoArchivesThatGiveTheSameNameAndVersionAndHoldOtherFilesAreTwoPackages() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installedAs(own, "codec", "codec-core", "1.0.0");
+        Files.writeString(own.resolve("codec/index.js"), "export const codec = 'application';");
+        Path library = directory.resolve("library");
+        installedAs(library.resolve("node_modules"), "codec", "codec-core", "1.0.0");
+        Files.writeString(library.resolve("node_modules/codec/index.js"), "export const codec = 'library';");
+
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // the same files are the same package
+        Files.writeString(library.resolve("node_modules/codec/index.js"), "export const codec = 'application';");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+    }
+
+    @Test
+    void twoCopiesFromASourceAreOnePackageOnlyWhereAllTheyHoldIsTheSame() throws IOException {
+        // an archive can bring code anywhere in the copy: in a package it bundles, in what that one loads from the
+        // top of the copy or from further down, under a dist, under a scope; and what npm installed beside it cannot
+        // be told from that, so all a copy holds is held to
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        List<String> places = List.of("index.js", "node_modules/inner/index.js", "node_modules/leaf/index.js",
+            "node_modules/inner/node_modules/middle/index.js", "node_modules/inner/dist/node_modules/helper/index.js",
+            "node_modules/@acme/deep/index.js", "dist/node_modules/helper/index.js");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy);
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"bundledDependencies\": [\"inner\"] }");
+            for (String place : places) {
+                Files.createDirectories(copy.resolve(place).getParent());
+                Files.writeString(copy.resolve(place), "export const value = 'the same';");
+            }
+        }
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        for (String place : places) {
+            Files.writeString(theirs.resolve(place), "export const value = 'the library\u2019s';");
+            for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+                IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), place + " " + range);
+                assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+            }
+            Files.writeString(theirs.resolve(place), "export const value = 'the same';");
+        }
+        // a package one copy has and the other has not is another copy too
+        installed(theirs.resolve("node_modules"), "installed-for-it", "1.0.0");
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
+    void twoCopiesWithLinksAreOnePackageOnlyWhereTheLinksLeadToTheSameCode() throws IOException {
+        // npm links a dependency installed from a directory: two copies that hold the same files load other code
+        // where their links lead to other code
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        Path applicationHelper = Files.createDirectories(directory.resolve("helpers/application"));
+        Path libraryHelper = Files.createDirectories(directory.resolve("helpers/library"));
+        Files.writeString(applicationHelper.resolve("index.js"), "export const helper = 'application';");
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'library';");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\" }");
+            Files.writeString(copy.resolve("index.js"), "export * from 'helper';");
+        }
+        Files.createSymbolicLink(own.resolve("codec/node_modules/helper"), applicationHelper);
+        Path link = Files.createSymbolicLink(theirs.resolve("node_modules/helper"), libraryHelper);
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // links to two directories that hold the same files are the same package
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'application';");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // and so are links to one directory
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'library';");
+        Files.delete(link);
+        Files.createSymbolicLink(link, applicationHelper);
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // a link that leads nowhere is read as other code
+        Files.delete(link);
+        Files.createSymbolicLink(link, directory.resolve("helpers/removed"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
+    void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
+        Path own = Files.createDirectories(directory.resolve("app/node_modules"));
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "4.1.0");
+        // a directory a name of a library's description would lead to from its node_modules
+        installed(directory, "outside", "1.0.0");
+        for (String name : List.of("../../outside", "..", "@scope/../../../outside", "C:outside")) {
+            MicronautMain.NpmRoots found = MicronautMain.npmRoots(own, Map.of(library, ranges(name, "^1.0.0")));
+            assertEquals(List.of(own), found.roots(), name);
+            assertTrue(found.selected().isEmpty(), name);
+        }
+    }
+
+    @Test
+    void aPackageTheApplicationAndALibraryInstallAsAliasesOfOtherPackagesIsRefused() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installedAs(own, "codec", "codec-a", "1.0.0");
+        Path library = directory.resolve("library");
+        installedAs(library.resolve("node_modules"), "codec", "codec-b", "1.0.0");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "npm:codec-b@1.0.0"))));
+        assertTrue(refused.getMessage().contains("codec is codec-a in " + own.resolve("codec")), refused.getMessage());
+        assertTrue(refused.getMessage().contains("codec-b in " + library.resolve("node_modules/codec")), refused.getMessage());
+        // and a library with no copy of its own that names another package than the application's
+        Path bare = Files.createDirectories(directory.resolve("bare"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("codec", "npm:codec-b@1.0.0"))));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(bare, ranges("codec", "^1.0.0"))));
+
+        // the same package under the same alias is shared
+        installedAs(library.resolve("node_modules"), "codec", "codec-a", "1.0.0");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "npm:codec-a@1.0.0"))).roots());
+    }
+
+    @Test
+    void aCaretRangeWithAnEqualsSignAcceptsTheApplicationsLaterVersion() throws IOException {
+        Path own = directory.resolve("app/node_modules");
+        installed(own, "zod", "1.4.0");
+        Path library = directory.resolve("library");
+        installed(library.resolve("node_modules"), "zod", "1.3.0");
+
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("zod", "^=1.2.3"))).roots());
+    }
+
+    @Test
+    void theRangeOfEachPackageIsReadFromTheDependenciesOfTheLibrary() throws IOException {
+        Path file = Files.writeString(directory.resolve("package.json"), "{ \"dependencies\": { \"zod\": \"^4.5.0\", \"dayjs\": 1 } }");
+
+        Map<String, String> ranges = MicronautMain.npmRanges(file, List.of("zod", "dayjs", "left-pad"));
+        assertEquals("^4.5.0", ranges.get("zod"));
+        assertNull(ranges.get("dayjs"));
+        assertNull(ranges.get("left-pad"));
+        assertEquals(List.of("zod", "dayjs", "left-pad"), List.copyOf(ranges.keySet()));
+    }
+
+    // The ranges a library names, by package
+    private static Map<String, String> ranges(String... named) {
+        Map<String, String> ranges = new LinkedHashMap<>();
+        for (int i = 0; i < named.length; i += 2) {
+            ranges.put(named[i], named[i + 1]);
+        }
+        return ranges;
+    }
+
+    // Writes a package as npm installs an alias of another: under the alias, with the other's description
+    private static void installedAs(Path nodeModules, String alias, String name, String version) throws IOException {
+        Files.createDirectories(nodeModules.resolve(alias));
+        Files.writeString(nodeModules.resolve(alias).resolve("package.json"), "{ \"name\": \"" + name + "\", \"version\": \"" + version + "\" }");
+    }
+
+    // Writes a package as npm installs one
+    private static void installed(Path nodeModules, String name, String version) throws IOException {
+        Files.createDirectories(nodeModules.resolve(name));
+        Files.writeString(nodeModules.resolve(name).resolve("package.json"), "{ \"name\": \"" + name + "\", \"version\": \"" + version + "\" }");
+    }
+
+    @Test
+    void aPackageInstalledAgainOnlyForWhatANamedPackageDependsOnChangesWhatIsInstalled() throws IOException {
+        // a project of a workspace: its packages and those of the workspace, joined
+        Path workspace = directory.resolve("workspace/node_modules");
+        Path own = directory.resolve("workspace/app/node_modules");
+        Files.createDirectories(own.resolve("zod"));
+        Files.writeString(own.resolve("zod/package.json"), "{ \"name\": \"zod\", \"version\": \"4.1.0\" }");
+        Files.createDirectories(workspace.resolve("zod-core"));
+        Path lock = Files.writeString(workspace.resolve(".package-lock.json"), "{ \"zod-core\": \"1.0.0\" }");
+        Path joined = directory.resolve("joined");
+        NodeModules.join(joined, List.of(own, workspace));
+        List<Path> installations = List.of(own, workspace);
+        String before = MicronautMain.installedPackages(joined, List.of("zod"), installations);
+
+        // npm installed another version of what zod depends on, and nothing of zod itself
+        Files.writeString(lock, "{ \"zod-core\": \"1.0.1\" }");
+        Files.setLastModifiedTime(lock, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(lock).toMillis() + 2000));
+        assertNotEquals(before, MicronautMain.installedPackages(joined, List.of("zod"), installations));
+    }
+
+    @Test
+    void whatIsPackagedChangesWithALinkedLibraryEditedInPlace() throws IOException {
+        Path classes = Files.createDirectories(directory.resolve("library/classes"));
+        Path resource = Files.writeString(classes.resolve("logback.xml"), "<configuration/>");
+        String before = MicronautMain.classpathState(List.of(classes));
+
+        Files.writeString(resource, "<configuration debug=\"true\"/>");
+        Files.setLastModifiedTime(resource, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(resource).toMillis() + 2000));
+
+        assertNotEquals(before, MicronautMain.classpathState(List.of(classes)));
+    }
+
+    @Test
+    void theResourcesOfALibraryInstalledFromNpmAreInTheImage() throws IOException {
+        Path jar = directory.resolve("node_modules/@acme/kit/dist/kit-1.0.0.jar");
+        Files.createDirectories(jar.getParent());
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            for (String name : List.of("META-INF/MANIFEST.MF", "acme/Kit.class", "acme/messages.properties", "META-INF/native-image/acme/reflect-config.json")) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                zip.write(1);
+                zip.closeEntry();
+            }
+        }
+        Path classes = Files.createDirectories(directory.resolve("classes"));
+        Files.writeString(classes.resolve("application.properties"), "a=b");
+
+        assertEquals(java.util.Set.of("acme/messages.properties", "application.properties"),
+            MicronautMain.imageResourceNames(List.of(classes), List.of(jar)));
+    }
+
+    @Test
+    void theVersionOfTheReachabilityMetadataIsAVersion() {
+        assertEquals("0.3.30", MicronautMain.metadataVersion(" 0.3.30 "));
+        assertFalse(MicronautMain.metadataVersion(null).isBlank());
+        for (String path : List.of("../../outside", "a/b", "..", "1.0/../..", "1:2")) {
+            assertThrows(IllegalArgumentException.class, () -> MicronautMain.metadataVersion(path), path);
+        }
     }
 
     @Test

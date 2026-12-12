@@ -129,7 +129,8 @@ class MicronautMainBuildTest {
         Path resolved = project.resolve(".micronaut/resolved");
         List<Path> lists = Stream.concat(scopes.stream().map(scope -> resolved.resolve(scope + ".classpath")),
             Stream.of("runtime", "test").map(scope -> resolved.resolve(scope + ".sources"))).toList();
-        Files.writeString(resolved.resolve("sync.sha256"), MicronautMain.syncStamp(Project.load(project), MicronautMain.Options.parse(options),
+        Project loaded = Project.load(project);
+        Files.writeString(resolved.resolve("sync.sha256"), MicronautMain.syncStamp(loaded, Libraries.of(loaded), MicronautMain.Options.parse(options),
             project.resolve("micronaut.lock"), localRepository, lists));
     }
 
@@ -206,15 +207,41 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void aJarThatIsAsItWasIsNotWrittenAgainAndAnApplicationIsNoLibrary() throws IOException {
+        assertEquals(0, command("build"), this::err);
+        assertEquals(0, command("build", "--timings"), this::err);
+        assertTrue(err().contains("[micronaut] jar (as written before) in "), this::err);
+        assertEquals("dist" + File.separator + "shop-1.0.0.jar", out().trim());
+
+        assertEquals(8, command("build", "--format", "library"));
+        assertTrue(err().contains("micronaut: A library says so in its package.json"), this::err);
+    }
+
+    @Test
+    void aLibraryIsAJarOfItsOwnClassesAndIsBuiltAsNothingElse() throws IOException {
+        Path description = project.resolve(Project.FILE_NAME);
+        Files.writeString(description, Files.readString(description).replace("\"repositories\": [\"mavenCentral\"],",
+            "\"repositories\": [\"mavenCentral\"],\n    \"packaging\": { \"format\": \"library\" },"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+
+        assertEquals(0, command("build"), this::err);
+        Path jar = project.resolve("dist/shop-1.0.0.jar");
+        try (java.util.jar.JarFile written = new java.util.jar.JarFile(jar.toFile())) {
+            assertEquals("shop", written.getManifest().getMainAttributes().getValue("Implementation-Title"));
+            assertTrue(written.stream().noneMatch(entry -> entry.getName().endsWith("TypeScriptApplication.class")));
+        }
+
+        assertEquals(8, command("build", "--format", "fat-jar"));
+        assertTrue(err().contains("micronaut: The project is a library, which is built as one: a jar of its own classes"), this::err);
+    }
+
+    @Test
     void buildAndRunHaveTheResourcesOfTheDirectoriesTheProjectAddsAndNotTheProjectItself() throws IOException {
         String described = Files.readString(project.resolve(Project.FILE_NAME));
         Files.writeString(project.resolve(Project.FILE_NAME), described.replace("\"sources\": { ",
             "\"sources\": { \"additionalResources\": [\"shared\", \"\"], "));
         Files.writeString(Files.createDirectories(project.resolve("shared")).resolve("shared.txt"), "only here");
-        // resolved before, as for the project the other tests have
-        List<Path> lists = Stream.of("build", "runtime", "development-runtime", "test").map(scope -> project.resolve(".micronaut/resolved").resolve(scope + ".classpath")).toList();
-        Files.writeString(project.resolve(".micronaut/resolved/sync.sha256"), MicronautMain.syncStamp(Project.load(project),
-            MicronautMain.Options.parse(new String[] {"sync", "--offline"}), project.resolve("micronaut.lock"), localRepository, lists));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
 
         assertEquals(0, command("run"), this::err);
         assertEquals(List.of("application.json", "shared.txt"), Files.readAllLines(project.resolve("resources-found.txt")));
@@ -233,6 +260,13 @@ class MicronautMainBuildTest {
         assertEquals(0, command("run", "--", "--port", "8081"), this::err);
 
         assertEquals(List.of("--port", "8081"), Files.readAllLines(project.resolve("ran.txt")));
+    }
+
+    @Test
+    void aDebuggerIsAttachedOnlyWithTheGraalVmOfTheApplication() throws IOException {
+        // the application of these tests runs on classes that stand in for it, without the polyglot API
+        assertEquals(8, command("run", "--inspect-brk=9300"));
+        assertTrue(err().contains("micronaut: The application has no GraalVM on its class path that an inspector could be added for"), this::err);
     }
 
     @Test

@@ -11,6 +11,8 @@ dependencies {
     // the resolver and the lock of Pyronaut, without its installer and so without Python
     implementation(project(":micronaut-pyronaut-resolve"))
     implementation(project(":micronaut-pyronaut-jar-build"))
+    // what a native executable is built with beside its class path: the metadata of the libraries, as Pyronaut selects it
+    implementation(project(":micronaut-pyronaut-native-metadata"))
     // finds the JDK the tools and the application run with, or downloads one
     implementation(project(":micronaut-pyronaut-toolchain"))
     // the tree the reader of the project model takes
@@ -36,9 +38,11 @@ val commandVersions = tasks.register("commandVersions") {
     description = "Writes the versions of Micronaut the command is built with as a class."
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
+    val metadata = libs.versions.graalvm.reachability.metadata
     val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
     inputs.property("core", core)
     inputs.property("platform", platform)
+    inputs.property("metadata", metadata)
     outputs.dir(generated)
     doLast {
         val file = generated.get().file("io/micronaut/pyronaut/typescript/CommandVersions.java").asFile
@@ -48,7 +52,8 @@ val commandVersions = tasks.register("commandVersions") {
                 "/** The versions of Micronaut this command was built with. Written by the build. */\n" +
                 "final class CommandVersions {\n" +
                 "    static final String CORE = \"${core.get()}\";\n" +
-                "    static final String PLATFORM = \"${platform.get()}\";\n\n" +
+                "    static final String PLATFORM = \"${platform.get()}\";\n" +
+                "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n\n" +
                 "    private CommandVersions() {\n    }\n}\n"
         )
     }

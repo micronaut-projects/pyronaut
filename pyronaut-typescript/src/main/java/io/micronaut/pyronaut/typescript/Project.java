@@ -114,10 +114,12 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return value instanceof String text && !text.isBlank() ? text : otherwise;
     }
 
+    // The names of the packages a description depends on: a name npm installs no package under is none, and is not
+    // to lead out of a node_modules
     private static List<String> names(Object dependencies) {
         List<String> names = new ArrayList<>();
         if (dependencies instanceof Map<?, ?> named) {
-            named.keySet().forEach(name -> names.add(String.valueOf(name)));
+            named.keySet().stream().map(String::valueOf).filter(NodeModules::isPackageName).forEach(names::add);
         }
         return List.copyOf(names);
     }
@@ -455,8 +457,35 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return directory.resolve(STATE);
     }
 
+    /**
+     * @return the directory that has the npm packages of the project: its own {@code node_modules}, or that of the
+     *     workspace the project is a package of, or one the command keeps that joins the two
+     */
     Path nodeModules() {
-        return directory.resolve("node_modules");
+        return NodeModules.of(directory, state());
+    }
+
+    /**
+     * @return how the project is packaged where a build is not told otherwise: {@code fat-jar}, {@code library},
+     *     {@code docker-jvm} or {@code native}
+     */
+    String format() {
+        return model.settings().packaging().format().value();
+    }
+
+    /**
+     * @return what the project file says of the JVM and of a container image
+     */
+    TypeScriptProject.Settings typescript() {
+        return model.settings().language(TypeScriptProject.Settings.class);
+    }
+
+    /**
+     * @return whether the project is a library: its beans are for the applications that depend on it, and it is
+     *     packaged as a jar of its own classes
+     */
+    boolean library() {
+        return model.settings().packaging().format().equals(TypeScriptProject.LIBRARY);
     }
 
     /**
@@ -469,11 +498,26 @@ record Project(Path directory, String name, String version, List<String> npmDepe
      */
     List<String> compilerOptions(boolean application) {
         List<String> arguments = new ArrayList<>(List.of("--tsc", tsc().toString()));
+        arguments.addAll(sourceOptions(application));
+        return arguments;
+    }
+
+    /**
+     * @param application whether the sources are the application's, not those of its tests
+     * @return the arguments of the compile tool that say what the sources are compiled with and as, beside the
+     *     compiler
+     */
+    List<String> sourceOptions(boolean application) {
+        List<String> arguments = new ArrayList<>();
         if (Files.isDirectory(nodeModules())) {
             arguments.addAll(List.of("--node-modules", nodeModules().toString()));
         }
         if (application) {
             arguments.addAll(List.of("--tests-in", tests.toString()));
+        }
+        if (application && library()) {
+            // what depends on the library imports its sources by the name of the package
+            arguments.addAll(List.of("--name", name));
         }
         return arguments;
     }

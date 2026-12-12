@@ -99,6 +99,8 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-logback",
     ":micronaut-pyronaut-logging",
     ":micronaut-pyronaut-native-build",
+    // native-build depends on it: the wheel has its POM, or a consumer of native-build loses the metadata
+    ":micronaut-pyronaut-native-metadata",
     ":micronaut-pyronaut-processor",
     ":micronaut-pyronaut-pytest",
     ":micronaut-pyronaut-report",

@@ -245,6 +245,21 @@ class ProjectTest {
     }
 
     @Test
+    void aDependencyNoPackageIsInstalledUnderIsNone() throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "dependencies": { "zod": "^4.1.0", "../../outside": "1.0.0", "@acme/codec": "1.0.0", "@acme/../../outside": "1.0.0" },
+              "devDependencies": { "vitest": "^5.1.0", "..": "1.0.0", "C:outside": "1.0.0" },
+              "micronaut": { "platform": "5.2.4" }
+            }
+            """);
+        Project project = Project.load(directory);
+        assertEquals(List.of("zod", "@acme/codec"), project.npmDependencies());
+        assertEquals(List.of("vitest"), project.npmDevelopment());
+    }
+
+    @Test
     void theTestsHaveTheDevelopmentDependenciesTheyImport() throws IOException {
         Files.writeString(directory.resolve("package.json"), """
             {

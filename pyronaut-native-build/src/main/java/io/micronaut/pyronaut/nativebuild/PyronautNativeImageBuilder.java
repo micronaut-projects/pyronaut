@@ -20,9 +20,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
@@ -37,6 +41,9 @@ public final class PyronautNativeImageBuilder {
     /** The fixed production launcher entry point. */
     public static final String DEFAULT_MAIN_CLASS = "io.micronaut.pyronaut.run.PyronautRunMain";
 
+    private static final String PRESERVE = "-H:Preserve=";
+    private static final String PACKAGE_SELECTOR = "package=";
+    private static final String CLASS_SUFFIX = ".class";
     private static final List<String> PRESERVED_JDK_MODULES = List.of(
         "java.base", "java.sql", "java.xml", "java.management", "java.naming", "java.rmi", "java.logging"
     );
@@ -664,70 +671,99 @@ public final class PyronautNativeImageBuilder {
 
     private static List<String> effectiveCommonArguments(Collection<Path> classpath) {
         List<String> arguments = new ArrayList<>();
+        Set<String> indexedPackages = null;
         for (String argument : COMMON_ARGUMENTS) {
-            if (!argument.startsWith("-H:Preserve=package=")) {
+            if (argument.startsWith(PRESERVE + PACKAGE_SELECTOR)) {
+                if (indexedPackages == null) {
+                    indexedPackages = indexClasspathPackages(classpath);
+                }
+                addPreservedPackages(argument, indexedPackages, arguments);
+            } else {
                 arguments.add(argument);
-                continue;
-            }
-            String selectors = argument.substring("-H:Preserve=".length());
-            for (String selector : selectors.split(",")) {
-                if (!selector.startsWith("package=")) {
-                    continue;
-                }
-                String packageName = selector.substring("package=".length());
-                if (containsJdkPackage(packageName)) {
-                    arguments.add("-H:Preserve=" + selector);
-                    continue;
-                }
-                String packagePrefix = packageName.endsWith(".*")
-                    ? packageName.substring(0, packageName.length() - 2)
-                    : packageName;
-                if (containsPackage(classpath, packagePrefix)) {
-                    arguments.add("-H:Preserve=" + selector);
-                }
             }
         }
         return arguments;
     }
 
+    // Each package an argument preserves that is of the JDK or of the class path, as an argument of its own
+    private static void addPreservedPackages(String argument, Set<String> indexedPackages, List<String> arguments) {
+        for (String selector : argument.substring(PRESERVE.length()).split(",")) {
+            if (selector.startsWith(PACKAGE_SELECTOR) && isPresent(selector.substring(PACKAGE_SELECTOR.length()), indexedPackages)) {
+                arguments.add(PRESERVE + selector);
+            }
+        }
+    }
+
+    private static boolean isPresent(String packageName, Set<String> indexedPackages) {
+        return containsJdkPackage(packageName) || hasIndexedPackage(indexedPackages, packagePrefix(packageName));
+    }
+
+    // A package selector without the .* that takes in the packages within it
+    private static String packagePrefix(String packageName) {
+        return packageName.endsWith(".*") ? packageName.substring(0, packageName.length() - 2) : packageName;
+    }
+
     private static boolean containsJdkPackage(String packageName) {
-        String packagePrefix = packageName.endsWith(".*")
-            ? packageName.substring(0, packageName.length() - 2)
-            : packageName;
+        String packagePrefix = packagePrefix(packageName);
         return ModuleLayer.boot().modules().stream()
             .filter(module -> PRESERVED_JDK_MODULES.contains(module.getName()))
             .flatMap(module -> module.getPackages().stream())
             .anyMatch(candidate -> candidate.equals(packagePrefix) || candidate.startsWith(packagePrefix + "."));
     }
 
-    private static boolean containsPackage(Collection<Path> classpath, String packageName) {
-        String prefix = packageName.replace('.', '/') + "/";
-        for (Path entry : classpath) {
-            if (Files.isDirectory(entry)) {
-                Path packageDirectory = entry.resolve(prefix);
-                if (Files.isDirectory(packageDirectory)) {
-                    try (var files = Files.walk(packageDirectory)) {
-                        if (files.anyMatch(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".class"))) {
-                            return true;
-                        }
-                    } catch (IOException ignored) {
-                        // Native-image will report unreadable classpath entries itself.
-                    }
-                }
-            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                // ZipFile reads only the central directory; streaming the jar would inflate every entry
-                try (ZipFile zip = new ZipFile(entry.toFile())) {
-                    if (zip.stream().anyMatch(zipEntry -> !zipEntry.isDirectory()
-                        && zipEntry.getName().startsWith(prefix)
-                        && zipEntry.getName().endsWith(".class"))) {
-                        return true;
-                    }
-                } catch (IOException ignored) {
-                    // Native-image will report unreadable classpath entries itself.
-                }
+    private static boolean hasIndexedPackage(Set<String> indexedPackages, String packagePrefix) {
+        if (indexedPackages.contains(packagePrefix)) {
+            return true;
+        }
+        String childPrefix = packagePrefix + ".";
+        for (String candidate : indexedPackages) {
+            if (candidate.startsWith(childPrefix)) {
+                return true;
             }
         }
         return false;
+    }
+
+    private static Set<String> indexClasspathPackages(Collection<Path> classpath) {
+        Set<String> packages = new HashSet<>();
+        for (Path entry : classpath) {
+            if (Files.isDirectory(entry)) {
+                indexDirectory(entry, packages);
+            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+                indexJar(entry, packages);
+            }
+        }
+        return packages;
+    }
+
+    private static void indexDirectory(Path entry, Set<String> packages) {
+        try (var files = Files.walk(entry)) {
+            files.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(CLASS_SUFFIX))
+                .map(file -> entry.relativize(file).getParent())
+                .filter(Objects::nonNull)
+                .map(relative -> relative.toString().replace('\\', '/').replace('/', '.'))
+                .filter(pkg -> !pkg.isEmpty())
+                .forEach(packages::add);
+        } catch (IOException _) {
+            // Native-image will report unreadable classpath entries itself.
+        }
+    }
+
+    private static void indexJar(Path entry, Set<String> packages) {
+        // Single pass over the central directory per JAR instead of rescanning per preserved package.
+        try (ZipFile zip = new ZipFile(entry.toFile())) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry zipEntry = entries.nextElement();
+                String name = zipEntry.getName();
+                int slash = name.lastIndexOf('/');
+                if (!zipEntry.isDirectory() && name.endsWith(CLASS_SUFFIX) && slash > 0) {
+                    packages.add(name.substring(0, slash).replace('/', '.'));
+                }
+            }
+        } catch (IOException _) {
+            // Native-image will report unreadable classpath entries itself.
+        }
     }
 
     /**
