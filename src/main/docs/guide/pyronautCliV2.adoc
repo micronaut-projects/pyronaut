@@ -642,7 +642,7 @@ Behavior:
 - Runs `pyronaut-validate-config --scenario run` before preflight by default.
 - Automatically performs install/process preflight before launching.
 - Does not start test resources by default.
-- Never loads the Test Resources client: the runtime classpath it launches from does not carry it, and a native launch gets no client classpath.
+- Does not load the Test Resources client for a project whose dependencies `pyronaut install` resolves: its runtime classpath does not carry it, and a native launch gets no client classpath. A Gradle or Maven project runs on the runtime classpath its build resolves, so a client the build declares there, for example with Gradle `runtimeOnly`, is loaded.
 - Direct-source `pyronaut run` never infers, starts, or consumes Test Resources.
 - Uses the runtime classpath manifest plus processed classes.
 - For native toolchains, excludes runtime artifacts already bundled in the

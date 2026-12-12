@@ -92,7 +92,6 @@ import java.util.stream.Collectors;
  */
 @SuppressWarnings({"checkstyle:InnerTypeLast", "checkstyle:NeedBraces"})
 final class MavenClasspathResolver {
-    private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
     private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
@@ -462,8 +461,11 @@ final class MavenClasspathResolver {
             collectRequest.setRepositories(repositories);
             managedDependencies.forEach(collectRequest::addManagedDependency);
 
+            boolean excludeTestResourcesClient = scope == InstallScope.RUNTIME && !withTestResourcesClient;
             for (String coordinate : coordinates) {
-                collectRequest.addDependency(toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
+                Dependency dependency = toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides());
+                // a dependency's POM may pull the client in, and the runtime of run or a package has no server for it
+                collectRequest.addDependency(excludeTestResourcesClient ? TestResourcesClientModule.excludedFrom(dependency) : dependency);
             }
 
             // Build the complete dependency graph before resolving artifacts. The
@@ -711,7 +713,7 @@ final class MavenClasspathResolver {
                 // to their scopes, not to the runtime of pyronaut run or a packaged application. Projects generated
                 // with test resources declare it as a runtime dependency; it moves to those scopes.
                 dependencies.runtime().stream()
-                    .filter(coordinate -> !isTestResourcesClientCoordinate(coordinate))
+                    .filter(coordinate -> !TestResourcesClientModule.isClient(coordinate))
                     .forEach(runtime::add);
             }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
@@ -1163,13 +1165,10 @@ final class MavenClasspathResolver {
     private void addTestResourcesClient(Set<String> coordinates,
                                         PyprojectModel model,
                                         Map<String, String> managedVersions) {
-        if (coordinates.stream().anyMatch(MavenClasspathResolver::isTestResourcesClientCoordinate)) {
+        if (coordinates.stream().anyMatch(TestResourcesClientModule::isClient)) {
             return;
         }
-        PyprojectModel.Dependencies dependencies = model.pyronaut() == null ? null : model.pyronaut().dependencies();
-        List<String> declared = dependencies == null || dependencies.runtime() == null
-            ? List.of()
-            : dependencies.runtime().stream().filter(MavenClasspathResolver::isTestResourcesClientCoordinate).toList();
+        List<String> declared = TestResourcesClientModule.declaredAtRuntime(model);
         if (!declared.isEmpty()) {
             coordinates.addAll(declared);
             return;
@@ -1178,10 +1177,6 @@ final class MavenClasspathResolver {
         if (client != null) {
             coordinates.add(client);
         }
-    }
-
-    private static boolean isTestResourcesClientCoordinate(String coordinate) {
-        return TEST_RESOURCES_CLIENT_MODULE.equals(moduleKey(coordinate));
     }
 
     private String testResourcesClientCoordinate(PyprojectModel model,
@@ -1199,7 +1194,7 @@ final class MavenClasspathResolver {
         if (!testResources.configured() && !supportsDefaultTestResourcesResolution(model, testResources)) {
             return null;
         }
-        return TEST_RESOURCES_CLIENT_MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
+        return TestResourcesClientModule.MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
     }
 
     private boolean supportsDefaultTestResourcesResolution(PyprojectModel model,
@@ -1234,7 +1229,7 @@ final class MavenClasspathResolver {
                 return managedServer;
             }
         }
-        String managedClient = normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
+        String managedClient = normalizedVersion(managedVersions.get(TestResourcesClientModule.MODULE));
         if (managedClient != null) {
             return managedClient;
         }

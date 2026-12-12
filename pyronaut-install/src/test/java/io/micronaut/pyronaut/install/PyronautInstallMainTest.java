@@ -914,6 +914,36 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void keepsATransitiveTestResourcesClientOffTheRuntimeClasspath() throws Exception {
+        Path repository = tempDir.resolve("repo-test-resources-transitive-client");
+        // a runtime dependency whose POM pulls the client in
+        writeArtifactWithDependencies(repository, "com.example", "runtime-dep", "1.0.0",
+            List.of(new DependencyCoordinate("io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0")));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
+
+        Path project = tempDir.resolve("project-test-resources-transitive-client");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, false));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        Path cacheDir = project.resolve("__pyronaut__");
+        List<String> runtimeEntries = Files.readAllLines(cacheDir.resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")), runtimeEntries::toString);
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")), runtimeEntries::toString);
+        // dev and test still load it
+        for (String file : List.of("resolved-development-runtime-dependencies", "resolved-test-dependencies")) {
+            List<String> entries = Files.readAllLines(cacheDir.resolve(file), StandardCharsets.UTF_8);
+            assertEquals(1, entries.stream().filter(entry -> entry.contains("micronaut-test-resources-client-2.9.0")).count(), entries::toString);
+        }
+    }
+
+    @Test
     void testResourcesServerIsTheThinJarFromTheVersionThatPublishesIt() throws Exception {
         Path repository = tempDir.resolve("repo-test-resources-thin-server");
         writeArtifact(repository, "com.example", "runtime-dep", "1.0.0");
