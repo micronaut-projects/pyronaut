@@ -29,6 +29,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
 import java.nio.file.Files;
@@ -44,6 +45,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +63,11 @@ final class ToolClasspathInstaller {
     private static final String TOOLS_DIR = "tools";
     private static final String SHARED_LIB = "shared/lib";
     private static final Map<Path, Object> JVM_LOCKS = new ConcurrentHashMap<>();
+
+    @FunctionalInterface
+    interface SymbolicLinkCreator {
+        Path create(Path link, Path target) throws IOException;
+    }
 
     private final MavenClasspathResolver resolver;
     private final Path packagedTools;
@@ -341,15 +348,94 @@ final class ToolClasspathInstaller {
     }
 
     private static void updateCurrentLink(Path versionRoot, Path layoutName) throws IOException {
+        updateCurrentLink(versionRoot, layoutName, Files::createSymbolicLink);
+    }
+
+    static void updateCurrentLink(Path versionRoot, Path layoutName, SymbolicLinkCreator symbolicLinkCreator) throws IOException {
         Path current = versionRoot.resolve("current");
         Path pending = versionRoot.resolve(".current-" + ProcessHandle.current().pid());
+        boolean directoryJunction = false;
         Files.deleteIfExists(pending);
-        Files.createSymbolicLink(pending, layoutName);
+        try {
+            symbolicLinkCreator.create(pending, layoutName);
+        } catch (FileSystemException | UnsupportedOperationException e) {
+            if (!isWindows()) {
+                throw e;
+            }
+            try {
+                createDirectoryJunction(pending, versionRoot.resolve(layoutName));
+                directoryJunction = true;
+            } catch (IOException junctionException) {
+                e.addSuppressed(junctionException);
+                throw e;
+            }
+        }
+        if (directoryJunction) {
+            moveDirectoryJunctionIntoPlace(versionRoot, pending, current);
+            return;
+        }
         try {
             Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
         }
+    }
+
+    private static void moveDirectoryJunctionIntoPlace(Path versionRoot, Path pending, Path current) throws IOException {
+        Path previous = versionRoot.resolve(".current-old-" + ProcessHandle.current().pid());
+        Files.deleteIfExists(previous);
+        boolean movedCurrent = false;
+        if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            Files.move(current, previous);
+            movedCurrent = true;
+        }
+        try {
+            moveAtomically(pending, current);
+        } catch (IOException e) {
+            if (movedCurrent) {
+                try {
+                    Files.move(previous, current);
+                } catch (IOException restoreException) {
+                    e.addSuppressed(restoreException);
+                }
+            }
+            throw e;
+        }
+        if (movedCurrent) {
+            Files.deleteIfExists(previous);
+        }
+    }
+
+    static void createDirectoryJunction(Path junction, Path target) throws IOException {
+        Path absoluteJunction = junction.toAbsolutePath().normalize();
+        Path absoluteTarget = target.toAbsolutePath().normalize();
+        Path parent = absoluteJunction.getParent();
+        if (parent == null || !parent.equals(absoluteTarget.getParent())) {
+            throw new IOException("Directory junction target must be a sibling of the junction: " + target);
+        }
+        Process process = new ProcessBuilder(
+            "cmd.exe", "/d", "/c", "mklink", "/J",
+            absoluteJunction.getFileName().toString(), absoluteTarget.getFileName().toString()
+        ).directory(parent.toFile()).redirectErrorStream(true).start();
+        String output;
+        try (InputStream stream = process.getInputStream()) {
+            output = new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim();
+        }
+        int exitCode;
+        try {
+            exitCode = process.waitFor();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while creating directory junction " + junction, e);
+        }
+        if (exitCode != 0) {
+            throw new IOException("Unable to create directory junction " + junction + " -> " + target
+                + (output.isEmpty() ? "" : ": " + output));
+        }
+    }
+
+    static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     private static List<ToolDescriptor> readDescriptors(Path toolsRoot) throws IOException {

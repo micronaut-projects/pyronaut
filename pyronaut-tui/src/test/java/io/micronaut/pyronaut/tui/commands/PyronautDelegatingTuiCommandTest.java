@@ -61,9 +61,8 @@ class PyronautDelegatingTuiCommandTest {
         Path project = tempDir.resolve("java-home");
         Files.createDirectories(project);
         Path output = project.resolve("java-home.txt");
-        Path script = project.resolve("capture-java-home.sh");
-        Files.writeString(script, "#!/bin/sh\nprintf '%s' \"$JAVA_HOME\" > \"$1\"\n", StandardCharsets.UTF_8);
-        script.toFile().setExecutable(true);
+        Path classes = Path.of(PyronautDelegatingTuiCommandTest.class.getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
 
         PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
         setField(command, "javaHome", "/tmp/selected-graalvm");
@@ -72,10 +71,68 @@ class PyronautDelegatingTuiCommandTest {
             "startProcess",
             new Class<?>[]{Path.class, List.class},
             project,
-            List.of(script.toString(), output.toString())
+            List.of(
+                currentJavaExecutable().toString(),
+                "-cp",
+                classes.toString(),
+                EnvironmentWriter.class.getName(),
+                output.toString()
+            )
         );
         assertEquals(0, process.waitFor());
         assertEquals("/tmp/selected-graalvm", Files.readString(output));
+    }
+
+    @Test
+    void resolveJavaExecutableUsesWindowsExecutableSuffix() throws Exception {
+        Path javaHome = tempDir.resolve("graalvm");
+        Path java = javaHome.resolve("bin/java.exe");
+        Files.createDirectories(java.getParent());
+        Files.writeString(java, "", StandardCharsets.UTF_8);
+        java.toFile().setExecutable(true);
+
+        PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
+        assertEquals(
+            java.toAbsolutePath().normalize().toString(),
+            invoke(command, "resolveJavaExecutable", new Class<?>[]{String.class, boolean.class}, javaHome.toString(), true)
+        );
+    }
+
+    @Test
+    void shutdownWindowsProcessTreeStopsDescendants() throws Exception {
+        Path classes = Path.of(PyronautDelegatingTuiCommandTest.class.getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
+        Path descendantPidFile = tempDir.resolve("descendant.pid");
+        String javaExecutable = currentJavaExecutable().toString();
+        Process parent = new ProcessBuilder(
+            javaExecutable,
+            "-cp",
+            classes.toString(),
+            ProcessTreeParent.class.getName(),
+            javaExecutable,
+            classes.toString(),
+            descendantPidFile.toString()
+        ).start();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        try {
+            while (!Files.exists(descendantPidFile) && parent.isAlive() && System.nanoTime() < deadline) {
+                Thread.sleep(25);
+            }
+            assertTrue(Files.exists(descendantPidFile), "Parent did not start its descendant");
+            long descendantPid = Long.parseLong(Files.readString(descendantPidFile, StandardCharsets.UTF_8));
+
+            invoke(new PyronautDelegatingTuiCommand(), "shutdownWindowsProcessTree",
+                new Class<?>[]{Process.class}, parent);
+
+            assertFalse(parent.isAlive());
+            assertFalse(ProcessHandle.of(descendantPid).map(ProcessHandle::isAlive).orElse(false));
+        } finally {
+            parent.destroyForcibly();
+            if (Files.exists(descendantPidFile)) {
+                long descendantPid = Long.parseLong(Files.readString(descendantPidFile, StandardCharsets.UTF_8));
+                ProcessHandle.of(descendantPid).ifPresent(ProcessHandle::destroyForcibly);
+            }
+        }
     }
 
     @Test
@@ -166,18 +223,19 @@ class PyronautDelegatingTuiCommandTest {
                 + "server.client.read.timeout=60\n",
             StandardCharsets.UTF_8
         );
-        Path script = project.resolve("capture-env.sh");
         Path output = project.resolve("env.txt");
-        Files.writeString(
-            script,
-            "#!/bin/sh\nprintf '%s\\n%s\\n%s' \"$MICRONAUT_TEST_RESOURCES_SERVER_URI\" \"$MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN\" \"$MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT\" > \"$1\"\n",
-            StandardCharsets.UTF_8
-        );
-        script.toFile().setExecutable(true);
+        Path classes = Path.of(PyronautDelegatingTuiCommandTest.class.getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
 
         TestablePyronautDelegatingTuiCommand command = new TestablePyronautDelegatingTuiCommand(true);
 
-        Process process = command.start(project, List.of(script.toString(), output.toString()));
+        Process process = command.start(project, List.of(
+            currentJavaExecutable().toString(),
+            "-cp",
+            classes.toString(),
+            TestResourcesEnvironmentWriter.class.getName(),
+            output.toString()
+        ));
         assertEquals(0, process.waitFor());
         List<String> environmentLines = Files.readAllLines(output, StandardCharsets.UTF_8);
         assertEquals(List.of("http://localhost:18080", "token-123", "60"), environmentLines);
@@ -453,7 +511,10 @@ class PyronautDelegatingTuiCommandTest {
         List<String> commandLine = (List<String>) invoke(managedCommand, "command", new Class<?>[]{});
         String managementServerUri = (String) invoke(managedCommand, "managementServerUri", new Class<?>[]{});
 
-        assertTrue(commandLine.getFirst().endsWith("/bin/java") || "java".equals(commandLine.getFirst()));
+        assertTrue(
+            commandLine.getFirst().endsWith(Path.of("bin", isWindows() ? "java.exe" : "java").toString())
+                || "java".equals(commandLine.getFirst())
+        );
         assertTrue(commandLine.contains("--sun-misc-unsafe-memory-access=allow"));
         assertTrue(commandLine.contains("--enable-native-access=ALL-UNNAMED"));
         assertTrue(commandLine.contains("-Dendpoints.all.enabled=true"));
@@ -913,6 +974,46 @@ class PyronautDelegatingTuiCommandTest {
         var method = target.getClass().getDeclaredMethod(name, parameterTypes);
         method.setAccessible(true);
         return method.invoke(target, args);
+    }
+
+    private static Path currentJavaExecutable() {
+        return Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java");
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+    }
+
+    public static final class EnvironmentWriter {
+        public static void main(String[] args) throws Exception {
+            Files.writeString(Path.of(args[0]), System.getenv("JAVA_HOME"), StandardCharsets.UTF_8);
+        }
+    }
+
+    public static final class TestResourcesEnvironmentWriter {
+        public static void main(String[] args) throws Exception {
+            Files.writeString(
+                Path.of(args[0]),
+                System.getenv("MICRONAUT_TEST_RESOURCES_SERVER_URI") + System.lineSeparator()
+                    + System.getenv("MICRONAUT_TEST_RESOURCES_SERVER_ACCESS_TOKEN") + System.lineSeparator()
+                    + System.getenv("MICRONAUT_TEST_RESOURCES_SERVER_CLIENT_READ_TIMEOUT"),
+                StandardCharsets.UTF_8
+            );
+        }
+    }
+
+    public static final class ProcessTreeParent {
+        public static void main(String[] args) throws Exception {
+            Process child = new ProcessBuilder(args[0], "-cp", args[1], ProcessTreeChild.class.getName()).start();
+            Files.writeString(Path.of(args[2]), Long.toString(child.pid()), StandardCharsets.UTF_8);
+            Thread.sleep(60_000);
+        }
+    }
+
+    public static final class ProcessTreeChild {
+        public static void main(String[] args) throws Exception {
+            Thread.sleep(60_000);
+        }
     }
 
     private static Object invokeConnection(Object target, String name, Class<?>[] parameterTypes, Object... args) throws Exception {

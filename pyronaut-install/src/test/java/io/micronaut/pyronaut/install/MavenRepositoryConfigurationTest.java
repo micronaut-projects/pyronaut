@@ -83,7 +83,12 @@ class MavenRepositoryConfigurationTest {
             configuration.repositories());
         assertEquals("internal", configuration.mirrors().getFirst().id());
         assertEquals("external:*", configuration.mirrors().getFirst().mirrorOf());
-        Path linkedDirectory = Files.createSymbolicLink(tempDir.resolve("linked-settings"), settings.getParent());
+        Path linkedDirectory = tempDir.resolve("linked-settings");
+        if (ToolClasspathInstaller.isWindows()) {
+            ToolClasspathInstaller.createDirectoryJunction(linkedDirectory, settings.getParent());
+        } else {
+            Files.createSymbolicLink(linkedDirectory, settings.getParent());
+        }
         MavenRepositoryConfiguration linked = MavenRepositoryConfiguration.load(linkedDirectory.resolve("settings.toml"));
         assertEquals(configuration.repositories(), linked.repositories());
         assertEquals(configuration.fingerprint(), linked.fingerprint());
