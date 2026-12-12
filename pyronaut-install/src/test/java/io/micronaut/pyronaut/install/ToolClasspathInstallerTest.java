@@ -298,6 +298,7 @@ final class ToolClasspathInstallerTest {
 
         Path localRepository = tempDir.resolve("repository");
         writeArtifact(localRepository, "com.example", "duplicate", "1.0", contents);
+        Path mavenArtifact = localRepository.resolve("com/example/duplicate/1.0/duplicate-1.0.jar");
         writeTool(packagedTools, "pyronaut-run", List.of(
             "maven\tcom.example\tduplicate\t1.0\tjar\t\tduplicate-1.0.jar"
         ));
@@ -313,9 +314,83 @@ final class ToolClasspathInstallerTest {
         Path firstGeneration = currentGeneration(current);
 
         assertArrayEquals(contents, Files.readAllBytes(cachedArtifact));
+        if (supportsSymbolicLinks(tempDir)) {
+            assertTrue(Files.isSymbolicLink(cachedArtifact));
+            assertEquals(
+                packagedArtifact.toAbsolutePath().normalize(),
+                cachedArtifact.getParent().resolve(Files.readSymbolicLink(cachedArtifact)).normalize()
+            );
+            assertTrue(Files.isSameFile(packagedArtifact, cachedArtifact));
+            assertFalse(Files.isSameFile(mavenArtifact, cachedArtifact));
+        }
 
         installer.install(null, localRepository, true, false);
         assertEquals(firstGeneration, currentGeneration(current));
+    }
+
+    @Test
+    void bundledArtifactWinsInCopyFallbackWhenLinksAreDenied(@TempDir Path tempDir) throws Exception {
+        Path packagedTools = packagedTools(tempDir);
+        Path packagedArtifact = packagedTools.resolve("shared/lib/duplicate-1.0.jar");
+        byte[] contents = {1, 2, 3};
+        Files.write(packagedArtifact, contents);
+        java.nio.file.attribute.FileTime bundledTime =
+            java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2020-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(packagedArtifact, bundledTime);
+
+        Path localRepository = tempDir.resolve("repository");
+        writeArtifact(localRepository, "com.example", "duplicate", "1.0", contents);
+        Path mavenArtifact = localRepository.resolve("com/example/duplicate/1.0/duplicate-1.0.jar");
+        Files.setLastModifiedTime(
+            mavenArtifact,
+            java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2022-01-01T00:00:00Z"))
+        );
+        writeTool(packagedTools, "pyronaut-run", List.of(
+            "maven\tcom.example\tduplicate\t1.0\tjar\t\tduplicate-1.0.jar"
+        ));
+        writeTool(packagedTools, "pyronaut-test", List.of(
+            "bundled\tduplicate-1.0.jar"
+        ));
+
+        ToolClasspathInstaller.SymbolicLinkCreator denied = (link, target) -> {
+            throw new FileSystemException(link.toString(), target.toString(), "links unavailable");
+        };
+        Map<Path, Path> copiedSources = new java.util.LinkedHashMap<>();
+        ToolClasspathInstaller.ArtifactLinker copyOnlyLinker = (source, target) -> {
+            copiedSources.put(target.getFileName(), source.toAbsolutePath().normalize());
+            ToolClasspathInstaller.linkOrCopy(source, target, denied, denied);
+        };
+        ToolClasspathInstaller installer = new ToolClasspathInstaller(
+            new MavenClasspathResolver(), packagedTools, tempDir.resolve("cache"), copyOnlyLinker
+        );
+        Path current = installer.install(null, localRepository, true, false);
+        Path cachedArtifact = current.resolve("tools/shared/lib/duplicate-1.0.jar");
+        Path firstGeneration = currentGeneration(current);
+
+        assertFalse(Files.isSymbolicLink(cachedArtifact));
+        assertFalse(Files.isSameFile(packagedArtifact, cachedArtifact));
+        assertFalse(Files.isSameFile(mavenArtifact, cachedArtifact));
+        assertArrayEquals(contents, Files.readAllBytes(cachedArtifact));
+        assertEquals(packagedArtifact.toAbsolutePath().normalize(), copiedSources.get(Path.of("duplicate-1.0.jar")));
+        assertEquals(bundledTime, Files.getLastModifiedTime(cachedArtifact));
+
+        installer.install(null, localRepository, true, false);
+        assertEquals(firstGeneration, currentGeneration(current));
+    }
+
+    private static boolean supportsSymbolicLinks(Path directory) throws Exception {
+        Path target = directory.resolve("symlink-probe-target.txt");
+        Files.writeString(target, "probe");
+        Path link = directory.resolve("symlink-probe.txt");
+        try {
+            Files.createSymbolicLink(link, target);
+            return true;
+        } catch (UnsupportedOperationException | java.io.IOException ignored) {
+            return false;
+        } finally {
+            Files.deleteIfExists(link);
+            Files.deleteIfExists(target);
+        }
     }
 
     @Test
