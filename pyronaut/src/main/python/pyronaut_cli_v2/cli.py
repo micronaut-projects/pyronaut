@@ -301,7 +301,7 @@ def main() -> None:
         with _sigterm_as_keyboard_interrupt():
             code = run(sys.argv[1:])
     except KeyboardInterrupt:
-        if _terminating_signal is None:
+        if _terminating_signal is None and sys.platform != "win32":
             raise
         code = 130
     if _terminating_signal is not None and code == 130:
@@ -1256,8 +1256,10 @@ def _stop_windows_process_tree(process: ManagedProcess) -> bool:
         process.terminate()
     try:
         process.wait(timeout=3)
-    except (OSError, TimeoutError, subprocess.TimeoutExpired):
+    except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
         pass
+    if process.poll() is not None:
+        return True
 
     try:
         result = subprocess.run(
@@ -1271,12 +1273,12 @@ def _stop_windows_process_tree(process: ManagedProcess) -> bool:
         try:
             process.wait(timeout=5)
             return False
-        except (OSError, TimeoutError, subprocess.TimeoutExpired):
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
             return False
     if process.poll() is None:
         try:
             process.wait(timeout=5)
-        except (OSError, TimeoutError, subprocess.TimeoutExpired):
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
             return False
     return result.returncode == 0
 
@@ -1425,6 +1427,19 @@ def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def _suppress_sigint() -> Iterator[None]:
+    """Ignore duplicate SIGINT signals while an interrupted shutdown is already running."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGINT"):
+        yield
+        return
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def _stop_direct_source_test_resources_server(
@@ -7685,38 +7700,39 @@ def _forward_terminating_signal(process: ManagedProcess) -> bool:
 
 
 def _stop_managed_process(process: ManagedProcess, *, interrupted: bool = False) -> bool:
-    if sys.platform == "win32":
-        return _stop_windows_process_tree(process)
-    training = isinstance(process, _aot_cache.ManagedProcess)
-    terminated = interrupted and _forward_terminating_signal(process)
-    if terminated and not training:
-        # The child now has the SIGTERM; give a launcher time to stop the
-        # application and the processes it started itself.
+    with _suppress_sigint() if interrupted else contextlib.nullcontext():
+        if sys.platform == "win32":
+            return _stop_windows_process_tree(process)
+        training = isinstance(process, _aot_cache.ManagedProcess)
+        terminated = interrupted and _forward_terminating_signal(process)
+        if terminated and not training:
+            # The child now has the SIGTERM; give a launcher time to stop the
+            # application and the processes it started itself.
+            try:
+                process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+                return True
+            except Exception:
+                pass
+        if training and interrupted:
+            # The child got the same Ctrl-C (SIGINT, or the console event on
+            # Windows). Let a JVM training an AOT cache finish writing its
+            # configuration as it exits before terminating it.
+            try:
+                process.wait(timeout=process.stop_timeout)
+                return True
+            except Exception:
+                pass
         try:
-            process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+            process.terminate()
+            process.wait(timeout=process.stop_timeout if training else 3)
             return True
         except Exception:
-            pass
-    if training and interrupted:
-        # The child got the same Ctrl-C (SIGINT, or the console event on
-        # Windows). Let a JVM training an AOT cache finish writing its
-        # configuration as it exits before terminating it.
-        try:
-            process.wait(timeout=process.stop_timeout)
-            return True
-        except Exception:
-            pass
-    try:
-        process.terminate()
-        process.wait(timeout=process.stop_timeout if training else 3)
-        return True
-    except Exception:
-        try:
-            process.kill()
-            process.wait(timeout=5)
-            return True
-        except Exception:
-            return False
+            try:
+                process.kill()
+                process.wait(timeout=5)
+                return True
+            except Exception:
+                return False
 
 
 DEV_RELOAD_PROPERTY = "pyronaut.dev.reload"
@@ -8369,8 +8385,10 @@ def _spawn_subprocess(command_line: list[str], env: dict[str, str] | None = None
     launch = _launch_indicator(command_line)
     try:
         command_line, options = _windows_launch(command_line, env)
-        if os.name == "nt":
-            options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+        if sys.platform == "win32":
+            create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if create_new_group:
+                options["creationflags"] = options.get("creationflags", 0) | create_new_group
         process = subprocess.Popen(command_line, env=launch.environment(env), pass_fds=launch.pass_fds, **options)
     except OSError:
         launch.abandon()

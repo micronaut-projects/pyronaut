@@ -8773,6 +8773,62 @@ additional-test-resources = ["test-fixtures"]
             check=False,
         )
 
+    def test_windows_dev_keyboard_interrupt_isolates_group_and_shuts_down_cleanly(self):
+        fake_process = Mock(pid=5678)
+        fake_process.poll.side_effect = [None, 0]
+        fake_process.wait.return_value = 0
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True),
+            patch.object(cli.subprocess, "Popen", return_value=fake_process) as popen,
+        ):
+            spawned = cli._spawn_subprocess(["C:\\jdk\\bin\\java.exe", "-version"])
+        self.assertIs(fake_process, spawned)
+        self.assertTrue(popen.call_args.kwargs["creationflags"] & 0x200)
+
+        dev_process = Mock(pid=6789)
+        dev_process.poll.side_effect = [None, 0]
+        dev_process.wait.return_value = 0
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.signal, "CTRL_BREAK_EVENT", 123, create=True),
+            patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler) as set_signal,
+            patch.object(cli.subprocess, "run") as run_taskkill,
+        ):
+            project_dir = Path(temp_dir)
+            (project_dir / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+            with patch.object(cli, "_build_dev_delegate_invocation", return_value=(["C:\\jdk\\bin\\java.exe", "Main"], {})):
+                exit_code = cli._run_with_auto_restart(
+                    project_dir,
+                    run_args=("--project-dir", str(project_dir)),
+                    no_cache=False,
+                    execute=lambda cmd, env=None: 0,
+                    process_runner=lambda cmd, env=None: dev_process,
+                    resolver=lambda name: None,
+                    debug_vm=False,
+                    env_overrides=None,
+                    initial_preflight_done=True,
+                    poll_interval=0.25,
+                    debounce_seconds=0.0,
+                    snapshotter=lambda root: (),
+                    monotonic=lambda: 0.0,
+                    sleep=Mock(side_effect=KeyboardInterrupt),
+                    java_home_provider=None,
+                    local_repository=None,
+                    no_install=True,
+                )
+        self.assertEqual(130, exit_code)
+        dev_process.send_signal.assert_called_once_with(123)
+        run_taskkill.assert_not_called()
+        self.assertEqual(
+            [
+                (cli.signal.SIGINT, cli.signal.SIG_IGN),
+                (cli.signal.SIGINT, cli.signal.default_int_handler),
+            ],
+            [tuple(c.args) for c in set_signal.call_args_list],
+        )
+
     def test_packaging_format_from_pyproject_defaults_to_native_wheel(self):
         executed = []
 
