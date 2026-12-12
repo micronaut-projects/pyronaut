@@ -35,6 +35,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class DevelopmentStackTracesTest {
     private static final String ENVIRONMENTS = "micronaut.environments";
@@ -147,6 +148,9 @@ class DevelopmentStackTracesTest {
 
     @Test
     void productionConsoleIsUnchanged() {
+        // the environments of MICRONAUT_ENVIRONMENTS stay active whatever the property says
+        assumeFalse(DevelopmentStackTraces.isEnabled(name -> null, System::getenv),
+            "the environment variables of this run turn development mode on");
         System.setProperty(ENVIRONMENTS, "prod");
 
         PyronautLauncherLogging.initializeApplicationDefaults(context, null);
