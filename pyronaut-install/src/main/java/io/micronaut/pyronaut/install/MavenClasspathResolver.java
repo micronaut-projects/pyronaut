@@ -461,11 +461,9 @@ final class MavenClasspathResolver {
             collectRequest.setRepositories(repositories);
             managedDependencies.forEach(collectRequest::addManagedDependency);
 
-            boolean excludeTestResourcesClient = scope == InstallScope.RUNTIME && !withTestResourcesClient;
             for (String coordinate : coordinates) {
                 Dependency dependency = toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides());
-                // a dependency's POM may pull the client in, and the runtime of run or a package has no server for it
-                collectRequest.addDependency(excludeTestResourcesClient ? TestResourcesClientModule.excludedFrom(dependency) : dependency);
+                collectRequest.addDependency(TestResourcesClientModule.forScope(dependency, scope, withTestResourcesClient));
             }
 
             // Build the complete dependency graph before resolving artifacts. The

@@ -57,6 +57,17 @@ final class TestResourcesClientModule {
     }
 
     /**
+     * @param dependency a dependency of {@code scope}
+     * @param scope the scope being resolved
+     * @param withClient whether this resolution of the runtime scope asks for the client, as a direct-source
+     *                   {@code dev} or {@code test} does
+     * @return the dependency, excluding the client from a production runtime, where a dependency's POM may pull it in
+     */
+    static Dependency forScope(Dependency dependency, InstallScope scope, boolean withClient) {
+        return scope == InstallScope.RUNTIME && !withClient ? excludedFrom(dependency) : dependency;
+    }
+
+    /**
      * @param dependency a dependency of the runtime scope
      * @return the dependency, excluding the client wherever its POM pulls it in
      */
