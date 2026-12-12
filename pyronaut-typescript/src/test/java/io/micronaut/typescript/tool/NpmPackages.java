@@ -37,7 +37,7 @@ public final class NpmPackages {
         Path output = Files.createDirectories(Path.of(args[1]));
         Files.write(output.resolve("packages.txt"), Arrays.asList(args).subList(2, args.length));
         for (int i = 2; i < args.length; i++) {
-            System.err.println("warning: " + args[i] + "/index.js needs the module fs of Node.js");
+            System.err.println("warning: " + args[i] + ": index.js needs the module fs of Node.js");
         }
         System.err.println("written");
     }

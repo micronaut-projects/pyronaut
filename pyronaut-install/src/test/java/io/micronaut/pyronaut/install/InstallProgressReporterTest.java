@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.InstallScope;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;

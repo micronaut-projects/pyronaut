@@ -25,6 +25,8 @@ out/
 .classpath
 .factorypath
 bin/
+# the launcher of the npm package of the TypeScript command is a source
+!pyronaut-typescript/src/npm/cli/bin/
 .settings/
 .project
 */test/

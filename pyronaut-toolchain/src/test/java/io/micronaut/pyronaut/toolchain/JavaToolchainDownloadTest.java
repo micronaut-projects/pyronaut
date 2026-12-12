@@ -29,7 +29,10 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -116,9 +119,9 @@ class JavaToolchainDownloadTest {
         byte[] two = zip(Map.of("one/release", "", "two/release", ""));
         byte[] noJdk = zip(Map.of("graalvm-jdk-25/README", "no JDK here"));
         byte[] hidden = zip(Map.of(".download-jdk/release", ""));
-        server.createContext("/two.zip", exchange -> send(exchange, 200, two));
-        server.createContext("/no-jdk.zip", exchange -> send(exchange, 200, noJdk));
-        server.createContext("/hidden.zip", exchange -> send(exchange, 200, hidden));
+        serve("/two.zip", two);
+        serve("/no-jdk.zip", noJdk);
+        serve("/hidden.zip", hidden);
 
         assertTrue(assertThrows(IOException.class, () -> require("/two.zip")).getMessage().endsWith("does not hold one directory"));
         assertTrue(assertThrows(IOException.class, () -> require("/no-jdk.zip")).getMessage().endsWith("does not hold a JDK"));
@@ -132,7 +135,7 @@ class JavaToolchainDownloadTest {
             "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.6\"\nGRAALVM_VERSION=\"25.6.5\"\n",
             "graalvm-jdk-25/bin/java", "",
             "graalvm-jdk-25/bin/java.exe", ""));
-        server.createContext("/latest/", exchange -> send(exchange, 200, jdk));
+        serve("/latest/", jdk);
 
         Jdk installed = require("/latest/");
 
@@ -141,6 +144,35 @@ class JavaToolchainDownloadTest {
         assertTrue(said.stream().anyMatch(line -> line.startsWith("Downloading jdk-archive, 0 MB, from 127.0.0.1")), said::toString);
         assertTrue(said.stream().anyMatch(line -> line.trim().equals("100%")), said::toString);
         assertTrue(said.stream().anyMatch(line -> line.startsWith("Installed ")), said::toString);
+        assertNothingLeft();
+    }
+
+    @Test
+    void anArchiveIsCheckedAgainstTheChecksumBesideItOrTheOneNamed() throws IOException {
+        byte[] jdk = zip(Map.of("graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.6\"\nGRAALVM_VERSION=\"25.6.5\"\n", "graalvm-jdk-25/bin/java", "", "graalvm-jdk-25/bin/java.exe", ""));
+        server.createContext("/other.zip", exchange -> send(exchange, 200, jdk));
+        server.createContext("/other.zip.sha256", exchange -> send(exchange, 200, ("0".repeat(64) + "  other.zip\n").getBytes(StandardCharsets.UTF_8)));
+        server.createContext("/unchecked.zip", exchange -> send(exchange, 200, jdk));
+        server.createContext("/unchecked.zip.sha256", exchange -> send(exchange, 404, new byte[0]));
+        server.createContext("/garbled.zip", exchange -> send(exchange, 200, jdk));
+        server.createContext("/garbled.zip.sha256", exchange -> send(exchange, 200, "not a checksum".getBytes(StandardCharsets.UTF_8)));
+
+        IOException other = assertThrows(IOException.class, () -> require("/other.zip"));
+        assertTrue(other.getMessage().contains("is not the archive that was asked for"), other.getMessage());
+        IOException unchecked = assertThrows(IOException.class, () -> require("/unchecked.zip"));
+        assertTrue(unchecked.getMessage().startsWith("Cannot verify SHA-256 checksum for "), unchecked.getMessage());
+        IOException garbled = assertThrows(IOException.class, () -> require("/garbled.zip"));
+        assertTrue(garbled.getMessage().startsWith("Invalid SHA-256 checksum content from "), garbled.getMessage());
+        IOException named = assertThrows(IOException.class,
+            () -> new JavaToolchain(name -> null, sdks, said::add).require(25, base + "/unchecked.zip", "1".repeat(64), false));
+        assertTrue(named.getMessage().endsWith("and not " + "1".repeat(64)), named.getMessage());
+        assertNothingLeft();
+
+        Jdk installed = new JavaToolchain(name -> name.equals("MICRONAUT_JDK_SKIP_CHECKSUM") ? "true" : null, sdks, said::add)
+            .require(25, base + "/unchecked.zip", false);
+
+        assertEquals("25.0.6", installed.javaVersion());
+        assertTrue(said.stream().anyMatch(line -> line.contains("(not checked: MICRONAUT_JDK_SKIP_CHECKSUM=true)")), said::toString);
         assertNothingLeft();
     }
 
@@ -157,6 +189,17 @@ class JavaToolchainDownloadTest {
             assertFalse(entries.anyMatch(entry -> entry.getFileName().toString().startsWith(".download-")));
         } catch (IOException e) {
             throw new AssertionError(e);
+        }
+    }
+
+    // serves an archive, and beside it the file of its SHA-256 checksum
+    private void serve(String path, byte[] archive) throws IOException {
+        server.createContext(path, exchange -> send(exchange, 200, archive));
+        try {
+            String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(archive));
+            server.createContext(path + ".sha256", exchange -> send(exchange, 200, (sha256 + "  archive\n").getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
         }
     }
 

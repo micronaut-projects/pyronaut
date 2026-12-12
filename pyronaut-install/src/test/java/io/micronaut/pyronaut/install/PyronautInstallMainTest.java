@@ -6,6 +6,11 @@ import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import io.micronaut.pyronaut.config.model.python.PyprojectSchema;
 import io.micronaut.pyronaut.config.model.python.PythonProject;
+import io.micronaut.pyronaut.resolve.ChecksumWarningFilter;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.resolution.ArtifactDescriptorRequest;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
@@ -303,6 +308,53 @@ class PyronautInstallMainTest {
         } finally {
             restoreSystemProperty("pyronaut.micronaut.control-panel.version", previousControlPanelVersion);
         }
+    }
+
+    @Test
+    void aModelWithOnlyTheCoreVersionTakesThePlatformOfThatVersion() throws Exception {
+        Path repository = tempDir.resolve("repo-core-version-only");
+        writeArtifact(repository, "com.example", "platform-managed", "2.3.4");
+        writeBom(repository, "io.micronaut", "micronaut-core-bom", "1.0.0", List.of());
+        writeBom(
+            repository,
+            "io.micronaut.platform",
+            "micronaut-platform",
+            "1.0.0",
+            List.of(new ManagedDependency("com.example", "platform-managed", "2.3.4"))
+        );
+
+        Path project = tempDir.resolve("project-core-version-only");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "install-test"
+            version = "1.0.0"
+
+            [tool.pyronaut]
+            repositories = ["%s"]
+
+            [tool.pyronaut.core]
+            version = "1.0.0"
+
+            [tool.pyronaut.platform]
+            version = ""
+
+            [tool.pyronaut.dependencies]
+            runtime = ["com.example:platform-managed"]
+            build = []
+            test = []
+
+            [tool.pyronaut.test-resources]
+            enabled = false
+            """.formatted(repository.toUri()));
+
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
+        command.projectDir = project;
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        List<String> runtimeEntries = Files.readAllLines(
+            project.resolve("__pyronaut__").resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.endsWith("platform-managed-2.3.4.jar")));
     }
 
     @Test

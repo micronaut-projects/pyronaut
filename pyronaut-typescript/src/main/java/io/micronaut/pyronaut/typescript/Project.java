@@ -23,10 +23,17 @@ import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * A TypeScript project: its {@code package.json}, and where its sources and outputs are.
@@ -52,6 +59,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     static final String MAIN_CLASS = "io.micronaut.context.typescript.TypeScriptApplication";
     // what the tool keeps of a project, beside node_modules as npm keeps what it installs
     private static final String STATE = ".micronaut";
+    // a name something is imported by: from "name", import "name", import("name") and require("name")
+    // the words after which a slash starts a regular expression rather than divides
+    private static final Set<String> EXPRESSION_KEYWORDS = Set.of("return", "typeof", "instanceof", "in", "of", "new",
+        "delete", "void", "throw", "case", "do", "else", "yield", "await");
+    private static final Pattern IMPORTED = Pattern.compile("(?:\\bfrom\\s*|\\bimport\\s*(?:\\(\\s*)?|\\brequire\\s*\\(\\s*)([\"'])([^\"'\\n]+)\\1");
+    // an import or an export of types, which loads nothing when the application runs
+    private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
+    private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
 
     /**
      * @param directory the directory of a project
@@ -83,7 +98,7 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             throw new IllegalArgumentException(file + ": " + e.getMessage(), e);
         }
         TypeScriptProject.Settings typescript = model.settings().language(TypeScriptProject.Settings.class);
-        return new Project(root, text(packageJson.get("name"), root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
+        return new Project(root, text(packageJson.get("name"), root.getFileName() == null ? "application" : root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
             names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")),
             root.resolve(text(typescript.sources(), "src")), root.resolve(text(typescript.testSources(), "test")), model);
     }
@@ -100,26 +115,280 @@ record Project(Path directory, String name, String version, List<String> npmDepe
         return List.copyOf(names);
     }
 
-    Path state() {
-        return directory.resolve(STATE);
-    }
-
-    Path nodeModules() {
-        return directory.resolve("node_modules");
+    /**
+     * The npm packages the tests need when they run: those the application needs, and of the development
+     * dependencies the ones a source or a test file imports. The other development dependencies are tools, the
+     * compiler and this command among them, which nothing loads into the application.
+     *
+     * @return the names of the packages, those of the application first
+     * @throws IOException if a source cannot be read
+     */
+    List<String> testPackages() throws IOException {
+        Set<String> packages = new LinkedHashSet<>(npmDependencies);
+        Set<String> imported = new LinkedHashSet<>();
+        for (Path root : new LinkedHashSet<>(List.of(sources, tests))) {
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : files.filter(Files::isRegularFile).filter(file -> SOURCE.matcher(file.getFileName().toString()).matches()).toList()) {
+                    imported.addAll(imports(Files.readString(file)));
+                }
+            }
+        }
+        for (String name : npmDevelopment) {
+            if (imported.contains(name)) {
+                packages.add(name);
+            }
+        }
+        return List.copyOf(packages);
     }
 
     /**
-     * @return the directory of the configuration and other resources of the application, where the project has one
+     * @param source the text of a source file
+     * @return the packages it loads when it runs: what a comment names is nothing it imports, and neither is an
+     *     import of types
      */
-    Path resources() {
-        return directory.resolve(text(model.settings().sources().resources(), "resources"));
+    static Set<String> imports(String source) {
+        Set<String> imported = new LinkedHashSet<>();
+        Matcher matcher = IMPORTED.matcher(TYPES_ONLY.matcher(uncommented(source)).replaceAll(" "));
+        while (matcher.find()) {
+            String name = packageOf(matcher.group(2));
+            if (name != null) {
+                imported.add(name);
+            }
+        }
+        return imported;
+    }
+
+    // The text of a source without its comments, nor the text of its templates. A string is kept whole, so that what
+    // looks like a comment in it ends nothing: a URL, for one. What a template interpolates is code, and is kept.
+    private static String uncommented(String source) {
+        StringBuilder text = new StringBuilder(source.length());
+        code(source, 0, false, text);
+        return text.toString();
+    }
+
+    // Copies the code from the position on, up to the end of the source or, in an interpolation, up to the brace that
+    // closes it; returns where it stopped
+    private static int code(String source, int from, boolean interpolated, StringBuilder text) {
+        int depth = 0;
+        int at = from;
+        while (at < source.length()) {
+            char c = source.charAt(at);
+            if (c == '}' && interpolated && depth == 0) {
+                return at;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+            at = token(source, at, text);
+        }
+        return at;
+    }
+
+    // Copies what starts at the position: a string whole, a template as its interpolations, a comment as nothing, or
+    // a space where it stands between two words, a regular expression as a space, and any other character as it is;
+    // returns where that ends
+    private static int token(String source, int at, StringBuilder text) {
+        char c = source.charAt(at);
+        if (c == '"' || c == '\'') {
+            int end = quotedEnd(source, at);
+            text.append(source, at, end);
+            return end;
+        }
+        if (c == '`') {
+            return template(source, at, text);
+        }
+        int commentEnd = commentEnd(source, at);
+        if (commentEnd < 0) {
+            // what a regular expression holds is neither code nor an import: a brace in it closes no interpolation
+            int regexEnd = c == '/' ? regexEnd(source, at) : -1;
+            if (regexEnd > 0) {
+                text.append(' ');
+                return regexEnd;
+            }
+            text.append(c);
+            return at + 1;
+        }
+        if (source.charAt(at + 1) == '*') {
+            text.append(' ');
+        }
+        return commentEnd;
+    }
+
+    // Copies a template: its text as spaces, as nothing it says is imported, and what it interpolates as code; returns
+    // where it ends, past its closing quote or at the end of the source
+    private static int template(String source, int at, StringBuilder text) {
+        text.append('`');
+        int length = source.length();
+        int end = at + 1;
+        while (end < length && source.charAt(end) != '`') {
+            if (source.startsWith("${", end)) {
+                text.append("${");
+                end = code(source, end + 2, true, text);
+                if (end < length) {
+                    text.append('}');
+                    end++;
+                }
+            } else {
+                text.append(' ');
+                end += source.charAt(end) == '\\' ? 2 : 1;
+            }
+        }
+        if (end < length) {
+            text.append('`');
+        }
+        return Math.min(end + 1, length);
+    }
+
+    // Where the comment that starts at the position ends: at the end of its line for a line comment, past its close
+    // for a block comment, or at the end of the source; -1 where no comment starts there
+    private static int commentEnd(String source, int at) {
+        if (source.charAt(at) != '/' || at + 1 >= source.length()) {
+            return -1;
+        }
+        char next = source.charAt(at + 1);
+        if (next == '/') {
+            int end = source.indexOf('\n', at);
+            return end < 0 ? source.length() : end;
+        }
+        if (next == '*') {
+            int end = source.indexOf("*/", at + 2);
+            return end < 0 ? source.length() : end + 2;
+        }
+        return -1;
+    }
+
+    // Where the regular expression that starts at the slash ends, past its flags; -1 where the slash divides, after
+    // a value, or where the line ends before the expression does
+    private static int regexEnd(String source, int at) {
+        if (!startsExpression(source, at)) {
+            return -1;
+        }
+        boolean inClass = false;
+        int end = at + 1;
+        while (end < source.length()) {
+            char c = source.charAt(end);
+            if (c == '\n') {
+                return -1;
+            }
+            if (c == '\\') {
+                end += 2;
+                continue;
+            }
+            if (c == '[') {
+                inClass = true;
+            } else if (c == ']') {
+                inClass = false;
+            } else if (c == '/' && !inClass) {
+                end++;
+                while (end < source.length() && Character.isLetter(source.charAt(end))) {
+                    end++;
+                }
+                return end;
+            }
+            end++;
+        }
+        return -1;
+    }
+
+    // Whether what is before the position leaves room for a value rather than follows one: an operator, an opening
+    // bracket, a separator, the start of the source, or a word such as return after which an expression comes. An
+    // increment or a decrement is none of them: before a slash it follows the value it changes, as in count++ / 2.
+    // A run of plus signs is read as JavaScript reads it, two at a time: one left over, as in count+++/x/, is an
+    // operator, and the slash after it starts a regular expression.
+    private static boolean startsExpression(String source, int at) {
+        int before = at - 1;
+        while (before >= 0 && Character.isWhitespace(source.charAt(before))) {
+            before--;
+        }
+        if (before < 0) {
+            return true;
+        }
+        char c = source.charAt(before);
+        if (c == '+' || c == '-') {
+            int run = 1;
+            while (before - run >= 0 && source.charAt(before - run) == c) {
+                run++;
+            }
+            if (run % 2 == 0) {
+                return false;
+            }
+        }
+        if ("(,=:[!&|?{};+-*%<>~^".indexOf(c) >= 0) {
+            return true;
+        }
+        if (!Character.isJavaIdentifierPart(c)) {
+            return false;
+        }
+        int start = before;
+        while (start > 0 && Character.isJavaIdentifierPart(source.charAt(start - 1))) {
+            start--;
+        }
+        return EXPRESSION_KEYWORDS.contains(source.substring(start, before + 1));
+    }
+
+    // Where the string that starts at the quote ends: past its closing quote, at the end of its line where it is not
+    // closed, or at the end of the source
+    private static int quotedEnd(String source, int at) {
+        char quote = source.charAt(at);
+        int length = source.length();
+        int end = at + 1;
+        while (end < length && source.charAt(end) != quote && source.charAt(end) != '\n') {
+            end += source.charAt(end) == '\\' ? 2 : 1;
+        }
+        return Math.min(end + 1, length);
     }
 
     /**
-     * @return the directory of the resources of the tests, which the tests find before those of the application
+     * @param names the names of npm packages
+     * @return those packages and what is installed for them: what each depends on, and so on
+     * @throws IOException if the description of a package cannot be read
      */
-    Path testResources() {
-        return directory.resolve(text(model.settings().sources().testResources(), "test-resources"));
+    Set<String> installedFor(List<String> names) throws IOException {
+        Set<String> reached = new LinkedHashSet<>();
+        Deque<String> next = new ArrayDeque<>(names);
+        while (!next.isEmpty()) {
+            String name = next.poll();
+            Path description = nodeModules().resolve(name).resolve(FILE_NAME);
+            if (!reached.add(name) || !Files.isRegularFile(description)) {
+                continue;
+            }
+            try {
+                if (Json.parse(Files.readString(description)) instanceof Map<?, ?> described) {
+                    for (String kind : List.of("dependencies", "optionalDependencies", "peerDependencies")) {
+                        next.addAll(names(described.get(kind)));
+                    }
+                }
+            } catch (IllegalArgumentException _) {
+                // a description that is no JSON names nothing
+            }
+        }
+        return reached;
+    }
+
+    /**
+     * @return the name of the jar of the application: the name of the package and its version, of which nothing is
+     *     kept that would name another directory than the one the jar is written into
+     */
+    String jarName() {
+        return fileName(name.startsWith("@") ? name.substring(1) : name) + "-" + fileName(version) + ".jar";
+    }
+
+    private static String fileName(String text) {
+        String named = text.replaceAll("[^A-Za-z0-9._+-]", "-");
+        return named.chars().allMatch(c -> c == '.') ? "-" : named;
+    }
+
+    /**
+     * @return what a command that runs has to be started again for when it changes: the dependencies and the
+     *     settings, and not the scripts of the file or how it is laid out
+     */
+    String described() {
+        return String.join("\n", name, version, npmDependencies.toString(), npmDevelopment.toString(), sources.toString(), tests.toString(), String.valueOf(model));
     }
 
     /**
@@ -152,6 +421,40 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             }
         }
         return roots;
+    }
+
+    // The package a name is imported from, where it is one: not a file of the project, and not a module of the run time
+    private static String packageOf(String imported) {
+        if (imported.startsWith(".") || imported.startsWith("/") || imported.contains(":")) {
+            return null;
+        }
+        String[] parts = imported.split("/");
+        if (imported.startsWith("@")) {
+            return parts.length < 2 ? null : parts[0] + "/" + parts[1];
+        }
+        return parts[0];
+    }
+
+    Path state() {
+        return directory.resolve(STATE);
+    }
+
+    Path nodeModules() {
+        return directory.resolve("node_modules");
+    }
+
+    /**
+     * @return the directory of the configuration and other resources of the application, where the project has one
+     */
+    Path resources() {
+        return directory.resolve(text(model.settings().sources().resources(), "resources"));
+    }
+
+    /**
+     * @return the directory of the resources of the tests, which the tests find before those of the application
+     */
+    Path testResources() {
+        return directory.resolve(text(model.settings().sources().testResources(), "test-resources"));
     }
 
     /**

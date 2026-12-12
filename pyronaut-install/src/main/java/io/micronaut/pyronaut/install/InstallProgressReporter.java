@@ -18,6 +18,8 @@ package io.micronaut.pyronaut.install;
 import io.micronaut.pyronaut.config.terminal.Glyphs;
 import io.micronaut.pyronaut.config.terminal.LiveRegion;
 import io.micronaut.pyronaut.config.terminal.Terminal;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.InstallScope;
 
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;

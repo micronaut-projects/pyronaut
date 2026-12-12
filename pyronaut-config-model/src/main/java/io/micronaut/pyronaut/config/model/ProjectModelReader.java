@@ -292,7 +292,7 @@ public final class ProjectModelReader {
                 );
             }
         }
-        return new ProjectModel.Packaging(ProjectModel.PackagingFormat.fromValue(value));
+        return new ProjectModel.Packaging(kind.format(value));
     }
 
     private ProjectModel.Metadata resolveBuildMetadata(JsonNode parsed) {

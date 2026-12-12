@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,11 +49,10 @@ class MicronautMainSyncTest {
     void aClassPathIsResolvedAgainWhereAnArtifactItListsIsGone() throws IOException {
         Path jar = Files.writeString(directory.resolve("a.jar"), "");
         Path classpath = Files.writeString(directory.resolve("runtime.classpath"), jar + "\n");
-        assertTrue(MicronautMain.isPresent(classpath));
+        String before = MicronautMain.artifacts(List.of(classpath));
         // as after the local Maven repository was pruned
         Files.delete(jar);
-        assertFalse(MicronautMain.isPresent(classpath));
-        assertFalse(MicronautMain.isPresent(directory.resolve("missing.classpath")));
+        assertFalse(before.equals(MicronautMain.artifacts(List.of(classpath))));
     }
 
     @Test

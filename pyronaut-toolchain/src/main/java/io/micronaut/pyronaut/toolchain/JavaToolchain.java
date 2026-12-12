@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -40,18 +42,24 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -80,11 +88,20 @@ public final class JavaToolchain {
     static final int MAX_ENTRIES = 200_000;
 
     private static final String DOWNLOADS = "https://download.oracle.com/graalvm";
+    private static final String HTTPS = "https";
+    private static final String HTTP = "http";
+    private static final String SKIP_CHECKSUM_ENV = "MICRONAUT_JDK_SKIP_CHECKSUM";
     private static final String MACOS = "macos";
     private static final String WINDOWS = "windows";
     private static final String AARCH64 = "aarch64";
     private static final String X64 = "x64";
     private static final int MAX_REDIRECTS = 5;
+    private static final int MAX_CHECKSUM_BYTES = 8 * 1024;
+    // how long a download may go without a byte before it is given up, with the lock on the kept JDKs it holds
+    private static final Duration STALLED = Duration.ofSeconds(90);
+    // an entry of NO_PROXY that names a port: host:port, *.domain:port or .domain:port
+    private static final Pattern HOST_PORT = Pattern.compile("([^:\\[\\]]+):(\\d+)");
+    private static final Pattern SHA256_PATTERN = Pattern.compile("[0-9a-fA-F]{64}");
     // the directories of the downloads at work, beside the JDKs that are kept
     private static final String DOWNLOAD_PREFIX = ".download-";
     private static final int TAR_BLOCK = 512;
@@ -163,13 +180,30 @@ public final class JavaToolchain {
      * Finds a JDK, or downloads one.
      *
      * @param javaVersion the Java version that is needed, or a later one
-     * @param downloadUrl where the project says its JDK is downloaded from, or null for Oracle GraalVM
+     * @param downloadUrl where the JDK is downloaded from, or null for Oracle GraalVM
      * @param offline     whether nothing may be downloaded
      * @return the JDK
      * @throws IOException           if the download fails
      * @throws IllegalStateException if there is none and none may or can be downloaded
      */
     public Jdk require(int javaVersion, String downloadUrl, boolean offline) throws IOException {
+        return require(javaVersion, downloadUrl, null, offline);
+    }
+
+    /**
+     * Finds a JDK, or downloads one. What is downloaded is run, and is kept for every project of the machine: where
+     * it comes from is for the user of the machine to say and not for a project, and it comes over HTTPS, or from
+     * the machine itself.
+     *
+     * @param javaVersion the Java version that is needed, or a later one
+     * @param downloadUrl where the JDK is downloaded from, or null for Oracle GraalVM
+     * @param sha256      the SHA-256 checksum the archive has to have, or null where none is known
+     * @param offline     whether nothing may be downloaded
+     * @return the JDK
+     * @throws IOException           if the download fails, or the archive is not the one the checksum is of
+     * @throws IllegalStateException if there is none and none may or can be downloaded
+     */
+    public Jdk require(int javaVersion, String downloadUrl, String sha256, boolean offline) throws IOException {
         Optional<Jdk> found = find(javaVersion);
         if (found.isPresent()) {
             return found.get();
@@ -187,11 +221,46 @@ public final class JavaToolchain {
                 + ", and the project needs Java " + javaVersion + ": install one and name it with JAVA_HOME");
         }
         String url = customUrl ? downloadUrl : defaultDownload();
+        URI from = downloadUri(url);
+        String expectedSha256 = expectedSha256(sha256);
+        Jdk downloaded = downloadOnce(javaVersion, why, from, expectedSha256);
+        if (!downloaded.serves(javaVersion)) {
+            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+        }
+        return downloaded;
+    }
+
+    // The address a JDK is downloaded from, which is one over HTTPS, or one of the machine itself
+    private static URI downloadUri(String url) {
+        URI from;
+        try {
+            from = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run", e);
+        }
+        if (!allowedScheme(from)) {
+            throw new IllegalStateException("A JDK is downloaded over HTTPS, and " + url + " is not: what is downloaded is run");
+        }
+        return from;
+    }
+
+    // The checksum that is named, in lower case, or null where none is
+    private static String expectedSha256(String sha256) {
+        if (sha256 == null || sha256.isBlank()) {
+            return null;
+        }
+        String stripped = sha256.strip();
+        if (!SHA256_PATTERN.matcher(stripped).matches()) {
+            throw new IllegalStateException("Not a SHA-256 checksum for the JDK that is downloaded: " + sha256);
+        }
+        return stripped.toLowerCase(Locale.ROOT);
+    }
+
+    // One download at a time: both within this JVM and across processes, a second command waits for the first and
+    // finds the JDK it installed
+    private Jdk downloadOnce(int javaVersion, String why, URI from, String expectedSha256) throws IOException {
         Path normalizedSdks = sdks.toAbsolutePath().normalize();
         Files.createDirectories(normalizedSdks);
-        Jdk downloaded;
-        // One download at a time: both within this JVM and across processes, a second command waits for
-        // the first and finds the JDK it installed
         Object jvmLock = DOWNLOAD_LOCKS.computeIfAbsent(normalizedSdks, ignored -> new Object());
         synchronized (jvmLock) {
             try (FileChannel channel = FileChannel.open(normalizedSdks.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -201,13 +270,9 @@ public final class JavaToolchain {
                     return installed.get();
                 }
                 messages.accept("No GraalVM for Java " + javaVersion + " or later (" + why + "): downloading one into " + sdks);
-                downloaded = download(URI.create(url), javaVersion);
+                return download(from, expectedSha256, javaVersion);
             }
         }
-        if (!downloaded.serves(javaVersion)) {
-            throw new IllegalStateException(url + " is " + downloaded.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
-        }
-        return downloaded;
     }
 
     /**
@@ -261,8 +326,9 @@ public final class JavaToolchain {
             && !(platform.equals(WINDOWS) && cpu.equals(AARCH64));
     }
 
-    // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones
-    private Jdk download(URI url, int javaVersion) throws IOException {
+    // Downloads an archive of a JDK and unpacks it into a directory of its own among the kept ones. A JDK that does
+    // not serve the version is not kept: kept, it would be found again, and no later download could replace it.
+    private Jdk download(URI url, String sha256, int javaVersion) throws IOException {
         Path normalizedSdks = sdks.toAbsolutePath().normalize();
         Files.createDirectories(normalizedSdks);
         validateDownloadUri(url);
@@ -271,34 +337,24 @@ public final class JavaToolchain {
         // set where the JDK that was kept could not be put back: what is left of the download is then left too
         boolean keepWorking = false;
         try {
-            Path archive = working.resolve(name);
-            fetch(url, archive, name);
+            // under a name of its own: what the address ends in is told to the user and is no name of a file here
+            Path archive = working.resolve(name.toLowerCase(Locale.ROOT).endsWith(".zip") ? "archive.zip" : "archive.tar.gz");
+            fetch(url, archive, name, sha256);
             Path unpacked = Files.createDirectory(working.resolve("unpacked"));
             unpack(archive, unpacked, MAX_UNPACKED_BYTES, MAX_ENTRIES);
             Path top = topDirectory(unpacked, name);
+            checkUnpacked(Jdk.read(top), name, url, javaVersion);
             Path kept = normalizedSdks.resolve(top.getFileName().toString()).normalize();
             if (!kept.getParent().equals(normalizedSdks)) {
                 throw new IOException(name + " resolves outside " + normalizedSdks);
             }
-            // what was downloaded is checked before anything kept is touched
-            Jdk staged = Jdk.read(top);
-            if (staged == null) {
-                throw new IOException(name + " does not hold a JDK");
+            Jdk existing = Files.exists(kept, LinkOption.NOFOLLOW_LINKS) ? Jdk.read(kept) : null;
+            if (existing != null && existing.serves(javaVersion)) {
+                messages.accept("Using existing " + existing.describe() + " in " + kept);
+                return existing;
             }
-            if (!staged.serves(javaVersion)) {
-                throw new IllegalStateException(url + " is " + staged.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
-            }
-            Path previous = null;
-            if (Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
-                Jdk existing = Jdk.read(kept);
-                if (existing != null && existing.serves(javaVersion)) {
-                    messages.accept("Using existing " + existing.describe() + " in " + kept);
-                    return existing;
-                }
-                // set aside, and removed with the rest of the download only once the new one is in its place
-                previous = working.resolve("previous");
-                directoryMove.move(kept, previous);
-            }
+            // set aside, and removed with the rest of the download only once the new one is in its place
+            Path previous = setAside(kept, working);
             Jdk jdk;
             try {
                 jdk = moveIntoPlace(top, kept, name);
@@ -321,7 +377,167 @@ public final class JavaToolchain {
         }
     }
 
-    // The name of the archive a download is saved as: the last part of its address, where that is a name
+    // What was unpacked is a JDK that serves the version
+    private static void checkUnpacked(Jdk unpackedJdk, String name, URI url, int javaVersion) throws IOException {
+        if (unpackedJdk == null) {
+            throw new IOException(name + " does not hold a JDK");
+        }
+        if (!unpackedJdk.serves(javaVersion)) {
+            throw new IllegalStateException(url + " is " + unpackedJdk.describe() + ", and the project needs a GraalVM for Java " + javaVersion + " or later");
+        }
+    }
+
+    // Moves a JDK that is kept under the name of the new one into the download, or null where there is none
+    private Path setAside(Path kept, Path working) throws IOException {
+        if (!Files.exists(kept, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        Path previous = working.resolve("previous");
+        directoryMove.move(kept, previous);
+        return previous;
+    }
+
+    private String fetchCompanionSha256(HttpClient client, URI resolvedArchiveUri) throws IOException {
+        URI checksumUri = companionSha256Uri(resolvedArchiveUri);
+        HttpResponse<InputStream> response = sendWithValidatedRedirects(client, checksumUri, Duration.ofSeconds(30));
+        int status = response.statusCode();
+        if (status != 200) {
+            response.body().close();
+            throw new IOException("Cannot verify SHA-256 checksum for " + resolvedArchiveUri
+                + ": " + checksumUri + " answered " + status
+                + ". Set " + SKIP_CHECKSUM_ENV + "=true to bypass checksum verification.");
+        }
+        String text;
+        try (InputStream in = response.body()) {
+            byte[] bytes = in.readNBytes(MAX_CHECKSUM_BYTES + 1);
+            if (bytes.length > MAX_CHECKSUM_BYTES) {
+                throw new IOException("Checksum response from " + checksumUri + " exceeds " + MAX_CHECKSUM_BYTES + " bytes");
+            }
+            text = new String(bytes, StandardCharsets.UTF_8).strip();
+        }
+        String token = text.isEmpty() ? "" : text.split("\\s+")[0];
+        if (!SHA256_PATTERN.matcher(token).matches()) {
+            throw new IOException("Invalid SHA-256 checksum content from " + checksumUri + ": " + text);
+        }
+        return token.toLowerCase(Locale.ROOT);
+    }
+
+    private static URI companionSha256Uri(URI archiveUri) throws IOException {
+        String raw = archiveUri.toString();
+        int queryOrFragment = raw.indexOf('?');
+        int fragment = raw.indexOf('#');
+        if (fragment >= 0 && (queryOrFragment < 0 || fragment < queryOrFragment)) {
+            queryOrFragment = fragment;
+        }
+        String base = queryOrFragment >= 0 ? raw.substring(0, queryOrFragment) : raw;
+        try {
+            return URI.create(base + ".sha256");
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid companion checksum URI for " + archiveUri, e);
+        }
+    }
+
+    private static MessageDigest sha256Digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // The proxy the environment names for an address, as the tools of the command line read it: HTTPS_PROXY or
+    // HTTP_PROXY by the scheme, unless NO_PROXY names the host. A proxy that asks for a password is not served.
+    Optional<ProxySelector> proxy(URI url) {
+        String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+        if (excludedFromProxy(url, host)) {
+            return Optional.empty();
+        }
+        String proxy = named(HTTPS.equalsIgnoreCase(url.getScheme()) ? "HTTPS_PROXY" : "HTTP_PROXY");
+        if (proxy == null) {
+            return Optional.empty();
+        }
+        try {
+            URI address = URI.create(proxy.contains("://") ? proxy : HTTP + "://" + proxy);
+            if (address.getHost() == null) {
+                return Optional.empty();
+            }
+            return Optional.of(ProxySelector.of(new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort())));
+        } catch (IllegalArgumentException _) {
+            messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
+            return Optional.empty();
+        }
+    }
+
+    // Whether NO_PROXY names the host of the address
+    private boolean excludedFromProxy(URI url, String host) {
+        String excluded = named("NO_PROXY");
+        if (excluded == null) {
+            return false;
+        }
+        int port = url.getPort() >= 0 ? url.getPort() : defaultPort(url.getScheme());
+        for (String pattern : excluded.split(",")) {
+            if (excludes(pattern.strip().toLowerCase(Locale.ROOT), host, port)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int defaultPort(String scheme) {
+        return HTTPS.equalsIgnoreCase(scheme) ? 443 : 80;
+    }
+
+    // Whether an entry of NO_PROXY names the host on the port: *, a host, a domain, and either on a port only
+    private static boolean excludes(String entry, String host, int port) {
+        String suffix = entry;
+        // host:port excludes the host on that port only
+        Matcher withPort = HOST_PORT.matcher(suffix);
+        if (withPort.matches()) {
+            Integer excludedPort = parsePort(withPort.group(2));
+            if (excludedPort == null || excludedPort != port) {
+                return false;
+            }
+            suffix = withPort.group(1);
+        }
+        if (suffix.equals("*")) {
+            return true;
+        }
+        suffix = suffix.startsWith("*") ? suffix.substring(1) : suffix;
+        return !suffix.isEmpty() && (host.equals(suffix) || host.endsWith(suffix.startsWith(".") ? suffix : "." + suffix));
+    }
+
+    private static Integer parsePort(String raw) {
+        try {
+            int parsed = Integer.parseInt(raw);
+            return parsed > 0 && parsed <= 65535 ? parsed : null;
+        } catch (NumberFormatException _) {
+            return null;
+        }
+    }
+
+    private static String redactCredentials(String value) {
+        int schemeEnd = value.indexOf("://");
+        int start = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        int at = value.indexOf('@', start);
+        if (at < 0) {
+            return value;
+        }
+        int slash = value.indexOf('/', start);
+        if (slash >= 0 && at > slash) {
+            return value;
+        }
+        return value.substring(0, start) + "***@" + value.substring(at + 1);
+    }
+
+    private String named(String variable) {
+        String value = environment.apply(variable);
+        if (value == null || value.isBlank()) {
+            value = environment.apply(variable.toLowerCase(Locale.ROOT));
+        }
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    // The name of the archive a download is told to the user by: the last part of its address, where that is a name
     private static String archiveName(URI url) {
         String urlPath = url.getPath();
         String rawName = urlPath == null ? "" : urlPath.substring(urlPath.lastIndexOf('/') + 1);
@@ -330,34 +546,78 @@ public final class JavaToolchain {
             : rawName;
     }
 
-    // Downloads the archive, following redirects to HTTPS only, and refuses one larger than a JDK is
-    private void fetch(URI url, Path archive, String name) throws IOException {
-        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(30)).build()) {
-            HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url);
+    // Downloads the archive, following redirects to HTTPS only, through the proxy the environment names, refuses
+    // one larger than a JDK is, and checks its SHA-256 checksum
+    private void fetch(URI url, Path archive, String name, String sha256) throws IOException {
+        MessageDigest digest = sha256Digest();
+        HttpClient.Builder building = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(30));
+        proxy(url).ifPresent(building::proxy);
+        try (HttpClient client = building.build()) {
+            HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, STALLED);
             if (response.statusCode() != 200) {
                 response.body().close();
                 throw new IOException(url + " answered " + response.statusCode());
             }
+            URI resolvedArchiveUri = response.uri();
             long size = response.headers().firstValueAsLong("Content-Length").orElse(-1);
             if (size > MAX_ARCHIVE_BYTES) {
                 response.body().close();
                 throw new IOException(url + " is " + size + " bytes, more than a JDK is");
             }
             messages.accept("Downloading " + name + (size > 0 ? ", " + size / (1024 * 1024) + " MB," : "") + " from " + url.getHost());
-            try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
-                copyArchive(in, out, size, url);
-            }
+            receive(response, archive, digest, size, url);
+            verifyChecksum(client, resolvedArchiveUri, sha256, HexFormat.of().formatHex(digest.digest()), name, url);
         }
     }
 
+    // Saves the body of the response as the archive. A download that stops without ending would hold the lock on the
+    // kept JDKs for good, and every other command of the machine with it: one that brings nothing for a while is given up.
+    private void receive(HttpResponse<InputStream> response, Path archive, MessageDigest digest, long size, URI url) throws IOException {
+        AtomicLong progressed = new AtomicLong(System.nanoTime());
+        Thread watch = watchForStall(progressed, Thread.currentThread(), response);
+        try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
+            copyArchive(in, out, digest, size, url, progressed);
+        } catch (IOException e) {
+            if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
+                Thread.interrupted();
+                throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
+            }
+            throw e;
+        } finally {
+            watch.interrupt();
+        }
+    }
+
+    // A thread that interrupts the reading thread and closes the body once nothing was read for STALLED
+    private static Thread watchForStall(AtomicLong progressed, Thread reading, HttpResponse<InputStream> response) {
+        return Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
+            try {
+                while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
+                    Thread.sleep(1000);
+                }
+                reading.interrupt();
+                response.body().close();
+            } catch (InterruptedException _) {
+                // the download ended
+                Thread.currentThread().interrupt();
+            } catch (IOException _) {
+                // the stream was closed already
+            }
+        });
+    }
+
     // Copies what is downloaded, telling the user how far it is every quarter of its size where the size is known
-    private void copyArchive(InputStream in, OutputStream out, long size, URI url) throws IOException {
+    private void copyArchive(InputStream in, OutputStream out, MessageDigest digest, long size, URI url, AtomicLong progressed) throws IOException {
         byte[] buffer = new byte[1 << 16];
         long read = 0;
         long told = 0;
         int count;
         while ((count = in.read(buffer)) >= 0) {
             out.write(buffer, 0, count);
+            digest.update(buffer, 0, count);
+            progressed.set(System.nanoTime());
             read += count;
             if (read > MAX_ARCHIVE_BYTES) {
                 throw new IOException(url + " sent more than " + MAX_ARCHIVE_BYTES + " bytes, more than a JDK is");
@@ -369,6 +629,22 @@ public final class JavaToolchain {
         }
         if (size > 0 && read != size) {
             throw new IOException(url + " ended after " + read + " of " + size + " bytes");
+        }
+    }
+
+    // Checks the archive against the checksum the project names or, without one, the .sha256 file beside the archive,
+    // unless the environment says not to
+    private void verifyChecksum(HttpClient client, URI resolvedArchiveUri, String sha256, String has, String name, URI url) throws IOException {
+        String expectedSha256 = sha256;
+        boolean skipChecksum = "true".equalsIgnoreCase(named(SKIP_CHECKSUM_ENV));
+        if (expectedSha256 == null && !skipChecksum) {
+            expectedSha256 = fetchCompanionSha256(client, resolvedArchiveUri);
+        }
+        if (expectedSha256 != null && !expectedSha256.equals(has)) {
+            throw new IOException(name + " from " + url.getHost() + " is not the archive that was asked for: its SHA-256 checksum is " + has + " and not " + expectedSha256);
+        }
+        if (expectedSha256 == null) {
+            messages.accept("  SHA-256 " + has + " (not checked: " + SKIP_CHECKSUM_ENV + "=true)");
         }
     }
 
@@ -428,13 +704,13 @@ public final class JavaToolchain {
         }
     }
 
-    private static HttpResponse<InputStream> sendWithValidatedRedirects(HttpClient client, URI initialUrl) throws IOException {
+    private static HttpResponse<InputStream> sendWithValidatedRedirects(HttpClient client, URI initialUrl, Duration timeout) throws IOException {
         URI current = initialUrl;
         for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
             validateDownloadUri(current);
             HttpRequest request = HttpRequest.newBuilder(current)
                 .header("User-Agent", "micronaut-cli")
-                .timeout(Duration.ofMinutes(5))
+                .timeout(timeout)
                 .GET()
                 .build();
             HttpResponse<InputStream> response;
@@ -460,14 +736,16 @@ public final class JavaToolchain {
     }
 
     static void validateDownloadUri(URI uri) throws IOException {
-        String scheme = uri.getScheme();
-        if ("https".equalsIgnoreCase(scheme)) {
-            return;
-        }
-        if ("http".equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost())) {
+        if (allowedScheme(uri)) {
             return;
         }
         throw new IOException("Refusing non-HTTPS JDK download URL: " + uri);
+    }
+
+    // HTTPS, or HTTP to the machine itself
+    private static boolean allowedScheme(URI uri) {
+        String scheme = uri.getScheme();
+        return HTTPS.equalsIgnoreCase(scheme) || (HTTP.equalsIgnoreCase(scheme) && isLoopbackHost(uri.getHost()));
     }
 
     private static boolean isLoopbackHost(String host) {

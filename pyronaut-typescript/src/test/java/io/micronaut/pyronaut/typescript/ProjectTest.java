@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,8 +26,10 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -62,8 +65,7 @@ class ProjectTest {
                   "exclusions": ["io.micronaut:micronaut-dev"]
                 },
                 "sources": { "typescript": "app", "typescriptTest": "spec" },
-                "controlPanel": { "enabled": false },
-                "testResources": { "enabled": true, "version": "3.0.1" }
+                "controlPanel": { "enabled": false }
               }
             }
             """);
@@ -86,8 +88,10 @@ class ProjectTest {
         assertEquals(List.of("io.micronaut:micronaut-http-client"), configuration.dependencies().test());
         assertEquals(List.of("io.micronaut:micronaut-dev"), configuration.dependencies().exclusions());
         assertFalse(configuration.controlPanel().enabled());
-        assertTrue(configuration.testResources().enabled());
-        assertEquals("3.0.1", configuration.testResources().version());
+        // test resources are not built into the command: they are off, and the application is not given their client
+        assertFalse(configuration.testResources().enabled());
+        // the name of the jar keeps nothing of the name of the package that names a directory
+        assertEquals("acme-shop-1.2.3.jar", project.jarName());
         assertEquals("@acme/shop", project.model().project().name());
         assertEquals(directory.toAbsolutePath().normalize().resolve("resources"), project.resources());
     }
@@ -106,12 +110,27 @@ class ProjectTest {
     }
 
     @Test
+    void aProjectNamesTheJavaVersionItNeedsAtLeast() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 99 } } }");
+        assertEquals(99, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        // and never one older than Micronaut needs
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 17 } } }");
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": {} }");
+        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+    }
+
+    @Test
     void blankResourceDirectoriesAreTheDefaultOnesAndNotTheProject() throws IOException {
         Path root = directory.toAbsolutePath().normalize();
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"\", \"testResources\": \" \" } } }");
         Project blank = Project.load(directory);
         assertEquals(root.resolve("resources"), blank.resources());
         assertEquals(root.resolve("test-resources"), blank.testResources());
+        Files.createDirectories(directory.resolve("resources"));
+        Files.createDirectories(directory.resolve("test-resources"));
+        assertEquals(List.of(root.resolve("resources")), blank.resourceRoots());
+        assertEquals(List.of(root.resolve("test-resources")), blank.testResourceRoots());
     }
 
     @Test
@@ -123,25 +142,6 @@ class ProjectTest {
 
         assertEquals(List.of(project.resources()), project.resourceRoots());
         assertEquals(List.of(), project.testResourceRoots());
-        assertFalse(MicronautMain.resourceRoots(project, "test").contains(project.directory()));
-    }
-
-    @Test
-    void theAdditionalResourceDirectoriesAreFoundInTheirOwnScope() throws IOException {
-        Files.writeString(directory.resolve("package.json"),
-            "{ \"micronaut\": { \"sources\": { \"additionalResources\": [\"shared\"], \"additionalTestResources\": [\"more-fixtures\", \"absent\"] } } }");
-        Files.createDirectories(directory.resolve("resources"));
-        Files.createDirectories(directory.resolve("shared"));
-        Path moreFixtures = Files.createDirectories(directory.resolve("more-fixtures"));
-        Files.writeString(moreFixtures.resolve("only-in-additional.txt"), "found");
-        Project project = Project.load(directory);
-
-        List<Path> tests = MicronautMain.resourceRoots(project, "test");
-        assertEquals(List.of(project.directory().resolve("more-fixtures"), project.resources(), project.directory().resolve("shared")), tests);
-        assertEquals(List.of(project.resources(), project.directory().resolve("shared")), MicronautMain.resourceRoots(project, "runtime"));
-        try (URLClassLoader loader = new URLClassLoader(new URL[] {tests.getFirst().toUri().toURL()}, null)) {
-            assertEquals("found", new String(loader.getResourceAsStream("only-in-additional.txt").readAllBytes(), StandardCharsets.UTF_8));
-        }
     }
 
     @Test
@@ -153,9 +153,12 @@ class ProjectTest {
         Files.writeString(fixtures.resolve("only-in-tests.txt"), "found");
         Project project = Project.load(directory);
 
-        List<Path> tests = MicronautMain.resourceRoots(project, "test");
-        assertEquals(List.of(project.testResources(), project.resources()), tests);
-        assertEquals(List.of(project.resources()), MicronautMain.resourceRoots(project, "runtime"));
+        // the launcher reads the resources of the tests ahead of those of the application
+        Path root = directory.toAbsolutePath().normalize();
+        assertEquals(List.of(root.resolve("fixtures")), project.testResourceRoots());
+        assertEquals(List.of(root.resolve("resources")), project.resourceRoots());
+        List<Path> tests = new ArrayList<>(project.testResourceRoots());
+        tests.addAll(project.resourceRoots());
         URL[] urls = new URL[tests.size()];
         for (int i = 0; i < urls.length; i++) {
             urls[i] = tests.get(i).toUri().toURL();
@@ -182,8 +185,12 @@ class ProjectTest {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"dependencies\": { \"development-runtime\": [] } } }");
         assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Unknown setting 'micronaut.dependencies.development-runtime': it is written 'micronaut.dependencies.developmentRuntime'",
             assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
-        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"conf\" }, \"toolchain\": { \"javaVersion\": \"25\" } } }");
-        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Invalid type for 'micronaut.toolchain.javaVersion': expected integer",
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"sources\": { \"resources\": \"conf\" }, \"controlPanel\": { \"enabled\": \"yes\" } } }");
+        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Invalid type for 'micronaut.controlPanel.enabled': expected boolean",
+            assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
+        // and a setting the command does nothing with is not one a project may think it has set
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"downloadUrl\": \"https://example.com/jdk.tar.gz\" } } }");
+        assertEquals(directory.toAbsolutePath().normalize().resolve("package.json") + ": Unknown setting 'micronaut.toolchain.downloadUrl': a project that is described in package.json does not have it",
             assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage());
     }
 
@@ -210,5 +217,137 @@ class ProjectTest {
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {}));
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--nope"}));
         assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--project-dir"}));
+    }
+    @Test
+    void theTestsHaveTheDevelopmentDependenciesTheyImport() throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "dependencies": { "zod": "^4.1.0" },
+              "devDependencies": {
+                "vitest": "^5.1.0", "typescript": "7.1.0", "prettier": "^3.0.0", "test-kit": "1.0.0",
+                "@acme/fixtures": "2.0.0", "@acme/unused": "2.0.0", "lazy-kit": "1.0.0", "old-kit": "1.0.0"
+              },
+              "micronaut": { "platform": "5.2.4", "sources": { "typescriptTest": "spec" } }
+            }
+            """);
+        Files.createDirectories(directory.resolve("spec/shop"));
+        Files.createDirectories(directory.resolve("src"));
+        Files.writeString(directory.resolve("spec/shop/books.test.ts"), """
+            import { expect, it } from "vitest";
+            import { quoted } from 'test-kit';
+            import books from "@acme/fixtures/books";
+            import { Shelf } from "./books";
+            import { readFileSync } from "node:fs";
+            it("loads a helper when it is needed", async () => {
+                const lazy = await import("lazy-kit/async");
+            });
+            // formatted with "prettier", as import x from "prettier" would say
+            /* and never
+               import y from "@acme/unused"; */
+            import type { Options } from "typescript";
+            export type { Unused } from "@acme/unused";
+            const address = "https://example.com/a//b"; const old = require("old-kit");
+            """);
+        Files.writeString(directory.resolve("spec/notes.txt"), "import x from \"prettier\";\n");
+
+        Project project = Project.load(directory);
+
+        // what the application needs, then of the development dependencies those a test imports, by their names
+        // what a comment names and what is imported for its types alone is not loaded, and what is required is
+        assertEquals(List.of("zod", "vitest", "test-kit", "@acme/fixtures", "lazy-kit", "old-kit"), project.testPackages());
+        assertEquals(List.of("zod"), project.npmDependencies());
+        assertEquals(Set.of("a", "b"), Project.imports("import type from \"a\"; // import c from \"c\"\nconst text = '// not a comment'; import \"b\";"));
+    }
+
+    @Test
+    void aStringEndsWithItsLineAndATemplateAndABlockCommentDoNot() {
+        // a string that is not closed ends at the end of its line, and a comment on the next line is one
+        assertEquals(Set.of("a"), Project.imports("const s = 'open\n// import \"c\"\nimport \"a\";"));
+        // a template runs over lines, and its text is neither a comment nor an import
+        assertEquals(Set.of("a"), Project.imports("const t = `open\n// import \"c\"\n`; import \"a\";"));
+        // what a template interpolates is code, in a template it interpolates as well, braces and all
+        assertEquals(Set.of("d", "e", "a"), Project.imports(
+            "const t = `x ${await import(\"d\")} import \"c\" ${`in ${{ k: require(\"e\") }.k} \\` import \"f\"`}`; import \"a\";"));
+        // a template that is not closed takes the rest of the source
+        assertEquals(Set.of(), Project.imports("const t = `open ${1} import \"a\";"));
+        // a block comment that is not closed takes the rest of the source, and one that is stands for a space
+        assertEquals(Set.of(), Project.imports("/* open\nimport \"a\";"));
+        assertEquals(Set.of("a"), Project.imports("import/* between */\"a\"; const half = 1 /"));
+        // an escaped quote does not end a string
+        assertEquals(Set.of("b"), Project.imports("const q = \"\\\"// still a string\"; import \"b\";"));
+    }
+
+    @Test
+    void aBraceInARegularExpressionClosesNoInterpolationAndASlashAfterAValueDivides() {
+        // the brace in the regular expression is no end of the interpolation: what follows it is still code
+        assertEquals(Set.of("formatter", "a"), Project.imports(
+            "const t = `${/[}]/.test(value) ? require(\"formatter\").format(value) : value}`; import \"a\";"));
+        // what a regular expression holds is not imported, nor is it a comment; a slash in a class ends nothing
+        assertEquals(Set.of("b"), Project.imports("const r = /import \"x\"|[/]{2}/g; import \"b\";"));
+        assertEquals(Set.of("c"), Project.imports("function f(v) { return /}/.test(v); }\nimport \"c\";"));
+        // after a value a slash divides, and a brace after it is code
+        assertEquals(Set.of("d"), Project.imports("const t = `${total / 2} and ${count / 4}`; import \"d\";"));
+        // as it does after an increment or a decrement of a value, and what is between two such slashes is code
+        assertEquals(Set.of("scale"), Project.imports("const r = count++ / require(\"scale\").factor / 2;"));
+        assertEquals(Set.of("scale"), Project.imports("const r = count-- / require(\"scale\").factor / 2;"));
+        // but an increment followed by a plus is an operator, and the brace of the regular expression after it ends
+        // no interpolation
+        assertEquals(Set.of("scale"), Project.imports("const t = `${count+++/[}]/.source.length + require(\"scale\").factor}`;"));
+        assertEquals(Set.of("scale"), Project.imports("const t = `${count---/[}]/.source.length + require(\"scale\").factor}`;"));
+        // and after a single plus or minus it starts a regular expression
+        assertEquals(Set.of("e"), Project.imports("const r = 1 + /require(\"x\")/.source.length; import \"e\";"));
+    }
+
+    @Test
+    void theNameOfTheJarIsAFileOfTheDirectoryItIsWrittenInto() throws IOException {
+        for (String[] named : new String[][] {
+            {"shop", "1.0.0", "shop-1.0.0.jar"},
+            {"@acme/shop", "1.0.0-beta.1+build.5", "acme-shop-1.0.0-beta.1+build.5.jar"},
+            {"shop", "../../../outside", "shop-..-..-..-outside.jar"},
+            {"..", "..", "---.jar"},
+            {"a b", "1/2\\3", "a-b-1-2-3.jar"}}) {
+            Files.writeString(directory.resolve("package.json"), "{ \"name\": " + quoted(named[0]) + ", \"version\": " + quoted(named[1]) + ", \"micronaut\": {} }");
+            String jar = Project.load(directory).jarName();
+            assertEquals(named[2], jar);
+            assertEquals(directory.resolve("dist").toAbsolutePath().normalize(), directory.resolve("dist").resolve(jar).toAbsolutePath().normalize().getParent());
+        }
+    }
+
+    private static String quoted(String text) {
+        return "\"" + text.replace("\\", "\\\\") + "\"";
+    }
+
+    @Test
+    void aProjectIsStartedAgainForItsDependenciesAndSettingsAndNotForItsScripts() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"scripts\": { \"dev\": \"micronaut dev\" }, \"dependencies\": { \"zod\": \"1\" }, \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        String described = Project.load(directory).described();
+        Files.writeString(directory.resolve("package.json"), "{\n  \"micronaut\": { \"platform\": \"5.2.4\" },\n  \"dependencies\": { \"zod\": \"1\" },\n  \"scripts\": { \"dev\": \"micronaut dev --timings\", \"lint\": \"eslint\" },\n  \"name\": \"shop\", \"description\": \"A shop\"\n}");
+        assertEquals(described, Project.load(directory).described());
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"dependencies\": { \"zod\": \"1\", \"left-pad\": \"1\" }, \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertFalse(described.equals(Project.load(directory).described()));
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"dependencies\": { \"zod\": \"1\" }, \"micronaut\": { \"platform\": \"5.2.4\", \"dependencies\": { \"runtime\": [\"io.micronaut.validation:micronaut-validation\"] } } }");
+        assertFalse(described.equals(Project.load(directory).described()));
+    }
+
+    @Test
+    void theResourcesOfAProjectAreItsOwnAndTheOnesItAdds() throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            { "name": "shop", "dependencies": { "zod": "1" }, "micronaut": { "sources": {
+                "additionalResources": ["static", "absent"], "additionalTestResources": ["fixtures"] } } }
+            """);
+        for (String made : List.of("resources", "static", "test-resources", "fixtures", "node_modules/zod", "node_modules/zod-core", "node_modules/@acme/deep")) {
+            Files.createDirectories(directory.resolve(made));
+        }
+        Project project = Project.load(directory);
+        Path root = directory.toAbsolutePath().normalize();
+        assertEquals(List.of(root.resolve("resources"), root.resolve("static")), project.resourceRoots());
+        assertEquals(List.of(root.resolve("test-resources"), root.resolve("fixtures")), project.testResourceRoots());
+
+        // what is installed for a package: what it depends on, and that in turn
+        Files.writeString(directory.resolve("node_modules/zod/package.json"), "{ \"name\": \"zod\", \"dependencies\": { \"zod-core\": \"1\" }, \"peerDependencies\": { \"absent\": \"1\" } }");
+        Files.writeString(directory.resolve("node_modules/zod-core/package.json"), "{ \"name\": \"zod-core\", \"optionalDependencies\": { \"@acme/deep\": \"1\" } }");
+        Files.writeString(directory.resolve("node_modules/@acme/deep/package.json"), "not JSON");
+        assertEquals(Set.of("zod", "zod-core", "absent", "@acme/deep"), project.installedFor(List.of("zod")));
     }
 }

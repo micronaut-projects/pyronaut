@@ -16,6 +16,10 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
+import io.micronaut.pyronaut.resolve.DependencyLock;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -134,8 +138,12 @@ final class ResolutionCache {
     }
 
     static boolean cacheHit(Path cacheDir, String hash, List<InstallScope> scopes) throws IOException {
-        // Bundle verification must observe POMs and binaries, including Maven's cached files.
-        if (MavenArtifactVerification.requiresResolution()) {
+        return cacheHit(cacheDir, hash, scopes, DependencyLock.off());
+    }
+
+    static boolean cacheHit(Path cacheDir, String hash, List<InstallScope> scopes, DependencyLock lock) throws IOException {
+        // Locked/recording/updating resolutions and bundle verification must observe POMs and binaries.
+        if ((lock != null && lock.requiresResolution()) || MavenArtifactVerification.requiresResolution()) {
             return false;
         }
         Path hashFile = cacheDir.resolve(HASH_FILE);

@@ -117,6 +117,15 @@ public final class PyronautTestEventsListener implements TestReportListener {
         this(file, projectDir, testsRoot, runIds, sourcesFile, null);
     }
 
+    PyronautTestEventsListener(Path file,
+                               Path projectDir,
+                               String testsRoot,
+                               Supplier<String> runIds,
+                               Map<String, String> sources,
+                               Path sourcesFile) {
+        this(file, projectDir, testsRoot, runIds, sourcesFile, sources);
+    }
+
     private PyronautTestEventsListener(Path file,
                                        Path projectDir,
                                        String testsRoot,
@@ -215,6 +224,11 @@ public final class PyronautTestEventsListener implements TestReportListener {
             }
         }
         String source = sources.get(className);
+        if (source == null && sourcesFile != null) {
+            // a class of a test file that was added since the file was read
+            sources = sources(sourcesFile);
+            source = sources.get(className);
+        }
         if (source != null) {
             return uniqueId.contains(DYNAMIC_TEST_SEGMENT)
                 ? dynamicTestId(test, source)

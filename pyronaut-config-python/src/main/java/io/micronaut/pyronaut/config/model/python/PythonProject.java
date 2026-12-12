@@ -35,6 +35,9 @@ import java.util.Locale;
 @SuppressWarnings("checkstyle:DeclarationOrder")
 public final class PythonProject {
 
+    private static final String JVM_MODE = "jvm";
+    private static final String NATIVE_MODE = "native";
+
     public static final FieldSpec PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED = bool(
         "tool.pyronaut.build.python-bytecode.enabled",
         "Whether generated Python resources should include GraalPy bytecode caches.",
@@ -43,8 +46,8 @@ public final class PythonProject {
     public static final FieldSpec PYRONAUT_PROCESSOR_MODE = enumString(
         "tool.pyronaut.processor.mode",
         "Processor execution mode.",
-        "jvm",
-        List.of("jvm", "native")
+        JVM_MODE,
+        List.of(JVM_MODE, NATIVE_MODE)
     );
     public static final FieldSpec PYRONAUT_PROCESSOR_INCREMENTAL = bool(
         "tool.pyronaut.processor.incremental",
@@ -165,6 +168,21 @@ public final class PythonProject {
     );
 
     /**
+     * A wheel that runs on the JVM: what a Python project is packaged as where its file names no format.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_JVM = new ProjectModel.PackagingFormat("wheel-jvm", JVM_MODE);
+
+    /**
+     * A wheel with a native executable.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_NATIVE = new ProjectModel.PackagingFormat("wheel-native", NATIVE_MODE);
+
+    /**
+     * A wheel that runs on a reusable native runtime.
+     */
+    public static final ProjectModel.PackagingFormat WHEEL_CREMA = new ProjectModel.PackagingFormat("wheel-crema", NATIVE_MODE);
+
+    /**
      * What the file of a Python project is called.
      */
     public static final String FILE_NAME = "pyproject.toml";
@@ -204,6 +222,8 @@ public final class PythonProject {
     // Both files are laid out as a pyproject.toml is, and list the settings in the order Pyronaut documents them in
     private static ProjectFile file(String name) {
         return ProjectFile.named(name)
+            .formats(ProjectModel.PackagingFormat.DOCKER_JVM, WHEEL_JVM, WHEEL_NATIVE, WHEEL_CREMA)
+            .defaults(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT, WHEEL_JVM.value())
             .fields(ProjectConfigSpec.PYRONAUT_CORE_VERSION,
                 ProjectConfigSpec.PROJECT_DYNAMIC,
                 ProjectConfigSpec.BUILD_SYSTEM_REQUIRES,

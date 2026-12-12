@@ -110,10 +110,16 @@ class MicronautMainBuildTest {
         writeClasspath("runtime", List.of(testClasses.toString()));
         writeClasspath("development-runtime", List.of(empty.toString()));
         writeClasspath("test", List.of(empty.toString()));
+        // the stamp is of the settings the command resolves with, and it leaves out the snapshots of Sonatype on its
+        // first resolution in this JVM
+        if (System.getProperty("pyronaut.sonatype.snapshots.enabled") == null && System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null) {
+            System.setProperty("pyronaut.sonatype.snapshots.enabled", "false");
+        }
         String[] options = {"sync", "--offline"};
         Path stamp = project.resolve(".micronaut/resolved/sync.sha256");
-        Files.writeString(stamp, MicronautMain.syncInputs(Project.load(project), MicronautMain.Options.parse(options),
-            project.resolve("micronaut.lock"), localRepository));
+        List<Path> lists = Stream.of("build", "runtime", "development-runtime", "test").map(scope -> project.resolve(".micronaut/resolved").resolve(scope + ".classpath")).toList();
+        Files.writeString(stamp, MicronautMain.syncStamp(Project.load(project), MicronautMain.Options.parse(options),
+            project.resolve("micronaut.lock"), localRepository, lists));
     }
 
     @AfterEach
@@ -148,7 +154,7 @@ class MicronautMainBuildTest {
         Path jar = project.resolve("dist/shop-1.0.0.jar");
         assertTrue(Files.isRegularFile(jar));
         assertEquals("dist" + File.separator + "shop-1.0.0.jar", out().trim());
-        assertTrue(err().contains("warning: zod/index.js needs the module fs of Node.js"), this::err);
+        assertTrue(err().contains("warning: zod: index.js needs the module fs of Node.js"), this::err);
         assertTrue(err().contains("[micronaut] jar written in "), this::err);
         Path packages = project.resolve(".micronaut/npm/main/packages.txt");
         assertEquals(List.of("zod"), Files.readAllLines(packages));
@@ -170,8 +176,9 @@ class MicronautMainBuildTest {
             "\"sources\": { \"additionalResources\": [\"shared\", \"\"], "));
         Files.writeString(Files.createDirectories(project.resolve("shared")).resolve("shared.txt"), "only here");
         // resolved before, as for the project the other tests have
-        Files.writeString(project.resolve(".micronaut/resolved/sync.sha256"), MicronautMain.syncInputs(Project.load(project),
-            MicronautMain.Options.parse(new String[] {"sync", "--offline"}), project.resolve("micronaut.lock"), localRepository));
+        List<Path> lists = Stream.of("build", "runtime", "development-runtime", "test").map(scope -> project.resolve(".micronaut/resolved").resolve(scope + ".classpath")).toList();
+        Files.writeString(project.resolve(".micronaut/resolved/sync.sha256"), MicronautMain.syncStamp(Project.load(project),
+            MicronautMain.Options.parse(new String[] {"sync", "--offline"}), project.resolve("micronaut.lock"), localRepository, lists));
 
         assertEquals(0, command("run"), this::err);
         assertEquals(List.of("application.json", "shared.txt"), Files.readAllLines(project.resolve("resources-found.txt")));
@@ -196,7 +203,9 @@ class MicronautMainBuildTest {
     void aCompilationThatFailsEndsTheCommandWithItsStatus() throws IOException {
         Files.writeString(project.resolve("src/exit-status"), "3");
 
-        assertEquals(3, command("sync"));
+        // sync says the sources do not compile and does not fail: npm runs it when the project is installed
+        assertEquals(0, command("sync"));
+        assertTrue(err().contains("The sources do not compile."), this::err);
         assertEquals(3, command("build"));
         assertEquals(3, command("run"));
         assertFalse(Files.exists(project.resolve("dist")));

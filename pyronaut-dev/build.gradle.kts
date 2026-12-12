@@ -705,6 +705,7 @@ val nativeImageRuntimeArgs = listOf(
     "--initialize-at-build-time=io.micronaut.retry.exception",
 //    Pyronaut
     "--initialize-at-build-time=io.micronaut.pyronaut.install",
+    "--initialize-at-build-time=io.micronaut.pyronaut.resolve",
     "--initialize-at-build-time=io.micronaut.pyronaut.processor",
     "--initialize-at-build-time=io.micronaut.pyronaut.testresources",
     "--initialize-at-build-time=io.micronaut.pyronaut.nativebuild",
