@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.tui.commands;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.python.cli.ui.Mode;
 
 import java.io.File;
@@ -142,7 +142,7 @@ final class TuiCommandBuilder {
                                                 Set<String> nativeCommands,
                                                 String javaHome,
                                                 boolean controlPanelFlag,
-                                                PyprojectModelReader modelReader,
+                                                ProjectModelReader modelReader,
                                                 Consumer<String> logger,
                                                 Optional<TuiTestResourcesMonitor.Connection> connection) throws IOException {
         if (nativeDevExecutable != null && nativeCommands.contains("run")) {
@@ -193,7 +193,7 @@ final class TuiCommandBuilder {
 
     static ControlPanelSettings controlPanelSettings(Path project,
                                                      boolean controlPanelFlag,
-                                                     PyprojectModelReader modelReader,
+                                                     ProjectModelReader modelReader,
                                                      Consumer<String> logger) {
         if (controlPanelFlag) {
             return new ControlPanelSettings(true, "/control-panel");
@@ -202,11 +202,11 @@ final class TuiCommandBuilder {
             return ControlPanelSettings.disabled();
         }
         try {
-            PyprojectModel model = modelReader.readProjectDirectory(project);
-            if (model.pyronaut() == null || model.pyronaut().controlPanel() == null) {
+            ProjectModel model = modelReader.readProjectDirectory(project);
+            if (model.settings() == null || model.settings().controlPanel() == null) {
                 return ControlPanelSettings.disabled();
             }
-            PyprojectModel.ControlPanel panel = model.pyronaut().controlPanel();
+            ProjectModel.ControlPanel panel = model.settings().controlPanel();
             if (!Boolean.TRUE.equals(panel.enabled())) {
                 return ControlPanelSettings.disabled();
             }
@@ -278,7 +278,7 @@ final class TuiCommandBuilder {
 
     private static void addDevelopmentControlPanelJvmArgs(Path project,
                                                           boolean controlPanelFlag,
-                                                          PyprojectModelReader modelReader,
+                                                          ProjectModelReader modelReader,
                                                           Consumer<String> logger,
                                                           List<String> jvmArgs) {
         ControlPanelSettings settings = controlPanelSettings(project, controlPanelFlag, modelReader, logger);

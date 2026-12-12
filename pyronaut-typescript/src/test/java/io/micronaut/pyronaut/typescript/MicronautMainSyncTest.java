@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -113,7 +113,7 @@ class MicronautMainSyncTest {
         assertTrue(Files.isRegularFile(kept));
     }
 
-    private static PyprojectModel.Toolchain toolchain(Integer javaVersion) {
-        return new PyprojectModel.Toolchain(null, null, null, javaVersion, null, null);
+    private static ProjectModel.Toolchain toolchain(Integer javaVersion) {
+        return new ProjectModel.Toolchain(null, null, null, javaVersion, null, null);
     }
 }

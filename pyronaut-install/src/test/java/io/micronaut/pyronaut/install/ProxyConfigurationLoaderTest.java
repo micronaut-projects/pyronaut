@@ -1,6 +1,6 @@
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -113,7 +113,7 @@ class ProxyConfigurationLoaderTest {
 
         ProxyConfigurationLoader loader = new ProxyConfigurationLoader(Map.of(), pyronautSettings, m2Settings);
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, loader::load);
+        ProjectModelException exception = assertThrows(ProjectModelException.class, loader::load);
         assertTrue(exception.getMessage().contains("~/.pyronaut/settings.toml"));
     }
 
@@ -200,7 +200,7 @@ class ProxyConfigurationLoaderTest {
             m2Settings
         );
 
-        PyprojectModelException exception = assertThrows(PyprojectModelException.class, loader::load);
+        ProjectModelException exception = assertThrows(ProjectModelException.class, loader::load);
         assertTrue(exception.getMessage().contains("environment"), exception.getMessage());
         assertTrue(exception.getMessage().contains("http://bad proxy:3128"), exception.getMessage());
     }

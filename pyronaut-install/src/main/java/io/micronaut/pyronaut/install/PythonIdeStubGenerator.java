@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.PyronautHome;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -124,7 +124,7 @@ final class PythonIdeStubGenerator {
     );
 
     WriteResult write(Path projectDir,
-                      PyprojectModel.IdeStubs ideStubs,
+                      PythonSettings.IdeStubs ideStubs,
                       List<EditorArtifactManifest.Entry> artifacts) throws IOException {
         List<WarningDetail> warnings = new ArrayList<>();
         List<PackageMapping> packageMappings = configuredPackageMappings(ideStubs.packages(), warnings);

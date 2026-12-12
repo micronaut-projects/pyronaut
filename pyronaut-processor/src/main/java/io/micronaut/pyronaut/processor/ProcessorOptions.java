@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import java.io.IOException;
@@ -54,11 +54,11 @@ final class ProcessorOptions {
     private ProcessorOptions() {
     }
 
-    static List<String> resolve(Path root, PyprojectModel model, List<String> explicit, boolean testPass) {
+    static List<String> resolve(Path root, ProjectModel model, List<String> explicit, boolean testPass) {
         return resolve(root, model, explicit, testPass, ProcessorSettings.DEFAULT);
     }
 
-    static List<String> resolve(Path root, PyprojectModel model, List<String> explicit, boolean testPass, ProcessorSettings settings) {
+    static List<String> resolve(Path root, ProjectModel model, List<String> explicit, boolean testPass, ProcessorSettings settings) {
         Set<String> supported = readSupported(outputDirectory(root).resolve(CACHE_FILE));
         Map<String, String> values = new TreeMap<>();
         DEFAULTS.forEach((key, value) -> {
@@ -184,15 +184,15 @@ final class ProcessorOptions {
         return result;
     }
 
-    private static Path applicationToml(Path root, PyprojectModel model) {
-        String resources = model == null || model.pyronaut() == null || model.pyronaut().sources() == null
-            ? "src/main/resources" : model.pyronaut().sources().resources();
+    private static Path applicationToml(Path root, ProjectModel model) {
+        String resources = model == null || model.settings() == null || model.settings().sources() == null
+            ? "src/main/resources" : model.settings().sources().resources();
         Path path = Path.of(resources);
         return (path.isAbsolute() ? path : root.resolve(path)).normalize().resolve("application.toml");
     }
 
     private static void loadApplicationOptions(Path root,
-                                                PyprojectModel model,
+                                                ProjectModel model,
                                                 Set<String> supported,
                                                 Map<String, String> values) {
         if (supported.isEmpty()) {

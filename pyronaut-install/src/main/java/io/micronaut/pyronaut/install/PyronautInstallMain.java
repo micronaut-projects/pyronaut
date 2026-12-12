@@ -15,10 +15,12 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import picocli.CommandLine;
@@ -111,7 +113,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     @CommandLine.Parameters(arity = "0..*", paramLabel = "SOURCE", description = "Direct .java/.py source files, directories, or glob patterns")
     List<Path> sources = List.of();
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final MavenClasspathResolver resolver;
     private final PyprojectEditorSupport editorSupport;
     private final PythonEditorSupport pythonEditorSupport;
@@ -120,25 +122,25 @@ public final class PyronautInstallMain implements Callable<Integer> {
     private Function<String, String> envReader = System::getenv;
 
     public PyronautInstallMain() {
-        this(new PyprojectModelReader(), new MavenClasspathResolver(), new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver());
+        this(PythonProject.reader(), new MavenClasspathResolver(), new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver());
     }
 
-    PyronautInstallMain(PyprojectModelReader modelReader, MavenClasspathResolver resolver) {
+    PyronautInstallMain(ProjectModelReader modelReader, MavenClasspathResolver resolver) {
         this(modelReader, resolver, new PyprojectEditorSupport(), new PythonEditorSupport(), new ExternalBuildResolver());
     }
 
-    PyronautInstallMain(PyprojectModelReader modelReader, MavenClasspathResolver resolver, PyprojectEditorSupport editorSupport) {
+    PyronautInstallMain(ProjectModelReader modelReader, MavenClasspathResolver resolver, PyprojectEditorSupport editorSupport) {
         this(modelReader, resolver, editorSupport, new PythonEditorSupport(), new ExternalBuildResolver());
     }
 
-    PyronautInstallMain(PyprojectModelReader modelReader,
+    PyronautInstallMain(ProjectModelReader modelReader,
                         MavenClasspathResolver resolver,
                         PyprojectEditorSupport editorSupport,
                         PythonEditorSupport pythonEditorSupport) {
         this(modelReader, resolver, editorSupport, pythonEditorSupport, new ExternalBuildResolver());
     }
 
-    PyronautInstallMain(PyprojectModelReader modelReader,
+    PyronautInstallMain(ProjectModelReader modelReader,
                         MavenClasspathResolver resolver,
                         PyprojectEditorSupport editorSupport,
                         PythonEditorSupport pythonEditorSupport,
@@ -147,7 +149,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
             new ToolClasspathInstaller()::install);
     }
 
-    PyronautInstallMain(PyprojectModelReader modelReader,
+    PyronautInstallMain(ProjectModelReader modelReader,
                         MavenClasspathResolver resolver,
                         PyprojectEditorSupport editorSupport,
                         PythonEditorSupport pythonEditorSupport,
@@ -166,7 +168,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         try (ChecksumWarningFilter ignored = ChecksumWarningFilter.install()) {
             initializeJavaHomeIfMissing(() -> System.getenv("JAVA_HOME"));
             Path root = projectDir.toAbsolutePath().normalize();
-            Path pyproject = root.resolve(PyprojectModelReader.FILE_NAME);
+            Path pyproject = root.resolve(PythonProject.FILE_NAME);
             DependencyLock lock = openLock(root);
             DependencyLock.activate(lock);
             try {
@@ -181,7 +183,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return InstallExitCode.CONFIG_ERROR.code();
-        } catch (PyprojectModelException e) {
+        } catch (ProjectModelException e) {
             System.err.println(e.getMessage());
             if (e.getCause() instanceof org.eclipse.aether.resolution.DependencyResolutionException
                 || e.getCause() instanceof org.eclipse.aether.collection.DependencyCollectionException
@@ -249,7 +251,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     }
 
     private int installSdkTools(Path root) throws IOException {
-        PyprojectModel setupModel = setupRepositories.isEmpty()
+        ProjectModel setupModel = setupRepositories.isEmpty()
             ? ToolClasspathInstaller.defaultModel()
             : ToolClasspathInstaller.defaultModel(setupRepositories);
         try (InstallProgressReporter progressReporter = InstallProgressReporter.create(progress, color)) {
@@ -262,7 +264,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     }
 
     private void installNativeClasspaths(Path root,
-                                         PyprojectModel setupModel,
+                                         ProjectModel setupModel,
                                          InstallProgressReporter progressReporter) throws IOException {
         Path descriptors = nativeClasspathsDir.isAbsolute()
             ? nativeClasspathsDir
@@ -395,7 +397,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 "Missing pyproject.toml. Pass direct sources, for example: pyronaut install App.java"
             );
         }
-        PyprojectModel model = modelReader.readFile(pyproject);
+        ProjectModel model = modelReader.readFile(pyproject);
         Path cacheDir = root.resolve(DEFAULT_PYRONAUT_DIR);
         Path localRepo = resolveLocalRepository(root);
         boolean testResourcesServerEnabled = resolver.resolvesTestResourcesServer(model);
@@ -405,7 +407,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         if (!testResourcesServerEnabled) {
             Files.deleteIfExists(cacheDir.resolve(InstallScope.TEST_RESOURCES_SERVER.manifestFile()));
         }
-        editorSupport.ensureWritten(root, cacheDir, model.pyronaut().sources());
+        editorSupport.ensureWritten(root, cacheDir, model.settings().sources());
         String hash = ResolutionCache.installHash(pyproject, localRepo, lock.fingerprint());
         try (InstallProgressReporter progressReporter = InstallProgressReporter.create(progress, color)) {
             if (dependencies) {
@@ -433,7 +435,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
 
     private void installFromCachedManifests(Path root,
                                             Path cacheDir,
-                                            PyprojectModel model,
+                                            ProjectModel model,
                                             List<InstallScope> activeScopes,
                                             InstallProgressReporter progressReporter) throws IOException {
         try {
@@ -444,13 +446,13 @@ public final class PyronautInstallMain implements Callable<Integer> {
         }
         progressReporter.cacheHit();
         if (activeScopes.contains(InstallScope.RUNTIME)) {
-            editorSupport.ensureApplicationSchema(root, cacheDir, model.pyronaut().sources(),
+            editorSupport.ensureApplicationSchema(root, cacheDir, model.settings().sources(),
                 readManifestClasspath(cacheDir.resolve(InstallScope.RUNTIME.manifestFile())).stream().map(Path::toString).toList(),
                 AnnotationProcessorOptionDiscovery.readSchemaOptions(cacheDir));
         }
         emitEditorSupportBestEffort(
             progressReporter,
-            () -> pythonEditorSupport.ensureWrittenFromManifests(root, cacheDir, model.pyronaut().ideStubs())
+            () -> pythonEditorSupport.ensureWrittenFromManifests(root, cacheDir, PythonSettings.of(model).ideStubs())
         );
         installToolClasspaths(root, model, progressReporter);
     }
@@ -460,7 +462,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
      * the first failure is rethrown, with the others suppressed on it.
      */
     private ResolvedScopes resolveScopes(Path root,
-                                         PyprojectModel model,
+                                         ProjectModel model,
                                          Path localRepo,
                                          List<InstallScope> activeScopes,
                                          boolean bypassRequested,
@@ -526,7 +528,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
 
     private void writeResolvedState(Path root,
                                     Path cacheDir,
-                                    PyprojectModel model,
+                                    ProjectModel model,
                                     ResolvedScopes resolved,
                                     InstallProgressReporter progressReporter) throws IOException {
         Map<InstallScope, List<String>> classpaths = resolved.classpaths();
@@ -534,7 +536,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
             classpaths.getOrDefault(InstallScope.BUILD, List.of()).stream().map(Path::of).toList());
         if (classpaths.containsKey(InstallScope.RUNTIME)) {
             progressReporter.generatingApplicationSchema();
-            var schemaResult = editorSupport.ensureApplicationSchema(root, cacheDir, model.pyronaut().sources(),
+            var schemaResult = editorSupport.ensureApplicationSchema(root, cacheDir, model.settings().sources(),
                 classpaths.get(InstallScope.RUNTIME), AnnotationProcessorOptionDiscovery.readSchemaOptions(cacheDir));
             if (schemaResult.status() == MicronautApplicationJsonSchemaBundler.Status.GENERATED) {
                 progressReporter.generatedApplicationSchema(schemaResult.mergedSchemas());
@@ -547,7 +549,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
             () -> pythonEditorSupport.ensureWrittenFromResolvedArtifacts(
                 root,
                 cacheDir,
-                model.pyronaut().ideStubs(),
+                PythonSettings.of(model).ideStubs(),
                 resolved.editorArtifacts().getOrDefault(InstallScope.RUNTIME, List.of()),
                 resolved.editorArtifacts().getOrDefault(InstallScope.TEST, List.of())
             )
@@ -559,14 +561,14 @@ public final class PyronautInstallMain implements Callable<Integer> {
                                   List<MavenArtifactVerification.VerifiedArtifact> verifiedArtifacts) {
     }
 
-    private void installToolClasspaths(Path root, PyprojectModel model) throws IOException {
+    private void installToolClasspaths(Path root, ProjectModel model) throws IOException {
         try (InstallProgressReporter progressReporter = InstallProgressReporter.create(progress, color)) {
             installToolClasspaths(root, model, progressReporter);
         }
     }
 
     private void installToolClasspaths(Path root,
-                                       PyprojectModel model,
+                                       ProjectModel model,
                                        InstallProgressReporter progressReporter) throws IOException {
         InstallScope progressScope = InstallScope.DEVELOPMENT_RUNTIME;
         progressReporter.startScope(progressScope);
@@ -590,7 +592,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
 
     @FunctionalInterface
     interface ToolRuntimeInstaller {
-        Path install(PyprojectModel model,
+        Path install(ProjectModel model,
                      Path localRepository,
                      boolean offline,
                      boolean refresh,
@@ -655,8 +657,8 @@ public final class PyronautInstallMain implements Callable<Integer> {
     private int renderDependencyTrees(Path root,
                                       List<InstallScope> scopes,
                                       InstallProgressReporter progressReporter) throws IOException {
-        Path pyproject = root.resolve(PyprojectModelReader.FILE_NAME);
-        PyprojectModel model = modelReader.readFile(pyproject);
+        Path pyproject = root.resolve(PythonProject.FILE_NAME);
+        ProjectModel model = modelReader.readFile(pyproject);
         Path localRepo = resolveLocalRepository(root);
         DependencyTreeRenderer renderer = DependencyTreeRenderer.create(color);
         boolean resolutionFailure = false;
@@ -678,44 +680,60 @@ public final class PyronautInstallMain implements Callable<Integer> {
                 )));
             }
             for (InstallScope installScope : scopes) {
-                try {
-                    MavenClasspathResolver.ResolvedScopeDetails details = futures.get(installScope).get();
-                    progressReporter.finishScope(installScope, details.classpath().size());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Dependency resolution was interrupted", e);
-                } catch (ExecutionException e) {
-                    RuntimeException failure = e.getCause() instanceof RuntimeException runtime
-                        ? runtime
-                        : new IllegalStateException("Dependency resolution failed", e.getCause());
-                    failures.put(installScope, failure);
-                    progressReporter.failScope(installScope);
-                }
+                awaitScope(installScope, futures.get(installScope), failures, progressReporter);
             }
         }
         for (InstallScope installScope : scopes) {
             RuntimeException failure = failures.get(installScope);
             if (failure == null) {
                 renderer.renderScope(installScope, futures.get(installScope).resultNow().root());
-            } else if (failure instanceof PyprojectModelException e
-                && e.getCause() instanceof DependencyResolutionException dependencyResolutionException) {
-                resolutionFailure = true;
-                renderer.renderResolutionError(
-                    installScope,
-                    DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyResolutionException)
-                );
-            } else if (failure instanceof PyprojectModelException e
-                && e.getCause() instanceof DependencyCollectionException dependencyCollectionException) {
-                resolutionFailure = true;
-                renderer.renderResolutionError(
-                    installScope,
-                    DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyCollectionException)
-                );
             } else {
-                throw failure;
+                renderResolutionFailure(renderer, installScope, failure);
+                resolutionFailure = true;
             }
         }
         return resolutionFailure ? InstallExitCode.RESOLUTION_ERROR.code() : InstallExitCode.SUCCESS.code();
+    }
+
+    // Waits for the resolution of a scope, and notes its failure where it failed
+    private static void awaitScope(InstallScope installScope,
+                                   Future<MavenClasspathResolver.ResolvedScopeDetails> future,
+                                   Map<InstallScope, RuntimeException> failures,
+                                   InstallProgressReporter progressReporter) {
+        try {
+            MavenClasspathResolver.ResolvedScopeDetails details = future.get();
+            progressReporter.finishScope(installScope, details.classpath().size());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Dependency resolution was interrupted", e);
+        } catch (ExecutionException e) {
+            RuntimeException failure = e.getCause() instanceof RuntimeException runtime
+                ? runtime
+                : new IllegalStateException("Dependency resolution failed", e.getCause());
+            failures.put(installScope, failure);
+            progressReporter.failScope(installScope);
+        }
+    }
+
+    // Renders a scope that could not be resolved, and throws any other failure
+    private static void renderResolutionFailure(DependencyTreeRenderer renderer,
+                                                InstallScope installScope,
+                                                RuntimeException failure) {
+        if (failure instanceof ProjectModelException e
+            && e.getCause() instanceof DependencyResolutionException dependencyResolutionException) {
+            renderer.renderResolutionError(
+                installScope,
+                DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyResolutionException)
+            );
+        } else if (failure instanceof ProjectModelException e
+            && e.getCause() instanceof DependencyCollectionException dependencyCollectionException) {
+            renderer.renderResolutionError(
+                installScope,
+                DependencyTreeRenderer.ResolutionFailure.fromException(e.getMessage(), dependencyCollectionException)
+            );
+        } else {
+            throw failure;
+        }
     }
 
     private Path resolveLocalRepository(Path root) {

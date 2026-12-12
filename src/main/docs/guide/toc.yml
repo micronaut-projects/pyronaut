@@ -1,6 +1,7 @@
 introduction:
   title: Introduction
 releaseHistory: Release History
+breaks: Breaking Changes
 installation: Installing Pyronaut
 gettingStarted:
   title: Getting Started

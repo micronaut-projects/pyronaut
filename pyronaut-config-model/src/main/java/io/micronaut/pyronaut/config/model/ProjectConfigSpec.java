@@ -18,12 +18,16 @@ package io.micronaut.pyronaut.config.model;
 import java.util.List;
 
 /**
- * Shared specification for {@code pyproject.toml} parsing and JSON schema generation.
+ * The settings every project has, whatever language it is written in: what a project file is read by and its JSON
+ * schema is generated from. They are specified at the paths a {@code pyproject.toml} has them at; {@link ProjectFile}
+ * says where the file of a language has them, and adds the settings that language specifies for its projects.
  */
 @SuppressWarnings({"checkstyle:DeclarationOrder", "checkstyle:InnerTypeLast"})
-public final class PyprojectConfigSpec {
+public final class ProjectConfigSpec {
+    private static final String RESTART = "restart";
+    private static final String PROCESS = "process";
 
-    private PyprojectConfigSpec() {
+    private ProjectConfigSpec() {
     }
 
     /** Supported configuration value types. */
@@ -103,6 +107,7 @@ public final class PyprojectConfigSpec {
         "project.version",
         "Project version."
     );
+    // of the tables a pyproject.toml has beside the settings: the model keeps them, and that file adds them
     public static final FieldSpec PROJECT_DYNAMIC = stringArray(
         "project.dynamic",
         "Dynamic project metadata fields."
@@ -143,7 +148,7 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_DEVELOPMENT_RUNTIME = stringArray(
         "tool.pyronaut.dependencies.development-runtime",
-        "Development runtime dependencies used by pyronaut run."
+        "Development runtime dependencies used when running in development mode."
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_BUILD = stringArray(
         "tool.pyronaut.dependencies.build",
@@ -166,7 +171,9 @@ public final class PyprojectConfigSpec {
         "tool.pyronaut.dependencies.exclusions", "Globally excluded transitive modules (group:artifact)."
     );
     public static final FieldSpec PYRONAUT_DEPENDENCIES_ARTIFACT_EXCLUSIONS = stringArrayMap(
-        "tool.pyronaut.dependencies.artifact-exclusions", "Transitive exclusions keyed by direct group:artifact dependency."
+        "tool.pyronaut.dependencies.artifact-exclusions",
+        "Transitive exclusions keyed by direct group:artifact dependency.",
+        List.of("tool.pyronaut.dependencies.artifactExclusions")
     );
     public static final FieldSpec PYRONAUT_PACKAGING_FORMAT = enumString(
         "tool.pyronaut.packaging.format",
@@ -176,81 +183,16 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_BUILD_NATIVE_BASE = string(
         "tool.pyronaut.build.native-base",
-        "Reusable Pyronaut native runtime used by the Crema formats: a launcher path (written by pyronaut build --native-base=<path>), an HTTP(S) URL, or 'default' for the configured language-specific runtime for the target platform.",
+        "Reusable Micronaut native runtime used by the Crema formats: a launcher path, an HTTP(S) URL, or 'default' for the configured language-specific runtime for the target platform.",
         null,
         List.of(),
         List.of()
-    );
-    public static final FieldSpec PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED = bool(
-        "tool.pyronaut.build.python-bytecode.enabled",
-        "Whether generated Python resources should include GraalPy bytecode caches.",
-        true
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_MODE = enumString(
-        "tool.pyronaut.processor.mode",
-        "Processor execution mode.",
-        "jvm",
-        List.of("jvm", "native")
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_INCREMENTAL = bool(
-        "tool.pyronaut.processor.incremental",
-        "Whether processor output should be compiled incrementally.",
-        false
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_PYTHON_INCREMENTAL_MODE = enumString(
-        "tool.pyronaut.processor.python-incremental-mode",
-        "How incremental compilation handles dynamic or unresolved Python relationships.",
-        "conservative",
-        List.of("conservative", "optimistic")
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_DAEMON = bool(
-        "tool.pyronaut.processor.daemon",
-        "Whether processor invocations should use a persistent compiler daemon.",
-        false
-    );
-    public static final SectionSpec PYRONAUT_PROCESSOR_TYPE_CHECK_SECTION = section(
-        "tool.pyronaut.processor.type-check",
-        true
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_TYPE_CHECK_MODE = enumString(
-        "tool.pyronaut.processor.type-check.mode",
-        "How Python sources are checked against the Java types they use: off, warn (problems are reported as warnings) or error (problems fail the build).",
-        "off",
-        List.of("off", "warn", "error")
-    );
-    public static final SectionSpec PYRONAUT_PROCESSOR_STATIC_COMPILATION_SECTION = section(
-        "tool.pyronaut.processor.static-compilation",
-        true
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_STATIC_COMPILATION_MODE = enumString(
-        "tool.pyronaut.processor.static-compilation.mode",
-        "Which Python method bodies are compiled to Java: off, annotated (the scopes carrying CompileStatic) or all (every eligible method).",
-        "off",
-        List.of("off", "annotated", "all")
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT = string(
-        "tool.pyronaut.processor.static-compilation.report",
-        "Directory the static compilation report (decisions.jsonl and summary.txt, one sub-directory per pass) is written to, relative to the project.",
-        "__pyronaut__/reports/static-compilation",
-        List.of(),
-        List.of()
-    );
-    public static final FieldSpec PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT = bool(
-        "tool.pyronaut.processor.static-compilation.strict",
-        "Whether an explicit CompileStatic that cannot be honoured fails the build instead of warning.",
-        false
     );
     public static final FieldSpec PYRONAUT_TEST_MODE = enumString(
         "tool.pyronaut.test.mode",
         "Test execution mode.",
         "jvm",
         List.of("jvm", "native")
-    );
-    public static final FieldSpec PYRONAUT_TEST_ENGINE = enumString(
-        "tool.pyronaut.test.engine",
-        "Test engine selection.",
-        "both",
-        List.of("junit", "pytest", "both")
     );
     public static final FieldSpec PYRONAUT_TEST_VERBOSE = bool(
         "tool.pyronaut.test.verbose",
@@ -259,12 +201,12 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_TEST_CONTINUOUS = enumString(
         "tool.pyronaut.test.continuous",
-        "How 'pyronaut test -t' reruns tests. 'restart' uses the development runtime to compile edits in "
+        "How continuous testing reruns tests. 'restart' uses the development runtime to compile edits in "
             + "the running JVM or native executable when it supports test mode. The native executable relaunches "
             + "when it reaches the generation limit. 'process' starts a fresh test process on every run, as do "
             + "external Maven or Gradle builds and launchers without test mode.",
-        "restart",
-        List.of("restart", "process")
+        RESTART,
+        List.of(RESTART, PROCESS)
     );
     public static final FieldSpec PYRONAUT_TEST_REPORT_PATH = string(
         "tool.pyronaut.test.report-path",
@@ -277,6 +219,11 @@ public final class PyprojectConfigSpec {
         "tool.pyronaut.run.banner-enabled",
         "Whether the Micronaut banner is printed when running the application.",
         true
+    );
+    public static final SectionSpec PYRONAUT_CONTROL_PANEL_SECTION = section(
+        "tool.pyronaut.control-panel",
+        true,
+        "tool.pyronaut.controlPanel"
     );
     public static final FieldSpec PYRONAUT_CONTROL_PANEL_ENABLED = bool(
         "tool.pyronaut.control-panel.enabled",
@@ -302,20 +249,6 @@ public final class PyprojectConfigSpec {
     public static final SectionSpec PYRONAUT_SOURCES_SECTION = section(
         "tool.pyronaut.sources",
         true
-    );
-    public static final FieldSpec PYRONAUT_SOURCES_PYTHON = string(
-        "tool.pyronaut.sources.python",
-        "Python application sources directory.",
-        "src",
-        List.of(),
-        List.of()
-    );
-    public static final FieldSpec PYRONAUT_SOURCES_PYTHON_TEST = string(
-        "tool.pyronaut.sources.python-test",
-        "Python test sources directory.",
-        "tests",
-        List.of(),
-        List.of("tool.pyronaut.sources.pythonTest")
     );
     public static final FieldSpec PYRONAUT_SOURCES_JAVA = string(
         "tool.pyronaut.sources.java",
@@ -361,23 +294,14 @@ public final class PyprojectConfigSpec {
         List.of(),
         List.of("tool.pyronaut.dev.restartExcludes")
     );
-    public static final FieldSpec PYRONAUT_PYTHON_MANAGE_DEPENDENCIES = bool(
-        "tool.pyronaut.python.manage-dependencies",
-        "Whether pyronaut install creates .venv and installs the project's Python dependencies into it "
-            + "(with uv sync for uv projects, pip otherwise). Set to false when another tool manages .venv; "
-            + "it must still be a GraalPy virtual environment.",
-        true,
-        List.of(),
-        List.of("tool.pyronaut.python.manageDependencies")
-    );
     public static final FieldSpec PYRONAUT_DEV_RELOAD = enumString(
         "tool.pyronaut.dev.reload",
         "How dev mode applies a change on the JVM toolchain. 'restart' compiles the change in the running "
             + "process and starts the application again in a new class loader, keeping the JVM, the dependencies "
-            + "and the GraalPy engine loaded; 'process' starts a new process for every change. The native "
+            + "and the guest language runtime loaded; 'process' starts a new process for every change. The native "
             + "toolchain always starts a new process.",
-        "restart",
-        List.of("restart", "process")
+        RESTART,
+        List.of(RESTART, PROCESS)
     );
     public static final FieldSpec PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES = stringArray(
         "tool.pyronaut.sources.additional-test-resources",
@@ -507,50 +431,10 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_BUILD_DOCKER_BASE_IMAGE = string(
         "tool.pyronaut.build.docker.base-image",
-        "Reusable Pyronaut native Docker base image used by docker-crema (written by pyronaut build --docker --native-base=<image>).",
+        "Reusable Micronaut native Docker base image used by docker-crema.",
         null,
         List.of(),
         List.of("tool.pyronaut.build.docker.baseImage")
-    );
-    public static final SectionSpec PYRONAUT_IDE_STUBS_SECTION = section(
-        "tool.pyronaut.ide-stubs",
-        true,
-        "tool.pyronaut.ideStubs"
-    );
-    public static final FieldSpec PYRONAUT_IDE_STUBS_ENABLED = bool(
-        "tool.pyronaut.ide-stubs.enabled",
-        "Whether best-effort Python IDE stub generation is enabled during install.",
-        Boolean.TRUE,
-        List.of(),
-        List.of("tool.pyronaut.ideStubs.enabled")
-    );
-    public static final FieldSpec PYRONAUT_IDE_STUBS_IDE = enumString(
-        "tool.pyronaut.ide-stubs.ide",
-        "IDE to configure for generated Python IDE stubs.",
-        "vscode",
-        List.of("vscode", "pycharm"),
-        List.of("tool.pyronaut.ideStubs.ide")
-    );
-    public static final FieldSpec PYRONAUT_IDE_STUBS_PACKAGES = stringArray(
-        "tool.pyronaut.ide-stubs.packages",
-        "Java package roots to process for Python IDE stub generation.",
-        List.of("io.micronaut", "jakarta"),
-        List.of(),
-        List.of("tool.pyronaut.ideStubs.packages")
-    );
-    public static final FieldSpec PYRONAUT_IDE_STUBS_EXCLUDE_PATTERNS = stringArray(
-        "tool.pyronaut.ide-stubs.exclude-patterns",
-        "Fully qualified Java type-name wildcard patterns excluded from Python IDE stub generation.",
-        List.of("*ModuleInfo"),
-        List.of(),
-        List.of("tool.pyronaut.ideStubs.excludePatterns")
-    );
-    public static final FieldSpec PYRONAUT_IDE_STUBS_DESTINATION_DIR = string(
-        "tool.pyronaut.ide-stubs.destination-dir",
-        "Destination directory for generated Python IDE stubs.",
-        "__pyronaut__/ide-stubs",
-        List.of(),
-        List.of("tool.pyronaut.ideStubs.destinationDir")
     );
 
     public static final FieldSpec PYRONAUT_VALIDATION_ENABLED = bool(
@@ -879,12 +763,12 @@ public final class PyprojectConfigSpec {
         List.of("tool.pyronaut.testResources.leydenJvmArgs")
     );
 
+    /**
+     * The settings every project has, in the order they are listed in.
+     */
     public static final List<FieldSpec> FIELDS = List.of(
         PROJECT_NAME,
         PROJECT_VERSION,
-        PROJECT_DYNAMIC,
-        BUILD_SYSTEM_REQUIRES,
-        BUILD_SYSTEM_BUILD_BACKEND,
         PYRONAUT_CORE_VERSION,
         PYRONAUT_PLATFORM_VERSION,
         PYRONAUT_REPOSITORIES,
@@ -897,17 +781,7 @@ public final class PyprojectConfigSpec {
         PYRONAUT_DEPENDENCIES_ARTIFACT_EXCLUSIONS,
         PYRONAUT_PACKAGING_FORMAT,
         PYRONAUT_BUILD_NATIVE_BASE,
-        PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED,
-        PYRONAUT_PROCESSOR_MODE,
-        PYRONAUT_PROCESSOR_INCREMENTAL,
-        PYRONAUT_PROCESSOR_PYTHON_INCREMENTAL_MODE,
-        PYRONAUT_PROCESSOR_DAEMON,
-        PYRONAUT_PROCESSOR_TYPE_CHECK_MODE,
-        PYRONAUT_PROCESSOR_STATIC_COMPILATION_MODE,
-        PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT,
-        PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT,
         PYRONAUT_TEST_MODE,
-        PYRONAUT_TEST_ENGINE,
         PYRONAUT_TEST_VERBOSE,
         PYRONAUT_TEST_CONTINUOUS,
         PYRONAUT_TEST_REPORT_PATH,
@@ -915,8 +789,6 @@ public final class PyprojectConfigSpec {
         PYRONAUT_CONTROL_PANEL_ENABLED,
         PYRONAUT_CONTROL_PANEL_PATH,
         PYRONAUT_CONTROL_PANEL_PRODUCTION_ENABLED,
-        PYRONAUT_SOURCES_PYTHON,
-        PYRONAUT_SOURCES_PYTHON_TEST,
         PYRONAUT_SOURCES_JAVA,
         PYRONAUT_SOURCES_JAVA_TEST,
         PYRONAUT_SOURCES_RESOURCES,
@@ -943,11 +815,6 @@ public final class PyprojectConfigSpec {
         PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BUILDER_IMAGE,
         PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BASE_IMAGE,
         PYRONAUT_BUILD_DOCKER_BASE_IMAGE,
-        PYRONAUT_IDE_STUBS_ENABLED,
-        PYRONAUT_IDE_STUBS_IDE,
-        PYRONAUT_IDE_STUBS_PACKAGES,
-        PYRONAUT_IDE_STUBS_EXCLUDE_PATTERNS,
-        PYRONAUT_IDE_STUBS_DESTINATION_DIR,
         PYRONAUT_VALIDATION_ENABLED,
         PYRONAUT_VALIDATION_FAIL_ON_NOT_PRESENT,
         PYRONAUT_VALIDATION_DEDUCE_ENVIRONMENTS,
@@ -999,10 +866,12 @@ public final class PyprojectConfigSpec {
         PYRONAUT_TEST_RESOURCES_STARTUP_OPTIMIZATION,
         PYRONAUT_TEST_RESOURCES_LEYDEN_JVM_ARGS,
         PYRONAUT_DEV_RESTART_EXCLUDES,
-        PYRONAUT_PYTHON_MANAGE_DEPENDENCIES,
         PYRONAUT_DEV_RELOAD
     );
 
+    /**
+     * The sections of the settings every project has.
+     */
     public static final List<SectionSpec> STRICT_SECTIONS = List.of(
         section("tool.pyronaut", true),
         section("tool.pyronaut.core", true),
@@ -1011,20 +880,14 @@ public final class PyprojectConfigSpec {
         section("tool.pyronaut.dependencies.artifact-exclusions", false),
         section("tool.pyronaut.packaging", true),
         section("tool.pyronaut.build", true),
-        section("tool.pyronaut.processor", true),
-        PYRONAUT_PROCESSOR_TYPE_CHECK_SECTION,
-        PYRONAUT_PROCESSOR_STATIC_COMPILATION_SECTION,
         section("tool.pyronaut.test", true),
         section("tool.pyronaut.run", true),
         section("tool.pyronaut.dev", true),
-        section("tool.pyronaut.python", true),
-        section("tool.pyronaut.control-panel", true, "tool.pyronaut.controlPanel"),
+        PYRONAUT_CONTROL_PANEL_SECTION,
         PYRONAUT_SOURCES_SECTION,
         section("tool.pyronaut.toolchain", true),
         section("tool.pyronaut.build.metadata", true),
-        section("tool.pyronaut.build.python-bytecode", true),
         section("tool.pyronaut.build.docker", true),
-        PYRONAUT_IDE_STUBS_SECTION,
         section("tool.pyronaut.validation", true),
         section("tool.pyronaut.validation.run", true),
         section("tool.pyronaut.validation.test", true),
@@ -1068,8 +931,8 @@ public final class PyprojectConfigSpec {
         return new FieldSpec(canonicalPath, ValueType.STRING_MAP, description, null, List.of(), aliases);
     }
 
-    private static FieldSpec stringArrayMap(String canonicalPath, String description) {
-        return new FieldSpec(canonicalPath, ValueType.STRING_ARRAY_MAP, description, null, List.of(), List.of());
+    private static FieldSpec stringArrayMap(String canonicalPath, String description, List<String> aliases) {
+        return new FieldSpec(canonicalPath, ValueType.STRING_ARRAY_MAP, description, null, List.of(), aliases);
     }
 
     private static FieldSpec enumString(String canonicalPath, String description, Object defaultValue, List<String> enumValues) {

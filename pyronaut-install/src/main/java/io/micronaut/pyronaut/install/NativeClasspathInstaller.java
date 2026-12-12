@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 
@@ -54,7 +54,7 @@ final class NativeClasspathInstaller {
         this.bundledArtifacts = Map.copyOf(bundledArtifacts);
     }
 
-    void install(PyprojectModel model,
+    void install(ProjectModel model,
                  Path descriptorDirectory,
                  Path localRepository,
                  boolean offline,
@@ -97,7 +97,7 @@ final class NativeClasspathInstaller {
         return bundled == null ? null : bundled.toAbsolutePath().normalize();
     }
 
-    private Map<ArtifactKey, Path> resolve(PyprojectModel model,
+    private Map<ArtifactKey, Path> resolve(ProjectModel model,
                                            List<Artifact> artifacts,
                                            Path localRepository,
                                            boolean offline,

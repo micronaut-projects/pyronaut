@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
 import org.eclipse.aether.artifact.Artifact;
@@ -225,7 +225,7 @@ final class DependencyLock {
             String contents = Files.isRegularFile(file) ? sha256(file) : "";
             return mode + ":" + contents + ":" + (repository == null ? "" : repository);
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading " + file, e);
+            throw new ProjectModelException("Failed reading " + file, e);
         }
     }
 
@@ -267,7 +267,7 @@ final class DependencyLock {
         String checksum;
         try {
             checksum = checksums.computeIfAbsent(file, DependencyLock::uncheckedSha256);
-        } catch (PyprojectModelException e) {
+        } catch (ProjectModelException e) {
             violations.add("Unable to compute the checksum of " + artifact + ": " + e.getMessage());
             return;
         }
@@ -325,7 +325,7 @@ final class DependencyLock {
         message.append("\nIf the dependencies changed intentionally, run `pyronaut lock` to update ")
             .append(FILE_NAME)
             .append(". A checksum mismatch can also mean a corrupted or tampered local repository entry.");
-        throw new PyprojectModelException(message.toString());
+        throw new ProjectModelException(message.toString());
     }
 
     /**
@@ -477,7 +477,7 @@ final class DependencyLock {
         try {
             return sha256(file);
         } catch (IOException e) {
-            throw new PyprojectModelException(e.getMessage(), e);
+            throw new ProjectModelException(e.getMessage(), e);
         }
     }
 

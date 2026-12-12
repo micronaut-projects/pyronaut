@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import com.github.javaparser.StaticJavaParser;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.directsource.DirectSourceDeclarations;
 import io.micronaut.pyronaut.directsource.DirectSourceDiscovery;
 
@@ -452,8 +452,8 @@ final class DirectSourceInstaller {
         }
     }
 
-    private static PyprojectModel.IdeStubs defaultIdeStubs() {
-        return new PyprojectModel.IdeStubs(
+    private static PythonSettings.IdeStubs defaultIdeStubs() {
+        return new PythonSettings.IdeStubs(
             true,
             "vscode",
             List.of("io.micronaut", "jakarta"),

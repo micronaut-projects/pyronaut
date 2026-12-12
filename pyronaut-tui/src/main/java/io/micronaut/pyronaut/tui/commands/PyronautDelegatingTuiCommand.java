@@ -15,7 +15,8 @@
  */
 package io.micronaut.pyronaut.tui.commands;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.python.cli.ui.Mode;
 import io.micronaut.python.cli.ui.PyronautTui;
 import io.micronaut.python.cli.ui.StreamsCapture;
@@ -120,7 +121,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private final AtomicReference<TestResourcesConnection> activeTestResourcesConnection = new AtomicReference<>();
     private final AtomicBoolean testResourcesRunningNotified = new AtomicBoolean(false);
     private final TuiTestResourcesMonitor testResourcesMonitor = new TuiTestResourcesMonitor();
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
 
     private UiController controller;
     private PyronautTui tui;
@@ -130,10 +131,10 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private Path currentLogFile;
 
     public PyronautDelegatingTuiCommand() {
-        this(new PyprojectModelReader());
+        this(PythonProject.reader());
     }
 
-    PyronautDelegatingTuiCommand(PyprojectModelReader modelReader) {
+    PyronautDelegatingTuiCommand(ProjectModelReader modelReader) {
         this.modelReader = modelReader;
     }
 

@@ -15,7 +15,8 @@
  */
 package io.micronaut.pyronaut.typescript;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.install.GuestLanguage;
@@ -220,7 +221,7 @@ public final class MicronautMain {
 
     // A repository that is the local repository would be copied onto itself
     private void checkRepositories(Path localRepository) {
-        List<String> repositories = project.model().pyronaut().repositories();
+        List<String> repositories = project.model().settings().repositories();
         for (String repository : repositories == null ? List.<String>of() : repositories) {
             if (repository.startsWith("file:") && Path.of(java.net.URI.create(repository)).toAbsolutePath().normalize().equals(localRepository.toAbsolutePath().normalize())) {
                 throw new IllegalStateException("The repository " + repository + " is the local Maven repository the artifacts are resolved into: name another with --local-repository or MICRONAUT_LOCAL_REPOSITORY, or leave the repository out");
@@ -289,6 +290,13 @@ public final class MicronautMain {
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
             Files.writeString(file, "{\n  \"extends\": \"./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/') + "\"\n}\n");
         }
+        // and the schema of the "micronaut" field, for an editor that is pointed at it
+        Path schema = project.state().resolve("schemas").resolve("package.schema.json");
+        String described = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
+        if (!Files.isRegularFile(schema) || !Files.readString(schema).equals(described)) {
+            Files.createDirectories(schema.getParent());
+            Files.writeString(schema, described);
+        }
     }
 
     private int build() throws IOException, InterruptedException {
@@ -308,9 +316,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        if (Files.isDirectory(project.resources())) {
-            resources.add(project.resources());
-        }
+        resources.addAll(project.resourceRoots());
         Path packager = packagerLibraries();
         if (packager != null) {
             // The packager copies its launcher from the jar it is loaded from, which a native executable is not: it
@@ -468,17 +474,31 @@ public final class MicronautMain {
     // What the launcher is told of the project in either mode
     private DevLaunchManifest manifest(Path directory, String scope) throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        List<Path> resources = resourceRoots(project, scope);
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        if (Files.isDirectory(project.resources())) {
-            reloadable.add(project.resources());
-        }
+        reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", classpath(scope))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions()))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
-            .roots("resources.config", List.of(project.resources()));
+            .roots("resources.config", resources);
+    }
+
+    /**
+     * @param project the project
+     * @param scope   {@code test} for the tests, or what the application runs with
+     * @return the directories of resources the launch has, in the order they are found in: of the tests, the test
+     *     resources and those the project adds for them come before those of the application and those it adds
+     */
+    static List<Path> resourceRoots(Project project, String scope) {
+        List<Path> roots = new ArrayList<>();
+        if ("test".equals(scope)) {
+            roots.addAll(project.testResourceRoots());
+        }
+        project.resourceRoots().stream().filter(root -> !roots.contains(root)).forEach(roots::add);
+        return roots;
     }
 
     // The arguments of the compile tool that development mode passes on: the compiler and the npm packages
@@ -679,9 +699,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        if (Files.isDirectory(project.resources())) {
-            roots.add(project.resources());
-        }
+        roots.addAll(project.resourceRoots());
         return roots;
     }
 
@@ -697,7 +715,7 @@ public final class MicronautMain {
     // by this command or by Pyronaut, or one that is downloaded now. The command itself needs none to get here.
     private Jdk jdk() throws IOException {
         if (jdk == null) {
-            PyprojectModel.Toolchain named = project.model().pyronaut().toolchain();
+            ProjectModel.Toolchain named = project.model().settings().toolchain();
             jdk = JavaToolchain.ofThisMachine(line -> System.err.println(LOG_PREFIX + line))
                 .require(requiredJavaVersion(named), named == null ? null : named.downloadUrl(), options.offline());
         }
@@ -709,7 +727,7 @@ public final class MicronautMain {
      * @return the Java version the project runs with at least: the one it names, and never one older than
      *     Micronaut needs
      */
-    static int requiredJavaVersion(PyprojectModel.Toolchain toolchain) {
+    static int requiredJavaVersion(ProjectModel.Toolchain toolchain) {
         Integer named = toolchain == null ? null : toolchain.javaVersion();
         return named == null ? JavaToolchain.JAVA_VERSION : Math.max(JavaToolchain.JAVA_VERSION, named);
     }
