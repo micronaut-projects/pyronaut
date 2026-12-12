@@ -15718,8 +15718,11 @@ def _run_tui(
 
 
 class _OwnedTestResourcesSession:
-    def __init__(self, *, project_dir: Path, owner_command: str, quiet: bool = False) -> None:
+    def __init__(self, *, project_dir: Path, owner_command: str, quiet: bool = False, require_docker: bool = True) -> None:
         self._project_dir = project_dir
+        # False when the launch may need no container at all: the server starts without Docker, and a container
+        # the application asks for later fails there with Testcontainers' own error
+        self._require_docker = require_docker
         self._session_file = _pyronaut_output_dir(project_dir) / "test-resources-session.json"
         self._settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
         self._owner_pid = os.getpid()
@@ -15754,7 +15757,7 @@ class _OwnedTestResourcesSession:
 
         self._remove_session_file()
 
-        if not self._reuses_shared_server():
+        if self._require_docker and not self._reuses_shared_server():
             # the decision to start a server: a server seen live earlier, by the preflight, may have exited since
             docker_problem = _test_resources_docker_problem()
             if docker_problem is not None:
@@ -16138,13 +16141,14 @@ def _run_tamboui_tui(
     test_resources_env_overrides: dict[str, str] | None = None
     try:
         # a directory without pyproject.toml starts a session unless PYRONAUT_TEST_RESOURCES_DISABLED opts out
-        if not _test_resources_disabled() and (
-            _test_resources_enabled(project_dir) or not (project_dir / "pyproject.toml").exists()
-        ):
+        direct_source = not (project_dir / "pyproject.toml").exists()
+        if not _test_resources_disabled() and (_test_resources_enabled(project_dir) or direct_source):
             tr_session = _OwnedTestResourcesSession(
                 project_dir=project_dir.resolve(),
                 owner_command=shlex.join(["pyronaut", "--tui", f"--{initial_mode}", "--project-dir", str(project_dir)]),
                 quiet=True,
+                # only the launcher knows whether a script needs Test Resources, so Docker is not required up front
+                require_docker=not direct_source,
             )
             tr_session.ensure_started(runner=runner, resolver=resolver)
             test_resources_env_overrides = tr_session.client_env_overrides()

@@ -1055,6 +1055,38 @@ class DoctorChecksTest(unittest.TestCase):
             self.assertNotIn("Docker", stderr.getvalue())
             self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
 
+    def test_the_direct_source_tui_starts_without_docker_when_the_script_may_need_no_container(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYRONAUT_TEST_RESOURCES_DISABLED"}
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True), \
+                patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "_delegate_test_resources_server", return_value=cli.SUCCESS) as server, \
+                patch.object(cli._OwnedTestResourcesSession, "_report_started_server"), \
+                patch.object(cli._OwnedTestResourcesSession, "_register_shutdown"):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            (project_dir / "main.py").write_text("print(42)\n", encoding="utf-8")
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                code = cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    control_panel=False,
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # only the launcher knows whether main.py needs a container, so Docker being down does not stop the TUI
+            self.assertNotEqual(cli.PRECONDITION_FAILED, code)
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertEqual(["start", "stop"], [call.args[0][0] for call in server.call_args_list])
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
+
     # -- probes --------------------------------------------------------------
 
     def test_doctor_capture_never_raises(self):
