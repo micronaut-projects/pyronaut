@@ -11,6 +11,7 @@ import importlib.util
 import json
 import shlex
 import shutil
+import string
 import signal
 import subprocess
 import sys
@@ -8069,7 +8070,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     if properties_file.is_file():
         try:
             values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
-        except OSError:
+        except (OSError, ValueError):
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
         # YAML is not parsed here: any edit needs a new process
@@ -8133,13 +8134,14 @@ def _unescape_java_property(value: str) -> str:
             position += 1
             continue
         escaped = value[position + 1]
-        if escaped == "u" and position + 6 <= len(value):
-            try:
-                result.append(chr(int(value[position + 2:position + 6], 16)))
-                position += 6
-                continue
-            except ValueError:
-                pass
+        if escaped == "u":
+            # java.util.Properties rejects anything but four hex digits after \u
+            digits = value[position + 2:position + 6]
+            if len(digits) != 4 or any(digit not in string.hexdigits for digit in digits):
+                raise ValueError(f"malformed \\uxxxx escape \\u{digits}")
+            result.append(chr(int(digits, 16)))
+            position += 6
+            continue
         result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
         position += 2
     return "".join(result)
@@ -14980,7 +14982,11 @@ def _read_application_config(project_dir: Path, name: str = "application") -> tu
     properties_file = first(f"{name}.properties")
     if properties_file is not None:
         # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1
-        return _properties_to_nested(_parse_java_properties(properties_file.read_text(encoding="iso-8859-1"))), properties_file, []
+        try:
+            values = _parse_java_properties(properties_file.read_text(encoding="iso-8859-1"))
+        except ValueError as exc:
+            raise _ConfigParseError(properties_file, str(exc)) from exc
+        return _properties_to_nested(values), properties_file, []
     unparsed = [str(found) for suffix in (".yml", ".yaml", ".json") if (found := first(f"{name}{suffix}")) is not None]
     return {}, None, unparsed
 
@@ -15068,8 +15074,11 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
             sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
         elif suffix == ".properties":
             # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1 and never fails to decode
-            text = found.read_text(encoding="iso-8859-1")
-            sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(text)), found))
+            try:
+                values = _parse_java_properties(found.read_text(encoding="iso-8859-1"))
+            except ValueError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
+            sources.append(_ConfigSource(label, _properties_to_nested(values), found))
         else:
             sources.append(_ConfigSource(label, None, found))
     return sources

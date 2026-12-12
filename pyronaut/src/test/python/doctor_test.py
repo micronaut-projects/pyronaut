@@ -1288,6 +1288,15 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self.assertEqual("disabled", latin1.data["nativeAccess"])
             self.assertIn(f"but {prod_properties} sets graalpy.context.allow-native-access to false", latin1.detail)
             self.assertFalse(any("does not parse" in problem for problem in runtime.problems), runtime.problems)
+            # Properties.load rejects a malformed \\u escape, so doctor reports the file instead of reading the setting
+            prod_properties.write_text("app.name=\\u12xz\ngraalpy.context.allow-native-access=true\n", encoding="iso-8859-1")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                escape = check()
+            self.assertEqual("unknown", escape.data["nativeAccess"])
+            self.assertIn(f"because {prod_properties} does not parse: malformed \\uxxxx escape \\u12xz", escape.detail)
+            self.assertTrue(escape.fix.startswith(f"Fix the syntax of {prod_properties}\n"), escape.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod_properties}") for problem in runtime.problems), runtime.problems)
             prod_properties.unlink()
             config_file.unlink()
             yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
