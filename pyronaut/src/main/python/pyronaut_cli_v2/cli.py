@@ -1231,6 +1231,22 @@ def _is_launcher_script(executable_path: str) -> bool:
         return False
 
 
+def _is_java_subprocess(process: ManagedProcess) -> bool:
+    args = getattr(process, "args", None)
+    if isinstance(args, (list, tuple)) and args and isinstance(args[0], str):
+        first = args[0]
+    elif isinstance(args, str) and args.strip():
+        stripped = args.lstrip()
+        if stripped.startswith('"'):
+            end = stripped.find('"', 1)
+            first = stripped[1:end] if end > 1 else stripped[1:]
+        else:
+            first = stripped.split(None, 1)[0]
+    else:
+        return False
+    return PureWindowsPath(first).name.lower() in {"java", "java.exe", "javaw", "javaw.exe"}
+
+
 def _stop_windows_process_tree(process: ManagedProcess) -> bool:
     pid = getattr(process, "pid", None)
     if pid is None:
@@ -1246,20 +1262,23 @@ def _stop_windows_process_tree(process: ManagedProcess) -> bool:
             except (OSError, TimeoutError, subprocess.TimeoutExpired):
                 return False
 
-    control_break = getattr(signal, "CTRL_BREAK_EVENT", None)
-    if control_break is not None:
-        try:
-            process.send_signal(control_break)
-        except (OSError, ValueError, AttributeError):
+    # HotSpot JVMs treat CTRL_BREAK_EVENT as SIGQUIT and print a full thread dump
+    # without exiting; terminate the process tree directly for java.exe children.
+    if not _is_java_subprocess(process):
+        control_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if control_break is not None:
+            try:
+                process.send_signal(control_break)
+            except (OSError, ValueError, AttributeError):
+                process.terminate()
+        else:
             process.terminate()
-    else:
-        process.terminate()
-    try:
-        process.wait(timeout=3)
-    except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
-        pass
-    if process.poll() is not None:
-        return True
+        try:
+            process.wait(timeout=3)
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+        if process.poll() is not None:
+            return True
 
     try:
         result = subprocess.run(

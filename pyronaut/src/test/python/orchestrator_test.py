@@ -8785,15 +8785,16 @@ additional-test-resources = ["test-fixtures"]
         self.assertIs(fake_process, spawned)
         self.assertTrue(popen.call_args.kwargs["creationflags"] & 0x200)
 
-        dev_process = Mock(pid=6789)
+        dev_process = Mock(pid=6789, args=["C:\\jdk\\bin\\java.exe", "@args.txt"])
         dev_process.poll.side_effect = [None, 0]
         dev_process.wait.return_value = 0
+        taskkill = subprocess.CompletedProcess(["taskkill"], 0)
         with (
             tempfile.TemporaryDirectory() as temp_dir,
             patch.object(cli.sys, "platform", "win32"),
             patch.object(cli.signal, "CTRL_BREAK_EVENT", 123, create=True),
             patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler) as set_signal,
-            patch.object(cli.subprocess, "run") as run_taskkill,
+            patch.object(cli.subprocess, "run", return_value=taskkill) as run_taskkill,
         ):
             project_dir = Path(temp_dir)
             (project_dir / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
@@ -8818,8 +8819,13 @@ additional-test-resources = ["test-fixtures"]
                     no_install=True,
                 )
         self.assertEqual(130, exit_code)
-        dev_process.send_signal.assert_called_once_with(123)
-        run_taskkill.assert_not_called()
+        dev_process.send_signal.assert_not_called()
+        run_taskkill.assert_called_once_with(
+            ["taskkill", "/F", "/T", "/PID", "6789"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
         self.assertEqual(
             [
                 (cli.signal.SIGINT, cli.signal.SIG_IGN),
