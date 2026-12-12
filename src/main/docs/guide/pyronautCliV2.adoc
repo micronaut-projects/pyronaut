@@ -588,6 +588,7 @@ Behavior:
 - Propagates active test-resources client settings to the delegated JVM via `JAVA_TOOL_OPTIONS`.
 - Uses the development runtime classpath manifest plus processed classes.
 - Includes the configured resources directory, any `additional-resources` directories, the configured test resources directory, and any `additional-test-resources` directories on the classpath when present.
+- Logs an exception raised in Python with its Python frames first and the framework frames collapsed; `-Dpyronaut.logging.collapse-framework-frames=false` prints every frame (see <<developmentStackTraces,Exceptions in development mode>>).
 
 [[devReload]]
 ==== Applying a change

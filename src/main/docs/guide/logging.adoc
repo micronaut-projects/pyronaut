@@ -191,6 +191,37 @@ The returned list is populated with Python `logging.LogRecord` values only when 
 
 Complete requests and await or join asynchronous producers before leaving the scope. Do not reconfigure logging while capture is active or overlap level-changing scopes on the same logger across threads. Capturing requires the Java Logback backend; it raises `RuntimeError` when that backend is unavailable.
 
+[[developmentStackTraces]]
+== Exceptions in development mode
+
+When Python code raises while it handles a request, the framework logs the exception with its stack trace: the Python frames, then the dozens of Micronaut, Netty and GraalVM frames that called into them. In development mode the console prints such an exception in a shorter form, with the Python frames first:
+
+[source]
+----
+2026-12-11 10:15:42.108 [ERROR] i.m.http.server.RouteExecutor: Unexpected error occurred: ValueError: no owner 42
+ValueError: ValueError: no owner 42
+	at <python>.find_owner(src/petclinic/owners.py:42)
+	at <python>.show_owner(src/petclinic/routes.py:18)
+	... 37 framework frames
+----
+
+- It applies to an exception whose stack trace, or that of one of its causes, has Python frames. Every exception of that chain, causes and suppressed exceptions included, is printed this way. An exception without Python frames, such as a failure inside the framework at startup, is printed in full.
+- The Python frames come first, innermost first, as they appear in the stack trace.
+- Each run of two or more framework frames becomes one `... N framework frames` line. Framework frames are those of the `io.micronaut`, `io.netty`, `reactor`, `org.reactivestreams`, `org.graalvm`, `com.oracle.truffle`, `com.oracle.graal`, `java`, `javax`, `jdk`, `sun`, `com.sun`, `ch.qos.logback` and `org.slf4j` packages, and of the classes Micronaut generates for beans, whose names start with `$`. Other Java frames, such as those of your own Java classes, are printed where they occur.
+- A Python file under the working directory is printed relative to it. Other paths are printed as they are, including the `/graalpy_vfs/...` paths of modules read from GraalPy's virtual file system.
+- It applies to Pyronaut's default console output and to the console handlers (`logging.StreamHandler`) of a `dictConfig`. File handlers, other Logback appenders and a `logback.xml` configuration keep full stack traces. A console handler whose format names a Logback exception conversion of its own, such as `%ex{short}` or `%nopex`, keeps that conversion.
+
+Development mode means that the `dev` Micronaut environment is active, which `pyronaut dev` selects, whether it is named in `micronaut.environments` or in `MICRONAUT_ENVIRONMENTS`. `pyronaut run`, `pyronaut test` and deployed applications print full stack traces.
+
+To see every frame in development mode, set `pyronaut.logging.collapse-framework-frames` to `false`. Logging then prints stack traces in full, in their original order, as `pyronaut run` does:
+
+[source,bash]
+----
+pyronaut dev -Dpyronaut.logging.collapse-framework-frames=false
+----
+
+Set to `true`, it applies the shorter form outside development mode as well. The `PYRONAUT_LOGGING_COLLAPSE_FRAMEWORK_FRAMES` environment variable does the same when the system property is not set.
+
 == Combining with logback.xml
 
 Micronaut applications can also ship a `logback.xml` in the `config` directory. The shared Logback context applies loggers and appenders declared there to Python loggers too because the adapter delivers Python records to that context. Use `logback.xml` for appenders that need nested configuration and `dictConfig` for settings you want to keep in Python.
