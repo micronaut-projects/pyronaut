@@ -58,6 +58,8 @@ final class CreateCommand {
         """;
     private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final String CLI_KEY = "\"@micronaut-projects/cli\"";
+    private static final String LEGACY_CLI_KEY = "\"@micronaut/cli\"";
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
@@ -226,7 +228,8 @@ final class CreateCommand {
 
     // The package.json of a project of the offline starter, for this command and the Micronaut it was built with
     private static String packageJson(String name, boolean minimal) {
-        String cliVersion = ownVersion().orElse("0.0.2-spike");
+        // the package of the command this is, at its version: the one npm publishes
+        String cliVersion = ownVersion().orElse(CommandVersions.COMMAND);
         String scripts = minimal
             ? """
                 "dev": "micronaut dev",
@@ -243,11 +246,11 @@ final class CreateCommand {
             """;
         String devDependencies = minimal
             ? """
-                "@micronaut/cli": "%s",
+                "@micronaut-projects/cli": "%s",
                 "typescript": "7.1.0-beta"
             """.formatted(escapeJson(cliVersion))
             : """
-                "@micronaut/cli": "%s",
+                "@micronaut-projects/cli": "%s",
                 "typescript": "7.1.0-beta",
                 "vitest": "5.1.0"
             """.formatted(escapeJson(cliVersion));
@@ -439,7 +442,7 @@ final class CreateCommand {
     }
 
     /**
-     * Aligns {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
+     * Aligns {@code @micronaut-projects/cli}, named so where Launch wrote the older {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
      *
      * @param description the {@code package.json}
      * @param command     the CLI npm version, or null
@@ -448,7 +451,7 @@ final class CreateCommand {
      * @return the updated {@code package.json}
      */
     static String align(String description, String command, String core, String platform) {
-        String aligned = command == null ? description : withVersion(description, CLI_VERSION, command);
+        String aligned = command == null ? description : withCommand(description, command);
         int[] micronaut = objectOfKey(aligned, "micronaut");
         if (micronaut.length == 0) {
             return aligned;
@@ -458,10 +461,33 @@ final class CreateCommand {
         return updated.equals(block) ? aligned : aligned.substring(0, micronaut[0]) + updated + aligned.substring(micronaut[1]);
     }
 
-    // The text with the version the pattern finds first replaced, where the pattern finds one
-    private static String withVersion(String text, Pattern pattern, String version) {
-        Matcher found = pattern.matcher(text);
-        return found.find() ? text.substring(0, found.start(2)) + version + text.substring(found.end(2)) : text;
+    // The text with the version of the command replaced on @micronaut-projects/cli, the package npm publishes it
+    // under, where the project depends on it: in its dependencies or its devDependencies, and not where overrides or
+    // another field names it, as "$@micronaut-projects/cli" in overrides refers to the version the project depends on.
+    // A text that names only the package npm published the command under before has that one renamed, so that npm
+    // finds the version; one that names both keeps the older package as it is, whichever comes first.
+    private static String withCommand(String text, String version) {
+        java.util.regex.MatchResult chosen = null;
+        for (String field : List.of("devDependencies", "dependencies")) {
+            int[] span = objectOfKey(text, field);
+            if (span.length == 0) {
+                continue;
+            }
+            Matcher found = CLI_VERSION.matcher(text).region(span[0], span[1]);
+            while (found.find()) {
+                if (chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY)) {
+                    chosen = found.toMatchResult();
+                }
+            }
+        }
+        if (chosen == null) {
+            return text;
+        }
+        String entry = chosen.group(1);
+        if (entry.startsWith(LEGACY_CLI_KEY)) {
+            entry = CLI_KEY + entry.substring(LEGACY_CLI_KEY.length());
+        }
+        return text.substring(0, chosen.start(1)) + entry + version + text.substring(chosen.end(2));
     }
 
     // The text with the version the pattern finds first replaced, where it is older than the given one

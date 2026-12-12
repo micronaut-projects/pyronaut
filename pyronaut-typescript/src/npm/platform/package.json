@@ -1,0 +1,19 @@
+{
+  "name": "@micronaut-projects/cli-@PLATFORM@",
+  "version": "@VERSION@",
+  "description": "The micronaut command for @DESCRIPTION@, which @micronaut-projects/cli installs on such a machine",
+  "license": "Apache-2.0",
+  "homepage": "https://micronaut.io",
+  "bugs": {
+    "url": "https://github.com/micronaut-projects/pyronaut/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micronaut-projects/pyronaut.git",
+    "directory": "pyronaut-typescript/src/npm/platform"
+  },
+  "os": ["@OS@"],@LIBC@
+  "cpu": [@CPUS@],
+  "preferUnplugged": true,
+  "files": ["bin", "lib", "README.md", "LICENSE"]
+}

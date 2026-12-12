@@ -1,0 +1,219 @@
+# Publishes the npm packages of the micronaut command of TypeScript projects for a release: first each platform
+# package, then @micronaut-projects/cli, then create-micronaut, and finally attaches the archives to the release.
+name: Publish npm release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: The release tag to publish, for example v0.2.0
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Read the version of the release
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          if [[ "${version}" == *-SNAPSHOT* ]] || [[ ! "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag ${RELEASE_TAG} is not a publishable release npm version"
+            exit 1
+          fi
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/typescript-command-packages.yml
+    secrets:
+      GRADLE_ENTERPRISE_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
+      GRADLE_ENTERPRISE_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
+      GRADLE_ENTERPRISE_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
+    with:
+      platforms: '["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]'
+      version: ${{ needs.version.outputs.version }}
+      ref: ${{ needs.version.outputs.tag }}
+
+  # A project the released command creates installs from what is published: the Core and the platform it names are
+  # resolved into an empty local Maven repository, with no snapshot repository, as on a machine that never built one.
+  verify:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.6'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/npm-dist
+      - name: Create a project and install it with an empty Maven repository
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REGISTRY: http://127.0.0.1:4873
+        run: |
+          set -euo pipefail
+          node pyronaut-typescript/src/npm/registry.mjs "${RUNNER_TEMP}/npm-dist" 4873 127.0.0.1 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          REG_PID=$!
+          trap 'kill "${REG_PID}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null && break
+            sleep 1
+          done
+          mkdir -p "${RUNNER_TEMP}/created"
+          cd "${RUNNER_TEMP}/created"
+          npm_config_registry="${REGISTRY}" npx --yes "create-micronaut@${VERSION}" verified-app --minimal
+          cd verified-app
+          # the packages of the command from the local registry, everything else from npm
+          npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" --ignore-scripts
+          PYRONAUT_SONATYPE_SNAPSHOTS=false npx micronaut sync --local-repository "${RUNNER_TEMP}/empty-m2"
+
+  publish:
+    needs: [version, packages, verify]
+    if: vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    environment: npm
+    # one release at a time: the tag a release takes is decided and published before another release reads it, and
+    # every release that waits keeps its place, where the default queue would let a newer one replace it
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: dist
+      - name: Verify all 6 expected tarballs are present
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for expected in \
+            "dist/micronaut-projects-cli-darwin-arm64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-linux-arm64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-linux-x64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-win32-x64-${VERSION}.tgz" \
+            "dist/micronaut-projects-cli-${VERSION}.tgz" \
+            "dist/create-micronaut-${VERSION}.tgz"; do
+            if [[ ! -f "${expected}" ]]; then
+              echo "::error::Missing expected tarball ${expected}"
+              exit 1
+            fi
+          done
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Determine safe npm dist-tag
+        id: tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${VERSION}" == *-* ]]; then
+            echo "dist-tag=next" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # only a package npm says it does not have is one with no latest: any other failure of the lookup stops the release
+          if current_latest="$(npm view "@micronaut-projects/cli" dist-tags.latest 2> "${RUNNER_TEMP}/view.err")"; then
+            :
+          elif grep -q "E404" "${RUNNER_TEMP}/view.err"; then
+            current_latest=""
+          else
+            cat "${RUNNER_TEMP}/view.err"
+            echo "::error::Could not read the latest version of @micronaut-projects/cli: the dist-tag is not decided"
+            exit 1
+          fi
+          if [[ -z "${current_latest}" ]] || node -e '
+            const [ver, cur] = process.argv.slice(1);
+            const parts = (v) => v.split("-")[0].split(".").map((n) => Number(n) || 0);
+            const a = parts(ver), b = parts(cur);
+            for (let i = 0; i < 3; i++) {
+              if (a[i] !== b[i]) process.exit(a[i] > b[i] ? 0 : 1);
+            }
+            process.exit(0);
+          ' "${VERSION}" "${current_latest}"; then
+            echo "dist-tag=latest" >> "${GITHUB_OUTPUT}"
+          else
+            echo "dist-tag=maintenance" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Publish to npm
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DIST_TAG: ${{ steps.tag.outputs.dist-tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          # trusted publishing needs npm 11.5.1 or later
+          if ! node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$(npm --version)"; then
+            npm install --global npm@11
+          fi
+          npm --version
+          cd dist
+          publish() {
+            local name="$1" archive="$2"
+            if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
+              echo "${name}@${VERSION} is published already"
+            else
+              npm publish "${archive}" --access public --provenance --tag "${DIST_TAG}"
+            fi
+          }
+          for platform in darwin-arm64 linux-arm64 linux-x64 win32-x64; do
+            publish "@micronaut-projects/cli-${platform}" "micronaut-projects-cli-${platform}-${VERSION}.tgz"
+          done
+          publish "@micronaut-projects/cli" "micronaut-projects-cli-${VERSION}.tgz"
+          publish "create-micronaut" "create-micronaut-${VERSION}.tgz"
+
+  attach-release:
+    needs: [version, packages, verify, publish]
+    if: always() && needs.version.result == 'success' && needs.packages.result == 'success' && needs.verify.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: dist
+      - name: Attach the archives to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: gh release upload "${RELEASE_TAG}" dist/*.tgz --clobber --repo "${GITHUB_REPOSITORY}"

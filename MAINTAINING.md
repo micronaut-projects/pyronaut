@@ -208,3 +208,12 @@ Micronaut `2.2.0` BOM. If the next version you want to publish is:
   * Set the `githubCoreBranch` property to `3.0.x` (or `2.3.x` if this new major version doesn't introduce breaking changes).
   * Edit the draft release setting the version to `2.0.0` in the release title, body, tag, etc.
   * Publish the release.
+
+## Publishing TypeScript npm packages
+
+The TypeScript CLI (`@micronaut-projects/cli`, platform binary packages `@micronaut-projects/cli-<platform>`, and `create-micronaut`) is packed by `:micronaut-pyronaut-typescript:npmPack` and published via `.github/workflows/publish-npm-release.yml` on release or `workflow_dispatch` (gated on repository variable `NPM_PUBLISH=true`).
+
+- **Version sync**: `-Pnpm.version=<version>` keeps `CommandVersions.COMMAND` aligned with every package `package.json` version.
+- **Bootstrap vs OIDC**: The first release for a brand-new npm package requires `NPM_TOKEN` in the `npm` environment. Once each package is created on npmjs.com, configure GitHub OIDC Trusted Publishing for `.github/workflows/publish-npm-release.yml` (environment `npm`) and delete `NPM_TOKEN`.
+- **Dist-tags**: Pre-release tags (e.g. `-M1`, `-RC1`) publish under `--tag next`; `-SNAPSHOT` tags are rejected. Stable releases only update `@latest` if the version is greater than or equal to the current `@latest` version (maintenance backports publish under `--tag maintenance`).
+- **Platform wrappers**: `@micronaut-projects/cli` and `create-micronaut` tarballs are uploaded exclusively from the Linux (`linux-x64`) job so script permissions and LF line endings remain consistent across all platforms.

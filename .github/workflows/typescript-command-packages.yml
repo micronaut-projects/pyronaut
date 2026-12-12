@@ -1,0 +1,103 @@
+# Builds the micronaut command of TypeScript projects as a native executable on each platform named, and packs its
+# npm packages: @micronaut-projects/cli and create-micronaut (uploaded once from linux-x64 with LF scripts), and
+# @micronaut-projects/cli-<platform>.
+name: TypeScript command packages
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: The npm platforms to build, as JSON, of darwin-arm64, linux-arm64, linux-x64 and win32-x64
+        type: string
+        default: '["linux-x64"]'
+      version:
+        description: The version of the packages, the version of the build when empty
+        type: string
+        default: ''
+      ref:
+        description: The ref to build, the one of the event when empty
+        type: string
+        default: ''
+    secrets:
+      GRADLE_ENTERPRISE_ACCESS_KEY:
+        required: false
+      GRADLE_ENTERPRISE_CACHE_USERNAME:
+        required: false
+      GRADLE_ENTERPRISE_CACHE_PASSWORD:
+        required: false
+permissions:
+  contents: read
+jobs:
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","win32-x64":"windows-2025"}')[matrix.platform] }}
+    timeout-minutes: 60
+    env:
+      DEVELOCITY_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
+      DEVELOCITY_CACHE_USERNAME: ${{ secrets.GRADLE_ENTERPRISE_CACHE_USERNAME }}
+      DEVELOCITY_CACHE_PASSWORD: ${{ secrets.GRADLE_ENTERPRISE_CACHE_PASSWORD }}
+    steps:
+      - name: Validate platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          case "${PLATFORM}" in
+            linux-x64|linux-arm64|darwin-arm64|win32-x64) ;;
+            *)
+              echo "::error::Unsupported npm platform '${PLATFORM}'"
+              exit 1
+              ;;
+          esac
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          # Micronaut core snapshots are built from the micronaut-core submodule
+          submodules: true
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1
+        with:
+          distribution: 'graalvm'
+          java-version: '25'
+          version: '25.6'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          gradle-home-cache-includes: |
+            caches/modules-2
+            caches/jars-9
+      - name: Build the native command and pack its npm packages
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          versioned=()
+          if [[ -n "${VERSION}" ]]; then
+            versioned=("-PprojectVersion=${VERSION}" "-Pnpm.version=${VERSION}")
+          fi
+          ./gradlew :micronaut-pyronaut-typescript:npmPack "-Pnpm.platform=${PLATFORM}" ${versioned[@]+"${versioned[@]}"} --no-daemon
+          ls -l pyronaut-typescript/build/npm-dist
+      - name: Upload the platform archive
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: npm-${{ matrix.platform }}
+          path: pyronaut-typescript/build/npm-dist/micronaut-projects-cli-${{ matrix.platform }}-*.tgz
+          if-no-files-found: error
+      - name: Upload shared wrapper archives (Linux LF only)
+        if: matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: npm-wrappers
+          path: |
+            pyronaut-typescript/build/npm-dist/micronaut-projects-cli-[0-9]*.tgz
+            pyronaut-typescript/build/npm-dist/create-micronaut-[0-9]*.tgz
+          if-no-files-found: error
