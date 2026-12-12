@@ -1,6 +1,6 @@
-from micronaut.http.annotation import Get
+from pyronaut import http
 
 
-@Get("/")
+@http.get("/")
 def read_root() -> dict:
     return {"Hello": "World"}
