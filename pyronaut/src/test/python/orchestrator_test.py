@@ -3773,8 +3773,10 @@ mode = "jvm"
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             native_dev = root / "pyronaut-dev"
-            native_dev.write_text("", encoding="utf-8")
-            native_dev.chmod(0o755)
+            native_run = root / "pyronaut-run"
+            for executable in (native_dev, native_run):
+                executable.write_text("", encoding="utf-8")
+                executable.chmod(0o755)
             project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
             (project_dir / "pyproject.toml").write_text(
                 '[tool.pyronaut.toolchain]\ntype = "native"\n\n[tool.pyronaut.test-resources]\nenabled = true\n',
@@ -3783,19 +3785,25 @@ mode = "jvm"
             with patch.object(
                 cli,
                 "_bundled_native_executable",
-                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+                side_effect=lambda command_name: {"pyronaut-dev": native_dev, "pyronaut-run": native_run}.get(command_name),
             ):
+                # run goes through the run launcher, as the CLI does; test through the dev launcher
                 command_lines = {
-                    command: cli._pyronaut_dev_native_command_line(  # noqa: SLF001
-                        command,
+                    "run": cli._pyronaut_run_native_command_line(  # noqa: SLF001
+                        "run",
                         ["--project-dir", str(project_dir)],
                         self._resolver(),
-                    )
-                    for command in ("run", "test")
+                    ),
+                    "test": cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                        "test",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
                 }
 
         client_classpath = "-Dpyronaut.dev.test.resources.client.classpath="
         self.assertIsNotNone(command_lines["run"])
+        self.assertEqual(str(native_run), command_lines["run"][0])
         self.assertFalse(any(value.startswith(client_classpath) for value in command_lines["run"]), command_lines["run"])
         test_client = [value for value in command_lines["test"] if value.startswith(client_classpath)]
         self.assertEqual(1, len(test_client), command_lines["test"])
