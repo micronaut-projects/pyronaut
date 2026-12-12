@@ -11069,22 +11069,27 @@ def _windows_launch(command_line: list[str], env: dict[str, str] | None = None) 
     return _spill_native_process_args(command_line, limit), ({"shell": True} if batch else {})
 
 
-def _write_java_args_file(entries: Sequence[str]) -> str:
-    """Write Java @argfile entries in the platform ANSI code page and schedule cleanup."""
+def _create_java_args_file(content: str) -> str:
+    """Write a Java @argfile in the platform ANSI code page and schedule cleanup."""
     encoding = "utf-8"
     if os.name == "nt":
         import ctypes
         encoding = f"cp{ctypes.windll.kernel32.GetACP()}"
+    with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
+                                     prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
+        args_file.write(content)
+    # A spawned JVM may not have read the file yet when Popen returns.
+    atexit.register(Path(args_file.name).unlink, missing_ok=True)
+    return args_file.name
+
+
+def _write_java_args_file(entries: Sequence[str]) -> str:
+    """Write quoted Java @argfile entries in the platform ANSI code page."""
     lines = [
         '"' + entry.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
         for entry in entries
     ]
-    with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
-                                     prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
-        args_file.write("\n".join(lines) + "\n")
-    # A spawned JVM may not have read the file yet when Popen returns.
-    atexit.register(Path(args_file.name).unlink, missing_ok=True)
-    return args_file.name
+    return _create_java_args_file("\n".join(lines) + "\n")
 
 
 def _windows_java_command_argfile(command_line: list[str]) -> list[str] | None:
@@ -11141,7 +11146,8 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
         args_file = _write_java_args_file(["-classpath", entries, invocation.group(2), *command_line[1:]])
         arguments = subprocess.list2cmdline([f"@{args_file}"])
     else:
-        args_file = _write_java_args_file(["-classpath", entries])
+        quoted = entries.replace("\\", "\\\\").replace('"', '\\"')
+        args_file = _create_java_args_file(f'-classpath\n"{quoted}"\n')
         arguments = subprocess.list2cmdline([f"@{args_file}", invocation.group(2), *command_line[1:]])
     return " ".join(value for value in (subprocess.list2cmdline([java]), options, arguments) if value)
 
@@ -12122,7 +12128,7 @@ def _packaged_sdk_descriptor_hash() -> str:
 def _is_executable_file(path: Path) -> bool:
     if not path.is_file():
         return False
-    if os.name == "nt" and path.suffix.lower() in {".exe", ".bat", ".cmd"}:
+    if sys.platform == "win32" and path.suffix.lower() in {".exe", ".bat", ".cmd"}:
         return True
     return os.access(path, os.X_OK)
 

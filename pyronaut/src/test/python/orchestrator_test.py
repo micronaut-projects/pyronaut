@@ -1552,7 +1552,6 @@ class OrchestratorTest(unittest.TestCase):
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
-                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
                 )
 
         self.assertEqual(0, exit_code)
@@ -12411,9 +12410,13 @@ java-version = 25
                 encoding="iso-8859-1",
             )
 
+            self.assertEqual(
+                {"local.repository": "C:\\Users\\dev\\.m2\\repository"},
+                cli._parse_java_properties("local.repository=C\\:\\\\Users\\\\dev\\\\.m2\\\\repository\n"),
+            )
+
             with (
                 patch.object(cli.sys, "platform", "win32"),
-                patch.object(cli.os, "name", "nt"),
                 patch.object(cli, "__file__", str(package / "cli.py")),
                 patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
                 patch.object(cli, "_data_home", return_value=root / "home" / ".pyronaut"),
@@ -12681,6 +12684,7 @@ java-version = 25
 
             graalpy.executable.parent.mkdir(parents=True)
             graalpy.executable.write_text("fake graalpy executable\n", encoding="utf-8")
+            graalpy.executable.chmod(0o755)
             # The state is valid although no native launcher was downloaded.
             self.assertEqual(state, validate_manifest())
             self.assertEqual(cli.SUCCESS, validate_manifest(reuse_offline=True))

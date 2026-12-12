@@ -958,6 +958,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         ``site-packages`` exactly like a project ``.venv``.
         """
         venv = self.project / ".venv"
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
         if os.name == "nt":
             venv_module.EnvBuilder(with_pip=False).create(venv)
             scripts = venv / "Scripts"
@@ -972,7 +973,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
                     link.symlink_to(python or sys.executable)
                 except (NotImplementedError, OSError) as exc:
                     self.skipTest(f"symlink creation is unavailable: {exc}")
-        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+            self.site_packages = venv / "lib" / f"python{version}" / "site-packages"
         (venv / "pyvenv.cfg").write_text(
             f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\nversion = {version}.0\n", encoding="utf-8"
         )
