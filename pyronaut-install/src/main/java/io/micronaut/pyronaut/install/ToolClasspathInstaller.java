@@ -64,11 +64,6 @@ final class ToolClasspathInstaller {
     private static final String SHARED_LIB = "shared/lib";
     private static final Map<Path, Object> JVM_LOCKS = new ConcurrentHashMap<>();
 
-    @FunctionalInterface
-    interface SymbolicLinkCreator {
-        Path create(Path link, Path target) throws IOException;
-    }
-
     private final MavenClasspathResolver resolver;
     private final Path packagedTools;
     private final Path cacheBase;
@@ -707,6 +702,11 @@ final class ToolClasspathInstaller {
 
     private static String safePathSegment(String value) {
         return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    @FunctionalInterface
+    interface SymbolicLinkCreator {
+        Path create(Path link, Path target) throws IOException;
     }
 
     private record ToolDescriptor(String command, Path file, List<ToolEntry> entries) {
