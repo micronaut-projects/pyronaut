@@ -1269,6 +1269,15 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             self.assertTrue(malformed.fix.startswith(f"Fix the syntax of {prod}\n"), malformed.fix)
             self.assertNotIn("Add to", malformed.fix)
             self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} does not parse") for problem in runtime.problems), runtime.problems)
+            # a file that is not UTF-8, such as a Latin-1 comment, is reported the same way, with its encoding to fix
+            prod.write_bytes("# caf\u00e9\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                undecodable = check()
+            self.assertEqual("unknown", undecodable.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} is not valid UTF-8", undecodable.detail)
+            self.assertTrue(undecodable.fix.startswith(f"Save {prod} as UTF-8\n"), undecodable.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} is not valid UTF-8") for problem in runtime.problems), runtime.problems)
             prod.unlink()
             config_file.unlink()
             yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")

@@ -14889,8 +14889,9 @@ class _DoctorRuntimeConfig(NamedTuple):
     native_access: str = "disabled"
     # the source that disables native access explicitly, or the file doctor cannot parse when it is unknown
     native_access_source: "_ConfigSource | None" = None
-    # why the setting cannot be determined, when a configuration file the run reads does not parse
+    # why the setting cannot be determined, when a configuration file the run reads does not parse, and its fix
     native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
 
 
 def _canonical_package_name(name: str) -> str:
@@ -15061,9 +15062,15 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
                     data = parser.load(handle)
             except parser.TOMLDecodeError as exc:
                 raise _ConfigParseError(found, str(exc)) from exc
+            except UnicodeDecodeError as exc:
+                raise _ConfigParseError(found, str(exc), encoding=True) from exc
             sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
         elif suffix == ".properties":
-            sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(found.read_text(encoding="utf-8"))), found))
+            try:
+                text = found.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise _ConfigParseError(found, str(exc), encoding=True) from exc
+            sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(text)), found))
         else:
             sources.append(_ConfigSource(label, None, found))
     return sources
@@ -15072,9 +15079,10 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
 class _ConfigParseError(ValueError):
     """A configuration file of the application that does not parse."""
 
-    def __init__(self, path: Path, error: str) -> None:
-        super().__init__(f"{path} does not parse: {error}")
+    def __init__(self, path: Path, error: str, *, encoding: bool = False) -> None:
+        super().__init__(f"{path} is not valid UTF-8: {error}" if encoding else f"{path} does not parse: {error}")
         self.path = path
+        self.encoding = encoding
 
 
 _NATIVE_ACCESS_KEYS = ("allow-native-access", "allow-all-access")
@@ -15159,12 +15167,14 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
                 executors[str(name)] = dict(settings)
 
     native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
     try:
         # every configuration file a run reads, as the launcher resolves it, not only the first format found
         native_access = _resolve_native_access(_native_access_levels(project_dir, "run"))
     except _ConfigParseError as exc:
         # an active environment's file the run reads, such as application-prod.toml, may set the flag
         native_access_problem = str(exc)
+        native_access_problem_fix = f"Save {exc.path} as UTF-8" if exc.encoding else f"Fix the syntax of {exc.path}"
         if not any(problem.startswith("application configuration does not parse") for problem in problems):
             problems.append(f"application configuration does not parse: {exc}")
         native_access = _NativeAccess("unknown", unparsed=_ConfigSource(str(exc.path), None, exc.path))
@@ -15192,6 +15202,7 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
         native_access.state,
         native_access.disabled_by if native_access.state == "disabled" else native_access.unparsed,
         native_access_problem,
+        native_access_problem_fix,
     )
 
 
@@ -15504,7 +15515,7 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
                 f"doctor cannot tell whether native access is allowed because {config.native_access_problem}; "
                 f"without it, importing them in the application fails with {failure}"
             )
-            fix = f"Fix the syntax of {source.path if source is not None else 'the configuration file'}"
+            fix = config.native_access_problem_fix or "Fix the configuration file"
         elif config.native_access == "unknown":
             where = source.path if source is not None and source.path is not None else Path(config.unparsed[0])
             state = (
