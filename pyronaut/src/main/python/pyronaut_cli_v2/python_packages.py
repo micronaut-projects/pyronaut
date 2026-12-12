@@ -13,6 +13,21 @@ PACKAGED_VENV = "META-INF/GRAALPY-VFS/micronaut-application/venv"
 PACKAGED_MARKER = "pyronaut-packaged.txt"
 
 
+def _venv_python(venv: Path) -> Path:
+    scripts = venv / "Scripts"
+    if scripts.is_dir():
+        executable_dir = scripts
+        names = ("python.exe", "graalpy.exe", "python3.exe", "python", "graalpy")
+    else:
+        executable_dir = venv / "bin"
+        names = ("python", "graalpy", "python3", "python.exe", "graalpy.exe")
+    for name in names:
+        executable = executable_dir / name
+        if executable.is_file():
+            return executable
+    raise RuntimeError(f"Virtual environment has no Python executable under {executable_dir}")
+
+
 def _copy_runtime_libraries(executable: Path) -> None:
     """Distroless base images omit the C++ runtime needed by standalone GraalPy."""
     glibc = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2", "libutil.so.1"}
@@ -47,7 +62,7 @@ def install(project: Path, requirements: list[str], *, uv: bool,
     env.pop("VIRTUAL_ENV", None)
     env.pop("PYTHONHOME", None)
     subprocess.run([str(python), "-m", "venv", str(venv)], env=env, check=True)
-    python = venv / "bin" / "python"
+    python = _venv_python(venv)
     if offline:
         env["UV_OFFLINE"] = "true"
         env["PIP_NO_INDEX"] = "1"
@@ -80,7 +95,7 @@ def package(venv: Path, classes: Path) -> None:
     spec = cli._required_graalpy()
     (target / "contents").write_text((spec.version if spec and spec.version else "GraalPy") + "\n", encoding="utf-8")
     metadata = subprocess.check_output([
-        str(venv / "bin/python"), "-c",
+        str(_venv_python(venv)), "-c",
         "import importlib.metadata; print('\\n'.join(sorted(f'{d.metadata[\"Name\"]}=={d.version}' for d in importlib.metadata.distributions())))",
     ], text=True)
     (target / "installed.txt").write_text(metadata, encoding="utf-8")

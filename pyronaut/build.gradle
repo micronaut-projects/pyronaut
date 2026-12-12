@@ -45,7 +45,9 @@ def pyenvExecutable = providers.provider {
     pathEntry?.absolutePath ?: ""
 }
 def usesPyenv = pyenvExecutable.map { !it.isEmpty() }
-def pythonCommand = pyenvExecutable.map { it ? [it, "exec", "python"] : ["python3"] }
+def pythonCommand = pyenvExecutable.map {
+    it ? [it, "exec", "python"] : [org.gradle.internal.os.OperatingSystem.current().isWindows() ? "python" : "python3"]
+}
 def requiredGradleProperty = { String name ->
     providers.gradleProperty(name).orElse(providers.provider {
         throw new GradleException("Missing Gradle property '${name}'")
@@ -515,6 +517,7 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Java",

@@ -109,7 +109,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     List<String> setupRepositories = List.of();
 
     @CommandLine.Parameters(arity = "0..*", paramLabel = "SOURCE", description = "Direct .java/.py source files, directories, or glob patterns")
-    List<Path> sources = List.of();
+    List<String> sources = List.of();
 
     private final PyprojectModelReader modelReader;
     private final MavenClasspathResolver resolver;

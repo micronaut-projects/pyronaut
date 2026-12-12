@@ -2,12 +2,14 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
 import time
 import types
 import unittest
+import venv as venv_module
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -38,9 +40,23 @@ def _result(check_id, status, detail="detail", fix=None):
 
 def _write_executable(path: Path, content: str = "#!/bin/sh\nexit 0\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt" and path.suffix == ".bat" and content.startswith("#!/bin/sh"):
+        content = "@echo off\r\nexit /b 0\r\n"
     path.write_text(content, encoding="utf-8")
-    path.chmod(0o755)
+    if os.name != "nt":
+        path.chmod(0o755)
     return path
+
+
+def _write_venv_python(project: Path) -> Path:
+    if os.name == "nt":
+        return _write_executable(project / ".venv" / "Scripts" / "python.bat")
+    return _write_executable(project / ".venv" / "bin" / "python")
+
+
+def _write_graalpy(home: Path) -> Path:
+    executable = home / ("graalpy.exe" if os.name == "nt" else "graalpy")
+    return _write_executable(executable)
 
 
 class DoctorModelTest(unittest.TestCase):
@@ -451,7 +467,8 @@ class DoctorChecksTest(unittest.TestCase):
 
     def _install_pyenv_graalpy(self, name="graalpy3.13-25.4.4", root=None):
         pyenv_root = root or (self.home / ".pyenv")
-        return _write_executable(pyenv_root / "versions" / name / "bin" / "graalpy")
+        executable = pyenv_root / "versions" / name / "bin" / ("graalpy.exe" if os.name == "nt" else "graalpy")
+        return _write_executable(executable)
 
     def test_graalpy_check_recognises_the_global_pyenv_version_file(self):
         # Issue #62: the global selection lives in ~/.pyenv/version when
@@ -494,6 +511,20 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("pyenv install graalpy3.13-25.4.4", result.fix)
         self.assertEqual(str(executable), result.data["executable"])
 
+    def test_graalpy_check_resolves_windows_pyenv_executable_from_pyenv_version(self):
+        pyenv_root = self.root / "pyenv-root"
+        version = "graalpy3.13-25.6.5"
+        executable = _write_executable(pyenv_root / "versions" / version / "bin" / "graalpy.exe")
+        with (
+            patch.dict(os.environ, {"PYENV_ROOT": str(pyenv_root), "PYENV_VERSION": version}),
+            patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.6.5)\n", "")),
+            patch.object(cli, "_read_version_properties", return_value={"graalpy": "25.6.5"}),
+            patch.object(shutil, "which", return_value=None),
+        ):
+            result = cli._doctor_check_graalpy(None)
+        self.assertEqual(doctor.PASS, result.status, result.detail)
+        self.assertEqual(str(executable), result.data["executable"])
+
     def test_graalpy_check_reports_selected_but_uninstalled_pyenv_version(self):
         (self.home / ".pyenv").mkdir()
         (self.home / ".pyenv" / "version").write_text("graalpy3.13-25.4.4\n", encoding="utf-8")
@@ -507,7 +538,7 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("pyenv install", result.fix)
 
     def test_graalpy_check_falls_back_to_path_and_warns_when_absent(self):
-        on_path = _write_executable(self.root / "bin" / "graalpy")
+        on_path = _write_graalpy(self.root / "bin")
         with (
             patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)\n", "")),
             patch.object(cli, "_read_version_properties", return_value={"graalpy": "25.4.4.1.1", "graalpy.pyenv": "graalpy3.13-25.4.4"}),
@@ -535,7 +566,7 @@ class DoctorChecksTest(unittest.TestCase):
 
     def test_graalpy_check_inspects_the_project_virtualenv(self):
         project = self.root / "app"
-        venv_python = _write_executable(project / ".venv" / "bin" / "python")
+        venv_python = _write_venv_python(project)
         (project / ".venv" / "pyvenv.cfg").write_text("home = /opt/graalpy/bin\nversion = 3.13.14\n", encoding="utf-8")
         with (
             patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)\n", "")),
@@ -559,7 +590,18 @@ class DoctorChecksTest(unittest.TestCase):
         ):
             uv_cpython = cli._doctor_check_graalpy(project)
         self.assertEqual(doctor.FAIL, uv_cpython.status)
-        self.assertIn(f"uv venv --clear --python /opt/graalpy/bin/graalpy {project / '.venv'} && uv run pyronaut install", uv_cpython.fix)
+        self.assertIn(
+            shlex.join([
+                "uv",
+                "venv",
+                "--clear",
+                "--python",
+                str(Path("/opt/graalpy/bin/graalpy")),
+                str(project / ".venv"),
+            ])
+            + " && uv run pyronaut install",
+            uv_cpython.fix,
+        )
 
     def test_graalpy_check_warns_when_project_has_no_virtualenv_but_graalpy_exists(self):
         project = self.root / "app"
@@ -640,12 +682,29 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("[native-images].version", broken.detail)
         self.assertIn("settings.toml", broken.fix)
 
-        with patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)), patch.object(
-            cli, "_native_image_platform", side_effect=RuntimeError("Native Pyronaut images are not available for platform 'win32'. Supported platforms are Linux and macOS.")
+        with (
+            patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)),
+            patch.object(cli, "_native_image_platform", return_value=("windows", "amd64")),
+            patch.object(cli, "_setup_is_required", return_value=False),
+        ):
+            windows = cli._doctor_check_native_launchers()
+        self.assertEqual(doctor.WARN, windows.status)
+        self.assertEqual("windows-amd64", windows.data["platform"])
+
+        with (
+            patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)),
+            patch.object(
+                cli,
+                "_native_image_platform",
+                side_effect=RuntimeError(
+                    "Native Pyronaut images are not available for platform 'freebsd'. "
+                    "Supported platforms are Linux, macOS, and Windows x86_64."
+                ),
+            ),
         ):
             unsupported = cli._doctor_check_native_launchers()
         self.assertEqual(doctor.FAIL, unsupported.status)
-        self.assertIn("Use macOS or Linux", unsupported.fix)
+        self.assertIn("Windows x86_64", unsupported.fix)
 
     # -- project checks ------------------------------------------------------
 
@@ -714,7 +773,7 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("no project virtualenv", no_venv.detail)
         self.assertEqual("Run pyronaut install to create .venv with GraalPy and install pytest", no_venv.fix)
 
-        venv_python = _write_executable(project / ".venv" / "bin" / "python")
+        venv_python = _write_venv_python(project)
         probes = []
 
         def capture(command_line, timeout=None):
@@ -776,6 +835,7 @@ class DoctorChecksTest(unittest.TestCase):
             maven = cli._doctor_check_proxy()
         self.assertEqual("https://proxy.example.com:7443 from ~/.m2/settings.xml, bypass localhost|127.*", maven.detail)
 
+    @unittest.skipIf(os.name == "nt", "Windows environment variables are case-insensitive")
     def test_proxy_check_flags_conflicts_incomplete_tables_and_malformed_urls(self):
         os.environ["HTTPS_PROXY"] = "http://proxy.example.com:3128"
         os.environ["https_proxy"] = "http://old-proxy.example.com:3128"
@@ -898,16 +958,25 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         ``site-packages`` exactly like a project ``.venv``.
         """
         venv = self.project / ".venv"
-        bin_dir = venv / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        link = bin_dir / "python"
-        if not link.exists():
-            link.symlink_to(python or sys.executable)
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        if os.name == "nt":
+            venv_module.EnvBuilder(with_pip=False).create(venv)
+            scripts = venv / "Scripts"
+            link = scripts / "python.exe"
+            self.site_packages = venv / "Lib" / "site-packages"
+        else:
+            bin_dir = venv / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            link = bin_dir / "python"
+            if not link.exists():
+                try:
+                    link.symlink_to(python or sys.executable)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"symlink creation is unavailable: {exc}")
+            self.site_packages = venv / "lib" / f"python{version}" / "site-packages"
         (venv / "pyvenv.cfg").write_text(
             f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\nversion = {version}.0\n", encoding="utf-8"
         )
-        self.site_packages = venv / "lib" / f"python{version}" / "site-packages"
         self.site_packages.mkdir(parents=True, exist_ok=True)
         return link
 
@@ -1034,7 +1103,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertEqual(doctor.FAIL, missing.status)
         self.assertIn("is not an executable file", missing.detail)
 
-        cpython = _write_executable(self.root / "cpython" / "bin" / "python")
+        cpython = _write_venv_python(self.root / "cpython")
         os.environ["PYRONAUT_PYTHON_EXECUTABLE"] = str(cpython)
         not_graalpy = cli._doctor_check_interpreter(None)
         self.assertEqual(doctor.WARN, not_graalpy.status)
@@ -1042,11 +1111,11 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         os.environ.pop("PYRONAUT_PYTHON_EXECUTABLE")
 
         graalpy_home = self.root / "graalpy-25.4" / "bin"
-        _write_executable(graalpy_home / "graalpy")
-        _write_executable(self.project / ".venv" / "bin" / "python")
+        graalpy = _write_graalpy(graalpy_home)
+        _write_venv_python(self.project)
         (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {graalpy_home}\n", encoding="utf-8")
         os.environ["VIRTUAL_ENV"] = str(self.root / "other-venv")
-        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy_home / "graalpy", "PATH")):
+        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy, "PATH")):
             other = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.WARN, other.status)
         self.assertIn("is not the project .venv", other.detail)
@@ -1055,20 +1124,20 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
 
     def test_interpreter_check_compares_venv_base_with_selected_graalpy(self):
         graalpy_home = self.root / "graalpy-25.4" / "bin"
-        _write_executable(graalpy_home / "graalpy")
-        _write_executable(self.project / ".venv" / "bin" / "python")
+        graalpy = _write_graalpy(graalpy_home)
+        _write_venv_python(self.project)
         (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {graalpy_home}\n", encoding="utf-8")
-        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy_home / "graalpy", "PATH")):
+        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy, "PATH")):
             matching = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.PASS, matching.status, matching.detail)
         self.assertIn("matches the selected GraalPy", matching.detail)
 
         newer_home = self.root / "graalpy-26.0" / "bin"
-        _write_executable(newer_home / "graalpy")
-        with patch.object(cli, "_find_global_graalpy", return_value=(newer_home / "graalpy", "pyenv version graalpy3.14-26.0 selected by PYENV_VERSION")):
+        newer = _write_graalpy(newer_home)
+        with patch.object(cli, "_find_global_graalpy", return_value=(newer, "pyenv version graalpy3.14-26.0 selected by PYENV_VERSION")):
             switched = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.WARN, switched.status)
-        self.assertIn(f"created from {graalpy_home} but the selected GraalPy is {newer_home / 'graalpy'}", switched.detail)
+        self.assertIn(f"created from {graalpy_home} but the selected GraalPy is {newer}", switched.detail)
         self.assertIn("Recreate .venv", switched.fix)
 
         shutil.rmtree(graalpy_home.parent)
