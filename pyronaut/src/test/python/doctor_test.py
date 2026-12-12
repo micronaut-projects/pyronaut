@@ -1257,6 +1257,19 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             explicit = check()
             self.assertIn(f"but {config_file} sets graalpy.context.allow-native-access to false", explicit.detail)
             self.assertTrue(explicit.fix.startswith(f"Change it in {config_file} to:\n[graalpy.context]\nallow-native-access = true\n"), explicit.fix)
+            # a malformed file of an active environment may set the flag, so doctor reports it and names no file to add to
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            prod = self.project / "config" / "application-prod.toml"
+            prod.write_text("[graalpy.context\n", encoding="utf-8")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                malformed = check()
+            self.assertEqual("unknown", malformed.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} does not parse", malformed.detail)
+            self.assertTrue(malformed.fix.startswith(f"Fix the syntax of {prod}\n"), malformed.fix)
+            self.assertNotIn("Add to", malformed.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} does not parse") for problem in runtime.problems), runtime.problems)
+            prod.unlink()
             config_file.unlink()
             yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
 

@@ -14889,6 +14889,8 @@ class _DoctorRuntimeConfig(NamedTuple):
     native_access: str = "disabled"
     # the source that disables native access explicitly, or the file doctor cannot parse when it is unknown
     native_access_source: "_ConfigSource | None" = None
+    # why the setting cannot be determined, when a configuration file the run reads does not parse
+    native_access_problem: str | None = None
 
 
 def _canonical_package_name(name: str) -> str:
@@ -15053,14 +15055,26 @@ def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) ->
         except ValueError:
             label = str(found)
         if suffix == ".toml":
-            with found.open("rb") as handle:
-                data = _toml_parser(found.name).load(handle)
+            parser = _toml_parser(found.name)
+            try:
+                with found.open("rb") as handle:
+                    data = parser.load(handle)
+            except parser.TOMLDecodeError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
             sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
         elif suffix == ".properties":
             sources.append(_ConfigSource(label, _properties_to_nested(_parse_java_properties(found.read_text(encoding="utf-8"))), found))
         else:
             sources.append(_ConfigSource(label, None, found))
     return sources
+
+
+class _ConfigParseError(ValueError):
+    """A configuration file of the application that does not parse."""
+
+    def __init__(self, path: Path, error: str) -> None:
+        super().__init__(f"{path} does not parse: {error}")
+        self.path = path
 
 
 _NATIVE_ACCESS_KEYS = ("allow-native-access", "allow-all-access")
@@ -15144,9 +15158,16 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
             if isinstance(settings, dict):
                 executors[str(name)] = dict(settings)
 
+    native_access_problem: str | None = None
     try:
         # every configuration file a run reads, as the launcher resolves it, not only the first format found
         native_access = _resolve_native_access(_native_access_levels(project_dir, "run"))
+    except _ConfigParseError as exc:
+        # an active environment's file the run reads, such as application-prod.toml, may set the flag
+        native_access_problem = str(exc)
+        if not any(problem.startswith("application configuration does not parse") for problem in problems):
+            problems.append(f"application configuration does not parse: {exc}")
+        native_access = _NativeAccess("unknown", unparsed=_ConfigSource(str(exc.path), None, exc.path))
     except (OSError, ValueError, TypeError, RuntimeError):
         native_access = _NativeAccess("disabled")
 
@@ -15170,6 +15191,7 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
         tuple(unparsed),
         native_access.state,
         native_access.disabled_by if native_access.state == "disabled" else native_access.unparsed,
+        native_access_problem,
     )
 
 
@@ -15476,7 +15498,14 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
     if native and config.native_access != "enabled":
         failure = "\"Cannot run any C extensions because native access is not allowed\""
         source = config.native_access_source
-        if config.native_access == "unknown":
+        if config.native_access_problem is not None:
+            # the setting cannot be determined, so no file is the one to add it to
+            state = (
+                f"doctor cannot tell whether native access is allowed because {config.native_access_problem}; "
+                f"without it, importing them in the application fails with {failure}"
+            )
+            fix = f"Fix the syntax of {source.path if source is not None else 'the configuration file'}"
+        elif config.native_access == "unknown":
             where = source.path if source is not None and source.path is not None else Path(config.unparsed[0])
             state = (
                 f"doctor cannot tell whether {where.name} sets graalpy.context.allow-native-access = true; "
