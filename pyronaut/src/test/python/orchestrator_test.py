@@ -13060,6 +13060,73 @@ java-version = 25
         self.assertEqual(1, sum(1 for command, _ in delegated if command == "install"))
         self.assertEqual("test", delegated[-1][0])
 
+    def _native_access_checks(self):
+        """Record the native access checks of a CLI invocation, starting from none run in this process."""
+        checks: list[tuple[Path, tuple[str, ...]]] = []
+        cli._NATIVE_ACCESS_CHECKED.clear()  # noqa: SLF001
+        self.addCleanup(cli._NATIVE_ACCESS_CHECKED.clear)  # noqa: SLF001
+        patcher = patch.object(
+            cli,
+            "_warn_native_extensions_without_native_access",
+            side_effect=lambda project_dir, command, args=(), env_overrides=None: checks.append(
+                (project_dir, cli._launch_environments(command, args, env_overrides))
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return checks
+
+    def test_every_test_entry_path_checks_native_access_once_in_the_test_environment(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            # continuous testing in a new process per run: the first cycle reuses the install run() checked
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir, continuous="process")
+                keys = iter([" ", "q"])
+                with redirect_stdout(io.StringIO()):
+                    exit_code = cli.run(
+                        ["test", "--project-dir", str(project_dir), "--continuous"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        input_reader=lambda _timeout: next(keys),
+                    )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test",))], checks)
+
+            # continuous testing in one JVM
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir)
+                resolver, _ = self._continuous_test_resolver(temp_dir)
+                with redirect_stdout(io.StringIO()):
+                    cli.run(
+                        ["test", "--project-dir", str(project_dir), "-t", "-Dmicronaut.environments=integration"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=resolver,
+                        platform_name="linux",
+                        input_reader=lambda _timeout: "q",
+                    )
+                self.assertEqual([(project_dir.resolve(), ("test", "integration"))], checks)
+
+            # an external build, which installs through its own build
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = Path(temp_dir) / "external"
+                project_dir.mkdir()
+                (project_dir / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+                with patch.object(cli, "_delegate", return_value=0), patch.object(cli, "_run_lifecycle_validation", return_value=0):
+                    with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "ci"}):
+                        exit_code = cli.run(
+                            ["test", "--project-dir", str(project_dir)],
+                            runner_with_env=lambda command_line, env=None: 0,
+                            resolver=self._resolver(),
+                            platform_name="linux",
+                        )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test", "ci"))], checks)
+
     @staticmethod
     def _resolver():
         def resolve(command_name):

@@ -1186,6 +1186,8 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertIn("not-installed-xyz (nix: ImportError: cannot import name 'x')", broken.detail)
 
         probe["not-installed-xyz"]["errors"] = {}
+        self._write_config("[graalpy.context]\nallow-native-access = true\n")
+        config = cli._doctor_runtime_config(self.project)
         with patch.object(cli, "_doctor_probe_packages", return_value=({"packages": probe}, "")):
             native = cli._doctor_check_packages(self.project, config)
         self.assertEqual(doctor.WARN, native.status)
@@ -1197,6 +1199,300 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertEqual(doctor.FAIL, crashed.status)
         self.assertIn("package probe failed", crashed.detail)
         self.assertIn("Segmentation fault", crashed.detail)
+
+    def test_packages_check_warns_when_native_extensions_meet_disabled_native_access(self):
+        self._fake_venv()
+        probe = {
+            "requests": {"installed": True, "version": "2.32.3", "modules": ["requests"], "native": False, "errors": {}},
+            "attrs": {"installed": True, "version": "25.1.0", "modules": ["attr"], "native": True, "errors": {}},
+            "not-installed-xyz": {"installed": True, "version": "1", "modules": ["nix"], "native": False, "errors": {}},
+        }
+        config_file = self.project / "config" / "application.toml"
+
+        def check():
+            with patch.object(cli, "_doctor_probe_packages", return_value=({"packages": probe}, "")):
+                return cli._doctor_check_packages(self.project, cli._doctor_runtime_config(self.project))
+
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GRAALPY_CONTEXT_")}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self._write_config("[micronaut.python.pool]\nenabled = false\n")
+            blocked = check()
+            self.assertEqual(doctor.WARN, blocked.status)
+            self.assertIn(f"attrs contain native extensions, but {config_file} does not set graalpy.context.allow-native-access = true", blocked.detail)
+            self.assertIn("Cannot run any C extensions because native access is not allowed", blocked.detail)
+            self.assertTrue(blocked.fix.startswith(f"Add to {config_file}:\n[graalpy.context]\nallow-native-access = true\n"), blocked.fix)
+            self.assertIn("https://pyronaut.io/docs/#packagesWithCExtensions", blocked.fix)
+            self.assertEqual("disabled", blocked.data["nativeAccess"])
+
+            self._write_config("[graalpy.context]\nallow-all-access = true\n")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+            config_file.unlink()
+            properties = self.project / "config" / "application.properties"
+            properties.write_text("micronaut.application.name=demo\n", encoding="utf-8")
+            self.assertTrue(check().fix.startswith(f"Add to {properties}:\ngraalpy.context.allow-native-access=true\n"))
+            properties.write_text("graalpy.context.allow-native-access=true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+            properties.unlink()
+            yml = self.project / "config" / "application.yml"
+            yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+            unknown = check()
+            self.assertEqual("unknown", unknown.data["nativeAccess"])
+            self.assertIn("doctor cannot tell whether application.yml sets graalpy.context.allow-native-access = true", unknown.detail)
+            self.assertTrue(unknown.fix.startswith(f"Add to {yml}:\ngraalpy:\n  context:\n    allow-native-access: true\n"), unknown.fix)
+
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "true"}):
+                self.assertIn("which are experimental on GraalPy", check().detail)
+
+            # the environment variable overrides a file that enables native access, and the fix names it
+            yml.unlink()
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
+                overridden = check()
+            self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", overridden.detail)
+            self.assertTrue(overridden.fix.startswith("Set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true\n"), overridden.fix)
+            # a file that disables it explicitly is the one to change
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            explicit = check()
+            self.assertIn(f"but {config_file} sets graalpy.context.allow-native-access to false", explicit.detail)
+            self.assertTrue(explicit.fix.startswith(f"Change it in {config_file} to:\n[graalpy.context]\nallow-native-access = true\n"), explicit.fix)
+            # a malformed file of an active environment may set the flag, so doctor reports it and names no file to add to
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            prod = self.project / "config" / "application-prod.toml"
+            prod.write_text("[graalpy.context\n", encoding="utf-8")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                malformed = check()
+            self.assertEqual("unknown", malformed.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} does not parse", malformed.detail)
+            self.assertTrue(malformed.fix.startswith(f"Fix the syntax of {prod}\n"), malformed.fix)
+            self.assertNotIn("Add to", malformed.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} does not parse") for problem in runtime.problems), runtime.problems)
+            # a file that is not UTF-8, such as a Latin-1 comment, is reported the same way, with its encoding to fix
+            prod.write_bytes("# caf\u00e9\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                undecodable = check()
+            self.assertEqual("unknown", undecodable.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} is not valid UTF-8", undecodable.detail)
+            self.assertTrue(undecodable.fix.startswith(f"Save {prod} as UTF-8\n"), undecodable.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} is not valid UTF-8") for problem in runtime.problems), runtime.problems)
+            prod.unlink()
+            # a properties file is ISO-8859-1, as Micronaut reads it, so a Latin-1 comment is valid and its setting applies
+            prod_properties = self.project / "config" / "application-prod.properties"
+            prod_properties.write_bytes("# caf\u00e9\ngraalpy.context.allow-native-access=false\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                latin1 = check()
+            self.assertEqual("disabled", latin1.data["nativeAccess"])
+            self.assertIn(f"but {prod_properties} sets graalpy.context.allow-native-access to false", latin1.detail)
+            self.assertFalse(any("does not parse" in problem for problem in runtime.problems), runtime.problems)
+            # Properties.load rejects a malformed \\u escape, so doctor reports the file instead of reading the setting
+            prod_properties.write_text("app.name=\\u12xz\ngraalpy.context.allow-native-access=true\n", encoding="iso-8859-1")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                escape = check()
+            self.assertEqual("unknown", escape.data["nativeAccess"])
+            self.assertIn(f"because {prod_properties} does not parse: malformed \\uxxxx escape \\u12xz", escape.detail)
+            self.assertTrue(escape.fix.startswith(f"Fix the syntax of {prod_properties}\n"), escape.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod_properties}") for problem in runtime.problems), runtime.problems)
+            prod_properties.unlink()
+            config_file.unlink()
+            yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+
+            # a Gradle build may list a generated resource directory before src/main/resources:
+            # each file is the first of its name on the recorded roots, in classpath order
+            yml.unlink()
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            generated = self.project / "build" / "generated-resources"
+            main_resources = self.project / "src" / "main" / "resources"
+            generated.mkdir(parents=True)
+            main_resources.mkdir(parents=True)
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={generated}{os.pathsep}{main_resources}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertIn(f"but {(main_resources / 'application.toml').resolve()} does not set", check().detail)
+            # Micronaut loads the first file of each format, so a properties file on another root still applies
+            (generated / "application.properties").write_text("graalpy.context.allow-native-access=true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+    def _native_record(self, venv_dir, dist_info, files):
+        site = venv_dir / "lib" / "python3.13" / "site-packages" / dist_info
+        site.mkdir(parents=True)
+        (site / "RECORD").write_text("".join(f"{name},,\n" for name in files), encoding="utf-8")
+
+    def test_launch_warns_when_installed_c_extensions_cannot_load(self):
+        venv_dir = self.project / ".venv"
+        self._native_record(venv_dir, "numpy-2.2.0.dist-info", ["numpy/__init__.py", "numpy/_core/_multiarray_umath.graalpy254-darwin.so"])
+        self._native_record(venv_dir, "requests-2.32.3.dist-info", ["requests/__init__.py"])
+        self.assertEqual(["numpy"], cli._installed_native_distributions(venv_dir))
+
+        class Console:
+            def __init__(self):
+                self.lines = []
+
+            def warn(self, message):
+                self.lines.append(("warn", message))
+
+            def hint(self, message):
+                self.lines.append(("hint", message))
+
+        def launch_messages(command="run", args=()):
+            console = Console()
+            with patch.object(cli, "_progress_console", return_value=console):
+                cli._warn_native_extensions_without_native_access(self.project, command, args)
+            return console.lines
+
+        docs = "(see https://pyronaut.io/docs/#packagesWithCExtensions)"
+
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GRAALPY_CONTEXT_")}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self._write_config("[micronaut.application]\nname = 'demo'\n")
+            messages = launch_messages()
+            self.assertEqual(5, len(messages), messages)
+            self.assertEqual("warn", messages[0][0])
+            self.assertIn("numpy ships C extensions, but config/application.toml does not set graalpy.context.allow-native-access = true", messages[0][1])
+            self.assertIn("Cannot run any C extensions because native access is not allowed", messages[0][1])
+            # a TOML table header keeps its own line, so the snippet pastes as it reads
+            self.assertEqual(
+                [
+                    ("hint", "fix: add to config/application.toml:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", "     (see https://pyronaut.io/docs/#packagesWithCExtensions)"),
+                ],
+                messages[1:],
+            )
+
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            self.assertEqual([], launch_messages())
+
+            # the environment variable overrides the file, as Micronaut orders them, and the fix names it
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
+                messages = launch_messages()
+                self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", messages[0][1])
+                self.assertEqual(("hint", f"fix: set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true {docs}"), messages[1])
+                # a system property of the launch overrides the variable
+                self.assertEqual([], launch_messages("test", ["-Dgraalpy.context.allow-native-access=true"]))
+
+            # a system property of the launch overrides a file that disables native access
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            self.assertEqual([], launch_messages("test", ["-t", "-Dgraalpy.context.allow-native-access=true"]))
+            self.assertEqual(
+                [
+                    ("hint", "fix: set in config/application.toml:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", f"     {docs}"),
+                ],
+                launch_messages()[1:],
+            )
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            messages = launch_messages("run", ["-Dgraalpy.context.allow-native-access=false"])
+            self.assertEqual(
+                ("hint", f"fix: pass -Dgraalpy.context.allow-native-access=true instead of -Dgraalpy.context.allow-native-access=false {docs}"),
+                messages[1],
+            )
+
+            # allow-all-access applies only where allow-native-access is set nowhere
+            self._write_config("[graalpy.context]\nallow-all-access = true\nallow-native-access = false\n")
+            self.assertEqual(5, len(launch_messages()))
+            self._write_config("[graalpy.context]\nallow-all-access = true\n")
+            self.assertEqual([], launch_messages())
+
+            # a file of an environment the launch activates, later environments first; a test runs in test first
+            self._write_config("[micronaut.application]\nname = 'demo'\n")
+            (self.project / "config" / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual(5, len(launch_messages()))
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual([], launch_messages("test", ["-Dmicronaut.environments=integration"]))
+            (self.project / "config" / "application-ci.properties").write_text("graalpy.context.allow-native-access=false\n", encoding="utf-8")
+            messages = launch_messages("test", ["-Dmicronaut.environments=ci"])
+            self.assertIn("but config/application-ci.properties disables graalpy.context.allow-native-access", messages[0][1])
+            self.assertEqual(
+                ("hint", f"fix: set graalpy.context.allow-native-access=true in config/application-ci.properties {docs}"),
+                messages[1],
+            )
+            self.assertEqual([], launch_messages("dev", ["-Dmicronaut.environments=ci,test"]))
+            (self.project / "config" / "application-test.toml").unlink()
+            (self.project / "config" / "application-ci.properties").unlink()
+
+            # the test resources are on the test classpath, after the application's
+            test_resources = cli._launch_resource_roots(self.project, "test")[-1]
+            self.assertNotEqual(self.project / "config", test_resources)
+            test_resources.mkdir(parents=True, exist_ok=True)
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(5, len(launch_messages("run")))
+            # the first file of a name on the classpath is the one Micronaut reads
+            (self.project / "config" / "application-test.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertEqual(5, len(launch_messages("test")))
+            (self.project / "config" / "application-test.toml").unlink()
+            (test_resources / "application-test.toml").unlink()
+
+            # a file the CLI cannot parse above the setting could change it, so nothing is predicted
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            (test_resources / "application-test.yml").write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(5, len(launch_messages("run")))
+            (test_resources / "application-test.yml").unlink()
+
+            # the fix is given in the format of the file it names
+            (self.project / "config" / "application.toml").unlink()
+            (self.project / "config" / "application.properties").write_text("micronaut.application.name=demo\n", encoding="utf-8")
+            self.assertEqual(
+                ("hint", "fix: add graalpy.context.allow-native-access=true to config/application.properties "
+                         "(see https://pyronaut.io/docs/#packagesWithCExtensions)"),
+                launch_messages()[1],
+            )
+            # read as java.util.Properties reads it, with any separator it accepts
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages())
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access false\n", encoding="utf-8")
+            self.assertEqual(2, len(launch_messages()))
+
+            # a Gradle build records its resource directories in the layout the launcher's classpath uses
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            main_resources = self.project / "gradle-main-resources"
+            test_resources = self.project / "gradle-test-resources"
+            main_resources.mkdir()
+            test_resources.mkdir()
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={main_resources}\ntestResources={test_resources}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            messages = launch_messages("run")
+            self.assertIn("but gradle-main-resources/application.toml does not set graalpy.context.allow-native-access = true", messages[0][1])
+
+    def test_launch_environments_follow_the_command_property_and_variable(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(("test",), cli._launch_environments("test", []))
+            self.assertEqual(("dev",), cli._launch_environments("dev", []))
+            self.assertEqual((), cli._launch_environments("run", []))
+            self.assertEqual(("test", "integration"), cli._launch_environments("test", ["-Dmicronaut.environments=integration"]))
+            self.assertEqual(("test", "ci"), cli._launch_environments("test", [], {"MICRONAUT_ENVIRONMENTS": "ci, test"}))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                self.assertEqual(("prod",), cli._launch_environments("run", []))
+
+    def test_multi_line_fix_renders_each_line_as_a_hint(self):
+        hints = []
+
+        class Console:
+            def warn(self, message):
+                pass
+
+            def hint(self, message):
+                hints.append(message)
+
+        doctor.render_row(Console(), doctor.CheckResult("packages", "Python packages", doctor.WARN, "detail", "Add:\n[a]\nb = true"))
+        self.assertEqual(["fix: Add:", "     [a]", "     b = true"], hints)
 
     # -- GraalPy compatibility ------------------------------------------------
 

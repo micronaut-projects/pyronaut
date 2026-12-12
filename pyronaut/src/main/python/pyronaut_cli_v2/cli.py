@@ -11,6 +11,7 @@ import importlib.util
 import json
 import shlex
 import shutil
+import string
 import signal
 import subprocess
 import sys
@@ -30,7 +31,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
 from types import ModuleType
-from typing import Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
 
 from .progress import PROGRESS_EPOCH_ENV as _PROGRESS_EPOCH_ENV
 from .progress import LaunchIndicator as _LaunchIndicator
@@ -682,6 +683,7 @@ def run(
             )
             if install_code != SUCCESS:
                 return install_code
+            _warn_native_extensions_without_native_access(Path(project_dir).resolve(), command, forwarded_args)
         disable_test_resources_requested = _extract_flag(forwarded_args, "--disable-test-resources")
         test_resources_enabled = (
             not disable_test_resources_requested
@@ -6745,6 +6747,7 @@ def _run_test_cycle(
         no_install=no_install,
         processor_args=processor_args,
         install_checked=install_checked,
+        delegated_args=delegated_args,
     )
     if prepare_code != SUCCESS:
         return prepare_code, test_resources_env_overrides
@@ -6778,6 +6781,7 @@ def _prepare_test_cycle(
     no_install: bool = False,
     processor_args: Sequence[str] = (),
     install_checked: bool = False,
+    delegated_args: Sequence[str] = (),
 ) -> tuple[int, dict[str, str] | None]:
     """
     What a test run needs before its tests run: the processing of the project
@@ -6799,6 +6803,7 @@ def _prepare_test_cycle(
         )
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
+        _warn_native_extensions_once(project_dir.resolve(), "test", delegated_args, test_resources_env_overrides)
     else:
         if not install_checked:
             install_code = _ensure_install_current(
@@ -6813,6 +6818,8 @@ def _prepare_test_cycle(
             )
             if install_code != SUCCESS:
                 return install_code, test_resources_env_overrides
+        # also when the caller checked the install, which a continuous or in-process session does for its first cycle
+        _warn_native_extensions_once(project_dir.resolve(), "test", delegated_args, test_resources_env_overrides)
         # The validator reads the configuration metadata processing generates:
         # validating first checks the configuration against the previous pass.
         preflight_code = _run_preflight(
@@ -7144,6 +7151,7 @@ def _run_tests_in_process(
         no_install=no_install,
         processor_args=processor_args,
         install_checked=install_checked,
+        delegated_args=delegated_args,
     )
     if prepare_code != SUCCESS:
         return prepare_code
@@ -8062,7 +8070,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     if properties_file.is_file():
         try:
             values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
-        except OSError:
+        except (OSError, ValueError):
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
         # YAML is not parsed here: any edit needs a new process
@@ -8126,13 +8134,14 @@ def _unescape_java_property(value: str) -> str:
             position += 1
             continue
         escaped = value[position + 1]
-        if escaped == "u" and position + 6 <= len(value):
-            try:
-                result.append(chr(int(value[position + 2:position + 6], 16)))
-                position += 6
-                continue
-            except ValueError:
-                pass
+        if escaped == "u":
+            # java.util.Properties rejects anything but four hex digits after \u
+            digits = value[position + 2:position + 6]
+            if len(digits) != 4 or any(digit not in string.hexdigits for digit in digits):
+                raise ValueError(f"malformed \\uxxxx escape \\u{digits}")
+            result.append(chr(int(digits, 16)))
+            position += 6
+            continue
         result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
         position += 2
     return "".join(result)
@@ -14763,11 +14772,24 @@ _DOCTOR_PROBE_TIMEOUT = 180.0
 _DOCTOR_MAX_PROBE_THREADS = 16
 _GRAALPY_COMPATIBILITY_URL = "https://graalpy.org/module_results/python-module-testing-{release}.csv"
 _GRAALPY_COMPATIBILITY_PAGE = "https://graalpy.org/python-developers/compatibility/"
+_C_EXTENSIONS_DOCS = "https://pyronaut.io/docs/#packagesWithCExtensions"
 _GRAALPY_COMPATIBILITY_MAX_AGE = 7 * 24 * 60 * 60
 _GRAALPY_COMPATIBLE_PERCENT = 90.0
 _NATIVE_PACKAGING_FORMATS = {"wheel-native", "wheel-crema", "docker-native", "docker-crema"}
 _PYTHON_EXECUTORS = ("io", "blocking")
 _NATIVE_EXTENSION_SUFFIXES = (".so", ".pyd", ".dylib")
+
+
+def _native_access_snippet(config_file: Path) -> str:
+    """``graalpy.context.allow-native-access = true`` in the format of ``config_file``."""
+    if config_file.suffix == ".properties":
+        return "graalpy.context.allow-native-access=true"
+    if config_file.suffix in {".yml", ".yaml"}:
+        return "graalpy:\n  context:\n    allow-native-access: true"
+    if config_file.suffix == ".json":
+        return '{"graalpy": {"context": {"allow-native-access": true}}}'
+    return "[graalpy.context]\nallow-native-access = true"
+
 
 # Runs inside the project's GraalPy virtualenv. It resolves every declared
 # distribution, derives its importable modules, imports them concurrently
@@ -14865,6 +14887,13 @@ class _DoctorRuntimeConfig(NamedTuple):
     executors: dict[str, dict[str, object]]
     problems: tuple[str, ...]
     unparsed: tuple[str, ...]
+    # "enabled", "disabled" or "unknown" (only YAML/JSON configuration, which doctor does not parse)
+    native_access: str = "disabled"
+    # the source that disables native access explicitly, or the file doctor cannot parse when it is unknown
+    native_access_source: "_ConfigSource | None" = None
+    # why the setting cannot be determined, when a configuration file the run reads does not parse, and its fix
+    native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
 
 
 def _canonical_package_name(name: str) -> str:
@@ -14934,26 +14963,171 @@ def _properties_to_nested(values: dict[str, str]) -> dict[str, object]:
     return nested
 
 
-def _read_application_config(project_dir: Path) -> tuple[dict[str, object], Path | None, list[str]]:
-    """Return the parsed ``application.toml``/``.properties`` plus unparsed files."""
-    try:
-        layout = _read_pyproject_sources(project_dir)
-        resources_dir = _resolve_layout_dir(project_dir, layout.resources_dir)
-    except (RuntimeError, ValueError, TypeError):
-        resources_dir = project_dir / _DEFAULT_RESOURCES_DIR
-    unparsed: list[str] = []
-    toml_file = resources_dir / "application.toml"
-    if toml_file.is_file():
+def _read_application_config(project_dir: Path, name: str = "application") -> tuple[dict[str, object], Path | None, list[str]]:
+    """Return the parsed ``<name>.toml``/``.properties`` plus unparsed files.
+
+    Each file is the first of its name on the application's resource roots, in classpath order, as
+    Micronaut reads it.
+    """
+    roots = _launch_resource_roots(project_dir, "run")
+
+    def first(file_name: str) -> Path | None:
+        return next((root / file_name for root in roots if (root / file_name).is_file()), None)
+
+    toml_file = first(f"{name}.toml")
+    if toml_file is not None:
         with toml_file.open("rb") as handle:
             data = _toml_parser(toml_file.name).load(handle)
-        return (data if isinstance(data, dict) else {}), toml_file, unparsed
-    properties_file = resources_dir / "application.properties"
-    if properties_file.is_file():
-        return _properties_to_nested(_parse_properties_file(properties_file)), properties_file, unparsed
-    for name in ("application.yml", "application.yaml", "application.json"):
-        if (resources_dir / name).is_file():
-            unparsed.append(str(resources_dir / name))
+        return (data if isinstance(data, dict) else {}), toml_file, []
+    properties_file = first(f"{name}.properties")
+    if properties_file is not None:
+        # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1
+        try:
+            values = _parse_java_properties(properties_file.read_text(encoding="iso-8859-1"))
+        except ValueError as exc:
+            raise _ConfigParseError(properties_file, str(exc)) from exc
+        return _properties_to_nested(values), properties_file, []
+    unparsed = [str(found) for suffix in (".yml", ".yaml", ".json") if (found := first(f"{name}{suffix}")) is not None]
     return {}, None, unparsed
+
+
+def _launch_environments(command: str, args: Sequence[str], env_overrides: dict[str, str] | None = None) -> tuple[str, ...]:
+    """The environments a ``dev``, ``run`` or ``test`` launch activates, lowest priority first.
+
+    The ``micronaut.environments`` property the command passes (by default ``dev`` for dev and
+    ``test`` for test), then ``MICRONAUT_ENVIRONMENTS``, as Micronaut orders them. A test always
+    runs in ``test`` first, as the test bootstrap reads it.
+    """
+    configured = _micronaut_environments_property(args)
+    if configured is None:
+        configured = _default_environment(command, args) or ""
+    variable = (env_overrides or {}).get("MICRONAUT_ENVIRONMENTS", os.environ.get("MICRONAUT_ENVIRONMENTS", ""))
+    leading = ("test",) if command == "test" else ()
+    names = (name.strip() for value in (configured, variable) for name in value.split(","))
+    return tuple(dict.fromkeys((*leading, *(name for name in names if name))))
+
+
+def _launch_properties(args: Sequence[str]) -> dict[str, str]:
+    """The system properties a launch passes as ``-Dname=value`` or ``--property name=value``; the last one wins."""
+    properties: dict[str, str] = {}
+    for index, arg in enumerate(args):
+        assignment = None
+        if arg.startswith("-D"):
+            assignment = arg[2:]
+        elif arg.startswith("--property="):
+            assignment = arg.removeprefix("--property=")
+        elif arg == "--property" and index + 1 < len(args):
+            assignment = args[index + 1]
+        if assignment and "=" in assignment:
+            name, value = assignment.split("=", 1)
+            properties[name] = value
+    return properties
+
+
+class _ConfigSource(NamedTuple):
+    """One source of application configuration: ``values`` is ``None`` for a file the CLI cannot parse."""
+
+    label: str
+    values: dict[str, object] | None
+    path: Path | None = None
+
+
+def _launch_resource_roots(project_dir: Path, command: str) -> list[Path]:
+    """The resource directories on the classpath of ``command``, in classpath order.
+
+    A Gradle or Maven project's come from the layout its build records, as the launcher's classpath does.
+    """
+    external = _read_external_layout(project_dir)
+    if external is not None:
+        names = ["mainResources", *(["testResources"] if command in {"dev", "test"} else [])]
+        return [Path(entry) for name in names for entry in external.get(name, [])]
+    try:
+        layout = _read_pyproject_sources(project_dir)
+    except (RuntimeError, ValueError, TypeError):
+        return [project_dir / _DEFAULT_RESOURCES_DIR]
+    roots = [layout.resources_dir, *layout.additional_resources_dirs]
+    if command in {"dev", "test"}:
+        roots.extend((layout.test_resources_dir, *layout.additional_test_resources_dirs))
+    return [_resolve_layout_dir(project_dir, root) for root in roots]
+
+
+def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) -> list[_ConfigSource]:
+    """The ``<name>.*`` files Micronaut loads: for each format, the first on the classpath."""
+    sources: list[_ConfigSource] = []
+    for suffix in (".toml", ".properties", ".yml", ".yaml", ".json"):
+        found = next((root / f"{name}{suffix}" for root in roots if (root / f"{name}{suffix}").is_file()), None)
+        if found is None:
+            continue
+        try:
+            label = str(found.relative_to(project_dir))
+        except ValueError:
+            label = str(found)
+        if suffix == ".toml":
+            parser = _toml_parser(found.name)
+            try:
+                with found.open("rb") as handle:
+                    data = parser.load(handle)
+            except parser.TOMLDecodeError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
+            except UnicodeDecodeError as exc:
+                raise _ConfigParseError(found, str(exc), encoding=True) from exc
+            sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
+        elif suffix == ".properties":
+            # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1 and never fails to decode
+            try:
+                values = _parse_java_properties(found.read_text(encoding="iso-8859-1"))
+            except ValueError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
+            sources.append(_ConfigSource(label, _properties_to_nested(values), found))
+        else:
+            sources.append(_ConfigSource(label, None, found))
+    return sources
+
+
+class _ConfigParseError(ValueError):
+    """A configuration file of the application that does not parse."""
+
+    def __init__(self, path: Path, error: str, *, encoding: bool = False) -> None:
+        super().__init__(f"{path} is not valid UTF-8: {error}" if encoding else f"{path} does not parse: {error}")
+        self.path = path
+        self.encoding = encoding
+
+
+_NATIVE_ACCESS_KEYS = ("allow-native-access", "allow-all-access")
+
+
+def _native_access_variable(key: str) -> str:
+    return "GRAALPY_CONTEXT_" + key.upper().replace("-", "_")
+
+
+def _native_access_levels(
+    project_dir: Path,
+    command: str,
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> list[list[_ConfigSource]]:
+    """The configuration a launch reads, by precedence level, highest first.
+
+    System properties, environment variables, then the files of each active environment (later
+    environments first), then the ``application`` files.
+    """
+    levels: list[list[_ConfigSource]] = []
+    properties = _launch_properties(args)
+    for key in _NATIVE_ACCESS_KEYS:
+        name = f"graalpy.context.{key}"
+        if name in properties:
+            levels.append([_ConfigSource(f"-D{name}={properties[name]}", _properties_to_nested({name: properties[name]}))])
+    environment = {**os.environ, **(env_overrides or {})}
+    for key in _NATIVE_ACCESS_KEYS:
+        variable = _native_access_variable(key)
+        value = environment.get(variable)
+        if value is not None and value.strip():
+            levels.append([_ConfigSource(f"{variable}={value}", _properties_to_nested({f"graalpy.context.{key}": value}))])
+    roots = _launch_resource_roots(project_dir, command)
+    for name in reversed(_launch_environments(command, args, env_overrides)):
+        levels.append(_config_file_sources(project_dir, roots, f"application-{name}"))
+    levels.append(_config_file_sources(project_dir, roots, "application"))
+    return [level for level in levels if level]
 
 
 def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
@@ -15000,6 +15174,21 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
             if isinstance(settings, dict):
                 executors[str(name)] = dict(settings)
 
+    native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
+    try:
+        # every configuration file a run reads, as the launcher resolves it, not only the first format found
+        native_access = _resolve_native_access(_native_access_levels(project_dir, "run"))
+    except _ConfigParseError as exc:
+        # an active environment's file the run reads, such as application-prod.toml, may set the flag
+        native_access_problem = str(exc)
+        native_access_problem_fix = f"Save {exc.path} as UTF-8" if exc.encoding else f"Fix the syntax of {exc.path}"
+        if not any(problem.startswith("application configuration does not parse") for problem in problems):
+            problems.append(f"application configuration does not parse: {exc}")
+        native_access = _NativeAccess("unknown", unparsed=_ConfigSource(str(exc.path), None, exc.path))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        native_access = _NativeAccess("disabled")
+
     if not pool_enabled:
         probe_threads = 1
     elif pool_size:
@@ -15018,7 +15207,54 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
         executors,
         tuple(problems),
         tuple(unparsed),
+        native_access.state,
+        native_access.disabled_by if native_access.state == "disabled" else native_access.unparsed,
+        native_access_problem,
+        native_access_problem_fix,
     )
+
+
+def _truthy_setting(value: object) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+class _NativeAccess(NamedTuple):
+    """Whether native access is ``enabled``, ``disabled`` or ``unknown``, and the source that disabled it explicitly."""
+
+    state: str
+    disabled_by: _ConfigSource | None = None
+    # the file the CLI cannot parse that leaves the result unknown
+    unparsed: _ConfigSource | None = None
+
+
+def _resolve_native_access(levels: Sequence[Sequence[_ConfigSource]]) -> _NativeAccess:
+    """Resolve ``graalpy.context.allow-native-access`` across ``levels``, highest precedence first.
+
+    Each flag takes the value of the highest level that sets it. ``allow-all-access`` decides only
+    when ``allow-native-access`` is set nowhere, as the GraalVM context builder treats it as the
+    default of every permission. A file the CLI cannot parse at or above the deciding level could
+    set either flag, so the result is then ``unknown``.
+    """
+
+    def resolve(key: str) -> tuple[bool | None, _ConfigSource | None, _ConfigSource | None]:
+        for level in levels:
+            if (unparsed := next((source for source in level if source.values is None), None)) is not None:
+                return None, None, unparsed
+            for source in level:
+                raw = _config_value(source.values or {}, "graalpy", "context", key)
+                if raw is not None:
+                    return _truthy_setting(raw), source, None
+        return None, None, None
+
+    native_access, source, unparsed = resolve("allow-native-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
+    if native_access is not None:
+        return _NativeAccess("enabled") if native_access else _NativeAccess("disabled", source)
+    all_access, _, unparsed = resolve("allow-all-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
+    return _NativeAccess("enabled" if all_access else "disabled")
 
 
 def _deployment_label(config: _DoctorRuntimeConfig) -> str:
@@ -15278,6 +15514,52 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
             f"Reinstall the package with GraalPy ({venv_python} -m pip install --force-reinstall <name>) and check {_GRAALPY_COMPATIBILITY_PAGE}", data,
         )
     detail = f"{len(packages)} declared package{'s' if len(packages) != 1 else ''} import cleanly under {threads_note} ({_deployment_label(config)})"
+    if native and config.native_access != "enabled":
+        failure = "\"Cannot run any C extensions because native access is not allowed\""
+        source = config.native_access_source
+        if config.native_access_problem is not None:
+            # the setting cannot be determined, so no file is the one to add it to
+            state = (
+                f"doctor cannot tell whether native access is allowed because {config.native_access_problem}; "
+                f"without it, importing them in the application fails with {failure}"
+            )
+            fix = config.native_access_problem_fix or "Fix the configuration file"
+        elif config.native_access == "unknown":
+            where = source.path if source is not None and source.path is not None else Path(config.unparsed[0])
+            state = (
+                f"doctor cannot tell whether {where.name} sets graalpy.context.allow-native-access = true; "
+                f"without it, importing them in the application fails with {failure}"
+            )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
+        elif source is not None and source.path is None:
+            # an environment variable overrides the files, so adding the setting to one changes nothing
+            variable = source.label.split("=", 1)[0]
+            state = (
+                f"{source.label} disables graalpy.context.allow-native-access, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Set {variable}=true"
+        elif source is not None:
+            where = source.path
+            state = (
+                f"{where} sets graalpy.context.allow-native-access to false, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Change it in {where} to:\n{_native_access_snippet(where)}"
+        else:
+            where = _native_access_config_target(project_dir, config.config_file)
+            state = (
+                f"{where} does not set graalpy.context.allow-native-access = true, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
+        data["nativeAccess"] = config.native_access
+        return _doctor.CheckResult(
+            "packages", "Python packages", _doctor.WARN,
+            detail + f"; {', '.join(native)} contain native extensions, but {state}",
+            f"{fix}\nC extensions load in one GraalPy context per process; see {_C_EXTENSIONS_DOCS}",
+            data,
+        )
     if native:
         mode = "the native image" if config.native else "GraalPy"
         return _doctor.CheckResult(
@@ -15286,6 +15568,120 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
             "Verify these packages under load and at build time; prefer pure-Python alternatives or GraalPy-specific wheels", data,
         )
     return _doctor.CheckResult("packages", "Python packages", _doctor.PASS, detail, data=data)
+
+
+def _installed_native_distributions(venv_dir: Path) -> list[str]:
+    """Name the distributions in ``venv_dir`` whose RECORD lists a native extension module.
+
+    Reads only the ``*.dist-info/RECORD`` files, so it is cheap enough to run before every launch.
+    """
+    site_dirs = [*venv_dir.glob("lib/*/site-packages"), venv_dir / "Lib" / "site-packages"]
+    names: list[str] = []
+    for site_dir in site_dirs:
+        if not site_dir.is_dir():
+            continue
+        for record in sorted(site_dir.glob("*.dist-info/RECORD")):
+            try:
+                lines = record.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            if any(line.split(",", 1)[0].endswith(_NATIVE_EXTENSION_SUFFIXES) for line in lines):
+                name = record.parent.name[: -len(".dist-info")].rsplit("-", 1)[0]
+                if name not in names:
+                    names.append(name)
+    return names
+
+
+def _native_access_config_target(project_dir: Path, config_file: Path | None) -> Path:
+    """The file to add ``allow-native-access`` to: the parsed config, else application.toml."""
+    if config_file is not None:
+        return config_file
+    roots = _launch_resource_roots(project_dir, "run")
+    return (roots[0] if roots else project_dir / _DEFAULT_RESOURCES_DIR) / "application.toml"
+
+
+_NATIVE_ACCESS_CHECKED: set[tuple[Path, str, tuple[str, ...]]] = set()
+
+
+def _warn_native_extensions_once(
+    project_dir: Path,
+    command: str,
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> None:
+    """Run the native access check once per project and launch arguments in this process.
+
+    A continuous or in-process test session prepares every cycle, while the installed packages
+    and the configuration the check reads change only with a new install.
+    """
+    key = (project_dir, command, tuple(args))
+    if key in _NATIVE_ACCESS_CHECKED:
+        return
+    _NATIVE_ACCESS_CHECKED.add(key)
+    _warn_native_extensions_without_native_access(project_dir, command, args, env_overrides)
+
+
+def _warn_native_extensions_without_native_access(
+    project_dir: Path,
+    command: str = "run",
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> None:
+    """Warn before dev, run and test when installed C extensions cannot load.
+
+    GraalPy refuses to load C extensions in a context built without native access and fails the
+    import with "Cannot run any C extensions because native access is not allowed", which only
+    shows up when the code path that imports the package runs. The check reads what the launch
+    reads: its system properties, the environment variables, and the files of the environments
+    it activates on its classpath.
+    """
+    try:
+        native_access = _resolve_native_access(_native_access_levels(project_dir, command, args, env_overrides))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return
+    if native_access.state != "disabled":
+        return
+    native = _installed_native_distributions(project_dir / ".venv")
+    if not native:
+        return
+    console = _progress_console()
+    failure = (
+        f"importing {'it' if len(native) == 1 else 'them'} fails with "
+        "\"Cannot run any C extensions because native access is not allowed\""
+    )
+    ships = f"{', '.join(native)} {'ships' if len(native) == 1 else 'ship'} C extensions"
+    source = native_access.disabled_by
+    if source is not None:
+        console.warn(f"{ships}, but {source.label} disables graalpy.context.allow-native-access; {failure}")
+        if source.path is not None:
+            _hint_native_access_fix(console, "set", _native_access_snippet(source.path), f"in {source.label}")
+        elif source.label.startswith("-D"):
+            console.hint(f"fix: pass -Dgraalpy.context.allow-native-access=true instead of {source.label} (see {_C_EXTENSIONS_DOCS})")
+        else:
+            console.hint(f"fix: set {source.label.split('=', 1)[0]}=true (see {_C_EXTENSIONS_DOCS})")
+        return
+    try:
+        _, config_file, _ = _read_application_config(project_dir)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        config_file = None
+    where: Path = _native_access_config_target(project_dir, config_file)
+    try:
+        where = where.relative_to(project_dir)
+    except ValueError:
+        pass
+    console.warn(f"{ships}, but {where} does not set graalpy.context.allow-native-access = true; {failure}")
+    _hint_native_access_fix(console, "add", _native_access_snippet(where), f"to {where}")
+
+
+def _hint_native_access_fix(console: Any, verb: str, snippet: str, place: str) -> None:
+    """Hint the native access fix; a multi-line snippet keeps its lines, as a TOML table header needs its own."""
+    if "\n" not in snippet:
+        console.hint(f"fix: {verb} {snippet} {place} (see {_C_EXTENSIONS_DOCS})")
+        return
+    console.hint(f"fix: {verb} {place}:")
+    for line in snippet.splitlines():
+        console.hint(f"     {line}")
+    console.hint(f"     (see {_C_EXTENSIONS_DOCS})")
 
 
 def _graalpy_release_tag(version_line: str | None, expected: str | None) -> str | None:
