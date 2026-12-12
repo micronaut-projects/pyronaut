@@ -16,7 +16,6 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
-import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,6 +28,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -43,40 +43,50 @@ class MicronautMainSyncTest {
 
     @Test
     void updateAndLockedAreRejectedTogetherBeforeAnythingIsTouched() {
-        assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[]{"sync", "--update", "--locked"}));
-        assertTrue(MicronautMain.Options.parse(new String[]{"sync", "--update"}).update());
-    }
-
-    @Test
-    void aRunThatLeavesTestResourcesOutChecksTheLockAndDoesNotWriteIt() {
-        MicronautMain.Options dev = MicronautMain.Options.parse(new String[]{"dev"});
-        assertEquals(ProjectDependencies.Lock.UPDATE, MicronautMain.lockMode(dev, false));
-        // PYRONAUT_TEST_RESOURCES_DISABLED for a project with test resources: the lock keeps them for a later run
-        assertEquals(ProjectDependencies.Lock.CHECK, MicronautMain.lockMode(dev, true));
-        assertEquals(ProjectDependencies.Lock.LOCKED, MicronautMain.lockMode(MicronautMain.Options.parse(new String[]{"dev", "--locked"}), true));
-        // and the lock is not recorded anew without them
-        MicronautMain.Options update = MicronautMain.Options.parse(new String[]{"sync", "--update"});
-        assertEquals(ProjectDependencies.Lock.RENEW, MicronautMain.lockMode(update, false));
-        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> MicronautMain.lockMode(update, true));
-        assertTrue(failure.getMessage().contains("PYRONAUT_TEST_RESOURCES_DISABLED"), failure.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> CliOptions.parse(new String[]{"sync", "--update", "--locked"}));
+        assertTrue(CliOptions.parse(new String[]{"sync", "--update"}).update());
     }
 
     @Test
     void aClassPathIsResolvedAgainWhereAnArtifactItListsIsGone() throws IOException {
         Path jar = Files.writeString(directory.resolve("a.jar"), "");
         Path classpath = Files.writeString(directory.resolve("runtime.classpath"), jar + "\n");
-        String before = MicronautMain.artifacts(List.of(classpath));
+        String before = DependencySync.artifacts(List.of(classpath));
         // as after the local Maven repository was pruned
         Files.delete(jar);
-        assertFalse(before.equals(MicronautMain.artifacts(List.of(classpath))));
+        assertFalse(before.equals(DependencySync.artifacts(List.of(classpath))));
     }
 
     @Test
     void theJavaVersionIsTheOneTheProjectNamesAndNeverOneOlderThanMicronautNeeds() {
-        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(null));
-        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(toolchain(null)));
-        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(toolchain(21)));
-        assertEquals(JavaToolchain.JAVA_VERSION + 1, MicronautMain.requiredJavaVersion(toolchain(JavaToolchain.JAVA_VERSION + 1)));
+        assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(null));
+        assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(toolchain(null)));
+        assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(toolchain(21)));
+        assertEquals(JavaToolchain.JAVA_VERSION + 1, JvmCommand.requiredJavaVersion(toolchain(JavaToolchain.JAVA_VERSION + 1)));
+    }
+
+    @Test
+    void aProjectReadAgainOrALibraryRunsWithTheJavaVersionItAsksFor(@TempDir Path project) throws IOException {
+        Path file = Files.writeString(project.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        JvmCommand started = JvmCommand.of(Project.load(project), CliOptions.parse(new String[] {"dev"}));
+        assertEquals(JavaToolchain.JAVA_VERSION, started.javaVersion());
+        assertFalse(started.sourceMaps());
+        // nothing of the toolchain changed: the JDK found before is kept
+        assertSame(started, started.forProject(Project.load(project)));
+
+        // the project file edited while dev or test --watch runs, or a library, asks for a newer Java
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\", \"toolchain\": { \"javaVersion\": "
+            + (JavaToolchain.JAVA_VERSION + 1) + " } } }");
+        JvmCommand restarted = started.forProject(Project.load(project));
+        assertEquals(JavaToolchain.JAVA_VERSION + 1, restarted.javaVersion());
+
+        // a debugger asked for has the compiler write source maps, for the libraries and after a restart too
+        JvmCommand inspected = JvmCommand.of(Project.load(project), CliOptions.parse(new String[] {"dev", "--inspect"}));
+        assertTrue(inspected.sourceMaps());
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertTrue(inspected.forProject(Project.load(project)).sourceMaps());
+        assertEquals(List.of("--tsc", "tsc", "--source-maps", "true"), TypeScriptCompiler.withSourceMaps(List.of("--tsc", "tsc"), true));
+        assertEquals(List.of("--tsc", "tsc"), TypeScriptCompiler.withSourceMaps(List.of("--tsc", "tsc"), false));
     }
 
     @Test
@@ -85,19 +95,19 @@ class MicronautMainSyncTest {
         Project loaded = Project.load(project);
         Path dist = Files.createDirectories(project.resolve("dist"));
         Path jar = Files.writeString(dist.resolve("shop-1.0.0.jar"), "jar");
-        MicronautMain.recordOutput(loaded, jar);
-        MicronautMain.recordOutput(loaded, jar);
+        BuildCommand.recordOutput(loaded, jar);
+        BuildCommand.recordOutput(loaded, jar);
         Path other = Files.writeString(dist.resolve("bundle.js"), "written by another script");
 
-        MicronautMain.clean(loaded);
+        BuildCommand.clean(loaded);
         assertFalse(Files.exists(jar));
         assertTrue(Files.isRegularFile(other));
         assertFalse(Files.exists(loaded.state()));
 
         Files.delete(other);
         Files.writeString(jar, "jar");
-        MicronautMain.recordOutput(loaded, jar);
-        MicronautMain.clean(loaded);
+        BuildCommand.recordOutput(loaded, jar);
+        BuildCommand.clean(loaded);
         assertFalse(Files.exists(dist), "a dist that only the build wrote to is removed");
     }
 
@@ -116,16 +126,16 @@ class MicronautMainSyncTest {
         } catch (IOException | UnsupportedOperationException e) {
             assumeTrue(false, "no symbolic link can be made here: " + e);
         }
-        MicronautMain.recordOutput(loaded, dist.resolve("linked").resolve("shop-1.0.0.jar"));
-        MicronautMain.clean(loaded);
+        BuildCommand.recordOutput(loaded, dist.resolve("linked").resolve("shop-1.0.0.jar"));
+        BuildCommand.clean(loaded);
         assertTrue(Files.isRegularFile(kept));
 
         // dist that is a link
         Files.delete(dist.resolve("linked"));
         Files.delete(dist);
         Files.createSymbolicLink(dist, elsewhere);
-        MicronautMain.recordOutput(loaded, dist.resolve("shop-1.0.0.jar"));
-        MicronautMain.clean(loaded);
+        BuildCommand.recordOutput(loaded, dist.resolve("shop-1.0.0.jar"));
+        BuildCommand.clean(loaded);
         assertTrue(Files.isRegularFile(kept));
     }
 
@@ -135,11 +145,11 @@ class MicronautMainSyncTest {
         Project loaded = Project.load(project);
         Path dist = Files.createDirectories(project.resolve("dist"));
         Path jar = Files.writeString(dist.resolve("shop-1.0.0.jar"), "jar");
-        MicronautMain.recordOutput(loaded, jar);
-        Path dockerfile = MicronautMain.dockerfile(loaded, jar);
+        BuildCommand.recordOutput(loaded, jar);
+        Path dockerfile = BuildCommand.dockerfile(loaded, jar);
         Path other = Files.writeString(dist.resolve("bundle.js"), "written by another script");
 
-        MicronautMain.clean(loaded);
+        BuildCommand.clean(loaded);
         assertFalse(Files.exists(dockerfile));
         assertFalse(Files.exists(jar));
         assertTrue(Files.isRegularFile(other));
@@ -149,16 +159,16 @@ class MicronautMainSyncTest {
     void theConfigurationOfLogbackOfTheCommandIsWrittenOnlyWhereItChanged(@TempDir Path project) throws IOException {
         Files.writeString(project.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
         Project loaded = Project.load(project);
-        Path logback = MicronautMain.defaultLogging(loaded).resolve("logback.xml");
+        Path logback = BuildCommand.defaultLogging(loaded).resolve("logback.xml");
         FileTime written = FileTime.fromMillis(1_000_000_000_000L);
         Files.setLastModifiedTime(logback, written);
 
         // a second build leaves it with its time, and the jar it is packaged in is not written again for it
-        MicronautMain.defaultLogging(loaded);
+        BuildCommand.defaultLogging(loaded);
         assertEquals(written, Files.getLastModifiedTime(logback));
 
         Files.writeString(logback, "changed");
-        MicronautMain.defaultLogging(loaded);
+        BuildCommand.defaultLogging(loaded);
         assertEquals(Packaging.logback(), Files.readString(logback));
     }
 

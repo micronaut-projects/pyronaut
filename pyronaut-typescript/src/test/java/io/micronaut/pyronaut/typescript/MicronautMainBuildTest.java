@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -135,13 +136,12 @@ class MicronautMainBuildTest {
         List<Path> lists = Stream.concat(scopes.stream().map(scope -> resolved.resolve(scope + ".classpath")),
             Stream.of("runtime", "test").map(scope -> resolved.resolve(scope + ".sources"))).toList();
         Project loaded = Project.load(project);
-        Files.writeString(resolved.resolve("sync.sha256"), MicronautMain.syncStamp(loaded, Libraries.of(loaded), MicronautMain.Options.parse(options),
+        Files.writeString(resolved.resolve("sync.sha256"), DependencySync.resolutionStamp(loaded, Libraries.of(loaded), CliOptions.parse(options),
             project.resolve("micronaut.lock"), localRepository, lists));
     }
 
     @AfterEach
     void restoreOutput() {
-        MicronautMain.stopTestResources();
         if (originalOut != null) {
             System.setOut(originalOut);
             System.setErr(originalErr);
@@ -317,6 +317,17 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void theTestsAreToldTheNameTheyAreSelectedByAndCoverageNeedsTheGraalVmOfTheApplication() throws IOException {
+        // the launcher cannot start without the development runtime, and the command ends with it
+        assertNotEquals(0, command("test", "--name", "lists books"));
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/test/test.properties")));
+
+        // the application of these tests runs on classes that stand in for it, without the polyglot API
+        assertEquals(8, command("test", "--coverage"));
+        assertTrue(err().contains("micronaut: The application has no GraalVM on its class path that the coverage tool could be added for"), this::err);
+    }
+
+    @Test
     void syncCompilesTheTestsForAnEditorAndSaysWhereTheyDoNotCompile() throws IOException {
         assertEquals(0, command("sync"), this::err);
 
@@ -363,26 +374,29 @@ class MicronautMainBuildTest {
         writeTestResources("{ \"enabled\": true }");
         Path settings = project.resolve(".micronaut/test-resources/test-resources.properties");
 
+        // a command starts the server before the application, and stops it as it ends
         assertNotEquals(0, command("dev"));
         assertTrue(err().contains("[micronaut] test resources at http://localhost:"), this::err);
-        assertTrue(Files.isRegularFile(settings));
-        String first = Files.readString(settings);
-
-        // the tests of the same command use the server that runs
-        assertNotEquals(0, command("test"));
-        assertFalse(err().contains("[micronaut] test resources at"), this::err);
-        assertEquals(first, Files.readString(settings));
-
-        // a server of other settings is started anew
-        writeTestResources("{ \"enabled\": true, \"clientTimeout\": 90 }");
-        assertNotEquals(0, command("dev"));
-        assertTrue(err().contains("[micronaut] test resources at http://localhost:"), this::err);
-        assertNotEquals(first, Files.readString(settings));
-
-        // and a project without test resources has the server stopped
-        writeTestResources("{ \"enabled\": false }");
-        assertNotEquals(0, command("dev"));
         assertFalse(Files.exists(settings));
+
+        // development mode that starts again within the command keeps the server, unless its settings changed
+        try (TestResourcesManager testResources = new TestResourcesManager()) {
+            JvmCommand jvm = new JvmCommand(true, false);
+            Project loaded = Project.load(project);
+            List<String> first = testResources.properties(loaded, Libraries.of(loaded), jvm);
+            assertTrue(Files.isRegularFile(settings));
+            assertEquals(first, testResources.properties(loaded, Libraries.of(loaded), jvm));
+
+            writeTestResources("{ \"enabled\": true, \"clientTimeout\": 90 }");
+            loaded = Project.load(project);
+            assertNotEquals(first, testResources.properties(loaded, Libraries.of(loaded), jvm));
+
+            // and a project without test resources has the server stopped
+            writeTestResources("{ \"enabled\": false }");
+            loaded = Project.load(project);
+            assertEquals(List.of(), testResources.properties(loaded, Libraries.of(loaded), jvm));
+            assertFalse(Files.exists(settings));
+        }
     }
 
     @Test
@@ -557,6 +571,75 @@ class MicronautMainBuildTest {
         stamp(testResources.contains("true")
             ? List.of("build", "runtime", "development-runtime", "test", "test-resources-server")
             : List.of("build", "runtime", "development-runtime", "test"));
+    }
+
+    @Test
+    void aNativeExecutableIsBuiltByTheNativeImageOfTheJdkWithWhatTheApplicationHas() throws IOException, InterruptedException {
+        assumeFalse(platform().equals("win32"), "native-image stands in as a shell script");
+        // no reachability metadata: none is resolved
+        Path description = project.resolve(Project.FILE_NAME);
+        Files.writeString(description, Files.readString(description).replace("\"repositories\": [\"mavenCentral\"],",
+            "\"repositories\": [\"mavenCentral\"],\n    \"build\": { \"metadata\": { \"enabled\": false } },"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        assertEquals(0, command("sync"), this::err);
+        Path given = directory.resolve("native-image-arguments.txt");
+        Path nativeImage = script(directory.resolve("graalvm/bin/native-image"), "cat \"${1#@}\" > '" + given + "'\n");
+        Project loaded = Project.load(project);
+        Libraries libraries = Libraries.of(loaded);
+        JvmCommand jvm = new JvmCommand(true, false);
+        CliOptions options = CliOptions.parse(new String[] {"build", "--offline", "--local-repository", localRepository.toString(), "--format", "native"});
+        out.reset();
+
+        assertEquals(0, BuildCommand.nativeExecutable(loaded, libraries, options, jvm, nativeImage, false), this::err);
+        assertEquals("dist" + File.separator + "shop-1.0.0", out().trim());
+        List<String> arguments = Files.readAllLines(given);
+        assertEquals(project.resolve("dist/shop-1.0.0").toString(), arguments.get(arguments.indexOf("-o") + 1));
+        assertEquals(Project.MAIN_CLASS, arguments.getLast());
+        // the resources of the application are the image's, and the file of the arguments is removed
+        assertTrue(Files.isRegularFile(project.resolve(".micronaut/native/resources/resource-config.json")));
+        assertFalse(Files.exists(project.resolve(".micronaut/native-image.args")));
+
+        // a native-image that fails ends the build with its status
+        Path failing = script(directory.resolve("failing/bin/native-image"), "exit 4\n");
+        out.reset();
+        assertEquals(4, BuildCommand.nativeExecutable(loaded, libraries, options, jvm, failing, false));
+        assertEquals("", out());
+
+        Path missing = directory.resolve("jdk/bin/native-image");
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> BuildCommand.nativeExecutable(loaded, libraries, options, jvm, missing, false));
+        assertTrue(none.getMessage().startsWith("The JDK the application is built with has no native-image: "), none.getMessage());
+    }
+
+    @Test
+    void anImageIsBuiltByTheContainerToolFromTheJarAndTheDockerfileBesideIt() throws IOException, InterruptedException {
+        assumeFalse(platform().equals("win32"), "the container tool stands in as a shell script");
+        assertEquals(0, command("build"), this::err);
+        Path jar = project.resolve("dist/shop-1.0.0.jar");
+        Path given = directory.resolve("container-tool-arguments.txt");
+        Path listed = directory.resolve("container-tool-context.txt");
+        Path tool = script(directory.resolve("bin/docker"), "printf '%s\\n' \"$@\" > '" + given + "'\nls \"$6\" > '" + listed + "'\n");
+        Project loaded = Project.load(project);
+        JvmCommand jvm = new JvmCommand(true, false);
+        out.reset();
+
+        assertEquals(0, BuildCommand.containerImage(loaded, jvm, jar, tool.toString()), this::err);
+        String image = Packaging.imageName("shop", "1.0.0");
+        assertEquals(List.of("build", "--tag", image, "--file"), Files.readAllLines(given).subList(0, 4));
+        // the image is built from a directory of the jar and the Dockerfile alone, which is removed after
+        assertEquals(List.of("Dockerfile", "shop-1.0.0.jar"), Files.readAllLines(listed));
+        assertFalse(Files.exists(project.resolve(".micronaut/dist/image")));
+        assertEquals(List.of("dist" + File.separator + "Dockerfile", image), out().lines().toList());
+
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> BuildCommand.containerImage(loaded, jvm, jar, null));
+        assertTrue(none.getMessage().startsWith("Neither docker nor podman is on the path, so no image was built."), none.getMessage());
+    }
+
+    // A program of the machine, as a shell script
+    private static Path script(Path file, String body) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "#!/bin/sh\n" + body);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+        return file;
     }
 
     private static void deleteTree(Path root) throws IOException {

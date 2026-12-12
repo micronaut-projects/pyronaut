@@ -36,7 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The {@code "micronaut"} field of a {@code package.json} is read into the model the {@code [tool.pyronaut]} tables
@@ -114,12 +116,12 @@ class ProjectTest {
     @Test
     void aProjectNamesTheJavaVersionItNeedsAtLeast() throws IOException {
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 99 } } }");
-        assertEquals(99, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        assertEquals(99, JvmCommand.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
         // and never one older than Micronaut needs
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"toolchain\": { \"javaVersion\": 17 } } }");
-        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": {} }");
-        assertEquals(JavaToolchain.JAVA_VERSION, MicronautMain.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
+        assertEquals(JavaToolchain.JAVA_VERSION, JvmCommand.requiredJavaVersion(Project.load(directory).model().settings().toolchain()));
     }
 
     @Test
@@ -232,6 +234,15 @@ class ProjectTest {
         // for the sources of the application, whose routes the client is written from, and not for those of its tests
         assertTrue(project.compilerOptions(true).contains(option), project.compilerOptions(true).toString());
         assertFalse(project.compilerOptions(false).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
+
+        // an option the project has for the processors is one for its sources and for those of its tests
+        Files.writeString(directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.4\", \"build\": { \"options\": [\"micronaut.typescript.loop.state.messages=false\"] } } }");
+        assertTrue(Project.load(directory).compilerOptions(true).contains("-Amicronaut.typescript.loop.state.messages=false"));
+        assertTrue(Project.load(directory).compilerOptions(false).contains("-Amicronaut.typescript.loop.state.messages=false"));
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"build\": { \"options\": [\"quiet\"] } } }");
+        Project unreadable = Project.load(directory);
+        assertTrue(assertThrows(IllegalStateException.class, () -> unreadable.compilerOptions(true)).getMessage().contains("[quiet]"));
 
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
         assertFalse(Project.load(directory).compilerOptions(true).stream().anyMatch(argument -> argument.startsWith("-Amicronaut.http.browser")));
@@ -461,5 +472,84 @@ class ProjectTest {
         Files.writeString(directory.resolve("node_modules/zod-core/package.json"), "{ \"name\": \"zod-core\", \"optionalDependencies\": { \"@acme/deep\": \"1\" } }");
         Files.writeString(directory.resolve("node_modules/@acme/deep/package.json"), "not JSON");
         assertEquals(Set.of("zod", "zod-core", "absent", "@acme/deep"), project.installedFor(List.of("zod")));
+    }
+
+    @Test
+    void handlesInlineTypesNonImportStringsPnpmSiblingBinariesAndResourceContainment() throws IOException {
+        assertEquals(
+            Set.of("mixed", "real-req"),
+            Project.imports("""
+                import { type OnlyA, type OnlyB } from "ignored-types";
+                import { type OnlyC, valueD } from "mixed";
+                const msg = 'select * from "fake-sql"';
+                const txt = "import x from 'not-imported'";
+                const req = require("real-req");
+                """));
+
+        // Resource escape outside project directory is rejected
+        Files.writeString(directory.resolve("app/package.json").getParent() != null ? Files.createDirectories(directory.resolve("app")).resolve("package.json") : directory.resolve("package.json"),
+            "{ \"micronaut\": { \"platform\": \"5.2.6\", \"sources\": { \"additionalResources\": [\"../outside\"] } } }");
+        assertThrows(IllegalArgumentException.class, () -> Project.load(directory.resolve("app")).resourceRoots());
+
+        // Pnpm sibling optional dependency lookup for esbuild & tsc
+        Path pnpmApp = Files.createDirectories(directory.resolve("pnpm-app"));
+        Files.writeString(pnpmApp.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.6\" } }");
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String platform = os.contains("mac") ? "darwin" : os.contains("win") ? "win32" : "linux";
+        String arch = System.getProperty("os.arch", "");
+        String cpu = arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x64";
+        Path pnpmStore = Files.createDirectories(pnpmApp.resolve("node_modules/.pnpm/esbuild@1.0/node_modules/esbuild"));
+        Path esbuildBin = Files.createDirectories(pnpmStore.getParent().resolve("@esbuild/" + platform + "-" + cpu + (platform.equals("win32") ? "" : "/bin")))
+            .resolve(platform.equals("win32") ? "esbuild.exe" : "esbuild");
+        Files.writeString(esbuildBin, "");
+        Files.createSymbolicLink(pnpmApp.resolve("node_modules/esbuild"), pnpmStore);
+
+        Project loadedPnpm = Project.load(pnpmApp);
+        assertEquals(esbuildBin.toRealPath(), loadedPnpm.esbuild().toRealPath());
+    }
+
+    @Test
+    void theCompilerIsTheOneNpmOrPnpmInstalledAndIsSaidToBeMissingWhereNeitherDid() throws IOException {
+        assumeTrue(System.getenv("MICRONAUT_TYPESCRIPT_TSC") == null, "the environment names the compiler");
+        Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        String platform = Project.platformOf(System.getProperty("os.name", ""));
+        String relative = "@typescript/typescript-" + platform + "-" + Project.cpuOf(System.getProperty("os.arch", ""));
+        String binary = "lib/" + (platform.equals("win32") ? "tsc.exe" : "tsc");
+
+        Project none = Project.load(directory);
+        IllegalStateException missing = assertThrows(IllegalStateException.class, () -> none.tsc(true));
+        assertTrue(missing.getMessage().startsWith("The TypeScript compiler is not installed: " + directory.resolve("node_modules").resolve(relative).resolve(binary)),
+            missing.getMessage());
+        assertTrue(assertThrows(IllegalStateException.class, none::tsc).getMessage().endsWith("the project needs the typescript package among its devDependencies."));
+
+        // pnpm links typescript from its store, beside the package of the platform
+        Path store = Files.createDirectories(directory.resolve("node_modules/.pnpm/typescript@7.1.0/node_modules/typescript"));
+        Path linked = store.getParent().resolve(relative).resolve(binary);
+        Files.createDirectories(linked.getParent());
+        Files.writeString(linked, "");
+        Files.createSymbolicLink(directory.resolve("node_modules/typescript"), store);
+        assertEquals(linked.toRealPath(), Project.load(directory).tsc(true).toRealPath());
+
+        // npm installs the package of the platform at the top
+        Path installed = directory.resolve("node_modules").resolve(relative).resolve(binary);
+        Files.createDirectories(installed.getParent());
+        Files.writeString(installed, "");
+        assertEquals(installed.toRealPath(), Project.load(directory).tsc(true).toRealPath());
+        assertEquals(installed.toRealPath(), Project.load(directory).tsc().toRealPath());
+    }
+
+    @Test
+    void aProjectIsTheSameAsAnotherReadOfItsFileUntilTheFileSaysSomethingElse() throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Project project = Project.load(directory);
+        Project again = Project.load(directory);
+        assertEquals(project, project);
+        assertEquals(project, again);
+        assertEquals(project.hashCode(), again.hashCode());
+        assertNotEquals(project, "shop");
+        assertEquals("Project[directory=" + project.directory() + ", name=shop, version=1.0.0]", project.toString());
+
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\", \"version\": \"1.1.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        assertNotEquals(project, Project.load(directory));
     }
 }

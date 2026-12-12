@@ -95,6 +95,17 @@ class CreateCommandTest {
     }
 
     @Test
+    void theProjectIsCreatedInTheDirectoryItIsToldOf() throws Exception {
+        assertEquals(0, CreateCommand.run(List.of("shop", "--project-dir", "projects"), directory, null));
+        assertTrue(Files.isRegularFile(directory.resolve("projects/shop/package.json")));
+        assertTrue(Files.isRegularFile(directory.resolve("projects/shop/AGENTS.md")));
+        assertTrue(out().lines().anyMatch(("  cd " + Path.of("projects", "shop"))::equals), this::out);
+        assertEquals(directory.resolve("elsewhere/shop").toAbsolutePath().normalize(),
+            CreateCommand.Request.parse(List.of("shop", "--project-dir", directory.resolve("elsewhere").toString())).directory());
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("shop", "--project-dir")));
+    }
+
+    @Test
     void theOfflineStarterHasNoFeatureButTheMinimalOne() throws Exception {
         assertEquals(8, CreateCommand.run(List.of("library", "-f", "data-jdbc,typescript-minimal,postgres"), directory, null));
         assertTrue(err().contains("set MICRONAUT_LAUNCH to create a project with features: data-jdbc, postgres"), this::err);
@@ -327,6 +338,29 @@ class CreateCommandTest {
         assertFalse(CreateCommand.older("5.3.0", "5.3.0-SNAPSHOT"));
         assertFalse(CreateCommand.older("5.3.0", "5.3.0"));
         assertFalse(CreateCommand.older("6.0.0", "5.9.9"));
+    }
+
+    @Test
+    void aCreatedProjectSaysWhatACodingAgentHasToKnow(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
+        assertTrue(AgentsFile.write(directory));
+        String text = java.nio.file.Files.readString(directory.resolve("AGENTS.md"));
+        // the commands of the project, and the rules an agent that knows Node.js gets wrong
+        for (String said : java.util.List.of("npm run dev", "npm test", "npx micronaut generate", "java:io.micronaut.http.annotation",
+            "State is per event loop", "@OneObject", "@LoopLocal", "return provided();", "TaskExecutors.BLOCKING", "micronaut/test")) {
+            assertTrue(text.contains(said), said);
+        }
+        // a line of it fits a terminal, and a file that is there is kept
+        assertTrue(text.lines().allMatch(line -> line.length() <= 120));
+        java.nio.file.Files.writeString(directory.resolve("AGENTS.md"), "ours");
+        assertFalse(AgentsFile.write(directory));
+        assertEquals("ours", java.nio.file.Files.readString(directory.resolve("AGENTS.md")));
+
+        java.nio.file.Path minimalDir = java.nio.file.Files.createDirectories(directory.resolve("min"));
+        assertTrue(AgentsFile.write(minimalDir, true));
+        String minimalAgents = java.nio.file.Files.readString(minimalDir.resolve("AGENTS.md"));
+        assertFalse(minimalAgents.contains("`npm test`"));
+        assertTrue(minimalAgents.contains("npm run build"));
+        assertTrue(minimalAgents.lines().allMatch(line -> line.length() <= 120));
     }
 
     // A Launch that writes what it was asked for: a package.json of older versions, one of no versions for the project

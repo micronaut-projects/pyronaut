@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -82,8 +83,8 @@ class MicronautMainCommandTest {
         assertEquals(0, MicronautMain.run(new String[]{"create", "--help"}));
         assertTrue(out().startsWith("Usage: micronaut create <name>"), this::out);
 
-        assertEquals(2, MicronautMain.run(new String[]{"create", "--project-dir", directory.toString()}));
-        assertTrue(err().startsWith("Unknown argument: --project-dir"), this::err);
+        assertEquals(2, MicronautMain.run(new String[]{"create", "--offline"}));
+        assertTrue(err().startsWith("Unknown argument: --offline"), this::err);
     }
 
     @Test
@@ -151,8 +152,8 @@ class MicronautMainCommandTest {
             assertTrue(err().startsWith("micronaut: "), this::err);
         }
         // a command of this project resolves from the repositories it names, unless the environment asks for
-        // Sonatype's snapshots: that setting is left as it is
-        assertEquals(System.getenv("PYRONAUT_SONATYPE_SNAPSHOTS") == null ? "false" : null, System.getProperty(SNAPSHOTS));
+        // Sonatype's snapshots, and puts the setting back as it was once it resolved
+        assertNull(System.getProperty(SNAPSHOTS));
         assertFalse(Files.exists(directory.resolve("micronaut.lock")));
 
         // checked against a lock, or verified against the one there, it fails as well, and leaves the lock alone
@@ -193,6 +194,24 @@ class MicronautMainCommandTest {
 
         assertFalse(Files.exists(directory.resolve(".micronaut")));
         assertTrue(Files.exists(directory.resolve(Project.FILE_NAME)));
+    }
+
+    @Test
+    void cleanRemovesTheStateOfAProjectWithALibraryInstalledWithoutItsJar() throws IOException {
+        Files.writeString(directory.resolve(Project.FILE_NAME), """
+            { "name": "shop", "version": "1.0.0", "dependencies": { "unbuilt": "1.0.0" }, "micronaut": { "repositories": ["mavenCentral"] } }
+            """);
+        Path unbuilt = Files.createDirectories(directory.resolve("node_modules/unbuilt"));
+        Files.writeString(unbuilt.resolve(Project.FILE_NAME), """
+            { "name": "unbuilt", "version": "1.0.0", "micronaut": { "packaging": { "format": "library" } } }
+            """);
+        Files.createDirectories(directory.resolve(".micronaut/resolved"));
+
+        assertEquals(0, MicronautMain.run(new String[]{"clean", "--project-dir", directory.toString()}), this::err);
+        assertFalse(Files.exists(directory.resolve(".micronaut")));
+        // the libraries are read by the other commands
+        assertEquals(8, MicronautMain.run(new String[]{"build", "--project-dir", directory.toString()}));
+        assertTrue(err().contains("has no dist/unbuilt-1.0.0.jar"), this::err);
     }
 
     private void writeProject(String repositories) throws IOException {

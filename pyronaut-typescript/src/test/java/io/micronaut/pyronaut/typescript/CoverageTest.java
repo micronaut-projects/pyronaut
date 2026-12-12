@@ -286,7 +286,7 @@ class CoverageTest {
             end_of_record
             """);
 
-        String said = MicronautMain.coverage(counted, project.resolve("src"), project);
+        String said = DevAndTestRunner.coverage(counted, project.resolve("src"), project);
 
         assertEquals("""
             TN:
@@ -318,7 +318,7 @@ class CoverageTest {
         // what a test ran of a library is none of the sources of the application
         Files.writeString(counted.resolve("coverage-1.info"), "TN:\nSF:../node_modules/lib/index.ts\nDA:1,1\nend_of_record\n");
 
-        String said = MicronautMain.coverage(counted, project.resolve("src"), project);
+        String said = DevAndTestRunner.coverage(counted, project.resolve("src"), project);
 
         assertFalse(Files.exists(earlier));
         assertEquals("[micronaut] No line of a source of the application was run by a test: no coverage is written" + System.lineSeparator(), said);

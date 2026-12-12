@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.toml.Parser;
 import org.eclipse.aether.repository.Authentication;
 import org.eclipse.aether.repository.AuthenticationSelector;
+import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.util.repository.DefaultMirrorSelector;
 
 import java.io.IOException;
@@ -106,6 +107,28 @@ public record MavenRepositoryConfiguration(List<String> repositories,
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable", e);
         }
+    }
+
+    /**
+     * The repositories a resolution of a project searches where no snapshot repository is asked for, put together as
+     * the resolver puts them together: those these settings put first, then those the project names, or, where it
+     * names none, those these settings name, or Maven Central.
+     *
+     * @param declared         the repositories the project names, empty where it names none
+     * @param projectDirectory the directory a repository named by a relative path is read from, or null
+     * @return the address each is searched at: that of the mirror of these settings that takes its place, where one
+     *     does
+     */
+    public List<String> searchedUrls(List<String> declared, Path projectDirectory) {
+        DefaultMirrorSelector selector = mirrorSelector();
+        List<RemoteRepository> project = AetherSessionFactory.toRepositories(
+            AetherSessionFactory.baseRepositories(declared, this), false, projectDirectory, false);
+        return AetherSessionFactory.withPrepended(project, this, false).stream()
+            .map(repository -> {
+                RemoteRepository mirror = selector.getMirror(repository);
+                return (mirror != null ? mirror : repository).getUrl();
+            })
+            .toList();
     }
 
     DefaultMirrorSelector mirrorSelector() {

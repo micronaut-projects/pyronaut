@@ -39,18 +39,21 @@ val commandVersions = tasks.register("commandVersions") {
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
     val metadata = libs.versions.graalvm.reachability.metadata
+    val command = project.version.toString()
     val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
     inputs.property("core", core)
     inputs.property("platform", platform)
     inputs.property("metadata", metadata)
+    inputs.property("command", command)
     outputs.dir(generated)
     doLast {
         val file = generated.get().file("io/micronaut/pyronaut/typescript/CommandVersions.java").asFile
         file.parentFile.mkdirs()
         file.writeText(
             "package io.micronaut.pyronaut.typescript;\n\n" +
-                "/** The versions of Micronaut this command was built with. Written by the build. */\n" +
+                "/** The version of this command, and the versions of Micronaut it was built with. Written by the build. */\n" +
                 "final class CommandVersions {\n" +
+                "    static final String COMMAND = \"${command}\";\n" +
                 "    static final String CORE = \"${core.get()}\";\n" +
                 "    static final String PLATFORM = \"${platform.get()}\";\n" +
                 "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n\n" +
