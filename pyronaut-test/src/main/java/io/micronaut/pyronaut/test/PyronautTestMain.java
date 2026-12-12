@@ -127,6 +127,9 @@ public final class PyronautTestMain implements Callable<Integer> {
     private static final String PYTEST_EVENTS_REPORT = "pytest.report.events";
     private static final String PYTEST_ARGS = "pytest.args";
     private static final int PYTEST_NO_TESTS_EXIT_CODE = 5;
+    private static final String TEST_EXECUTION_FAILED = "Test execution failed: ";
+    private static final String STDOUT = "stdout";
+    private static final String STDERR = "stderr";
     private static final String PYTEST_PRECONDITION_EXCEPTION = "io.micronaut.test.pytest.execution.PytestPreconditionException";
     private static final List<TestResourcesProperty> TEST_RESOURCES_PROPERTIES = List.of(
         new TestResourcesProperty("MICRONAUT_TEST_RESOURCES_SERVER_URI", "micronaut.test.resources.server.uri"),
@@ -198,14 +201,6 @@ public final class PyronautTestMain implements Callable<Integer> {
     }
 
     /**
-     * The report entry of a test that never ran, such as a pytest case the pytest arguments deselected.
-     */
-    private static JUnitReportWriter.TestResult skippedResult(TestIdentifier identifier, String reason) {
-        return new JUnitReportWriter.TestResult(TestProgressReporter.name(identifier),
-            JUnitReportWriter.Status.SKIPPED, reason == null ? "" : reason, "", "");
-    }
-
-    /**
      * Adds the classes of {@code --include-class} to the discovery request.
      *
      * @return false when one of them cannot be loaded, which is reported on the console
@@ -233,7 +228,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             System.err.println(e.getMessage());
             return 8;
         } catch (Exception e) {
-            System.err.println("Test execution failed: " + e.getMessage());
+            System.err.println(TEST_EXECUTION_FAILED + e.getMessage());
             return 7;
         }
         PyprojectModel model = project.model();
@@ -266,7 +261,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             return runTests(run, layout, reporter, previous);
         } catch (IOException e) {
             releaseConsole(capture, null);
-            console.println("Test execution failed: " + e.getMessage());
+            console.println(TEST_EXECUTION_FAILED + e.getMessage());
             return 7;
         } finally {
             releaseConsole(capture, null);
@@ -277,7 +272,7 @@ public final class PyronautTestMain implements Callable<Integer> {
     /**
      * Reads the project's model and resolves its layout and Python tests directory.
      */
-    private ResolvedProject resolveProject(Path root) throws Exception {
+    private ResolvedProject resolveProject(Path root) throws IOException {
         applyTestResourcesProperties(System.getenv());
         if (ExternalProjectLayout.isExternal(root)) {
             ExternalProjectLayout external = ExternalProjectLayout.read(root);
@@ -515,7 +510,7 @@ public final class PyronautTestMain implements Callable<Integer> {
             console.println(e.getMessage());
             return 8;
         }
-        console.println("Test execution failed: " + e.getMessage());
+        console.println(TEST_EXECUTION_FAILED + e.getMessage());
         return 7;
     }
 
@@ -1046,8 +1041,8 @@ public final class PyronautTestMain implements Callable<Integer> {
         if (capture == null || ConsoleCapture.active() != capture) {
             return;
         }
-        String stdout = capture.drainSession("stdout");
-        String stderr = capture.drainSession("stderr");
+        String stdout = capture.drainSession(STDOUT);
+        String stderr = capture.drainSession(STDERR);
         capture.close();
         if (reportsDir == null) {
             if (!stdout.isBlank()) {
@@ -1262,6 +1257,14 @@ public final class PyronautTestMain implements Callable<Integer> {
             }
         }
 
+        /**
+         * The report entry of a test that never ran, such as a pytest case the pytest arguments deselected.
+         */
+        private static JUnitReportWriter.TestResult skippedResult(TestIdentifier identifier, String reason) {
+            return new JUnitReportWriter.TestResult(TestProgressReporter.name(identifier),
+                JUnitReportWriter.Status.SKIPPED, reason == null ? "" : reason, "", "");
+        }
+
         @Override
         public void executionFinished(TestIdentifier identifier, org.junit.platform.engine.TestExecutionResult result) {
             if (!identifier.isTest()) {
@@ -1277,13 +1280,13 @@ public final class PyronautTestMain implements Callable<Integer> {
             };
             Map<String, StringBuilder> streams = published.getOrDefault(identifier, Map.of());
             StringBuilder stdout = new StringBuilder(streams.getOrDefault("log", new StringBuilder()));
-            stdout.append(streams.getOrDefault("stdout", new StringBuilder()));
-            StringBuilder stderr = new StringBuilder(streams.getOrDefault("stderr", new StringBuilder()));
+            stdout.append(streams.getOrDefault(STDOUT, new StringBuilder()));
+            StringBuilder stderr = new StringBuilder(streams.getOrDefault(STDERR, new StringBuilder()));
             // Java tests take whatever reached the console meanwhile;
             // pytest tests already attached theirs through the plugin.
             if (capture != null && TestProgressReporter.isJavaTest(identifier)) {
-                stdout.append(capture.drain("stdout"));
-                stderr.append(capture.drain("stderr"));
+                stdout.append(capture.drain(STDOUT));
+                stderr.append(capture.drain(STDERR));
             }
             Long startNanos = started.remove(identifier);
             testResults.add(new JUnitReportWriter.TestResult(
