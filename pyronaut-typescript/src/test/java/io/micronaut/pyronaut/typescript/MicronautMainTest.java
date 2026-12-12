@@ -412,6 +412,43 @@ class MicronautMainTest {
     }
 
     @Test
+    void twoCopiesWithLinksAreOnePackageOnlyWhereTheLinksLeadToTheSameCode() throws IOException {
+        // npm links a dependency installed from a directory: two copies that hold the same files load other code
+        // where their links lead to other code
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        Path applicationHelper = Files.createDirectories(directory.resolve("helpers/application"));
+        Path libraryHelper = Files.createDirectories(directory.resolve("helpers/library"));
+        Files.writeString(applicationHelper.resolve("index.js"), "export const helper = 'application';");
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'library';");
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\" }");
+            Files.writeString(copy.resolve("index.js"), "export * from 'helper';");
+        }
+        Files.createSymbolicLink(own.resolve("codec/node_modules/helper"), applicationHelper);
+        Path link = Files.createSymbolicLink(theirs.resolve("node_modules/helper"), libraryHelper);
+        for (String range : List.of("file:../codec-core-1.0.0.tgz", "codec-core-1.0.0.tgz")) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", range))), range);
+            assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+        }
+        // links to two directories that hold the same files are the same package
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'application';");
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // and so are links to one directory
+        Files.writeString(libraryHelper.resolve("index.js"), "export const helper = 'library';");
+        Files.delete(link);
+        Files.createSymbolicLink(link, applicationHelper);
+        assertEquals(List.of(own), MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+        // a link that leads nowhere is read as other code
+        Files.delete(link);
+        Files.createSymbolicLink(link, directory.resolve("helpers/removed"));
+        assertThrows(IllegalStateException.class, () -> MicronautMain.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
