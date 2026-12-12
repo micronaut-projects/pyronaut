@@ -3767,6 +3767,48 @@ mode = "jvm"
         self.assertEqual(str(native_run), run_command[0])
         self.assertIn("-Dmicronaut.test.resources.enabled=false", run_command)
 
+    def test_native_run_never_loads_the_test_resources_client_that_dev_and_test_load(self):
+        # The client serves the server a dev or test session owns: run, like a packaged application, never loads it,
+        # even with test resources enabled and the client in the development and test manifests (#511).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_run = root / "pyronaut-run"
+            for executable in (native_dev, native_run):
+                executable.write_text("", encoding="utf-8")
+                executable.chmod(0o755)
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            (project_dir / "pyproject.toml").write_text(
+                '[tool.pyronaut.toolchain]\ntype = "native"\n\n[tool.pyronaut.test-resources]\nenabled = true\n',
+                encoding="utf-8",
+            )
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: {"pyronaut-dev": native_dev, "pyronaut-run": native_run}.get(command_name),
+            ):
+                # run goes through the run launcher, as the CLI does; test through the dev launcher
+                command_lines = {
+                    "run": cli._pyronaut_run_native_command_line(  # noqa: SLF001
+                        "run",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                    "test": cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                        "test",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                }
+
+        client_classpath = "-Dpyronaut.dev.test.resources.client.classpath="
+        self.assertIsNotNone(command_lines["run"])
+        self.assertEqual(str(native_run), command_lines["run"][0])
+        self.assertFalse(any(value.startswith(client_classpath) for value in command_lines["run"]), command_lines["run"])
+        test_client = [value for value in command_lines["test"] if value.startswith(client_classpath)]
+        self.assertEqual(1, len(test_client), command_lines["test"])
+        self.assertIn("micronaut-test-resources-client-4.1.0.jar", test_client[0])
+
     def test_test_resources_client_stays_enabled_for_owned_server_and_direct_sources(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir) / "enabled"

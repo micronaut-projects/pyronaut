@@ -44,7 +44,7 @@ import java.util.Set;
 public final class DirectSourceDependencyResolver {
     private static final String HASH_FILE = "direct-source-declarations.sha256";
     private static final String LAUNCH_METADATA_FILE = "direct-source-launch.properties";
-    private static final String LAUNCH_CACHE_VERSION = "5-thin-test-resources-server";
+    private static final String LAUNCH_CACHE_VERSION = "6-test-resources-client-off-runtime";
     /** Micronaut's Python runtime, which Java direct sources never need. */
     private static final List<String> JAVA_SOURCE_EXCLUSIONS = List.of(
         "io.micronaut:micronaut-context-python",
@@ -317,10 +317,15 @@ public final class DirectSourceDependencyResolver {
         }
 
         PyprojectModel launchModel = baseModel;
+        boolean withTestResourcesClient = required;
         MavenClasspathResolver.ResolvedScopeDetails buildDetails = resolveScope(progress, InstallScope.BUILD, listener ->
             resolver.resolveScopeDetails(launchModel, InstallScope.BUILD, localRepository, false, false, listener));
+        // A direct-source dev or test launches from the runtime classpath, which never carries the Test Resources
+        // client; a launch that needs Test Resources (only dev and test are eligible) adds it.
         MavenClasspathResolver.ResolvedScopeDetails runtimeDetails = resolveScope(progress, InstallScope.RUNTIME, listener ->
-            resolver.resolveScopeDetails(launchModel, InstallScope.RUNTIME, localRepository, false, false, listener));
+            withTestResourcesClient
+                ? resolver.resolveRuntimeWithTestResourcesClientDetails(launchModel, localRepository, listener)
+                : resolver.resolveScopeDetails(launchModel, InstallScope.RUNTIME, localRepository, false, false, listener));
         MavenClasspathResolver.ResolvedScopeDetails testDetails = resolveScope(progress, InstallScope.TEST, listener ->
             resolver.resolveScopeDetails(launchModel, InstallScope.TEST, localRepository, false, false, listener));
         List<String> buildResult = classpathStrings(buildDetails);

@@ -11466,7 +11466,13 @@ def _pyronaut_dev_native_command_line(
         elif effective_classpath_command == "run":
             jvm_args.append("-Dmicronaut.control-panel.enabled=false")
         jvm_args = [*jvm_args, f"-Djava.class.path={classpath}"]
-        test_resources_client_classpath = _build_native_test_resources_client_classpath(project_dir, env_overrides)
+        # The Test Resources client serves the server a dev or test session owns; run and validate-config never
+        # load it, as the runtime classpath they launch from does not carry it.
+        test_resources_client_classpath = (
+            _build_native_test_resources_client_classpath(project_dir, env_overrides)
+            if effective_classpath_command in {"dev", "test"}
+            else ""
+        )
         if test_resources_client_classpath:
             jvm_args.append(f"-Dpyronaut.dev.test.resources.client.classpath={test_resources_client_classpath}")
         jvm_args.extend(_build_test_resources_jvm_args(env_overrides))
