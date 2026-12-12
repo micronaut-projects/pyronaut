@@ -40,6 +40,8 @@ final class VsCodeLaunchWriter {
      */
     static final int DEBUG_PYTHON_PORT = 4711;
     private static final Set<String> MANAGED_NAMES = Set.of(RUN_NAME, TEST_NAME);
+    // the launch setting that connects VS Code to a debug adapter server already listening on a port
+    private static final String DEBUG_SERVER = "debugServer";
 
     private final JsonMapper jsonMapper;
 
@@ -95,8 +97,8 @@ final class VsCodeLaunchWriter {
         Object port = DEBUG_PYTHON_PORT;
         for (Object candidate : configurations) {
             if (isNamed(candidate, Set.of(ATTACH_PYTHON_NAME)) && candidate instanceof Map<?, ?> existing
-                && isPort(existing.get("debugServer"))) {
-                port = existing.get("debugServer");
+                && isPort(existing.get(DEBUG_SERVER))) {
+                port = existing.get(DEBUG_SERVER);
             }
         }
         configurations.removeIf(candidate -> isNamed(candidate, Set.of(ATTACH_PYTHON_NAME)));
@@ -104,7 +106,7 @@ final class VsCodeLaunchWriter {
         attach.put("name", ATTACH_PYTHON_NAME);
         attach.put("type", "node");
         attach.put("request", "attach");
-        attach.put("debugServer", port);
+        attach.put(DEBUG_SERVER, port);
         configurations.add(attach);
         write(launchFile, launch, configurations);
     }
@@ -158,7 +160,7 @@ final class VsCodeLaunchWriter {
         if (value instanceof Number number) {
             return number.doubleValue() == number.intValue() && number.intValue() > 0 && number.intValue() < 65536;
         }
-        // VS Code also accepts a variable such as ${input:port}
+        // VS Code also accepts a variable in its place, an input variable naming the port for one
         return value instanceof String text && !text.isBlank();
     }
 
