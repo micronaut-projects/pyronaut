@@ -23,6 +23,7 @@ import ch.qos.logback.classic.filter.ThresholdFilter;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.ConsoleAppender;
+import ch.qos.logback.core.encoder.LayoutWrappingEncoder;
 import ch.qos.logback.core.FileAppender;
 import ch.qos.logback.core.rolling.FixedWindowRollingPolicy;
 import ch.qos.logback.core.rolling.RollingFileAppender;
@@ -422,11 +423,11 @@ public final class LogbackConfigurer {
 
     private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext lc, String pattern, String target) {
         // In development mode the console prints exceptions raised in Python with their Python frames first.
-        PatternLayoutEncoder ple = DevelopmentStackTraces.consoleEncoder(lc, pattern);
+        LayoutWrappingEncoder<ILoggingEvent> encoder = DevelopmentStackTraces.consoleEncoder(lc, pattern);
 
         ConsoleAppender<ILoggingEvent> consoleAppender = new ConsoleAppender<>();
         consoleAppender.setTarget(target);
-        consoleAppender.setEncoder(ple);
+        consoleAppender.setEncoder(encoder);
         consoleAppender.setContext(lc);
         consoleAppender.start();
 

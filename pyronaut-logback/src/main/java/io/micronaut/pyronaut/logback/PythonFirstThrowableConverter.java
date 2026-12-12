@@ -107,7 +107,7 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         if (frames == null) {
             return;
         }
-        int commonFrames = Math.max(0, Math.min(throwable.getCommonFrames(), frames.length));
+        int commonFrames = Math.clamp(throwable.getCommonFrames(), 0, frames.length);
         int ownFrames = frames.length - commonFrames;
         List<StackTraceElementProxy> hostFrames = new ArrayList<>(ownFrames);
         for (int i = 0; i < ownFrames; i++) {
@@ -163,7 +163,7 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         Path file;
         try {
             file = Path.of(fileName);
-        } catch (InvalidPathException e) {
+        } catch (InvalidPathException _) {
             return element;
         }
         if (!file.isAbsolute()) {
@@ -237,7 +237,7 @@ final class PythonFirstThrowableConverter extends ThrowableProxyConverter {
         }
         try {
             return Path.of(directory);
-        } catch (InvalidPathException e) {
+        } catch (InvalidPathException _) {
             return null;
         }
     }

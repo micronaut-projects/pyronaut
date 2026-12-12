@@ -18,7 +18,10 @@ package io.micronaut.pyronaut.logback;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
-import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
+import ch.qos.logback.classic.PatternLayout;
+import ch.qos.logback.core.encoder.Encoder;
+import ch.qos.logback.core.encoder.LayoutWrappingEncoder;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.LoggingEvent;
 import ch.qos.logback.core.ConsoleAppender;
 import org.junit.jupiter.api.AfterEach;
@@ -110,15 +113,48 @@ class DevelopmentStackTracesTest {
     }
 
     @Test
+    void developmentConsoleStartsEachConverterOnce() {
+        System.setProperty(ENVIRONMENTS, "dev");
+        Map<String, String> registry = new java.util.HashMap<>();
+        registry.put("started", CountingConverter.class.getName());
+        context.putObject(ch.qos.logback.core.CoreConstants.PATTERN_RULE_REGISTRY, registry);
+        CountingConverter.STARTS.set(0);
+
+        LayoutWrappingEncoder<ILoggingEvent> encoder = DevelopmentStackTraces.consoleEncoder(context, "%started %msg%n");
+
+        assertEquals("%started %msg%n", pattern(encoder));
+        // a PatternLayoutEncoder would compile and start a first layout, then discard it
+        assertEquals(1, CountingConverter.STARTS.get());
+    }
+
+    /**
+     * A converter that counts how often a layout starts it.
+     */
+    public static final class CountingConverter extends ch.qos.logback.classic.pattern.ClassicConverter {
+        static final java.util.concurrent.atomic.AtomicInteger STARTS = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void start() {
+            STARTS.incrementAndGet();
+            super.start();
+        }
+
+        @Override
+        public String convert(ILoggingEvent event) {
+            return "";
+        }
+    }
+
+    @Test
     void productionConsoleIsUnchanged() {
         System.setProperty(ENVIRONMENTS, "prod");
 
         PyronautLauncherLogging.initializeApplicationDefaults(context, null);
 
-        PatternLayoutEncoder encoder = rootEncoder();
+        LayoutWrappingEncoder<ILoggingEvent> encoder = rootEncoder();
         assertEquals(
             "%cyan(%d{yyyy-MM-dd HH:mm:ss.SSS}) %gray([%level]) %magenta(%logger{36}): %msg%n",
-            encoder.getPattern()
+            pattern(encoder)
         );
         assertTrue(logRequestFailure().contains("\tat io.micronaut.http.server.RouteExecutor.handle(RouteExecutor.java:411)"));
     }
@@ -138,10 +174,10 @@ class DevelopmentStackTracesTest {
                 "root", Map.of("level", "INFO", "handlers", java.util.List.of("console", "file"))
             ));
             Logger root = shared.getLogger(Logger.ROOT_LOGGER_NAME);
-            PatternLayoutEncoder console = (PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("console")).getEncoder();
-            PatternLayoutEncoder file = (PatternLayoutEncoder) ((ch.qos.logback.core.FileAppender<?>) root.getAppender("file")).getEncoder();
-            assertEquals("%msg%n", console.getPattern());
-            assertEquals("%msg%n", file.getPattern());
+            LayoutWrappingEncoder<ILoggingEvent> console = encoder(((ConsoleAppender<ILoggingEvent>) root.getAppender("console")).getEncoder());
+            LayoutWrappingEncoder<ILoggingEvent> file = encoder(((ch.qos.logback.core.FileAppender<ILoggingEvent>) root.getAppender("file")).getEncoder());
+            assertEquals("%msg%n", pattern(console));
+            assertEquals("%msg%n", pattern(file));
             String consoleOutput = encodeRequestFailure(console, shared);
             assertTrue(consoleOutput.contains("\t... 5 framework frames"), consoleOutput);
             String fileOutput = encodeRequestFailure(file, shared);
@@ -171,13 +207,13 @@ class DevelopmentStackTracesTest {
             ));
             Logger root = shared.getLogger(Logger.ROOT_LOGGER_NAME);
 
-            String shortTrace = encodeRequestFailure((PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("short")).getEncoder(), shared);
+            String shortTrace = encodeRequestFailure(encoder(((ConsoleAppender<ILoggingEvent>) root.getAppender("short")).getEncoder()), shared);
             // %ex{short}: the first frame of the exception, printed once, with no frames reordered or collapsed
             assertEquals(1, shortTrace.split("IllegalStateException: Request failed", -1).length - 1, shortTrace);
             assertTrue(shortTrace.contains("\tat io.micronaut.http.server.RouteExecutor.handle(RouteExecutor.java:411)"), shortTrace);
             assertFalse(shortTrace.contains("framework frames"), shortTrace);
 
-            String noTrace = encodeRequestFailure((PatternLayoutEncoder) ((ConsoleAppender<?>) root.getAppender("none")).getEncoder(), shared);
+            String noTrace = encodeRequestFailure(encoder(((ConsoleAppender<ILoggingEvent>) root.getAppender("none")).getEncoder()), shared);
             assertEquals("Unexpected error", noTrace.strip(), noTrace);
         } finally {
             shared.reset();
@@ -185,7 +221,7 @@ class DevelopmentStackTracesTest {
         }
     }
 
-    private String encodeRequestFailure(PatternLayoutEncoder encoder, LoggerContext loggerContext) {
+    private String encodeRequestFailure(LayoutWrappingEncoder<ILoggingEvent> encoder, LoggerContext loggerContext) {
         Logger logger = loggerContext.getLogger("petclinic.owners");
         LoggingEvent event = new LoggingEvent(
             Logger.class.getName(),
@@ -214,11 +250,19 @@ class DevelopmentStackTracesTest {
         return new String(rootEncoder().encode(event), StandardCharsets.UTF_8);
     }
 
-    private PatternLayoutEncoder rootEncoder() {
-        ConsoleAppender<?> appender = (ConsoleAppender<?>) context.getLogger(Logger.ROOT_LOGGER_NAME)
+    private LayoutWrappingEncoder<ILoggingEvent> rootEncoder() {
+        ConsoleAppender<ILoggingEvent> appender = (ConsoleAppender<ILoggingEvent>) context.getLogger(Logger.ROOT_LOGGER_NAME)
             .iteratorForAppenders()
             .next();
-        return (PatternLayoutEncoder) appender.getEncoder();
+        return encoder(appender.getEncoder());
+    }
+
+    private static LayoutWrappingEncoder<ILoggingEvent> encoder(Encoder<ILoggingEvent> encoder) {
+        return (LayoutWrappingEncoder<ILoggingEvent>) encoder;
+    }
+
+    private static String pattern(LayoutWrappingEncoder<ILoggingEvent> encoder) {
+        return ((PatternLayout) encoder.getLayout()).getPattern();
     }
 
     private static boolean enabled(Map<String, String> properties, Map<String, String> environment) {

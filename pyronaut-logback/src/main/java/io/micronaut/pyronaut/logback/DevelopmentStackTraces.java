@@ -21,12 +21,13 @@ import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
 import ch.qos.logback.classic.pattern.EnsureExceptionHandling;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Context;
+import ch.qos.logback.core.encoder.LayoutWrappingEncoder;
 import ch.qos.logback.core.pattern.Converter;
 import ch.qos.logback.core.pattern.ConverterUtil;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 /**
@@ -60,10 +61,23 @@ final class DevelopmentStackTraces {
      * @param pattern The pattern
      * @return The encoder
      */
-    static PatternLayoutEncoder consoleEncoder(LoggerContext context, String pattern) {
-        PatternLayoutEncoder encoder = isEnabled() ? new DevelopmentEncoder() : new PatternLayoutEncoder();
+    static LayoutWrappingEncoder<ILoggingEvent> consoleEncoder(LoggerContext context, String pattern) {
+        if (!isEnabled()) {
+            PatternLayoutEncoder encoder = new PatternLayoutEncoder();
+            encoder.setContext(context);
+            encoder.setPattern(pattern);
+            encoder.start();
+            return encoder;
+        }
+        // the layout is built here, once: a PatternLayoutEncoder would start a layout of its own first
+        PatternLayout layout = new PatternLayout();
+        layout.setContext(context);
+        layout.setPattern(pattern);
+        layout.setPostCompileProcessor(new PythonFirstExceptionHandling());
+        layout.start();
+        LayoutWrappingEncoder<ILoggingEvent> encoder = new LayoutWrappingEncoder<>();
         encoder.setContext(context);
-        encoder.setPattern(pattern);
+        encoder.setLayout(layout);
         encoder.start();
         return encoder;
     }
@@ -72,7 +86,7 @@ final class DevelopmentStackTraces {
         return isEnabled(System::getProperty, System::getenv);
     }
 
-    static boolean isEnabled(Function<String, @Nullable String> properties, Function<String, @Nullable String> environment) {
+    static boolean isEnabled(UnaryOperator<@Nullable String> properties, UnaryOperator<@Nullable String> environment) {
         String configured = firstNonBlank(properties.apply(COLLAPSE_PROPERTY), environment.apply(COLLAPSE_ENVIRONMENT));
         if (configured != null) {
             return Boolean.parseBoolean(configured.trim());
@@ -85,23 +99,11 @@ final class DevelopmentStackTraces {
             .anyMatch(DEVELOPMENT_ENVIRONMENT::equals);
     }
 
-    /**
-     * A pattern encoder whose layout prints exceptions with {@link PythonFirstThrowableConverter}
-     * where Logback would add its own throwable conversion.
-     */
-    private static final class DevelopmentEncoder extends PatternLayoutEncoder {
-        @Override
-        public void start() {
-            super.start();
-            PatternLayout patternLayout = new PatternLayout();
-            patternLayout.setContext(context);
-            patternLayout.setPattern(getPattern());
-            patternLayout.setOutputPatternAsHeader(outputPatternAsHeader);
-            patternLayout.setPostCompileProcessor(new PythonFirstExceptionHandling());
-            patternLayout.start();
-            layout.stop();
-            layout = patternLayout;
+    private static @Nullable String firstNonBlank(@Nullable String first, @Nullable String second) {
+        if (first != null && !first.isBlank()) {
+            return first;
         }
+        return second == null || second.isBlank() ? null : second;
     }
 
     /**
@@ -118,12 +120,5 @@ final class DevelopmentStackTraces {
                 super.process(context, head);
             }
         }
-    }
-
-    private static @Nullable String firstNonBlank(@Nullable String first, @Nullable String second) {
-        if (first != null && !first.isBlank()) {
-            return first;
-        }
-        return second == null || second.isBlank() ? null : second;
     }
 }

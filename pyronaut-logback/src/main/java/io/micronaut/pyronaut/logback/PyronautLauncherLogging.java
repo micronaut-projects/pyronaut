@@ -23,6 +23,7 @@ import ch.qos.logback.core.spi.FilterReply;
 import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.ConsoleAppender;
+import ch.qos.logback.core.encoder.Encoder;
 import io.micronaut.core.annotation.Internal;
 import org.slf4j.ILoggerFactory;
 import org.slf4j.LoggerFactory;
@@ -216,7 +217,7 @@ public final class PyronautLauncherLogging {
         return createConsoleAppender(loggerContext, encoder);
     }
 
-    private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext loggerContext, PatternLayoutEncoder encoder) {
+    private static ConsoleAppender<ILoggingEvent> createConsoleAppender(LoggerContext loggerContext, Encoder<ILoggingEvent> encoder) {
         ConsoleAppender<ILoggingEvent> appender = new ConsoleAppender<>();
         appender.setContext(loggerContext);
         appender.setName(CONSOLE_APPENDER_NAME);
