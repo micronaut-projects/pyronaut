@@ -202,6 +202,9 @@ final class CreateCommand {
                 .idea/
                 """, StandardCharsets.UTF_8);
             Files.writeString(directory.resolve(Project.FILE_NAME), packageJson(request.name(), minimal), StandardCharsets.UTF_8);
+            // the features the project was created with, as Launch lists them: `micronaut add tests` reads them
+            Files.writeString(directory.resolve(AddCommand.FEATURES_FILE), "sourceLanguage: typescript\nfeatures: [" + (minimal ? MINIMAL : "") + "]\n",
+                StandardCharsets.UTF_8);
             writeConfiguration(directory, request.name());
             if (minimal) {
                 writeMinimalSources(directory);

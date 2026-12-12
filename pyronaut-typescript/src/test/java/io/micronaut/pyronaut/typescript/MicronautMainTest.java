@@ -17,10 +17,12 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.resolve.InstallScope;
 import io.micronaut.pyronaut.resolve.ProjectDependencies;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -28,6 +30,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -577,6 +582,218 @@ class MicronautMainTest {
         for (String path : List.of("../../outside", "a/b", "..", "1.0/../..", "1:2")) {
             assertThrows(IllegalArgumentException.class, () -> MicronautMain.metadataVersion(path), path);
         }
+    }
+    @Test
+    void theOutputIsKeptForTheOptionsTheCompilerIsToldOfNotForAnEditSinceTheyWereRead(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"notes\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false}}}");
+        Project project = Project.load(directory);
+        List<String> read = ProcessorOptions.of(project.resourceRoots());
+        Path state = Files.createDirectories(project.state().resolve("classes").resolve("dev-typescript-work"));
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", List.of(state), read);
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+
+        // edited after the options were read for the compiler: the output stays for the options it was told of
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", List.of(state), read);
+        assertTrue(Files.isRegularFile(state.resolve("state")));
+        List<String> now = ProcessorOptions.of(project.resourceRoots());
+        assertNotEquals(read, now, "the edit switches other options on");
+        // and the compiler is told of those that were read, which the output was kept for
+        List<String> told = project.sourceOptions(true, read);
+        assertTrue(told.containsAll(read));
+        assertFalse(told.containsAll(now), told.toString());
+    }
+
+
+    @Test
+    void outputCompiledWithOtherSecurityOptionsIsCompiledAnew(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), "{ \"name\": \"notes\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Path configuration = Files.createDirectories(directory.resolve("resources")).resolve("application.json");
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false}}}");
+        Project project = Project.load(directory);
+        Path classes = project.classes("dev");
+        Path state = classes.resolveSibling("dev-typescript-work");
+        List<Path> outputs = List.of(classes, state);
+
+        Files.createDirectories(classes);
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+        // the first time there is no saying what the output was compiled with
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertFalse(Files.exists(classes));
+        assertFalse(Files.exists(state));
+
+        Files.writeString(Files.createDirectories(state).resolve("state"), "compiled");
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertTrue(Files.isRegularFile(state.resolve("state")), "the same options keep what was compiled");
+        // a setting that javac takes as no option, and that no processor is told of, changes nothing
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": false, \"basic-auth\": {\"enabled\": true}}}}");
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertTrue(Files.isRegularFile(state.resolve("state")));
+
+        Files.writeString(configuration, "{\"micronaut\": {\"security\": {\"enabled\": true}}}");
+        MicronautMain.forgetOutputOfOtherOptions(project, "dev", outputs);
+        assertFalse(Files.exists(state), "security switched on is compiled anew");
+    }
+    @Test
+    void theClassesOfLogbackAreThoseOfWhatItsConfigurationIncludesFromAJarAndFromTheProject(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <include resource="logging/appenders.xml"/>
+                <include file="logging/local.xml"/>
+                <include file="../outside.xml"/>
+            </configuration>
+            """);
+        // a file the project has outside the class path, in UTF-16
+        Files.write(Files.createDirectories(project.resolve("logging")).resolve("local.xml"), """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <included><appender name="LOCAL" class="com.example.LocalAppender"/></included>
+            """.getBytes(StandardCharsets.UTF_16));
+        Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        // a resource of a jar, which includes another of its own
+        Path jar = directory.resolve("logging.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logging/appenders.xml"));
+            zip.write("<included><include resource=\"logging/encoders.xml\"/><appender name=\"A\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
+            zip.putNextEntry(new ZipEntry("logging/encoders.xml"));
+            zip.write("<included><encoder class=\"ch.qos.logback.classic.encoder.JsonEncoder\"/></included>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources, jar), project);
+        assertEquals(Set.of("com.example.LocalAppender", "com.example.JarAppender", "ch.qos.logback.classic.encoder.JsonEncoder"),
+            logged.classes());
+        // the jar has no metadata of its own: what is included of it, at any depth, is a resource of the image
+        assertEquals(Set.of("logback.xml", "logging/appenders.xml", "logging/encoders.xml"), logged.resources());
+    }
+
+    @Test
+    void aFileOfLogbackThatALinkOfTheProjectLeadsOutOfItToIsNotRead(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"logging/linked.xml\"/></configuration>");
+        Path outside = Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        try {
+            Files.createSymbolicLink(Files.createDirectories(project.resolve("logging")).resolve("linked.xml"), outside);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+
+        assertEquals(Set.of(), MicronautMain.logged(List.of(resources), project).classes());
+    }
+
+    @Test
+    void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // a fixture no configuration includes, larger than a configuration can be
+        Files.write(Files.createDirectories(resources.resolve("fixtures")).resolve("logback-export.xml"), new byte[2 * 1024 * 1024]);
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources), project);
+
+        assertEquals(Set.of("com.example.Appender"), logged.classes());
+        assertEquals(Set.of("logback.xml"), logged.resources());
+    }
+
+    @Test
+    void theConfigurationOfLogbackForTestsThatAJarAloneHasIsReadBesideTheProjectsOwn(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        // the class path's only logback-test.xml, which Logback reads before logback.xml
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logback-test.xml"));
+            zip.write("<configuration><encoder class=\"com.example.LibraryEncoder\"/></configuration>".getBytes(StandardCharsets.UTF_8));
+        }
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources, jar), project);
+
+        assertEquals(Set.of("com.example.Appender", "com.example.LibraryEncoder"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logback-test.xml"), logged.resources());
+    }
+
+    @Test
+    void aConfigurationOfLogbackThatLogbackDoesNotStartWithDoesNotStopTheBuildWhereItCannotBeRead(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        // Logback starts with logback-test.xml, and logback.xml is larger than a configuration can be
+        Files.writeString(resources.resolve("logback-test.xml"), "<configuration><appender name=\"A\" class=\"com.example.TestAppender\"/></configuration>");
+        Files.write(resources.resolve("logback.xml"), new byte[2 * 1024 * 1024]);
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources), project);
+
+        assertEquals(Set.of("com.example.TestAppender"), logged.classes());
+        assertEquals(Set.of("logback-test.xml"), logged.resources());
+
+        // and one it includes, that cannot be read either, is left out with it
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"large.xml\"/><appender name=\"B\" class=\"com.example.Unread\"/></configuration>");
+        Files.write(project.resolve("large.xml"), new byte[2 * 1024 * 1024]);
+        assertEquals(Set.of("com.example.TestAppender"), MicronautMain.logged(List.of(resources), project).classes());
+
+        // where Logback starts with it, a configuration that cannot be read stops the build
+        Files.delete(resources.resolve("logback-test.xml"));
+        assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources), project));
+    }
+
+    @Test
+    void aConfigurationOfLogbackIsTheFirstOfItsNameOnTheClassPathAndWhatIsNoneIsPassedBy(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        // a directory without the configuration, a file that is no jar, and a jar with a directory of its name
+        Path empty = Files.createDirectories(directory.resolve("empty"));
+        Path notes = Files.writeString(directory.resolve("notes.txt"), "no jar");
+        Path folders = directory.resolve("folders.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(folders))) {
+            zip.putNextEntry(new ZipEntry("logback.xml/"));
+        }
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <include file="logging/missing.xml"/>
+                <include file="logging"/>
+                <include resource="logging/missing.xml"/>
+                <appender name="A" class="com.example.First"/>
+            </configuration>
+            """);
+        Files.createDirectories(project.resolve("logging"));
+        // a later one of the same name is not read
+        Path later = Files.createDirectories(directory.resolve("later"));
+        Files.writeString(later.resolve("logback.xml"), "<configuration><appender name=\"B\" class=\"com.example.Later\"/></configuration>");
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(empty, notes, folders, resources, later), project);
+
+        assertEquals(Set.of("com.example.First"), logged.classes());
+        assertEquals(Set.of("logback.xml"), logged.resources());
+        assertEquals(new MicronautMain.Logged(Set.of(), Set.of()), MicronautMain.logged(List.of(empty), project));
+    }
+
+    @Test
+    void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefusedInADirectoryAsWell(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include file=\"large.xml\"/></configuration>");
+        Files.write(project.resolve("large.xml"), new byte[2 * 1024 * 1024]);
+
+        IOException refused = assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources), project));
+        assertTrue(refused.getMessage().contains("large.xml"), refused.getMessage());
+    }
+
+    @Test
+    void aConfigurationOfLogbackLargerThanAConfigurationCanBeIsRefused(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include resource=\"logging/large.xml\"/></configuration>");
+        Path jar = directory.resolve("large.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logging/large.xml"));
+            zip.write(new byte[2 * 1024 * 1024]);
+        }
+
+        IOException refused = assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources, jar), project));
+        assertTrue(refused.getMessage().contains("logging/large.xml"), refused.getMessage());
     }
 
     @Test

@@ -30,6 +30,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -51,6 +52,12 @@ final class AddCommand {
 
     static final String FEATURES_FILE = "micronaut-cli.yml";
 
+    /**
+     * What is added to a project that was created with no tests, in place of a feature: what Launch writes for the
+     * tests of a project with the same features.
+     */
+    static final String TESTS = "tests";
+
     private static final String PREFIX = "micronaut: ";
     private static final String BEFORE = "before";
     private static final String AFTER = "after";
@@ -64,10 +71,14 @@ final class AddCommand {
           What the project has already is left as it is. `micronaut create --list-features` lists
           the features there are.
 
+          `micronaut add tests` gives a project that was created with --minimal its tests: the
+          scripts, Vitest, and what its features need for testing.
+
           --dry-run             Says what would be added, and changes nothing
           --project-dir <dir>   The project, the working directory by default
         """;
-    private static final Pattern FEATURES = Pattern.compile("(?m)^features:\\s*\\[([^\\]]*)]\\s*$");
+    // to the end of its line and not past it: the line break stays where the list is written again
+    private static final Pattern FEATURES = Pattern.compile("(?m)^features:\\s*\\[([^\\]]*)][ \\t]*$");
 
     private AddCommand() {
     }
@@ -99,7 +110,10 @@ final class AddCommand {
             System.err.println(PREFIX + e.getMessage());
             return 8;
         }
-        List<String> features = arguments.features();
+        List<String> features = new ArrayList<>(arguments.features());
+        if (features.remove(TESTS)) {
+            return addTests(root, project, current, features, arguments.dryRun());
+        }
         List<String> added = features.stream().filter(feature -> !current.contains(feature)).distinct().toList();
         features.stream().filter(current::contains).forEach(feature -> System.out.println("the project has " + feature + " already"));
         if (added.isEmpty()) {
@@ -112,11 +126,34 @@ final class AddCommand {
         }
         String launch = System.getenv(CreateCommand.LAUNCH);
         if (launch == null || launch.isBlank()) {
-            System.err.println(PREFIX + "a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
-                + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
-            return 8;
+            return noLaunch();
         }
         return add(launch, root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
+    }
+
+    // `micronaut add tests`: what Launch writes for the tests of a project with the same features
+    private static int addTests(Path root, Project project, List<String> current, List<String> features, boolean dryRun) throws IOException, InterruptedException {
+        if (!features.isEmpty()) {
+            System.err.println(PREFIX + "`" + TESTS + "` is added by itself, and the features after it: " + String.join(", ", features));
+            return 2;
+        }
+        if (!current.contains(CreateCommand.MINIMAL)) {
+            System.out.println("the project has its tests already: only one that was created with --minimal has none");
+            return 0;
+        }
+        String launch = System.getenv(CreateCommand.LAUNCH);
+        boolean withoutLaunch = launch == null || launch.isBlank();
+        // a project the command created with --minimal by itself is given the tests the command writes by itself
+        if (withoutLaunch && !current.equals(List.of(CreateCommand.MINIMAL))) {
+            return noLaunch();
+        }
+        return addTests(withoutLaunch ? null : launch, root, safeProjectLaunchName(project.name()), current, dryRun);
+    }
+
+    private static int noLaunch() {
+        System.err.println(PREFIX + "a feature is what Micronaut Launch says it is, and no release of Launch writes a project in TypeScript yet. "
+            + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
+        return 8;
     }
 
     // The features the project lists in its micronaut-cli.yml
@@ -138,26 +175,54 @@ final class AddCommand {
 
     // Has Launch write the project without the features and with them, and adds to the project what the second has
     static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
+        List<String> wanted = new ArrayList<>(current);
+        wanted.addAll(added);
+        return add(root, name, added, dryRun, file -> true, work -> launchBoth(launch, work, name, current, wanted, added));
+    }
+
+    /**
+     * Gives a project that was created with no tests what Launch writes for the tests of a project with the same
+     * features, or where Launch is not named and the project was created with nothing but --minimal, the tests the
+     * command writes by itself.
+     *
+     * @param launch  the mn command of Launch, or null for none
+     * @param root    the project
+     * @param name    the name Launch writes the project by
+     * @param current the features the project lists
+     * @param dryRun  whether nothing is to be written
+     * @return the exit status
+     */
+    static int addTests(String launch, Path root, String name, List<String> current, boolean dryRun) throws IOException, InterruptedException {
+        // the project Launch writes with the same features and its tests is the one that is not minimal
+        List<String> wanted = new ArrayList<>(current);
+        wanted.remove(CreateCommand.MINIMAL);
+        List<String> named = List.of(TESTS);
+        // of a project that is not minimal the tests are what package.json says of them: its other sources are an
+        // example the project did not ask for, and the configuration of an editor is written by `micronaut sync`
+        Predicate<String> taken = file -> file.equals(Project.FILE_NAME) || file.equals(FEATURES_FILE);
+        if (launch == null) {
+            return add(root, name, named, dryRun, taken, work -> offlineStarters(work, name));
+        }
+        return add(root, name, named, dryRun, taken, work -> launchBoth(launch, work, name, current, wanted, named));
+    }
+
+    // Writes the two projects into a directory of their own, and adds to the project what the second has
+    private static int add(Path root, String name, List<String> named, boolean dryRun, Predicate<String> taken, Writer writer) throws IOException, InterruptedException {
         Path work = privateTempDirectory("micronaut-add");
         boolean preserveConflictWork = false;
         try {
-            List<String> wanted = new ArrayList<>(current);
-            wanted.addAll(added);
-            int status = launch(launch, work.resolve(BEFORE), name, current, List.of());
-            if (status == 0) {
-                status = launch(launch, work.resolve(AFTER), name, wanted, added);
-            }
+            int status = writer.write(work);
             if (status != 0) {
                 return status;
             }
             Path written = work.resolve(AFTER).resolve(name);
-            Result result = merge(root, work.resolve(BEFORE).resolve(name), written, dryRun);
+            Result result = merge(root, work.resolve(BEFORE).resolve(name), written, dryRun, taken);
             String tense = dryRun ? "would be " : "";
             result.done().forEach(line -> System.out.println(line.replace("{}", tense)));
             result.left().forEach(line -> System.out.println("not added: " + line));
             if (!result.left().isEmpty() && !dryRun) {
                 preserveConflictWork = true;
-                System.out.println("What Launch writes with " + String.join(", ", added) + " is in " + written);
+                System.out.println("What Launch writes with " + String.join(", ", named) + " is in " + written);
             }
             if (!dryRun && !result.done().isEmpty()) {
                 System.out.println();
@@ -170,6 +235,20 @@ final class AddCommand {
                 deleteRecursively(work);
             }
         }
+    }
+
+    // Has Launch write the project with the features it has, and then with the ones added as well
+    private static int launchBoth(String launch, Path work, String name, List<String> current, List<String> wanted, List<String> added)
+        throws IOException, InterruptedException {
+        int status = launch(launch, work.resolve(BEFORE), name, current, List.of());
+        return status == 0 ? launch(launch, work.resolve(AFTER), name, wanted, added) : status;
+    }
+
+    // The project the command writes by itself with --minimal, and without it
+    private static int offlineStarters(Path work, String name) throws IOException {
+        CreateCommand.createOfflineStarter(work.resolve(BEFORE).resolve(name), CreateCommand.Request.parse(List.of(name, "--minimal")));
+        CreateCommand.createOfflineStarter(work.resolve(AFTER).resolve(name), CreateCommand.Request.parse(List.of(name)));
+        return 0;
     }
 
     private static String safeProjectLaunchName(String rawName) {
@@ -220,13 +299,27 @@ final class AddCommand {
      * @return what was added, and what could not be
      */
     static Result merge(Path project, Path before, Path after, boolean dryRun) throws IOException {
+        return merge(project, before, after, dryRun, file -> true);
+    }
+
+    /**
+     * Adds to a project what one project of Launch has and another has not, of some of its files.
+     *
+     * @param project the project
+     * @param before  what Launch writes with the features the project has
+     * @param after   what Launch writes with the new features as well
+     * @param dryRun  whether nothing is to be written
+     * @param taken   which files are added to, each by its path in the project with forward slashes
+     * @return what was added, and what could not be
+     */
+    static Result merge(Path project, Path before, Path after, boolean dryRun, Predicate<String> taken) throws IOException {
         List<Path> files;
         try (Stream<Path> walked = Files.walk(after)) {
             // a link is not followed: what is written is what Launch wrote, in the project
             files = walked.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)).map(after::relativize)
                 .sorted(Comparator.comparing(Path::toString)).toList();
         }
-        FileMerge merge = new FileMerge(project, before, after);
+        FileMerge merge = new FileMerge(project, before, after, taken);
         for (Path file : files) {
             merge.add(file);
         }
@@ -309,6 +402,12 @@ final class AddCommand {
         return Files.createTempDirectory(prefix); // NOSONAR the temporary directory of a Windows user is the user's
     }
 
+    // Writes the project of Launch before the features and the one after them into a directory
+    @FunctionalInterface
+    private interface Writer {
+        int write(Path work) throws IOException, InterruptedException;
+    }
+
     /**
      * What a merge did.
      *
@@ -365,20 +464,22 @@ final class AddCommand {
         private final Path project;
         private final Path before;
         private final Path after;
+        private final Predicate<String> taken;
         private final List<String> done = new ArrayList<>();
         private final List<String> left = new ArrayList<>();
         private final Map<Path, byte[]> stagedWrites = new LinkedHashMap<>();
 
-        FileMerge(Path project, Path before, Path after) {
+        FileMerge(Path project, Path before, Path after, Predicate<String> taken) {
             this.project = project;
             this.before = before;
             this.after = after;
+            this.taken = taken;
         }
 
         // Stages what the project is to have of a file of the second project of Launch, by its path in it
         void add(Path file) throws IOException {
             String name = file.toString().replace('\\', '/');
-            if (name.equals(LAUNCH_LOG)) {
+            if (name.equals(LAUNCH_LOG) || !taken.test(name)) {
                 return;
             }
             Path target = project.resolve(file);

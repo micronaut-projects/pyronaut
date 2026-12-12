@@ -24,6 +24,7 @@ import io.micronaut.pyronaut.resolve.InstallScope;
 import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
+import io.micronaut.pyronaut.nativemetadata.NativeLogback;
 import io.micronaut.pyronaut.nativemetadata.NativeResources;
 import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
@@ -45,8 +46,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -89,6 +92,9 @@ public final class MicronautMain {
     // nor this: a library the project depends on was compiled again under a running launcher
     private static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
+    // how large a configuration of Logback that is read for a native executable can be, and how many it includes
+    private static final int MAX_LOGBACK_CONFIGURATION_BYTES = 1024 * 1024;
+    private static final int MAX_LOGBACK_CONFIGURATIONS = 1024;
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     private static final String LIBRARY_FORMAT = TypeScriptProject.LIBRARY.value();
@@ -98,6 +104,12 @@ public final class MicronautMain {
     private static final String DOCKERFILE = "Dockerfile";
     // the jar of the inspector: org.graalvm.polyglot:inspect, which the guide names, is a POM that stands for it
     private static final String INSPECTOR = "org.graalvm.tools:chromeinspector-tool";
+    // what counts the lines an engine runs
+    private static final String COVERAGE_TOOL = "org.graalvm.tools:coverage-tool";
+    private static final String COVERAGE = "coverage";
+    // the names a test file of the project ends with
+    private static final String TEST_SUFFIX = ".test.ts";
+    private static final String SPEC_SUFFIX = ".spec.ts";
     private static final String BUILD = "build";
     private static final String RUNTIME = "runtime";
     private static final String ERROR_PREFIX = "micronaut: ";
@@ -122,10 +134,12 @@ public final class MicronautMain {
                     docker-jvm a container image of it, or with --format native an executable
           run       Compiles the sources and runs the application
           dev       Runs the application in development mode: an edit is compiled and served
-          test      Runs the test files of the test directory; --watch, or -t, runs them again after
-                    each edit and serves a page of their results. A test file, a directory of them
-                    or a pattern of their names after the command runs those files alone, and
-                    --name <pattern> the tests whose name matches, as vitest -t does
+          test      Runs the test files of the test directory; --watch, or -t, runs after each edit
+                    the tests whose sources reach what changed, or with --all every test, and
+                    serves a page of their results. A test file, a directory of them or a pattern
+                    of their names after the command runs those files alone, and --name <pattern>
+                    the tests whose name matches, as vitest -t does. --coverage says which lines
+                    of the sources the tests ran, and writes coverage/lcov.info
           clean     Removes what the command wrote
 
           --project-dir <dir>        The project, the working directory by default
@@ -914,10 +928,20 @@ public final class MicronautMain {
     // The resources of the project, which an image has only where it is told of them, as the build plugins of
     // GraalVM tell it: the files of every directory of the class path, but for the classes, for what Micronaut
     // includes in every image of itself and for what configures the image. The configuration that names them is
-    // written among what the command keeps for the project, and its directory is returned.
+    // written among what the command keeps for the project, and its directory is returned. With it is written which
+    // classes a configuration of Logback among those resources names, which Logback makes by reflection.
     private Path imageResources(List<Path> classpath, List<Path> libraryJars) throws IOException {
         Path directory = project.state().resolve("native").resolve("resources");
-        write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(imageResourceNames(classpath, libraryJars)));
+        Logged logged = logged(classpath, project.directory());
+        // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
+        Set<String> resources = new TreeSet<>(imageResourceNames(classpath, libraryJars));
+        resources.addAll(logged.resources());
+        write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
+        if (logged.classes().isEmpty()) {
+            Files.deleteIfExists(directory.resolve(NativeLogback.FILE_NAME));
+        } else {
+            write(directory.resolve(NativeLogback.FILE_NAME), NativeLogback.configuration(logged.classes()));
+        }
         return directory;
     }
 
@@ -929,7 +953,19 @@ public final class MicronautMain {
      * @throws IOException if an entry cannot be read
      */
     static Set<String> imageResourceNames(List<Path> classpath, List<Path> libraryJars) throws IOException {
-        Set<String> resources = new TreeSet<>();
+        Set<String> resources = new TreeSet<>(resourceFiles(classpath).keySet());
+        for (Path jar : libraryJars) {
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                zip.stream().filter(entry -> !entry.isDirectory()).map(ZipEntry::getName)
+                    .filter(name -> isImageResource(name) && !name.equals(JarFile.MANIFEST_NAME)).forEach(resources::add);
+            }
+        }
+        return resources;
+    }
+
+    // The resources of the directories of the class path by name, the first of a name winning as it does at run time
+    private static Map<String, Path> resourceFiles(List<Path> classpath) throws IOException {
+        Map<String, Path> named = new LinkedHashMap<>();
         for (Path entry : classpath) {
             if (!Files.isDirectory(entry)) {
                 continue;
@@ -938,18 +974,148 @@ public final class MicronautMain {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
                     String name = entry.relativize(file).toString().replace(File.separatorChar, '/');
                     if (isImageResource(name)) {
-                        resources.add(name);
+                        named.putIfAbsent(name, file);
                     }
                 }
             }
         }
-        for (Path jar : libraryJars) {
-            try (ZipFile zip = new ZipFile(jar.toFile())) {
-                zip.stream().filter(entry -> !entry.isDirectory()).map(ZipEntry::getName)
-                    .filter(name -> isImageResource(name) && !name.equals(JarFile.MANIFEST_NAME)).forEach(resources::add);
+        return named;
+    }
+
+    /**
+     * @param classpath the class path of the image
+     * @param directory the directory of the project
+     * @return what the configurations of Logback need of the image
+     * @throws IOException if the configuration Logback starts with, or one it includes, cannot be read, or is larger
+     *     than a configuration can be
+     */
+    static Logged logged(List<Path> classpath, Path directory) throws IOException {
+        Map<String, Path> named = resourceFiles(classpath);
+        // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
+        // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
+        // configurations the class path has; another is read beside it for what it needs only where it can be, and
+        // one that cannot be read does not stop the build of an application that never reads it.
+        Set<String> logged = new TreeSet<>();
+        Set<String> resources = new TreeSet<>();
+        Set<NativeLogback.Include> read = new HashSet<>();
+        boolean started = false;
+        for (String name : NativeLogback.entryConfigurations()) {
+            NativeLogback.Include entry = new NativeLogback.Include(false, name);
+            if (!started) {
+                started = readLogback(entry, classpath, named, directory, logged, resources, read);
+                continue;
+            }
+            Set<String> otherLogged = new TreeSet<>();
+            Set<String> otherResources = new TreeSet<>();
+            Set<NativeLogback.Include> otherRead = new HashSet<>(read);
+            try {
+                readLogback(entry, classpath, named, directory, otherLogged, otherResources, otherRead);
+            } catch (IOException _) {
+                continue;
+            }
+            logged.addAll(otherLogged);
+            resources.addAll(otherResources);
+            read.addAll(otherRead);
+        }
+        return new Logged(logged, resources);
+    }
+
+    // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
+    // configuration itself is there to read
+    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Map<String, Path> named, Path directory,
+                                       Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
+        Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
+        boolean found = false;
+        while (!configurations.isEmpty()) {
+            NativeLogback.Include include = configurations.poll();
+            if (!read.add(include)) {
+                continue;
+            }
+            if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
+                throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
+            }
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            if (configuration.isPresent()) {
+                found |= include == entry;
+                if (!include.file()) {
+                    resources.add(include.path());
+                }
+                NativeLogback.Configuration names = NativeLogback.read(configuration.get());
+                logged.addAll(names.classes());
+                configurations.addAll(names.includes());
             }
         }
-        return resources;
+        return found;
+    }
+
+    // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
+    // no link of the project leads out of it
+    private static Optional<byte[]> includedFile(Path directory, String path) throws IOException {
+        Path root = directory.toRealPath();
+        Path file = root.resolve(path).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
+            return Optional.empty();
+        }
+        Path real = file.toRealPath();
+        if (!real.startsWith(root)) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(real)) {
+            return Optional.of(configuration(in, path));
+        }
+    }
+
+    // A configuration of Logback, which is a small file: one larger than a configuration can be is refused rather
+    // than read whole
+    private static byte[] configuration(InputStream in, String name) throws IOException {
+        byte[] read = in.readNBytes(MAX_LOGBACK_CONFIGURATION_BYTES + 1);
+        if (read.length > MAX_LOGBACK_CONFIGURATION_BYTES) {
+            throw new IOException("The configuration of Logback " + name + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+        }
+        return read;
+    }
+
+    // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
+    private static Optional<byte[]> resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+        for (Path entry : classpath) {
+            Optional<byte[]> found = Optional.empty();
+            if (Files.isDirectory(entry)) {
+                found = directoryResource(entry, named.get(name), name);
+            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+                found = jarResource(entry, name);
+            }
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
+    }
+
+    // The resource of a directory of the class path, where the file of its name is in it
+    private static Optional<byte[]> directoryResource(Path directory, Path file, String name) throws IOException {
+        if (file == null || !file.startsWith(directory)) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            return Optional.of(configuration(in, name));
+        }
+    }
+
+    // The resource of a jar of the class path, where it has an entry of its name
+    private static Optional<byte[]> jarResource(Path jar, String name) throws IOException {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry found = zip.getEntry(name);
+            if (found == null || found.isDirectory()) {
+                return Optional.empty();
+            }
+            String described = name + " in " + jar.getFileName();
+            if (found.getSize() > MAX_LOGBACK_CONFIGURATION_BYTES) {
+                throw new IOException("The configuration of Logback " + described + " is larger than " + MAX_LOGBACK_CONFIGURATION_BYTES + " bytes");
+            }
+            try (InputStream in = zip.getInputStream(found)) {
+                return Optional.of(configuration(in, described));
+            }
+        }
     }
 
     private static boolean isImageResource(String name) {
@@ -1057,8 +1223,8 @@ public final class MicronautMain {
 
     // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
     // carries its source map, by which the debugger shows the TypeScript and stops in it
-    private List<String> compilerOptions(boolean application) {
-        List<String> arguments = new ArrayList<>(project.compilerOptions(application));
+    private List<String> compilerOptions(boolean application, List<String> processorOptions) {
+        List<String> arguments = new ArrayList<>(project.compilerOptions(application, processorOptions));
         if (options.inspect() != null) {
             arguments.addAll(List.of("--source-maps", "true"));
         }
@@ -1093,6 +1259,12 @@ public final class MicronautMain {
         if (options.inspect() == null) {
             return List.of();
         }
+        return graalTool(classpath, "inspect", INSPECTOR, "micronaut dev --inspect", "an inspector");
+    }
+
+    // A tool of GraalVM that an engine finds on the class path: what a class path lacks of it, in the version of the
+    // GraalVM artifacts the class path has. It is resolved by itself, and is no part of what the project locks.
+    private List<Path> graalTool(List<Path> classpath, String name, String module, String command, String described) throws IOException {
         String version = null;
         for (Path entry : classpath) {
             Path directory = entry.getParent();
@@ -1102,9 +1274,9 @@ public final class MicronautMain {
             }
         }
         if (version == null) {
-            throw new IllegalStateException("The application has no GraalVM on its class path that an inspector could be added for");
+            throw new IllegalStateException("The application has no GraalVM on its class path that " + described + " could be added for");
         }
-        List<Path> entries = resolvedBeside("inspect-" + version, "inspect", INSPECTOR + ":" + version, "micronaut dev --inspect");
+        List<Path> entries = resolvedBeside(name + "-" + version, name, module + ":" + version, command);
         Set<String> has = new LinkedHashSet<>();
         classpath.forEach(entry -> has.add(artifact(entry)));
         return entries.stream().filter(entry -> has.add(artifact(entry))).toList();
@@ -1202,14 +1374,15 @@ public final class MicronautMain {
             return status;
         }
         Path directory = project.state().resolve("dev");
-        Path manifest = manifest(directory, RUNTIME).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
+        Configured configured = configured();
+        Path manifest = manifest(directory, RUNTIME, configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("main"))) {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(withBuildScope(classpath("development-runtime"), classpath(BUILD)));
         // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, testResources(), manifest), null);
+        return develop(directory, launcher(classpath, testResources(), manifest), null, configured);
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -1230,36 +1403,16 @@ public final class MicronautMain {
         }
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
-        // The application is compiled against what it runs with, as development mode and a build compile it and
-        // into the output development mode has: a source of it that imports what only the tests have does not
-        // compile here either. The tests are compiled against what they have beside.
-        DevLaunchManifest described = manifest(directory, RUNTIME);
-        described.testMode()
-            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
-            // the options of the test sources are their own: the compiler and the npm packages are the application's
-            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", compilerOptions(false)))
-            .roots("test.resources.config", project.testResourceRoots())
-            .set("test.compile.typescript.at-start", "true")
-            .set("test.runner", "junit-platform")
-            .set("test.selection", "all")
-            .set("test.reports", reports.toString())
-            .set("test.html-report", project.state().resolve("reports").resolve("tests-html").toString())
-            // the page of the results is served by a LiveReload server of the tests' own, so that development mode
-            // keeps its port where both run
-            .set("livereload.port", String.valueOf(TEST_LIVERELOAD_PORT));
-        if (!options.watch()) {
-            described.set("test.once", "true");
-        }
-        List<String> patterns = testPatterns(project, options.selected());
-        if (!patterns.isEmpty()) {
-            described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
-        }
-        Path manifest = described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
+        Configured configured = configured();
+        Path manifest = testManifest(directory, reports, configured);
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("test"))) {
             classpath.add(project.npmModules("test"));
         }
         classpath.addAll(withBuildScope(classpath("test"), classpath(BUILD)));
+        if (options.coverage()) {
+            classpath.addAll(graalTool(classpath, COVERAGE, COVERAGE_TOOL, "micronaut test --coverage", "the coverage tool"));
+        }
         // What an editor follows the runs by, events.ndjson: written by the listener that Pyronaut's test mode
         // registers with the development runtime. A test file is a class to JUnit: the listener is told which file.
         Path sources = directory.resolve("test-sources.properties");
@@ -1274,37 +1427,135 @@ public final class MicronautMain {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
         properties.addAll(testResources());
-        // a test file that is added while the tests are watched is one the listener is told the source of as well
-        // and a test that imports an installed package no test imported before has its modules read: the launcher
-        // starts again, as for a changed project file
-        Step watching = null;
-        if (options.watch()) {
-            Set<String> started = Set.copyOf(needed);
-            // the first poll reads the imports again: a test edited while the modules were read is one it sees
-            long[] seen = {Long.MIN_VALUE};
-            watching = () -> {
-                writeTestSources(sources);
-                long state = sourcesState();
-                if (state == seen[0]) {
-                    return false;
-                }
-                seen[0] = state;
-                return !Set.copyOf(project.testPackages()).equals(started);
-            };
-        }
-        return develop(directory, launcher(classpath, properties, manifest), watching);
+        Step watching = options.watch() ? testsWatcher(sources, needed) : null;
+        return runTests(directory, classpath, properties, manifest, watching, configured);
     }
 
-    // What the launcher is told of the project in either mode
-    private DevLaunchManifest manifest(Path directory, String scope) throws IOException {
+    // What the launcher is told of the tests. The application is compiled against what it runs with, as development
+    // mode and a build compile it and into the output development mode has: a source of it that imports what only
+    // the tests have does not compile here either. The tests are compiled against what they have beside.
+    private Path testManifest(Path directory, Path reports, Configured configured) throws IOException {
+        DevLaunchManifest described = manifest(directory, RUNTIME, configured);
+        described.testMode()
+            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
+            // the options of the test sources are their own: the compiler and the npm packages are the application's
+            .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", compilerOptions(false, List.of())))
+            .roots("test.resources.config", project.testResourceRoots())
+            .set("test.compile.typescript.at-start", "true")
+            .set("test.runner", "junit-platform")
+            // under --watch an edit runs the tests whose sources reach what changed, and --all has it run every test
+            .set("test.selection", options.watch() && !options.all() ? "affected" : "all")
+            .set("test.reports", reports.toString())
+            .set("test.html-report", project.state().resolve("reports").resolve("tests-html").toString())
+            // the page of the results is served by a LiveReload server of the tests' own, so that development mode
+            // keeps its port where both run
+            .set("livereload.port", String.valueOf(TEST_LIVERELOAD_PORT));
+        if (!options.watch()) {
+            described.set("test.once", "true");
+        }
+        List<String> patterns = testPatterns(project, options.selected());
+        if (!patterns.isEmpty()) {
+            described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
+        }
+        return described.write("test.properties", "Written by micronaut test for the test mode of the micronaut-dev runtime");
+    }
+
+    // A test file that is added while the tests are watched is one the listener is told the source of as well, and a
+    // test that imports an installed package no test imported before has its modules read: the launcher starts
+    // again, as for a changed project file
+    private Step testsWatcher(Path sources, List<String> needed) {
+        Set<String> started = Set.copyOf(needed);
+        // the first poll reads the imports again: a test edited while the modules were read is one it sees
+        long[] seen = {Long.MIN_VALUE};
+        return () -> {
+            writeTestSources(sources);
+            long state = sourcesState();
+            if (state == seen[0]) {
+                return false;
+            }
+            seen[0] = state;
+            return !Set.copyOf(project.testPackages()).equals(started);
+        };
+    }
+
+    // Runs the launcher in its test mode, and with --coverage adds up what the tests ran once they ended
+    private int runTests(Path directory, List<Path> classpath, List<String> properties, Path manifest, Step watching, Configured configured)
+        throws IOException, InterruptedException {
+        if (!options.coverage()) {
+            return develop(directory, launcher(classpath, properties, manifest), watching, configured);
+        }
+        // each application of the run, one for each test file, writes the lines it ran into this directory: one of
+        // this run's own, which another run of the tests at the same time neither removes nor adds to. It is made
+        // last, so that whatever fails after it is within what removes it.
+        Path counted = Files.createTempDirectory(Files.createDirectories(project.state().resolve(COVERAGE)), "run-");
+        try {
+            properties.add("-Dmicronaut.typescript.coverage=" + counted);
+            int ended = develop(directory, launcher(classpath, properties, manifest), watching, configured);
+            if (ended != RESTART && ended != RELAUNCH) {
+                System.out.print(coverage(counted, project.sources(), project.directory()));
+            }
+            return ended;
+        } finally {
+            deleteRecursively(counted);
+        }
+    }
+
+    /**
+     * Adds up what the applications of a run wrote of the lines they ran, for the sources of the application: a
+     * report in the format editors and services read, {@code coverage/lcov.info}, and a table for whoever ran the
+     * tests.
+     *
+     * @param counted          the directory the applications wrote what they ran into
+     * @param sources          the directory of the sources of the application
+     * @param projectDirectory the directory of the project
+     * @return what is said to whoever ran the tests
+     * @throws IOException if a report cannot be read or written
+     */
+    static String coverage(Path counted, Path sources, Path projectDirectory) throws IOException {
+        Path normalizedSources = sources.toAbsolutePath().normalize();
+        Path normalizedProject = projectDirectory.toAbsolutePath().normalize();
+        Coverage coverage = Coverage.read(counted).of(normalizedSources, normalizedProject);
+        Path report = projectDirectory.resolve(COVERAGE).resolve("lcov.info");
+        if (coverage.isEmpty()) {
+            // the report of an earlier run is not this run's
+            Files.deleteIfExists(report);
+            return LOG_PREFIX + "No line of a source of the application was run by a test: no coverage is written" + System.lineSeparator();
+        }
+        String lcov = coverage.lcov();
+        write(report, lcov);
+        List<String> unloaded = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(normalizedSources)) {
+            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                String path = normalizedProject.relativize(file).toString().replace(File.separatorChar, '/');
+                if (path.endsWith(".ts") && !path.endsWith(".d.ts") && !isTestFile(path) && !coverage.loaded(path)) {
+                    unloaded.add(path);
+                }
+            }
+        }
+        return System.lineSeparator() + "Lines of the TypeScript sources that the tests ran" + System.lineSeparator()
+            + coverage.table(unloaded) + "Written to " + projectDirectory.relativize(report) + System.lineSeparator();
+    }
+
+    // Whether a file is one of the tests by its name
+    private static boolean isTestFile(String name) {
+        return name.endsWith(TEST_SUFFIX) || name.endsWith(SPEC_SUFFIX);
+    }
+
+    // What the launcher is told of the project in either mode, with the options of the processors as they were read
+    // once: those the output is kept for and the compiler is told of are the ones the launcher is watched against
+    private DevLaunchManifest manifest(Path directory, String scope, Configured configured) throws IOException {
         DevLaunchManifest manifest = DevLaunchManifest.in(directory, project.directory()).set("main-class", Project.MAIN_CLASS);
+        // the compiler of the launcher keeps its state beside the output, and tells by it what changed of the sources
+        Path classes = project.classes("dev");
+        forgetOutputOfOtherOptions(project, "dev", List.of(classes, classes.resolveSibling("dev-typescript"), classes.resolveSibling("dev-typescript-work")),
+            configured.processorOptions());
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
         List<Path> resources = project.resourceRoots();
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath(BUILD)))
-            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions(true)))
+            .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", compilerOptions(true, configured.processorOptions())))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
             .roots("resources.config", List.of(project.resources()))
@@ -1357,7 +1608,7 @@ public final class MicronautMain {
         try (Stream<Path> files = Files.walk(project.tests())) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                 String name = file.getFileName().toString();
-                if (name.endsWith(".test.ts") || name.endsWith(".spec.ts")) {
+                if (isTestFile(name)) {
                     lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
                 }
             }
@@ -1408,7 +1659,7 @@ public final class MicronautMain {
             String directory = project.tests().relativize(found).toString().replace(File.separatorChar, '.');
             return directory.isEmpty() ? "*" : directory + ".*";
         }
-        if (found != null && (named.endsWith(".test.ts") || named.endsWith(".spec.ts"))) {
+        if (found != null && isTestFile(named)) {
             return testClass(project.tests(), found);
         }
         return named.contains(".") ? named : "*" + named + "*";
@@ -1527,6 +1778,11 @@ public final class MicronautMain {
         if (!Files.isDirectory(sources)) {
             throw new IllegalStateException("The project has no sources: " + sources + " is no directory");
         }
+        // read once: the output is kept for the options the compiler is told of
+        List<String> processorOptions = application ? ProcessorOptions.of(project.resourceRoots()) : List.of();
+        if (application) {
+            forgetOutputOfOtherOptions(project, kind, List.of(project.classes(kind), project.work(kind)), processorOptions);
+        }
         List<String> command = java(classpath(BUILD));
         // a tool of the build has no logger either, and SLF4J is not to say so on every run
         command.add("-Dslf4j.internal.verbosity=ERROR");
@@ -1538,7 +1794,7 @@ public final class MicronautMain {
             "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath(BUILD)).stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
         // of the sources of the application, a test file among them is none of it
-        command.addAll(compilerOptions(application));
+        command.addAll(compilerOptions(application, processorOptions));
         // the declarations of the Java API have the documentation of the sources that were resolved with it
         Path documentation = project.sourcesFile(application ? RUNTIME : "test");
         List<String> documented = Files.isRegularFile(documentation) ? Files.readAllLines(documentation).stream().filter(line -> !line.isBlank()).toList() : List.of();
@@ -1549,6 +1805,40 @@ public final class MicronautMain {
         int status = execute(command);
         timed("sources compiled", started);
         return status;
+    }
+
+    // Output that was compiled with other options of the processors than the configuration gives now is compiled
+    // anew: an incremental compile keeps what Micronaut OpenAPI wrote of the security of an operation unchanged
+    // where the source of the operation is
+    static void forgetOutputOfOtherOptions(Project project, String kind, List<Path> outputs) throws IOException {
+        forgetOutputOfOtherOptions(project, kind, outputs, ProcessorOptions.of(project.resourceRoots()));
+    }
+
+    static void forgetOutputOfOtherOptions(Project project, String kind, List<Path> outputs, List<String> processorOptions) throws IOException {
+        String options = String.join("\n", processorOptions) + "\n";
+        Path stamp = project.state().resolve("classes").resolve(kind + ".processor-options");
+        if (Files.isRegularFile(stamp) && Files.readString(stamp, StandardCharsets.UTF_8).equals(options)) {
+            return;
+        }
+        for (Path output : outputs) {
+            deleteRecursively(output);
+        }
+        write(stamp, options);
+    }
+
+    private Configured configured() throws IOException {
+        String written = configurationWritten();
+        return new Configured(written, ProcessorOptions.of(project.resourceRoots()));
+    }
+
+    // When the configuration files of the project were last written, to tell when to read them again
+    private String configurationWritten() throws IOException {
+        StringBuilder written = new StringBuilder();
+        for (Path root : project.resourceRoots()) {
+            Path file = root.resolve("application.json");
+            written.append(Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1).append(' ');
+        }
+        return written.toString();
     }
 
     // Writes the modules of npm packages where the run time loads them from
@@ -2194,12 +2484,20 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(Path directory, List<String> command, Step whileRunning) throws IOException, InterruptedException {
+    private int develop(Path directory, List<String> command, Step whileRunning, Configured snapshot) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
+        // what the sources are compiled with of the configuration, options of the processors in no reload: those the
+        // manifest was written with, for every start of the launcher, which compiles with them
+        Watched watched = new Watched(snapshot.written(), snapshot.processorOptions());
         while (true) {
-            long written = Files.getLastModifiedTime(projectFile).toMillis();
+            watched.projectWritten = Files.getLastModifiedTime(projectFile).toMillis();
             // the sources of the libraries that are projects beside this one: the launcher watches the project's own
-            String libraryFiles = libraries().written();
+            watched.libraryFiles = libraries().written();
+            // an edit since the options were read switches others on before the launcher starts
+            if (!configurationWritten().equals(watched.configured) && optionsSwitched(watched.processorOptions)) {
+                System.err.println(LOG_PREFIX + "The configuration switches other security settings, which the sources are compiled with: compiling them again");
+                return RELAUNCH;
+            }
             trace(command);
             ProcessBuilder application = process(command);
             // what the project's .env file says of the environment, where the environment does not say it itself
@@ -2208,14 +2506,15 @@ public final class MicronautMain {
             Thread ending = endingWithCommand(process);
             Ended ended;
             try {
-                ended = endedFor(process, projectFile, written, libraryFiles, whileRunning);
+                ended = endedFor(process, projectFile, watched, whileRunning);
             } finally {
                 forget(ending);
             }
             if (ended == Ended.RESTART) {
                 return RESTART;
             }
-            if (ended == Ended.LIBRARY) {
+            if (ended == Ended.LIBRARY || ended == Ended.RECOMPILE) {
+                // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
             }
             if (!RelaunchMarker.taken(directory, process.exitValue())) {
@@ -2225,11 +2524,10 @@ public final class MicronautMain {
     }
 
     // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages,
-    // the project file says other dependencies or settings, or a library of the project changed and compiled
-    private Ended endedFor(Process process, Path projectFile, long written, String libraryFiles, Step whileRunning)
+    // the project file says other dependencies or settings, a library of the project changed and compiled, or the
+    // configuration switches other options of the processors on
+    private Ended endedFor(Process process, Path projectFile, Watched watched, Step whileRunning)
         throws IOException, InterruptedException {
-        long seen = written;
-        String libraryState = libraryFiles;
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
             if (whileRunning != null && whileRunning.run()) {
                 System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
@@ -2237,15 +2535,23 @@ public final class MicronautMain {
                 return Ended.RESTART;
             }
             String libraryNow = libraries().written();
-            boolean libraryEdited = !libraryNow.equals(libraryState);
-            libraryState = libraryNow;
+            boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
+            watched.libraryFiles = libraryNow;
             if (libraryEdited && libraryCompiled()) {
                 stop(process);
                 return Ended.LIBRARY;
             }
-            long now = lastModified(projectFile, seen);
-            boolean edited = now != seen;
-            seen = now;
+            String configuredNow = configurationWritten();
+            boolean configurationEdited = !configuredNow.equals(watched.configured);
+            watched.configured = configuredNow;
+            if (configurationEdited && optionsSwitched(watched.processorOptions)) {
+                System.err.println(LOG_PREFIX + "The configuration switches other security settings, which the sources are compiled with: compiling them again and starting again");
+                stop(process);
+                return Ended.RECOMPILE;
+            }
+            long now = lastModified(projectFile, watched.projectWritten);
+            boolean edited = now != watched.projectWritten;
+            watched.projectWritten = now;
             if (edited && restartFor()) {
                 System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
                 stop(process);
@@ -2253,6 +2559,13 @@ public final class MicronautMain {
             }
         }
         return Ended.EXITED;
+    }
+
+    // Whether the options of the processors the configuration switches on are others than those the sources were
+    // compiled with: a file that is no JSON yet is one somebody is in the middle of editing
+    private boolean optionsSwitched(List<String> processorOptions) throws IOException {
+        Optional<List<String>> optionsNow = ProcessorOptions.whereReadable(project.resourceRoots());
+        return optionsNow.isPresent() && !optionsNow.get().equals(processorOptions);
     }
 
     // Compiles a library of the project that changed: whether the launcher is to start again with it
@@ -2273,14 +2586,6 @@ public final class MicronautMain {
     private static void stop(Process process) throws InterruptedException {
         process.destroy();
         process.waitFor();
-    }
-
-    // How the launcher of development mode ended: by itself, to start again with what the project file says, or to
-    // start again with a library that was compiled
-    private enum Ended {
-        EXITED,
-        RESTART,
-        LIBRARY
     }
 
     // Whether the project file, which was written, is one to start again for: one that says other dependencies or
@@ -2404,10 +2709,13 @@ public final class MicronautMain {
      * @param inspectSuspend       whether the JavaScript waits for the debugger
      * @param selected             the test files, the directories of them and the patterns that select the tests to run
      * @param testName             a regular expression that selects tests by their names, or null
+     * @param coverage             whether a run of the tests says which lines of the sources it ran
+     * @param all                  whether every test runs after an edit while the tests are watched
      * @param applicationArguments the arguments of the application
      */
     record Options(String command, Path projectDirectory, Path localRepository, boolean offline, boolean update, boolean locked, boolean watch, boolean timings,
-                   String format, Integer inspect, boolean inspectSuspend, List<String> selected, String testName, List<String> applicationArguments) {
+                   String format, Integer inspect, boolean inspectSuspend, List<String> selected, String testName, boolean coverage, boolean all,
+                   List<String> applicationArguments) {
 
         static Options parse(String[] args) {
             String command = null;
@@ -2423,6 +2731,8 @@ public final class MicronautMain {
             boolean inspectSuspend = false;
             List<String> selected = new ArrayList<>();
             String testName = null;
+            boolean coverage = false;
+            boolean all = false;
             List<String> applicationArguments = new ArrayList<>();
             for (int i = 0; i < args.length; i++) {
                 String argument = args[i];
@@ -2440,6 +2750,8 @@ public final class MicronautMain {
                     case "--timings" -> timings = true;
                     case "--format" -> format = value(args, ++i, argument);
                     case "--name" -> testName = value(args, ++i, argument);
+                    case "--coverage" -> coverage = true;
+                    case "--all" -> all = true;
                     case "-h", "--help" -> command = "help";
                     default -> {
                         if (isInspect(argument)) {
@@ -2457,8 +2769,9 @@ public final class MicronautMain {
                 }
             }
             check(command, update && locked, format, testName);
+            checkTests(command, coverage, all, watch);
             return new Options(command, projectDirectory, localRepository, offline, update, locked, watch, timings, format, inspect, inspectSuspend,
-                List.copyOf(selected), testName, List.copyOf(applicationArguments));
+                List.copyOf(selected), testName, coverage, all, List.copyOf(applicationArguments));
         }
 
         private static boolean isInspect(String argument) {
@@ -2494,11 +2807,69 @@ public final class MicronautMain {
             }
         }
 
+        // Throws IllegalArgumentException where the options of the tests are given to another command, or do not go together
+        private static void checkTests(String command, boolean coverage, boolean all, boolean watch) {
+            if ((coverage || all) && !"test".equals(command)) {
+                throw new IllegalArgumentException((coverage ? "--coverage" : "--all") + " is an option of the test command");
+            }
+            if (coverage && watch) {
+                throw new IllegalArgumentException("--coverage is for one run of the tests: leave out --watch");
+            }
+            if (all && !watch) {
+                throw new IllegalArgumentException("--all says what --watch runs after an edit: without --watch every test runs");
+            }
+        }
+
         private static String value(String[] args, int index, String option) {
             if (index >= args.length) {
                 throw new IllegalArgumentException(option + " needs a value");
             }
             return args[index];
+        }
+    }
+
+    /**
+     * What the configurations of Logback among the resources need of an image, and what they include, by whatever
+     * name, as Logback finds it: a resource on the whole class path, its jars as well, and a file relative to the
+     * directory the application runs in, which is the project's.
+     *
+     * @param classes   the names of the classes they name, which Logback makes by reflection
+     * @param resources the names of the resources of the class path they include, at any depth: an image has a
+     *                  resource of a jar only where it is told of it
+     */
+    record Logged(Set<String> classes, Set<String> resources) {
+    }
+
+    /**
+     * What the configuration said the sources are compiled with when it was read for a launcher.
+     *
+     * @param written          when its files were written, which is taken before they are read: an edit after it is
+     *                         one the launcher is watched for
+     * @param processorOptions the options of the processors it switches on
+     */
+    record Configured(String written, List<String> processorOptions) {
+    }
+
+    // How the launcher of development mode ended: by itself, to start again with what the project file says, to
+    // start again with a library that was compiled, or to compile the sources again with other options
+    private enum Ended {
+        EXITED,
+        RESTART,
+        LIBRARY,
+        RECOMPILE
+    }
+
+    // What development mode watches while the launcher runs: when the project file was written, the sources of the
+    // libraries, and the configuration with the options of the processors the sources were compiled with
+    private static final class Watched {
+        private final List<String> processorOptions;
+        private long projectWritten;
+        private String libraryFiles;
+        private String configured;
+
+        private Watched(String configured, List<String> processorOptions) {
+            this.configured = configured;
+            this.processorOptions = processorOptions;
         }
     }
 
