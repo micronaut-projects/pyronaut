@@ -1,3 +1,4 @@
+import io.micronaut.pyronaut.gradle.IncludedSourcesJar
 import io.micronaut.pyronaut.gradle.PyenvVersions
 import io.micronaut.pyronaut.gradle.PyronautGraalVmDevBuilds
 import io.micronaut.pyronaut.gradle.PyronautTestHome
@@ -226,6 +227,34 @@ tasks.register("prepareSdkMavenLocalEnvironment") {
             "micronaut-pyronaut-bom"
         )
         logger.lifecycle("Prepared SDK Maven local environment at ${targetRepository.absolutePath}")
+    }
+}
+
+// The tests resolve this build's snapshots from the test home's Maven repository, where only this build's modules
+// are published. Their POMs name the core snapshot built from source, which no remote repository has, so the core
+// projects published to Maven local are copied there too, as for the SDK, without the remote provenance markers.
+if (micronautCoreCheckout != null) {
+    def publishMicronautCoreToTestHomeRepository = tasks.register("publishMicronautCoreToTestHomeRepository", Copy) {
+        group = "build setup"
+        description = "Copies the Micronaut core build included from source to the test home's Maven repository."
+        dependsOn("publishMicronautCoreToMavenLocal")
+        from(effectiveMavenLocalRepositoryDir.map { new File(it, "io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
+        into(new File(PyronautTestHome.mavenRepository(rootProject), "io/micronaut"))
+        // the editor stubs read their documentation from the sources jars
+        doLast {
+            fileTree(destinationDir) { include("micronaut-*/${micronautCoreVersion.get()}/*-sources.jar") }.each {
+                IncludedSourcesJar.normalize(it)
+            }
+        }
+    }
+    // the root project registers the task after it applies the plugins that configure this project
+    rootProject.tasks.configureEach { task ->
+        if (task.name == "publishToTestHomeRepository") {
+            task.dependsOn(publishMicronautCoreToTestHomeRepository)
+        }
     }
 }
 
@@ -748,15 +777,29 @@ tasks.register("testPythonOrchestrator", Exec) {
 def testHomePublicationTask = ":publishToTestHomeRepository"
 
 // The e2e fixture has its own local repository, and Central snapshots has newer metadata than the file repositories
-// holding a core built from source: seed it from the staged fixture artifacts.
+// holding a core built from source: seed it with the Pyronaut artifacts of the staged fixture, and with the core as
+// it publishes itself. The fixture's copy of the core BOM leaves out the BOMs it imports, Netty's among them, so the
+// applications would take the Netty modules only that BOM manages, as netty-codec-base, from the platform, at another
+// version than the rest of Netty.
 tasks.register("seedE2eLocalRepository", Copy) {
     group = "build setup"
     description = "Seeds the e2e local repository with the Micronaut core and Pyronaut artifacts this build publishes."
     dependsOn(project(":micronaut-functional-test").tasks.named("publishFixtureArtifactsToMavenLocal"))
     from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
-        include("micronaut-*/${micronautCoreVersion.get()}/**")
         include("pyronaut/*/${project.version}/**")
         exclude("**/_remote.repositories")
+    }
+    if (micronautCoreCheckout != null) {
+        dependsOn("publishMicronautCoreToMavenLocal")
+        from(effectiveMavenLocalRepositoryDir.map { new File(it, "io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
+    } else {
+        from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/**")
+            exclude("**/_remote.repositories")
+        }
     }
     into(e2eLocalRepositoryDir.map { it.dir("io/micronaut") })
     outputs.upToDateWhen { false }
@@ -940,6 +983,9 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
     if (micronautCoreCheckout != null) {
         // the applications resolve the core built from source, not the snapshot Central publishes
         dependsOn(tasks.named("seedE2eLocalRepository"))
+        // a direct source resolves from the test home's repository: without the core there, its BOM is not found and
+        // the platform's older core takes its place, which the Pyronaut modules compiled against this core cannot run on
+        dependsOn(tasks.named("publishMicronautCoreToTestHomeRepository"))
         environment("PYRONAUT_SONATYPE_SNAPSHOTS", "false")
     }
     dependsOn(project(":micronaut-pyronaut-install").tasks.named("installDist"))

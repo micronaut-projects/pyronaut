@@ -160,9 +160,6 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     @CommandLine.Option(names = "--daemon-server", hidden = true)
     Path daemonServerDirectory;
 
-    @CommandLine.Option(names = "--daemon-token", hidden = true)
-    String daemonToken;
-
     @CommandLine.Option(names = "--pass", defaultValue = "all", description = "Processing pass to run: all|main|test")
     String pass = "all";
 
@@ -257,362 +254,15 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     @Override
     public Integer call() {
         if (daemonServerDirectory != null) {
-            return CompilerDaemon.runServer(daemonServerDirectory, daemonToken);
+            return CompilerDaemon.runServer(daemonServerDirectory);
         }
-        if (System.getProperty("java.home") == null) {
-            String javaHome = System.getenv("JAVA_HOME");
-            if (javaHome == null) {
-                System.err.println("Please specify JAVA_HOME environment variable");
-                return PyronautProcessorExitCode.PRECONDITION_FAILED.code();
-            }
-            System.setProperty("java.home", javaHome);
+        if (!javaHomeKnown()) {
+            return PyronautProcessorExitCode.PRECONDITION_FAILED.code();
         }
         Path root = projectDir.toAbsolutePath().normalize();
-        Path mergedTestRoot = null;
-        Path mergedExternalMainRoot = null;
-        Path mergedExternalTestRoot = null;
-        ProcessedOutputLock.Hold outputHold = null;
+        RunState state = new RunState();
         try {
-            ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
-                ? ExternalProjectLayout.read(root) : null;
-            PyprojectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME)) : readExternalConfiguration(root, modelReader);
-            boolean daemonEnabled = daemon != null
-                ? daemon
-                : model != null && Boolean.TRUE.equals(model.pyronaut().processor().daemon());
-            CommandLine.ParseResult parseResult = commandSpec == null
-                ? null
-                : commandSpec.commandLine().getParseResult();
-            if (daemonEnabled && !daemonRequest && parseResult != null) {
-                try {
-                    // The daemon has no terminal of its own; tell it about ours so
-                    // its progress region renders here through the forwarded streams.
-                    List<String> daemonArguments = new java.util.ArrayList<>(parseResult.originalArgs());
-                    TerminalInfo clientTerminal = TerminalInfo.detect("auto");
-                    if (terminal == null && clientTerminal.interactive()) {
-                        daemonArguments.add("--terminal");
-                        daemonArguments.add(clientTerminal.describe());
-                    }
-                    return CompilerDaemon.execute(
-                        root,
-                        daemonArguments
-                    );
-                } catch (CompilerDaemon.UnavailableException e) {
-                    System.err.println("Compiler daemon unavailable; processing in the current process: " + e.getMessage());
-                }
-            }
-            if (externalLayout == null) {
-                // pyronaut dev and pyronaut test -t compile into the processed classes in process, and one of them may
-                // run while the other processes the project before its launch: write them under the lock they take
-                outputHold = lockOutputs(root, root.resolve(targetDir));
-            }
-            ProcessorProgressReporter.ProgressMode.fromCliValue(progress);
-            ProcessingPass selectedPass = ProcessingPass.fromCliValue(pass);
-            ProcessorOptions.ProcessorSettings settings = resolveSettings(root, externalLayout, model);
-            noteTheSilentTypeChecker(settings);
-            List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false, settings);
-            writeDevelopmentOptions(root, externalLayout, mainOptions);
-            List<String> testOptions = ProcessorOptions.resolve(root, model, options, true, settings);
-            ProcessorOptions.ProcessorSettings mainSettings = ProcessorOptions.ProcessorSettings.ofPass(mainOptions);
-            ProcessorOptions.ProcessorSettings testSettings = ProcessorOptions.ProcessorSettings.ofPass(testOptions);
-            if (externalLayout == null) {
-                // and test mode compiles the tests in process with the options of the test pass
-                writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_TEST_PROCESSOR_OPTIONS), testOptions);
-            }
-            List<Path> pyronautProcessorSupport = externalProcessorSupportClasspath();
-
-            List<Path> effectiveProcessorPath = resolveProcessorPath(root, externalLayout);
-            if (externalLayout != null) {
-                effectiveProcessorPath = appendDistinct(effectiveProcessorPath, pyronautProcessorSupport);
-            }
-            effectiveProcessorPath = filterNativeProvidedArtifacts(effectiveProcessorPath);
-
-            Path resolvedMainPythonSrc = externalLayout == null
-                ? resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, model.pyronaut().sources().python(), "--python-src")
-                : ExternalProjectLayout.outputDirectory(root).resolve("external-python");
-            if (externalLayout != null) {
-                prepareExternalMergedSourceRoot(root, "external-python");
-                mergePythonSourceTrees(List.of(root.resolve("src/main/python")), externalLayout.mainJavaSources(), resolvedMainPythonSrc);
-            }
-            Path resolvedMainJavaSrc = externalLayout == null
-                ? resolveConfiguredPath(root, javaSrc, DEFAULT_JAVA_SRC, model.pyronaut().sources().java(), "--java-src")
-                : firstOrEmpty(root, externalLayout.mainJavaSources());
-            if (externalLayout != null) {
-                mergedExternalMainRoot = prepareExternalMergedSourceRoot(root, "external-main-sources");
-                resolvedMainJavaSrc = mergedExternalMainRoot;
-                for (Path source : externalLayout.mainJavaSources()) {
-                    mergeSourceTrees(source, mergedExternalMainRoot);
-                }
-            }
-            Path resolvedMainTargetDir = externalLayout == null
-                ? root.resolve(targetDir).normalize()
-                : ExternalProjectLayout.outputDirectory(root).resolve("classes");
-
-            Path resolvedTestPythonSrc = externalLayout == null
-                ? resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, model.pyronaut().sources().pythonTest(), "--test-python-src")
-                : ExternalProjectLayout.outputDirectory(root).resolve("external-test-python");
-            if (externalLayout != null) {
-                prepareExternalMergedSourceRoot(root, "external-test-python");
-                mergePythonSourceTrees(List.of(root.resolve("src/test/python")), externalLayout.testJavaSources(), resolvedTestPythonSrc);
-            }
-            Path resolvedTestJavaSrc = externalLayout == null
-                ? resolveConfiguredPath(root, testJavaSrc, DEFAULT_TEST_JAVA_SRC, model.pyronaut().sources().javaTest(), "--test-java-src")
-                : firstOrEmpty(root, externalLayout.testJavaSources());
-            if (externalLayout != null) {
-                mergedExternalTestRoot = prepareExternalMergedSourceRoot(root, "external-test-sources");
-                resolvedTestJavaSrc = mergedExternalTestRoot;
-                for (Path source : externalLayout.testJavaSources()) {
-                    mergeSourceTrees(source, mergedExternalTestRoot);
-                }
-            }
-            Path resolvedTestTargetDir = externalLayout == null
-                ? root.resolve(testTargetDir).normalize()
-                : ExternalProjectLayout.outputDirectory(root).resolve("test-classes");
-            Path resolvedTestSourcesDir = externalLayout == null
-                ? root.resolve(DEFAULT_TEST_SOURCES_DIR).normalize()
-                : ExternalProjectLayout.outputDirectory(root).resolve("test-sources").normalize();
-            Path resolvedCacheDir = (externalLayout == null
-                ? root.resolve(DEFAULT_PYRONAUT_DIR)
-                : ExternalProjectLayout.outputDirectory(root)).normalize();
-            boolean compilePythonBytecode = model != null
-                && Boolean.TRUE.equals(model.pyronaut().build().pythonBytecodeEnabled());
-            boolean incrementalCompilation = !noCache && (incremental != null
-                ? incremental
-                : model != null && Boolean.TRUE.equals(model.pyronaut().processor().incremental()));
-            String configuredPythonIncrementalMode = model == null
-                ? "conservative"
-                : model.pyronaut().processor().pythonIncrementalMode();
-            PythonIncrementalMode pythonIncrementalMode = PythonIncrementalMode.valueOf(
-                configuredPythonIncrementalMode.toUpperCase(Locale.ROOT)
-            );
-            Path incrementalRoot = externalLayout == null ? root.resolve(DEFAULT_INCREMENTAL_DIR) : ExternalProjectLayout.outputDirectory(root).resolve("incremental");
-            Path mainIncrementalCache = incrementalRoot.resolve("main").normalize();
-            Path testIncrementalCache = incrementalRoot.resolve("test").normalize();
-            ProcessorSourceCache.DigestCache sharedInputCache = ProcessorSourceCache.DigestCache.load(
-                resolvedCacheDir.resolve("processor.inputs")
-            );
-
-            String mainStatus;
-            String testStatus;
-            try (ProcessorProgressReporter progressReporter = ProcessorProgressReporter.create(progress, terminal)) {
-                if (selectedPass.includesMain()) {
-                    List<Path> effectiveClasspath = resolveRuntimeClasspath(root, externalLayout);
-                    if (externalLayout != null) {
-                        effectiveClasspath = appendDistinct(effectiveClasspath, pyronautProcessorSupport);
-                    }
-
-                    progressReporter.startPass("main", incrementalCompilation, mainSettings.describe());
-                    long mainSourceCount;
-
-                    String mainFingerprint = null;
-                    if (!noCache) {
-                        ProcessorSourceCache.InputSnapshot snapshot = ProcessorSourceCache.snapshot(
-                            resolvedMainPythonSrc,
-                            resolvedMainJavaSrc,
-                            effectiveProcessorPath,
-                            effectiveClasspath,
-                            compilePythonBytecode,
-                            incrementalCompilation,
-                            configuredPythonIncrementalMode,
-                            mainOptions,
-                            sharedInputCache,
-                            null
-                        );
-                        mainSourceCount = snapshot.sourceCount();
-                        mainFingerprint = snapshot.fingerprint();
-                    } else {
-                        mainSourceCount = ProcessorSourceCache.countSources(resolvedMainPythonSrc, ".py")
-                            + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
-                    }
-                    if (!noCache
-                        && ProcessorSourceCache.cacheHit(
-                            resolvedCacheDir,
-                            ProcessorSourceCache.MAIN_HASH_FILE,
-                            mainFingerprint,
-                            resolvedMainTargetDir,
-                            incrementalCompilation || compilePythonBytecode,
-                            compilePythonBytecode
-                        )) {
-                        progressReporter.cacheHit("main", mainSourceCount);
-                        // the decisions are those of the last compilation, but its page may be missing
-                        renderStaticCompilationReport(mainOptions, progressReporter, true);
-                        mainStatus = "cache hit";
-                    } else {
-                        if (noCache) {
-                            progressReporter.cacheBypass("main", mainSourceCount);
-                        }
-                        ProcessorSourceCache.invalidate(
-                            resolvedCacheDir,
-                            ProcessorSourceCache.MAIN_HASH_FILE
-                        );
-                        if (!incrementalCompilation) {
-                            prepareGeneratedOutputDirectory(resolvedMainTargetDir);
-                            deleteTree(mainIncrementalCache);
-                        }
-                        compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
-                            resolvedMainPythonSrc,
-                            resolvedMainJavaSrc,
-                            resolvedMainTargetDir,
-                            effectiveProcessorPath,
-                            effectiveClasspath,
-                            compilePythonBytecode,
-                            incrementalCompilation,
-                            pythonIncrementalMode,
-                            mainIncrementalCache,
-                            mainOptions,
-                            plan -> progressReporter.incrementalPlan(
-                                "main",
-                                root,
-                                mainSourceCount,
-                                plan
-                            )
-                        ));
-                        if (!noCache) {
-                            ProcessorSourceCache.writeHash(
-                                resolvedCacheDir,
-                                ProcessorSourceCache.MAIN_HASH_FILE,
-                                mainFingerprint,
-                                incrementalCompilation || compilePythonBytecode ? resolvedMainTargetDir : null
-                            );
-                        }
-                        progressReporter.finishPass("main", mainSourceCount);
-                        StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
-                        renderStaticCompilationReport(mainOptions, progressReporter, false);
-                        mainStatus = "processed";
-                    }
-                    if (externalLayout != null) {
-                        writeExternalRuntimeMetadata(resolvedMainTargetDir, ProcessorSourceCache.countSources(resolvedMainPythonSrc, ".py") > 0);
-                    }
-                } else {
-                    mainStatus = "skipped";
-                }
-
-                if (selectedPass.includesTest()) {
-                    List<Path> effectiveTestClasspath = resolveTestClasspath(root, externalLayout, resolvedMainTargetDir);
-                    if (externalLayout != null) {
-                        // Test sources can contain the generated Pyronaut
-                        // application entry point too. Keep the Python
-                        // annotation types compiler-only, just as for the
-                        // main pass, without persisting them in the runtime
-                        // test classpath.
-                        effectiveTestClasspath = appendDistinct(effectiveTestClasspath, pyronautProcessorSupport);
-                    }
-
-                    mergedTestRoot = externalLayout == null
-                        ? prepareExternalMergedSourceRoot(root, "test-merged-sources")
-                        : prepareExternalMergedSourceRoot(root, "external-test-merged-sources");
-                    Path mergedTestPythonSrc = mergedTestRoot.resolve("python");
-                    Path mergedTestJavaSrc = mergedTestRoot.resolve("java");
-                    mergeSourceTrees(resolvedMainPythonSrc, resolvedTestPythonSrc, mergedTestPythonSrc);
-                    if (externalLayout == null) {
-                        mergeSourceTrees(resolvedMainJavaSrc, resolvedTestJavaSrc, mergedTestJavaSrc);
-                    } else {
-                        mergeSourceTrees(resolvedTestJavaSrc, mergedTestJavaSrc);
-                    }
-
-                    progressReporter.startPass("test", incrementalCompilation, testSettings.describe());
-                    long testSourceCount;
-                    ProcessorSourceCache.InputSnapshot testSnapshot = null;
-                    if (!noCache && (Files.isDirectory(mergedTestPythonSrc) || Files.isDirectory(mergedTestJavaSrc))) {
-                        testSnapshot = ProcessorSourceCache.snapshot(
-                            mergedTestPythonSrc,
-                            mergedTestJavaSrc,
-                            effectiveProcessorPath,
-                            effectiveTestClasspath,
-                            compilePythonBytecode,
-                            incrementalCompilation,
-                            configuredPythonIncrementalMode,
-                            testOptions,
-                            sharedInputCache,
-                            null
-                        );
-                        testSourceCount = testSnapshot.sourceCount();
-                    } else {
-                        testSourceCount = ProcessorSourceCache.countSources(mergedTestPythonSrc, ".py")
-                            + ProcessorSourceCache.countSources(mergedTestJavaSrc, ".java");
-                    }
-                    if (testSourceCount == 0L) {
-                        ProcessorSourceCache.invalidate(
-                            resolvedCacheDir,
-                            ProcessorSourceCache.TEST_HASH_FILE
-                        );
-                        prepareGeneratedOutputDirectory(resolvedTestTargetDir);
-                        deleteTree(testIncrementalCache);
-                        syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                        progressReporter.noSources("test");
-                        testStatus = "no sources";
-                    } else {
-                        String testFingerprint = testSnapshot == null ? null : testSnapshot.fingerprint();
-                        if (!noCache
-                            && ProcessorSourceCache.cacheHit(
-                                resolvedCacheDir,
-                                ProcessorSourceCache.TEST_HASH_FILE,
-                                testFingerprint,
-                                resolvedTestTargetDir,
-                                incrementalCompilation || compilePythonBytecode,
-                                compilePythonBytecode
-                            )) {
-                            syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                            progressReporter.cacheHit("test", testSourceCount);
-                            renderStaticCompilationReport(testOptions, progressReporter, true);
-                            testStatus = "cache hit";
-                        } else {
-                            if (noCache) {
-                                progressReporter.cacheBypass("test", testSourceCount);
-                            }
-                            ProcessorSourceCache.invalidate(
-                                resolvedCacheDir,
-                                ProcessorSourceCache.TEST_HASH_FILE
-                            );
-                            if (!incrementalCompilation) {
-                                prepareGeneratedOutputDirectory(resolvedTestTargetDir);
-                                deleteTree(testIncrementalCache);
-                            }
-                            compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
-                                mergedTestPythonSrc,
-                                mergedTestJavaSrc,
-                                resolvedTestTargetDir,
-                                effectiveProcessorPath,
-                                effectiveTestClasspath,
-                                compilePythonBytecode,
-                                incrementalCompilation,
-                                pythonIncrementalMode,
-                                testIncrementalCache,
-                                testOptions,
-                                plan -> progressReporter.incrementalPlan(
-                                    "test",
-                                    root,
-                                    testSourceCount,
-                                    plan
-                                )
-                            ));
-                            if (!noCache) {
-                                ProcessorSourceCache.writeHash(
-                                    resolvedCacheDir,
-                                    ProcessorSourceCache.TEST_HASH_FILE,
-                                    testFingerprint,
-                                    incrementalCompilation || compilePythonBytecode ? resolvedTestTargetDir : null
-                                );
-                            }
-                            syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                            progressReporter.finishPass("test", testSourceCount);
-                            StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
-                            renderStaticCompilationReport(testOptions, progressReporter, false);
-                            testStatus = "processed";
-                        }
-                    }
-                    if (externalLayout != null) {
-                        writeExternalRuntimeMetadata(resolvedTestTargetDir, ProcessorSourceCache.countSources(mergedTestPythonSrc, ".py") > 0);
-                    }
-                } else {
-                    testStatus = "skipped";
-                }
-
-                progressReporter.complete(mainStatus, testStatus);
-            }
-            if (!noCache) {
-                sharedInputCache.store(resolvedCacheDir.resolve("processor.inputs"));
-            }
-            return PyronautProcessorExitCode.SUCCESS.code();
+            return process(root, state);
         } catch (PyronautProcessorException e) {
             System.err.println(e.getMessage());
             return PyronautProcessorExitCode.PRECONDITION_FAILED.code();
@@ -623,26 +273,414 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             System.err.println(e.getMessage());
             return PyronautProcessorExitCode.USAGE_ERROR.code();
         } catch (RuntimeException e) {
-            System.err.println("Processing failed: " + e.getMessage());
-            if (verbose) {
-                e.printStackTrace(System.err);
-            } else {
-                System.err.println(VERBOSE_HINT);
-            }
-            return PyronautProcessorExitCode.PROCESSING_ERROR.code();
+            return failed("Processing failed: ", e, PyronautProcessorExitCode.PROCESSING_ERROR);
         } catch (Exception e) {
-            System.err.println("Unexpected processor failure: " + e.getMessage());
-            if (verbose) {
-                e.printStackTrace(System.err);
-            } else {
-                System.err.println(VERBOSE_HINT);
-            }
-            return PyronautProcessorExitCode.INTERNAL_ERROR.code();
+            return failed("Unexpected processor failure: ", e, PyronautProcessorExitCode.INTERNAL_ERROR);
         } finally {
-            cleanupTemporaryDirectory(mergedTestRoot);
-            if (outputHold != null) {
-                outputHold.close();
+            cleanupTemporaryDirectory(state.mergedTestRoot);
+            cleanupTemporaryDirectory(state.mergedExternalMainRoot);
+            cleanupTemporaryDirectory(state.mergedExternalTestRoot);
+            cleanupTemporaryDirectory(state.mergedExternalPythonRoot);
+            cleanupTemporaryDirectory(state.mergedExternalTestPythonRoot);
+            if (state.outputHold != null) {
+                state.outputHold.close();
             }
+        }
+    }
+
+    // The JDK is the JVM's, or else the one JAVA_HOME names
+    private static boolean javaHomeKnown() {
+        if (System.getProperty("java.home") != null) {
+            return true;
+        }
+        String javaHome = System.getenv("JAVA_HOME");
+        if (javaHome == null) {
+            System.err.println("Please specify JAVA_HOME environment variable");
+            return false;
+        }
+        System.setProperty("java.home", javaHome);
+        return true;
+    }
+
+    private int failed(String what, Exception failure, PyronautProcessorExitCode exitCode) {
+        System.err.println(what + failure.getMessage());
+        if (verbose) {
+            failure.printStackTrace(System.err);
+        } else {
+            System.err.println(VERBOSE_HINT);
+        }
+        return exitCode.code();
+    }
+
+    private Integer process(Path root, RunState state) throws IOException {
+        ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
+            ? ExternalProjectLayout.read(root) : null;
+        PyprojectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME)) : readExternalConfiguration(root, modelReader);
+        Integer processedByDaemon = processInDaemon(root, model);
+        if (processedByDaemon != null) {
+            return processedByDaemon;
+        }
+        if (externalLayout == null) {
+            // pyronaut dev and pyronaut test -t compile into the processed classes in process, and one of them may
+            // run while the other processes the project before its launch: write them under the lock they take
+            state.outputHold = lockOutputs(root, root.resolve(targetDir));
+        }
+        ProcessorProgressReporter.ProgressMode.fromCliValue(progress);
+        ProcessingPass selectedPass = ProcessingPass.fromCliValue(pass);
+        ProcessorOptions.ProcessorSettings settings = resolveSettings(root, externalLayout, model);
+        noteTheSilentTypeChecker(settings);
+        List<String> mainOptions = ProcessorOptions.resolve(root, model, options, false, settings);
+        writeDevelopmentOptions(root, externalLayout, mainOptions);
+        List<String> testOptions = ProcessorOptions.resolve(root, model, options, true, settings);
+        ProcessorOptions.ProcessorSettings mainSettings = ProcessorOptions.ProcessorSettings.ofPass(mainOptions);
+        ProcessorOptions.ProcessorSettings testSettings = ProcessorOptions.ProcessorSettings.ofPass(testOptions);
+        if (externalLayout == null) {
+            // and test mode compiles the tests in process with the options of the test pass
+            writeResolvedOptions(root.resolve(DEFAULT_PYRONAUT_DIR).resolve(RESOLVED_TEST_PROCESSOR_OPTIONS), testOptions);
+        }
+        List<Path> pyronautProcessorSupport = externalProcessorSupportClasspath();
+
+        List<Path> effectiveProcessorPath = resolveProcessorPath(root, externalLayout);
+        if (externalLayout != null) {
+            effectiveProcessorPath = appendDistinct(effectiveProcessorPath, pyronautProcessorSupport);
+        }
+        effectiveProcessorPath = filterNativeProvidedArtifacts(effectiveProcessorPath);
+
+        Sources sources = externalLayout == null
+            ? standardSources(root, model)
+            : externalSources(root, externalLayout, state);
+        String configuredPythonIncrementalMode = configuredPythonIncrementalMode(model);
+        PythonIncrementalMode pythonIncrementalMode = PythonIncrementalMode.valueOf(
+            configuredPythonIncrementalMode.toUpperCase(Locale.ROOT)
+        );
+        ProcessorSourceCache.DigestCache sharedInputCache = ProcessorSourceCache.DigestCache.load(
+            sources.cacheDir().resolve("processor.inputs")
+        );
+
+        try (ProcessorProgressReporter progressReporter = ProcessorProgressReporter.create(progress, terminal)) {
+            Processing processing = new Processing(
+                root,
+                externalLayout,
+                sources,
+                effectiveProcessorPath,
+                pyronautProcessorSupport,
+                compilesPythonBytecode(model),
+                compilesIncrementally(model),
+                configuredPythonIncrementalMode,
+                pythonIncrementalMode,
+                sharedInputCache,
+                progressReporter
+            );
+            String mainStatus = selectedPass.includesMain()
+                ? processMain(processing, mainOptions, mainSettings)
+                : "skipped";
+            String testStatus = selectedPass.includesTest()
+                ? processTests(processing, testOptions, testSettings, state)
+                : "skipped";
+            progressReporter.complete(mainStatus, testStatus);
+        }
+        if (!noCache) {
+            sharedInputCache.store(sources.cacheDir().resolve("processor.inputs"));
+        }
+        return PyronautProcessorExitCode.SUCCESS.code();
+    }
+
+    // Hands the processing to the compiler daemon where the project asks for one: null where this process is to do it
+    private Integer processInDaemon(Path root, PyprojectModel model) {
+        boolean daemonEnabled = daemon != null
+            ? daemon
+            : model != null && model.pyronaut() != null && model.pyronaut().processor() != null
+                && Boolean.TRUE.equals(model.pyronaut().processor().daemon());
+        CommandLine.ParseResult parseResult = commandSpec == null
+            ? null
+            : commandSpec.commandLine().getParseResult();
+        if (!daemonEnabled || daemonRequest || parseResult == null) {
+            return null;
+        }
+        try {
+            // The daemon has no terminal of its own; tell it about ours so
+            // its progress region renders here through the forwarded streams.
+            List<String> daemonArguments = new ArrayList<>(parseResult.originalArgs());
+            TerminalInfo clientTerminal = TerminalInfo.detect("auto");
+            if (terminal == null && clientTerminal.interactive()) {
+                daemonArguments.add("--terminal");
+                daemonArguments.add(clientTerminal.describe());
+            }
+            return CompilerDaemon.execute(
+                root,
+                daemonArguments
+            );
+        } catch (CompilerDaemon.UnavailableException e) {
+            System.err.println("Compiler daemon unavailable; processing in the current process: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private Sources standardSources(Path root, PyprojectModel model) {
+        return new Sources(
+            resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, model.pyronaut().sources().python(), "--python-src"),
+            resolveConfiguredPath(root, javaSrc, DEFAULT_JAVA_SRC, model.pyronaut().sources().java(), "--java-src"),
+            root.resolve(targetDir).normalize(),
+            resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, model.pyronaut().sources().pythonTest(), "--test-python-src"),
+            resolveConfiguredPath(root, testJavaSrc, DEFAULT_TEST_JAVA_SRC, model.pyronaut().sources().javaTest(), "--test-java-src"),
+            root.resolve(testTargetDir).normalize(),
+            root.resolve(DEFAULT_TEST_SOURCES_DIR).normalize(),
+            root.resolve(DEFAULT_PYRONAUT_DIR).normalize(),
+            root.resolve(DEFAULT_INCREMENTAL_DIR)
+        );
+    }
+
+    // A Maven or Gradle project's sources, merged into directories of their own under its outputs
+    private static Sources externalSources(Path root, ExternalProjectLayout externalLayout, RunState state) {
+        Path outputs = ExternalProjectLayout.outputDirectory(root);
+        state.mergedExternalPythonRoot = prepareExternalMergedSourceRoot(root, "external-python");
+        mergePythonSourceTrees(List.of(root.resolve("src/main/python")), externalLayout.mainJavaSources(), state.mergedExternalPythonRoot);
+        state.mergedExternalMainRoot = prepareExternalMergedSourceRoot(root, "external-main-sources");
+        for (Path source : externalLayout.mainJavaSources()) {
+            mergeSourceTrees(source, state.mergedExternalMainRoot);
+        }
+        state.mergedExternalTestPythonRoot = prepareExternalMergedSourceRoot(root, "external-test-python");
+        mergePythonSourceTrees(List.of(root.resolve("src/test/python")), externalLayout.testJavaSources(), state.mergedExternalTestPythonRoot);
+        state.mergedExternalTestRoot = prepareExternalMergedSourceRoot(root, "external-test-sources");
+        for (Path source : externalLayout.testJavaSources()) {
+            mergeSourceTrees(source, state.mergedExternalTestRoot);
+        }
+        return new Sources(
+            outputs.resolve("external-python"),
+            state.mergedExternalMainRoot,
+            outputs.resolve("classes"),
+            outputs.resolve("external-test-python"),
+            state.mergedExternalTestRoot,
+            outputs.resolve("test-classes"),
+            outputs.resolve("test-sources").normalize(),
+            outputs.normalize(),
+            outputs.resolve("incremental")
+        );
+    }
+
+    private static boolean compilesPythonBytecode(PyprojectModel model) {
+        return model != null
+            && model.pyronaut() != null
+            && Boolean.TRUE.equals(model.pyronaut().build().pythonBytecodeEnabled());
+    }
+
+    private boolean compilesIncrementally(PyprojectModel model) {
+        return !noCache && (incremental != null
+            ? incremental
+            : model != null && model.pyronaut() != null && Boolean.TRUE.equals(model.pyronaut().processor().incremental()));
+    }
+
+    private static String configuredPythonIncrementalMode(PyprojectModel model) {
+        String rawPythonIncrementalMode = model == null || model.pyronaut() == null || model.pyronaut().processor() == null
+            ? null
+            : model.pyronaut().processor().pythonIncrementalMode();
+        return rawPythonIncrementalMode == null || rawPythonIncrementalMode.isBlank()
+            ? "conservative"
+            : rawPythonIncrementalMode;
+    }
+
+    private String processMain(Processing processing,
+                               List<String> mainOptions,
+                               ProcessorOptions.ProcessorSettings mainSettings) {
+        Sources sources = processing.sources();
+        List<Path> effectiveClasspath = resolveRuntimeClasspath(processing.root(), processing.externalLayout());
+        if (processing.externalLayout() != null) {
+            effectiveClasspath = appendDistinct(effectiveClasspath, processing.processorSupport());
+        }
+        Pass main = new Pass(
+            "main",
+            sources.mainPython(),
+            sources.mainJava(),
+            sources.mainTarget(),
+            effectiveClasspath,
+            sources.incrementalRoot().resolve("main").normalize(),
+            mainOptions,
+            ProcessorSourceCache.MAIN_HASH_FILE
+        );
+        ProcessorProgressReporter progressReporter = processing.progressReporter();
+        progressReporter.startPass("main", processing.incrementalCompilation(), mainSettings.describe());
+        ProcessorSourceCache.InputSnapshot snapshot = noCache ? null : snapshot(processing, main);
+        long mainSourceCount = snapshot == null ? countSources(main) : snapshot.sourceCount();
+        String mainFingerprint = snapshot == null ? null : snapshot.fingerprint();
+        String mainStatus;
+        if (cacheHit(processing, main, mainFingerprint)) {
+            progressReporter.cacheHit("main", mainSourceCount);
+            // the decisions are those of the last compilation, but its page may be missing
+            renderStaticCompilationReport(mainOptions, progressReporter, true);
+            mainStatus = "cache hit";
+        } else {
+            compile(processing, main, mainSourceCount, mainFingerprint);
+            progressReporter.finishPass("main", mainSourceCount);
+            StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
+            renderStaticCompilationReport(mainOptions, progressReporter, false);
+            mainStatus = "processed";
+        }
+        if (processing.externalLayout() != null) {
+            writeExternalRuntimeMetadata(sources.mainTarget(), ProcessorSourceCache.countSources(sources.mainPython(), ".py") > 0);
+        }
+        return mainStatus;
+    }
+
+    private String processTests(Processing processing,
+                                List<String> testOptions,
+                                ProcessorOptions.ProcessorSettings testSettings,
+                                RunState state) {
+        Path root = processing.root();
+        ExternalProjectLayout externalLayout = processing.externalLayout();
+        Sources sources = processing.sources();
+        List<Path> effectiveTestClasspath = resolveTestClasspath(root, externalLayout, sources.mainTarget());
+        if (externalLayout != null) {
+            // Test sources can contain the generated Pyronaut
+            // application entry point too. Keep the Python
+            // annotation types compiler-only, just as for the
+            // main pass, without persisting them in the runtime
+            // test classpath.
+            effectiveTestClasspath = appendDistinct(effectiveTestClasspath, processing.processorSupport());
+        }
+
+        state.mergedTestRoot = externalLayout == null
+            ? prepareExternalMergedSourceRoot(root, "test-merged-sources")
+            : prepareExternalMergedSourceRoot(root, "external-test-merged-sources");
+        Path mergedTestPythonSrc = state.mergedTestRoot.resolve("python");
+        Path mergedTestJavaSrc = state.mergedTestRoot.resolve("java");
+        mergeSourceTrees(sources.mainPython(), sources.testPython(), mergedTestPythonSrc);
+        if (externalLayout == null) {
+            mergeSourceTrees(sources.mainJava(), sources.testJava(), mergedTestJavaSrc);
+        } else {
+            mergeSourceTrees(sources.testJava(), mergedTestJavaSrc);
+        }
+        Pass test = new Pass(
+            "test",
+            mergedTestPythonSrc,
+            mergedTestJavaSrc,
+            sources.testTarget(),
+            effectiveTestClasspath,
+            sources.incrementalRoot().resolve("test").normalize(),
+            testOptions,
+            ProcessorSourceCache.TEST_HASH_FILE
+        );
+
+        processing.progressReporter().startPass("test", processing.incrementalCompilation(), testSettings.describe());
+        ProcessorSourceCache.InputSnapshot testSnapshot = !noCache && (Files.isDirectory(mergedTestPythonSrc) || Files.isDirectory(mergedTestJavaSrc))
+            ? snapshot(processing, test)
+            : null;
+        long testSourceCount = testSnapshot == null ? countSources(test) : testSnapshot.sourceCount();
+        String testStatus = testSourceCount == 0L
+            ? noTestSources(processing, test)
+            : processTestSources(processing, test, testSnapshot, testSourceCount, testSettings);
+        if (externalLayout != null) {
+            writeExternalRuntimeMetadata(sources.testTarget(), ProcessorSourceCache.countSources(mergedTestPythonSrc, ".py") > 0);
+        }
+        return testStatus;
+    }
+
+    private static String noTestSources(Processing processing, Pass test) {
+        Sources sources = processing.sources();
+        ProcessorSourceCache.invalidate(
+            sources.cacheDir(),
+            ProcessorSourceCache.TEST_HASH_FILE
+        );
+        prepareGeneratedOutputDirectory(test.target());
+        deleteTree(test.incrementalCache());
+        syncProcessedTestSources(test.target(), sources.testSources(), sources.testPython());
+        processing.progressReporter().noSources("test");
+        return "no sources";
+    }
+
+    private String processTestSources(Processing processing,
+                                      Pass test,
+                                      ProcessorSourceCache.InputSnapshot testSnapshot,
+                                      long testSourceCount,
+                                      ProcessorOptions.ProcessorSettings testSettings) {
+        Sources sources = processing.sources();
+        ProcessorProgressReporter progressReporter = processing.progressReporter();
+        String testFingerprint = testSnapshot == null ? null : testSnapshot.fingerprint();
+        if (cacheHit(processing, test, testFingerprint)) {
+            syncProcessedTestSources(test.target(), sources.testSources(), sources.testPython());
+            progressReporter.cacheHit("test", testSourceCount);
+            renderStaticCompilationReport(test.options(), progressReporter, true);
+            return "cache hit";
+        }
+        compile(processing, test, testSourceCount, testFingerprint);
+        syncProcessedTestSources(test.target(), sources.testSources(), sources.testPython());
+        progressReporter.finishPass("test", testSourceCount);
+        StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
+        renderStaticCompilationReport(test.options(), progressReporter, false);
+        return "processed";
+    }
+
+    private static ProcessorSourceCache.InputSnapshot snapshot(Processing processing, Pass pass) {
+        return ProcessorSourceCache.snapshot(
+            pass.pythonSource(),
+            pass.javaSource(),
+            processing.processorPath(),
+            pass.classpath(),
+            processing.compilePythonBytecode(),
+            processing.incrementalCompilation(),
+            processing.configuredPythonIncrementalMode(),
+            pass.options(),
+            processing.inputCache(),
+            null
+        );
+    }
+
+    private static long countSources(Pass pass) {
+        return ProcessorSourceCache.countSources(pass.pythonSource(), ".py")
+            + ProcessorSourceCache.countSources(pass.javaSource(), ".java");
+    }
+
+    private boolean cacheHit(Processing processing, Pass pass, String fingerprint) {
+        return !noCache
+            && ProcessorSourceCache.cacheHit(
+                processing.sources().cacheDir(),
+                pass.hashFile(),
+                fingerprint,
+                pass.target(),
+                processing.keepsOutputs(),
+                processing.compilePythonBytecode()
+            );
+    }
+
+    // Compiles a pass whose fingerprint did not match that of the last compilation, and records the new one
+    private void compile(Processing processing, Pass pass, long sourceCount, String fingerprint) {
+        ProcessorProgressReporter progressReporter = processing.progressReporter();
+        Path cacheDir = processing.sources().cacheDir();
+        if (noCache) {
+            progressReporter.cacheBypass(pass.name(), sourceCount);
+        }
+        ProcessorSourceCache.invalidate(
+            cacheDir,
+            pass.hashFile()
+        );
+        if (!processing.incrementalCompilation()) {
+            prepareGeneratedOutputDirectory(pass.target());
+            deleteTree(pass.incrementalCache());
+        }
+        compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
+            pass.pythonSource(),
+            pass.javaSource(),
+            pass.target(),
+            processing.processorPath(),
+            pass.classpath(),
+            processing.compilePythonBytecode(),
+            processing.incrementalCompilation(),
+            processing.pythonIncrementalMode(),
+            pass.incrementalCache(),
+            pass.options(),
+            plan -> progressReporter.incrementalPlan(
+                pass.name(),
+                processing.root(),
+                sourceCount,
+                plan
+            )
+        ));
+        if (!noCache) {
+            ProcessorSourceCache.writeHash(
+                cacheDir,
+                pass.hashFile(),
+                fingerprint,
+                processing.keepsOutputs() ? pass.target() : null
+            );
         }
     }
 
@@ -685,7 +723,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             return false;
         }
         String name = fileName.toString();
-        return name.startsWith(artifactId + "-") && name.endsWith(".jar");
+        String prefix = artifactId + "-";
+        return name.startsWith(prefix)
+            && name.length() > prefix.length()
+            && Character.isDigit(name.charAt(prefix.length()))
+            && name.endsWith(".jar");
     }
 
     /**
@@ -734,10 +776,6 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             return root.resolve(configuredValue).normalize();
         }
         return root.resolve(cliValue).normalize();
-    }
-
-    private static Path firstOrEmpty(Path root, List<Path> paths) {
-        return paths == null || paths.isEmpty() ? ExternalProjectLayout.outputDirectory(root).resolve("external-java") : paths.get(0);
     }
 
     private List<Path> resolveProcessorPath(Path root, ExternalProjectLayout externalLayout) {
@@ -1069,5 +1107,94 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         } catch (IOException e) {
             throw new PyronautProcessorException("Failed writing " + file, e);
         }
+    }
+
+    /**
+     * Where a project's sources are read from and its classes written to.
+     *
+     * @param mainPython      the Python sources of the main pass
+     * @param mainJava        the Java sources of the main pass
+     * @param mainTarget      the classes of the main pass
+     * @param testPython      the Python sources of the test pass
+     * @param testJava        the Java sources of the test pass
+     * @param testTarget      the classes of the test pass
+     * @param testSources     the processed test sources the test runner reads
+     * @param cacheDir        the directory of the fingerprints of the passes
+     * @param incrementalRoot the directory of the incremental state of the passes
+     */
+    private record Sources(Path mainPython,
+                           Path mainJava,
+                           Path mainTarget,
+                           Path testPython,
+                           Path testJava,
+                           Path testTarget,
+                           Path testSources,
+                           Path cacheDir,
+                           Path incrementalRoot) {
+    }
+
+    /**
+     * What both passes of a run share.
+     *
+     * @param root                            the project directory
+     * @param externalLayout                  the layout of a Maven or Gradle project, or null
+     * @param sources                         where the sources and classes are
+     * @param processorPath                   the annotation processor path
+     * @param processorSupport                what a Maven or Gradle project compiles with beside its classpath
+     * @param compilePythonBytecode           whether Python bytecode is compiled
+     * @param incrementalCompilation          whether the passes compile incrementally
+     * @param configuredPythonIncrementalMode the configured incremental mode of Python
+     * @param pythonIncrementalMode           the incremental mode of Python
+     * @param inputCache                      the digests of the inputs, shared by both passes
+     * @param progressReporter                reports the progress
+     */
+    private record Processing(Path root,
+                              ExternalProjectLayout externalLayout,
+                              Sources sources,
+                              List<Path> processorPath,
+                              List<Path> processorSupport,
+                              boolean compilePythonBytecode,
+                              boolean incrementalCompilation,
+                              String configuredPythonIncrementalMode,
+                              PythonIncrementalMode pythonIncrementalMode,
+                              ProcessorSourceCache.DigestCache inputCache,
+                              ProcessorProgressReporter progressReporter) {
+
+        // the classes of a pass are part of what its fingerprint is checked against
+        boolean keepsOutputs() {
+            return incrementalCompilation || compilePythonBytecode;
+        }
+    }
+
+    /**
+     * A pass of the processor.
+     *
+     * @param name             the name of the pass, main or test
+     * @param pythonSource     its Python sources
+     * @param javaSource       its Java sources
+     * @param target           the directory of its classes
+     * @param classpath        its classpath
+     * @param incrementalCache its incremental state
+     * @param options          its processor options
+     * @param hashFile         the file of its fingerprint
+     */
+    private record Pass(String name,
+                        Path pythonSource,
+                        Path javaSource,
+                        Path target,
+                        List<Path> classpath,
+                        Path incrementalCache,
+                        List<String> options,
+                        String hashFile) {
+    }
+
+    // What a run leaves to remove and the lock it holds, whichever way it ends
+    private static final class RunState {
+        private Path mergedTestRoot;
+        private Path mergedExternalMainRoot;
+        private Path mergedExternalTestRoot;
+        private Path mergedExternalPythonRoot;
+        private Path mergedExternalTestPythonRoot;
+        private ProcessedOutputLock.Hold outputHold;
     }
 }

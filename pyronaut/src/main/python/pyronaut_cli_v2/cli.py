@@ -7755,10 +7755,11 @@ _DEV_COMPILER_JAR = re.compile(
 
 
 _PYRONAUT_DEV_JAR = re.compile(r"^micronaut-pyronaut-dev-\d[^/\\]*\.jar$")
-# what the reloading launcher loads beyond its own jar: the static compilation
-# report page it renders after each compilation, from pyronaut-processor, and
-# the assets of that page, from pyronaut-report
-_PYRONAUT_DEV_LAUNCHER_JAR = re.compile(r"^micronaut-pyronaut-(dev|processor|report)-\d[^/\\]*\.jar$")
+# what the reloading launcher loads beyond its own jar: the manifest it reads,
+# DevLaunchManifest, from pyronaut-dev-launch, the static compilation report
+# page it renders after each compilation, from pyronaut-processor, and the
+# assets of that page, from pyronaut-report
+_PYRONAUT_DEV_LAUNCHER_JAR = re.compile(r"^micronaut-pyronaut-(dev|dev-launch|processor|report)-\d[^/\\]*\.jar$")
 
 
 def _micronaut_dev_jar(classpath: Sequence[str]) -> str | None:
@@ -7771,13 +7772,14 @@ def _pyronaut_dev_entries(resolver: Callable[[str], str | None]) -> list[str] | 
     Where the reloading launcher of pyronaut-dev comes from: the jars named in
     PYRONAUT_DEV_JAR, as for the rest of the dev classpath, or else those of
     the pyronaut-dev distribution. Besides its own jar, the launcher needs the
-    pyronaut-processor and pyronaut-report jars, at its own version, to render
-    the static compilation report after each compilation; the rest of that
-    distribution stays out of the application. An override that names the
-    pyronaut-dev jar takes those two at its version: the ones it names, or else
-    those beside the pyronaut-dev jar; one at another version stays out. An
-    override that names no pyronaut-dev jar, such as a module's class
-    directories, joins whole.
+    pyronaut-dev-launch jar, which holds the manifest it reads, and the
+    pyronaut-processor and pyronaut-report jars, to render the static
+    compilation report after each compilation, all at its own version; the
+    rest of that distribution stays out of the application. An override that
+    names the pyronaut-dev jar takes those three at its version: the ones it
+    names, or else those beside the pyronaut-dev jar; one at another version
+    stays out. An override that names no pyronaut-dev jar, such as a module's
+    class directories, joins whole.
     """
     override = _read_env(JAVA_DELEGATE_JAR_ENV["dev"])
     if override:
@@ -7854,13 +7856,17 @@ def _dev_compiler_classpath(build_entries: Sequence[str], resolver: Callable[[st
 _VERSIONED_JAR = re.compile(r"^(.+?)-(\d[^/\\]*)\.jar$")
 
 
-_PYRONAUT_DEV_COMPANION_ARTIFACTS = ("micronaut-pyronaut-processor", "micronaut-pyronaut-report")
+_PYRONAUT_DEV_COMPANION_ARTIFACTS = (
+    "micronaut-pyronaut-dev-launch",
+    "micronaut-pyronaut-processor",
+    "micronaut-pyronaut-report",
+)
 
 
 def _dev_jar_companions(dev_jar: str, named: Sequence[str]) -> list[str]:
     """
-    The pyronaut-processor and pyronaut-report jars beside a pyronaut-dev jar,
-    at its version, that an override does not name itself.
+    The pyronaut-dev-launch, pyronaut-processor and pyronaut-report jars beside
+    a pyronaut-dev jar, at its version, that an override does not name itself.
     """
     match = _VERSIONED_JAR.match(Path(dev_jar).name)
     if match is None:
@@ -7879,8 +7885,8 @@ def _dev_jar_companions(dev_jar: str, named: Sequence[str]) -> list[str]:
 def _with_dev_entries(classpath: Sequence[str], dev_entries: Sequence[str]) -> list[str]:
     """
     A launch classpath with the reloading launcher's jars. The
-    pyronaut-processor and pyronaut-report jars are the launcher's version,
-    once: a jar of theirs at that version already on the classpath, as on the
+    pyronaut-dev-launch, pyronaut-processor and pyronaut-report jars are the
+    launcher's version, once: a jar of theirs at that version already on the classpath, as on the
     one of a pyronaut-run-python launcher, stays where it is; one at another
     version, which may predate the report, gives way to the launcher's.
     """

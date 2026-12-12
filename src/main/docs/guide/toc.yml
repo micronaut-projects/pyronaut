@@ -55,4 +55,5 @@ pyronautRequests:
   requestsTesting: Using Requests for Testing
 pyronautCliV2:
   title: Pyronaut CLI Reference
+typescriptProjects: TypeScript Projects
 repository: Repository

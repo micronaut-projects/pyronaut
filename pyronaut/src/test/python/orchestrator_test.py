@@ -5344,6 +5344,7 @@ type = "{toolchain}"
             launcher.write_text("#!/bin/sh\n", encoding="utf-8")
             jars = [
                 "micronaut-pyronaut-dev-0.0.7.jar",
+                "micronaut-pyronaut-dev-launch-0.0.7.jar",
                 "micronaut-pyronaut-processor-0.0.7.jar",
                 "micronaut-pyronaut-report-0.0.7.jar",
                 "micronaut-pyronaut-dev-tools-0.0.7.jar",
@@ -5356,8 +5357,9 @@ type = "{toolchain}"
             with patch.dict(os.environ):
                 os.environ.pop("PYRONAUT_DEV_JAR", None)
                 found = cli._pyronaut_dev_entries(resolver)  # noqa: SLF001
-                # the static compilation report the launcher renders after each compilation needs the other two
-                self.assertEqual(jars[:3], [Path(entry).name for entry in found])
+                # the launcher loads DevLaunchManifest from the second jar, and the static compilation report it
+                # renders after each compilation needs the other two
+                self.assertEqual(jars[:4], [Path(entry).name for entry in found])
                 self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
 
     def test_reloading_launcher_jars_join_a_classpath_once_at_the_launcher_version(self):
@@ -5454,6 +5456,7 @@ type = "{toolchain}"
     def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
         override = os.pathsep.join([
             "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-dev-launch-0.0.8-SNAPSHOT.jar",
             "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar",
             "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
             "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
@@ -5463,6 +5466,7 @@ type = "{toolchain}"
             self.assertEqual(
                 [
                     "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+                    "/work/micronaut-pyronaut-dev-launch-0.0.8-SNAPSHOT.jar",
                     "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
                     "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
                 ],

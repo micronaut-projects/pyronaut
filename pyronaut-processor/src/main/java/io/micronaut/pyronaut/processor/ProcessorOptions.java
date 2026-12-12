@@ -195,6 +195,9 @@ final class ProcessorOptions {
                                                 PyprojectModel model,
                                                 Set<String> supported,
                                                 Map<String, String> values) {
+        if (supported.isEmpty()) {
+            return;
+        }
         Path resources = applicationToml(root, model).getParent();
         if (!Files.isDirectory(resources)) {
             return;

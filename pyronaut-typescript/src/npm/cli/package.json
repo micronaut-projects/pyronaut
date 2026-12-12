@@ -1,0 +1,13 @@
+{
+  "name": "@micronaut/cli",
+  "version": "0.0.2-spike",
+  "description": "The command of a Micronaut application written in TypeScript (spike: names are placeholders)",
+  "license": "Apache-2.0",
+  "bin": { "micronaut": "bin/micronaut.js" },
+  "files": ["bin"],
+  "optionalDependencies": {
+    "@micronaut/cli-darwin-arm64": "0.0.2-spike",
+    "@micronaut/cli-linux-arm64": "0.0.2-spike",
+    "@micronaut/cli-win32-x64": "0.0.2-spike"
+  }
+}

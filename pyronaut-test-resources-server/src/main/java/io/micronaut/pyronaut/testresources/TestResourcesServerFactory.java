@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 final class TestResourcesServerFactory implements ServerFactory {
@@ -56,7 +57,7 @@ final class TestResourcesServerFactory implements ServerFactory {
     @Override
     public void startServer(ServerUtils.ProcessParameters processParameters) throws IOException {
         String javaExecutable = request.javaExecutable() == null || request.javaExecutable().isBlank()
-            ? "java"
+            ? defaultJavaExecutable()
             : request.javaExecutable();
         java.nio.file.Files.createDirectories(request.logsDir());
 
@@ -64,7 +65,7 @@ final class TestResourcesServerFactory implements ServerFactory {
         command.add(javaExecutable);
         command.addAll(processParameters.getJvmArguments());
         if (request.debugServer()) {
-            command.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005");
+            command.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005");
         }
         command.add("-D" + LOGS_DIR_SYSTEM_PROPERTY + "=" + request.logsDir().toAbsolutePath().normalize());
         String logbackConfiguration = materializeLogbackConfiguration(request.logsDir());
@@ -107,7 +108,24 @@ final class TestResourcesServerFactory implements ServerFactory {
         if (!process.isAlive()) {
             throw new IllegalStateException("Test resources server process terminated during startup wait.");
         }
-        Thread.sleep(duration.toMillis());
+        if (process.waitFor(duration.toMillis(), TimeUnit.MILLISECONDS) && !process.isAlive()) {
+            throw new IllegalStateException("Test resources server process terminated during startup wait with exit code " + process.exitValue() + ".");
+        }
+        if (!process.isAlive()) {
+            throw new IllegalStateException("Test resources server process terminated during startup wait.");
+        }
+    }
+
+    private static String defaultJavaExecutable() {
+        String javaHome = System.getProperty("java.home");
+        if (javaHome != null && !javaHome.isBlank()) {
+            String binary = isWindows(System.getProperty("os.name", "")) ? "java.exe" : "java";
+            Path candidate = Path.of(javaHome, "bin", binary);
+            if (Files.isRegularFile(candidate)) {
+                return candidate.toString();
+            }
+        }
+        return "java";
     }
 
     static List<String> selfModuleClasspathEntries() {
