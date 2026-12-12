@@ -133,9 +133,10 @@ class ReachabilityMetadataTest {
         assertTrue(configuration.contains("\"pattern\": \"\\\\Qapplication.json\\\\E\""), configuration);
         assertTrue(configuration.contains("\\\\Qpublic/a \\\"b\\\".txt\\\\E"), configuration);
         assertTrue(NativeResources.configuration(List.of()).contains("\"includes\": [\n    ]"));
-        String escapedEnd = NativeResources.configuration(List.of("a\\b\\Ec.txt"));
-        assertTrue(escapedEnd.contains("a/b/\\\\E\\\\\\\\E\\\\Qc.txt") || escapedEnd.contains("\\\\Q"), escapedEnd);
-        assertFalse(escapedEnd.contains("\"pattern\": \"\\\\Qa/b/\\Ec.txt\\\\E\""), escapedEnd);
+        // a name with backslashes for separators matches by the whole of its path with forward slashes: the \E of b\Ec.txt
+        // is a separator and a name, not the end of the quoted pattern
+        String separated = NativeResources.configuration(List.of("a\\b\\Ec.txt"));
+        assertTrue(separated.contains("\"pattern\": \"\\\\Qa/b/Ec.txt\\\\E\"\n"), separated);
     }
 
     @Test
