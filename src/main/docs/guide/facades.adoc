@@ -11,24 +11,24 @@ from typing import Annotated
 from pyronaut import context, http, serde, validation
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Book:
     title: Annotated[str, validation.NotBlank]
 
 
-@context.Singleton
+@context.singleton
 class BookService:
     def save(self, book: Book) -> Book:
         return book
 
 
-@http.Controller("/books")
+@http.controller("/books")
 class BookController:
     def __init__(self, service: BookService):
         self.service = service
 
-    @http.Post("/")
+    @http.post("/")
     def save(self, book: Annotated[Book, http.Body, validation.Valid]) -> http.HttpResponse[Book]:
         return http.created(self.service.save(book))
 ----
@@ -36,10 +36,33 @@ class BookController:
 == How facades resolve
 
 A facade name is an alias, not a wrapper. During processing the compiler resolves each facade member to the original
-Java type, so `http.Get` is `io.micronaut.http.annotation.Get` and `context.Singleton` is `jakarta.inject.Singleton`.
+Java type, so `http.get` is `io.micronaut.http.annotation.Get` and `context.singleton` is `jakarta.inject.Singleton`.
 The generated code, the runtime behavior and the line numbers in stack traces are the same as with direct imports.
 At build time the compiler also writes each facade the application imports as a small Python module (for example
 `pyronaut/http/__init__.py`) whose names resolve to the Java types on first use.
+
+[[snakeCaseDecorators]]
+== Snake_case decorator names
+
+Python decorators are conventionally lower case, so a facade exports each annotation twice: under its Java name and
+under its snake_case name. `@http.get` and `@http.Get` apply the same annotation, as do `@serde.serdeable` and
+`@serde.Serdeable`, `@context.configuration_properties` and `@context.ConfigurationProperties`, or
+`@scheduling.execute_on` and `@scheduling.ExecuteOn`. This guide writes decorators in snake_case and keeps the Java
+spelling for the annotations used as `Annotated` metadata, such as `Annotated[str, validation.NotBlank]`, where they
+read like types. Both spellings are accepted everywhere.
+
+A few annotations have no snake_case name, because it would hide something else, and keep their Java spelling:
+
+* the name is already taken in the facade, for example `@http.Status`, since `http.status` is the module of status codes
+* the name is a Python keyword, for example `@scheduling.Async`
+* the name is a Python builtin, for example `context.Property`, since importing `property` would shadow the builtin
+* two annotations of the facade have the same snake_case name
+
+The snake_case names belong to the facades. A direct import keeps the Java name, as in
+`from micronaut.http.annotation import Get`. Annotation members also keep their Java spelling, for example
+`@scheduling.scheduled(fixedRate="10m")`.
+
+== Direct imports
 
 Direct imports keep working. `from micronaut.http.annotation import Get` and `from jakarta.inject import Singleton` are
 still valid, and one module can mix both styles, for example to import a type that no facade covers, such as
@@ -57,26 +80,29 @@ Python's import rules decide which name an import binds:
 |Import |Use the members as
 
 |`from pyronaut import http`
-|`@http.Get`, `http.HttpResponse`. This is the recommended form.
+|`@http.get`, `http.HttpResponse`. This is the recommended form.
 
 |`import pyronaut.http as http`
-|`@http.Get`. Equivalent to the form above.
+|`@http.get`. Equivalent to the form above.
 
-|`from pyronaut.http import Get, ok`
-|`@Get`, `ok(...)`. Convenient for small modules.
+|`from pyronaut.http import get, ok`
+|`@get`, `ok(...)`. Convenient for small modules.
 
 |`from pyronaut.http import *`
 |Every facade member as a bare name.
 |===
 
 `import pyronaut.http` on its own binds the name `pyronaut`, not `http`, so the members are only reachable as
-`pyronaut.http.Get`. Writing `http.Get` after `import pyronaut.http` is an error, and the compiler reports it during
+`pyronaut.http.get`. Writing `http.get` after `import pyronaut.http` is an error, and the compiler reports it during
 processing.
 
 `pyronaut.http.client` is also reachable from the HTTP facade as `http.client`, so `from pyronaut import http` is enough
-to write `@http.client.Client("https://api.example.com")`.
+to write `@http.client.client("https://api.example.com")`.
 
 == Available facades
+
+The table lists members by their Java names. Each annotation is also available under its snake_case name, as described
+in <<snakeCaseDecorators,Snake_case decorator names>>.
 
 [cols="1,3", options="header"]
 |===
@@ -192,8 +218,8 @@ The constants work as annotation members too:
 from pyronaut import http, scheduling
 
 
-@http.Get("/report", produces=http.TEXT_PLAIN)
-@scheduling.ExecuteOn(scheduling.BLOCKING)
+@http.get("/report", produces=http.TEXT_PLAIN)
+@scheduling.execute_on(scheduling.BLOCKING)
 def report() -> str:
     return build_report()
 ----
