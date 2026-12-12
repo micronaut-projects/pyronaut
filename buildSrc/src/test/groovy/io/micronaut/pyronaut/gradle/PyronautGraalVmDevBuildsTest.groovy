@@ -23,6 +23,7 @@ class PyronautGraalVmDevBuildsTest {
         File javaExe = new File(javaHome, "bin/java.exe")
         javaExe.parentFile.mkdirs()
         javaExe.text = "stub-exe"
+        javaExe.setExecutable(true, false)
 
         Project project = ProjectBuilder.builder().withProjectDir(directory).build()
         String previousOs = System.getProperty("os.name")

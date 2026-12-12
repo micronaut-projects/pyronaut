@@ -8866,6 +8866,7 @@ additional-test-resources = ["test-fixtures"]
                 with (
                     patch.object(cli.sys, "platform", "win32"),
                     patch.object(cli.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True),
+                    patch.object(cli._aot_cache.subprocess, "DETACHED_PROCESS", 0x8, create=True),
                     patch.object(cli._aot_cache, "_WINDOWS", True),
                     patch.object(cli._aot_cache, "cache_root", return_value=cache_root),
                     patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler),
