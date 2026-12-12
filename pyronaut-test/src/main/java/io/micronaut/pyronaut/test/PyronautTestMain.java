@@ -226,26 +226,9 @@ public final class PyronautTestMain implements Callable<Integer> {
     public Integer call() {
         initializeJavaHomeIfMissing(() -> System.getenv("JAVA_HOME"));
         Path root = projectDir.toAbsolutePath().normalize();
-        PyprojectModel model;
-        ResolvedProjectLayout layout;
-        Path resolvedTestsDir;
+        ResolvedProject project;
         try {
-            applyTestResourcesProperties(System.getenv());
-            if (ExternalProjectLayout.isExternal(root)) {
-                ExternalProjectLayout external = ExternalProjectLayout.read(root);
-                layout = resolveExternalProjectLayout(root, classesDir, testClassesDir, external);
-                Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
-                resolvedTestsDir = root.resolve(testsDir).normalize();
-            } else {
-                model = modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME));
-                Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-                Path resolvedTestResourcesDir = root.resolve(model.pyronaut().sources().testResources()).normalize();
-                resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, model.pyronaut().sources().pythonTest(), "--tests-dir");
-                layout = resolveProjectLayout(root, classesDir, testClassesDir, resolvedConfigDir, resolvedTestResourcesDir,
-                    resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()),
-                    resolveConfiguredPaths(root, model.pyronaut().sources().additionalTestResources()));
-            }
+            project = resolveProject(root);
         } catch (IllegalStateException e) {
             System.err.println(e.getMessage());
             return 8;
@@ -253,32 +236,25 @@ public final class PyronautTestMain implements Callable<Integer> {
             System.err.println("Test execution failed: " + e.getMessage());
             return 7;
         }
+        PyprojectModel model = project.model();
         PyprojectModel.TestEngine testEngine = model == null
             ? PyprojectModel.TestEngine.BOTH
             : model.pyronaut().test().engine();
-        boolean junitEnabled = testEngine != PyprojectModel.TestEngine.PYTEST;
-        boolean pytestEnabled = testEngine != PyprojectModel.TestEngine.JUNIT;
 
         // Application logs, GraalPy diagnostics and pytest's own terminal output
         // are captured into the test reports unless the user asked to stream
         // them; the reporter always writes to the real console.
         boolean streamOutput = verboseLogger != null || (model != null && model.pyronaut().test().verboseEnabled());
         PrintStream console = System.err;
-        ClassLoader previousContextClassLoader = Thread.currentThread().getContextClassLoader();
-        String previousIntrospectionClassLoaderProperty = System.getProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER);
-        String previousPythonEnabledProperty = System.getProperty(MICRONAUT_PYTHON_ENABLED);
-        Path resolvedPytestSourceDir = resolvePytestSourceDir(root, resolvedTestsDir);
-        String previousServerPortProperty = System.getProperty(MICRONAUT_SERVER_PORT);
-        String previousFailOnNotPresentProperty = System.getProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT);
-        String previousConfigurationSuppressionsProperty = System.getProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS);
-        String previousLoggerConfigProperty = System.getProperty(LOGGER_CONFIG_PROPERTY);
-        BeanIntrospectionsProvider previousBeanIntrospectionsProvider = null;
+        JvmState previous = JvmState.capture();
+        Path resolvedPytestSourceDir = resolvePytestSourceDir(root, project.testsDir());
         ConsoleCapture capture = streamOutput ? null : ConsoleCapture.install();
+        TestRun run = new TestRun(root, testEngine, project.testsDir(), resolvedPytestSourceDir, streamOutput, console, capture);
         // A test that needs a container waits on the Test Resources server,
         // which logs to its own file in its own process. This launcher owns the
         // terminal, so it is the one that can report that wait without tearing
         // the live region.
-        try (layout;
+        try (ResolvedProjectLayout layout = project.layout();
              TestProgressReporter reporter = TestProgressReporter.create(console, streamOutput);
              TestResourcesLogMirror testResources = TestResourcesLogMirror.start(entry -> {
                  if (entry.error()) {
@@ -287,239 +263,260 @@ public final class PyronautTestMain implements Callable<Integer> {
                      reporter.note(entry.message());
                  }
              })) {
-            ClassLoader applicationClassLoader = layout.applicationClassLoader();
-            if (ExternalProjectLayout.isExternal(root)) {
-                applyExternalPythonDefault(applicationClassLoader, System.getenv());
-            }
-            if (PyronautLauncherLogging.shouldInitializeApplicationDefaults(applicationClassLoader)) {
-                PyronautLauncherLogging.initializeApplicationDefaults((String) null);
-            }
-            if (verboseLogger != null) {
-                PyronautLauncherLogging.initializeApplicationDefaults(verboseLogger);
-            }
-            setDefaultProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT, "false");
-            setDefaultProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS, "logger.levels.*");
-            enableContextClassLoaderIntrospections();
-            previousBeanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
-            defaultTestServerPort();
-            Thread.currentThread().setContextClassLoader(applicationClassLoader);
-            try {
-                if (!ExternalProjectLayout.isExternal(root) || shouldBootstrapPythonContext(applicationClassLoader)) {
-                    contextBootstrapper.bootstrap(applicationClassLoader, selectApplicationMain(resolvedPytestSourceDir));
-                }
-                // Bootstrapping the reusable Python context may change the
-                // thread context classloader. Restore the application loader
-                // before JUnit/Micronaut discovers test bean definitions;
-                // external Java tests keep their generated definitions in
-                // __pyronaut__/test-classes.
-                Thread.currentThread().setContextClassLoader(applicationClassLoader);
-                LauncherDiscoveryRequestBuilder requestBuilder = LauncherDiscoveryRequestBuilder.request();
-                Path reportsDir = ExternalProjectLayout.isExternal(root)
-                    ? ExternalProjectLayout.outputDirectory(root).resolve("reports/tests").normalize()
-                    : root.resolve(DEFAULT_REPORTS_DIR).normalize();
-                Path junitReport = reportsDir.resolve(DEFAULT_JUNIT_XML_REPORT);
-                Path htmlReport = reportsDir.resolve(DEFAULT_HTML_REPORT);
-                Path nodeIdReport = reportsDir.resolve(DEFAULT_NODEID_REPORT);
-                Path eventsReport = reportsDir.resolve(DEFAULT_EVENTS_REPORT);
-                Files.createDirectories(reportsDir);
-                clearLegacyReportAliases(root);
-                if (pytestEnabled) {
-                    requestBuilder.configurationParameter(PYTEST_REPORT_DIR, reportsDir.toString());
-                    requestBuilder.configurationParameter(PYTEST_JUNIT_XML_REPORT, junitReport.toString());
-                    requestBuilder.configurationParameter(PYTEST_HTML_REPORT, htmlReport.toString());
-                    requestBuilder.configurationParameter(PYTEST_LAST_NODEID_REPORT, nodeIdReport.toString());
-                    requestBuilder.configurationParameter(PYTEST_EVENTS_REPORT, eventsReport.toString());
-                }
-                requestBuilder.filters(EngineFilter.includeEngines(engineIds(testEngine).toArray(String[]::new)));
-                boolean publishReports = true;
-                if (selectClasses == null || selectClasses.isEmpty()) {
-                    java.util.LinkedHashSet<Path> classpathRoots = new java.util.LinkedHashSet<>();
-                    if (junitEnabled) {
-                        classpathRoots.add(layout.processedClassesRoot());
-                    }
-                    if (junitEnabled && ExternalProjectLayout.isExternal(root)) {
-                        Path mainClasses = root.resolve(classesDir).normalize();
-                        if (Files.isDirectory(mainClasses)) {
-                            classpathRoots.add(mainClasses);
-                        }
-                        for (Class<?> testClass : externalTestClasses(root.resolve(testClassesDir).normalize(), applicationClassLoader)) {
-                            requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
-                        }
-                    }
-                    if (!selectIncludedClasses(requestBuilder, applicationClassLoader, console)) {
-                        return 7;
-                    }
-                    if (junitEnabled && !classpathRoots.isEmpty()) {
-                        requestBuilder.selectors(DiscoverySelectors.selectClasspathRoots(classpathRoots));
-                    }
-                    if (pytestEnabled) {
-                        Optional<String> pytestTests = buildPytestTestsParameter(normalizePytestTestSelectors(root, resolvedTestsDir, tests));
-                        if (Files.isDirectory(resolvedPytestSourceDir)) {
-                            List<Path> explicitFiles = resolveDirectTestFileSelectors(root, resolvedTestsDir, tests);
-                            List<Path> selectedFiles = mapToPytestSourceFiles(resolvedTestsDir, resolvedPytestSourceDir, explicitFiles);
-                            boolean onlyDirectSelectors = hasOnlyDirectFileSelectors(tests);
-                            if (explicitFiles.isEmpty() || !onlyDirectSelectors) {
-                                requestBuilder.selectors(DiscoverySelectors.selectDirectory(resolvedPytestSourceDir.toString()));
-                                requestBuilder.configurationParameter(PYTEST_SOURCE_DIR, resolvedPytestSourceDir.toString());
-                            } else {
-                                for (Path file : selectedFiles) {
-                                    requestBuilder.selectors(DiscoverySelectors.selectFile(file.toString()));
-                                }
-                            }
-                        }
-                        pytestTests.ifPresent(value -> requestBuilder.configurationParameter(PYTEST_TESTS, value));
-                        if (!pytestArguments.isEmpty()) {
-                            requestBuilder.configurationParameter(PYTEST_ARGS, encodePytestArguments(pytestArguments));
-                        }
-                    }
-                } else {
-                    for (String className : selectClasses) {
-                        try {
-                            Class<?> testClass = Class.forName(className, false, applicationClassLoader);
-                            requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
-                        } catch (ClassNotFoundException e) {
-                            console.println("Unable to load selected test class: " + className);
-                            return 7;
-                        }
-                    }
-                }
-                LauncherDiscoveryRequest request = requestBuilder.build();
-                Launcher launcher = LauncherFactory.create();
-                SummaryGeneratingListener listener = new SummaryGeneratingListener();
-                launcher.registerTestExecutionListeners(listener);
-                List<JUnitReportWriter.TestResult> testResults = new CopyOnWriteArrayList<>();
-                launcher.registerTestExecutionListeners(reporter);
-                PytestExitStatuses pytestExitStatuses = new PytestExitStatuses();
-                launcher.registerTestExecutionListeners(pytestExitStatuses);
-                if (ExternalProjectLayout.isExternal(root) || junitEnabled) {
-                    launcher.registerTestExecutionListeners(new TestExecutionListener() {
-                        // The pytest engine publishes each test's captured
-                        // stdout/stderr/log as report entries keyed by stream.
-                        private final Map<TestIdentifier, Map<String, StringBuilder>> published = new ConcurrentHashMap<>();
-                        private final Map<TestIdentifier, Long> started = new ConcurrentHashMap<>();
-
-                        @Override
-                        public void executionStarted(TestIdentifier identifier) {
-                            if (identifier.isTest()) {
-                                started.put(identifier, System.nanoTime());
-                            }
-                        }
-
-                        @Override
-                        public void reportingEntryPublished(TestIdentifier identifier, ReportEntry entry) {
-                            Map<String, StringBuilder> streams = published.computeIfAbsent(identifier, ignored -> new ConcurrentHashMap<>());
-                            entry.getKeyValuePairs().forEach((stream, text) ->
-                                streams.computeIfAbsent(stream, ignored -> new StringBuilder()).append(text));
-                        }
-
-                        @Override
-                        public void executionSkipped(TestIdentifier identifier, String reason) {
-                            // a skipped test never finishes: the reports name it all the same, such as a pytest
-                            // case the pytest arguments deselected
-                            if (identifier.isTest()) {
-                                testResults.add(skippedResult(identifier, reason));
-                            }
-                        }
-
-                        @Override
-                        public void executionFinished(TestIdentifier identifier,
-                                                       org.junit.platform.engine.TestExecutionResult result) {
-                            if (!identifier.isTest()) {
-                                return;
-                            }
-                            if (streamOutput) {
-                                result.getThrowable().ifPresent(Throwable::printStackTrace);
-                            }
-                            JUnitReportWriter.Status reportStatus = switch (result.getStatus()) {
-                                case SUCCESSFUL -> JUnitReportWriter.Status.PASSED;
-                                case FAILED -> JUnitReportWriter.Status.FAILED;
-                                case ABORTED -> JUnitReportWriter.Status.SKIPPED;
-                            };
-                            Map<String, StringBuilder> streams = published.getOrDefault(identifier, Map.of());
-                            StringBuilder stdout = new StringBuilder(streams.getOrDefault("log", new StringBuilder()));
-                            stdout.append(streams.getOrDefault("stdout", new StringBuilder()));
-                            StringBuilder stderr = new StringBuilder(streams.getOrDefault("stderr", new StringBuilder()));
-                            // Java tests take whatever reached the console meanwhile;
-                            // pytest tests already attached theirs through the plugin.
-                            if (capture != null && TestProgressReporter.isJavaTest(identifier)) {
-                                stdout.append(capture.drain("stdout"));
-                                stderr.append(capture.drain("stderr"));
-                            }
-                            Long startNanos = started.remove(identifier);
-                            testResults.add(new JUnitReportWriter.TestResult(
-                                TestProgressReporter.name(identifier), reportStatus,
-                                result.getThrowable().map(Throwable::toString).orElse(""), stdout.toString(), stderr.toString(),
-                                startNanos == null ? -1 : System.nanoTime() - startNanos));
-                        }
-                    });
-                }
-                if (verboseLogger != null) {
-                    launcher.registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener() {
-                        @Override
-                        public void executionSkipped(org.junit.platform.launcher.TestIdentifier testIdentifier, String reason) {
-                            System.err.println("Skipped JUnit test " + testIdentifier.getDisplayName() + ": " + reason);
-                        }
-                    });
-                }
-                try {
-                    launcher.execute(request);
-                } finally {
-                    releaseConsole(capture, reportsDir);
-                    if (junitEnabled) {
-                        try {
-                            JUnitReportWriter.write(reportsDir, listener.getSummary(), testResults);
-                        } catch (IOException e) {
-                            console.println("Unable to write test report: " + e.getMessage());
-                        }
-                    }
-                }
-                TestExecutionSummary summary = listener.getSummary();
-                if (verboseLogger != null) {
-                    summary.printTo(new java.io.PrintWriter(console, true));
-                }
-                Optional<Throwable> pytestPreconditionFailure = findPytestPreconditionFailure(summary);
-                if (pytestPreconditionFailure.isPresent()) {
-                    reporter.error(pytestPreconditionMessage(pytestPreconditionFailure.get()));
-                    return 8;
-                }
-                reporter.summary(publishReports ? reportsDir : null);
-                long failures = summary.getTotalFailureCount();
-                if (failures == 0 && summary.getTestsStartedCount() == 0 && pytestExitStatuses.noTestsRan()) {
-                    // the pytest arguments deselected every test: exit as pytest does when no tests ran, but not when
-                    // pytest itself succeeded without running any, as --collect-only does
-                    return PYTEST_NO_TESTS_EXIT_CODE;
-                }
-                return failures == 0 ? 0 : 7;
-            } catch (Exception e) {
-                releaseConsole(capture, null);
-                if (isPytestPreconditionFailure(e)) {
-                    console.println(pytestPreconditionMessage(e));
-                    return 8;
-                }
-                if (e instanceof IllegalStateException) {
-                    console.println(e.getMessage());
-                    return 8;
-                }
-                console.println("Test execution failed: " + e.getMessage());
-                return 7;
-            }
+            return runTests(run, layout, reporter, previous);
         } catch (IOException e) {
             releaseConsole(capture, null);
             console.println("Test execution failed: " + e.getMessage());
             return 7;
         } finally {
             releaseConsole(capture, null);
-            Thread.currentThread().setContextClassLoader(previousContextClassLoader);
-            if (previousBeanIntrospectionsProvider != null) {
-                BeanIntrospectionProviders.set(previousBeanIntrospectionsProvider);
-            }
-            restoreSystemProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, previousIntrospectionClassLoaderProperty);
-            restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
-            restoreSystemProperty(MICRONAUT_SERVER_PORT, previousServerPortProperty);
-            restoreSystemProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT, previousFailOnNotPresentProperty);
-            restoreSystemProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS, previousConfigurationSuppressionsProperty);
-            restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
+            previous.restore();
         }
+    }
+
+    /**
+     * Reads the project's model and resolves its layout and Python tests directory.
+     */
+    private ResolvedProject resolveProject(Path root) throws Exception {
+        applyTestResourcesProperties(System.getenv());
+        if (ExternalProjectLayout.isExternal(root)) {
+            ExternalProjectLayout external = ExternalProjectLayout.read(root);
+            ResolvedProjectLayout layout = resolveExternalProjectLayout(root, classesDir, testClassesDir, external);
+            Path projectToml = root.resolve("project.toml");
+            PyprojectModel model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
+            return new ResolvedProject(model, layout, root.resolve(testsDir).normalize());
+        }
+        PyprojectModel model = modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME));
+        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
+        Path resolvedTestResourcesDir = root.resolve(model.pyronaut().sources().testResources()).normalize();
+        Path resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, model.pyronaut().sources().pythonTest(), "--tests-dir");
+        ResolvedProjectLayout layout = resolveProjectLayout(root, classesDir, testClassesDir, resolvedConfigDir, resolvedTestResourcesDir,
+            resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()),
+            resolveConfiguredPaths(root, model.pyronaut().sources().additionalTestResources()));
+        return new ResolvedProject(model, layout, resolvedTestsDir);
+    }
+
+    /**
+     * Prepares the JVM for the application's class loader, then runs the tests.
+     *
+     * @return The exit code
+     */
+    private int runTests(TestRun run, ResolvedProjectLayout layout, TestProgressReporter reporter, JvmState previous) {
+        ClassLoader applicationClassLoader = layout.applicationClassLoader();
+        if (ExternalProjectLayout.isExternal(run.root())) {
+            applyExternalPythonDefault(applicationClassLoader, System.getenv());
+        }
+        if (PyronautLauncherLogging.shouldInitializeApplicationDefaults(applicationClassLoader)) {
+            PyronautLauncherLogging.initializeApplicationDefaults((String) null);
+        }
+        if (verboseLogger != null) {
+            PyronautLauncherLogging.initializeApplicationDefaults(verboseLogger);
+        }
+        setDefaultProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT, "false");
+        setDefaultProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS, "logger.levels.*");
+        enableContextClassLoaderIntrospections();
+        previous.beanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
+        defaultTestServerPort();
+        Thread.currentThread().setContextClassLoader(applicationClassLoader);
+        try {
+            return executeTests(run, layout, reporter, applicationClassLoader);
+        } catch (Exception e) {
+            releaseConsole(run.capture(), null);
+            return failureExitCode(e, run.console());
+        }
+    }
+
+    private int executeTests(TestRun run,
+                             ResolvedProjectLayout layout,
+                             TestProgressReporter reporter,
+                             ClassLoader applicationClassLoader) throws Exception {
+        Path root = run.root();
+        if (!ExternalProjectLayout.isExternal(root) || shouldBootstrapPythonContext(applicationClassLoader)) {
+            contextBootstrapper.bootstrap(applicationClassLoader, selectApplicationMain(run.pytestSourceDir()));
+        }
+        // Bootstrapping the reusable Python context may change the
+        // thread context classloader. Restore the application loader
+        // before JUnit/Micronaut discovers test bean definitions;
+        // external Java tests keep their generated definitions in
+        // __pyronaut__/test-classes.
+        Thread.currentThread().setContextClassLoader(applicationClassLoader);
+        LauncherDiscoveryRequestBuilder requestBuilder = LauncherDiscoveryRequestBuilder.request();
+        Path reportsDir = ExternalProjectLayout.isExternal(root)
+            ? ExternalProjectLayout.outputDirectory(root).resolve("reports/tests").normalize()
+            : root.resolve(DEFAULT_REPORTS_DIR).normalize();
+        Files.createDirectories(reportsDir);
+        clearLegacyReportAliases(root);
+        if (run.pytestEnabled()) {
+            configurePytestReports(requestBuilder, reportsDir);
+        }
+        requestBuilder.filters(EngineFilter.includeEngines(engineIds(run.testEngine()).toArray(String[]::new)));
+        boolean selected = selectClasses == null || selectClasses.isEmpty()
+            ? selectDiscoveredTests(run, layout, requestBuilder, applicationClassLoader)
+            : selectNamedClasses(requestBuilder, applicationClassLoader, run.console());
+        if (!selected) {
+            return 7;
+        }
+        LauncherDiscoveryRequest request = requestBuilder.build();
+        Launcher launcher = LauncherFactory.create();
+        SummaryGeneratingListener listener = new SummaryGeneratingListener();
+        launcher.registerTestExecutionListeners(listener);
+        List<JUnitReportWriter.TestResult> testResults = new CopyOnWriteArrayList<>();
+        launcher.registerTestExecutionListeners(reporter);
+        PytestExitStatuses pytestExitStatuses = new PytestExitStatuses();
+        launcher.registerTestExecutionListeners(pytestExitStatuses);
+        if (ExternalProjectLayout.isExternal(root) || run.junitEnabled()) {
+            launcher.registerTestExecutionListeners(new TestResultCollector(testResults, run.streamOutput(), run.capture()));
+        }
+        if (verboseLogger != null) {
+            launcher.registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener() {
+                @Override
+                public void executionSkipped(org.junit.platform.launcher.TestIdentifier testIdentifier, String reason) {
+                    System.err.println("Skipped JUnit test " + testIdentifier.getDisplayName() + ": " + reason);
+                }
+            });
+        }
+        try {
+            launcher.execute(request);
+        } finally {
+            releaseConsole(run.capture(), reportsDir);
+            if (run.junitEnabled()) {
+                writeJUnitReport(reportsDir, listener.getSummary(), testResults, run.console());
+            }
+        }
+        return exitCode(listener.getSummary(), reporter, reportsDir, pytestExitStatuses, run.console());
+    }
+
+    private static void configurePytestReports(LauncherDiscoveryRequestBuilder requestBuilder, Path reportsDir) {
+        requestBuilder.configurationParameter(PYTEST_REPORT_DIR, reportsDir.toString());
+        requestBuilder.configurationParameter(PYTEST_JUNIT_XML_REPORT, reportsDir.resolve(DEFAULT_JUNIT_XML_REPORT).toString());
+        requestBuilder.configurationParameter(PYTEST_HTML_REPORT, reportsDir.resolve(DEFAULT_HTML_REPORT).toString());
+        requestBuilder.configurationParameter(PYTEST_LAST_NODEID_REPORT, reportsDir.resolve(DEFAULT_NODEID_REPORT).toString());
+        requestBuilder.configurationParameter(PYTEST_EVENTS_REPORT, reportsDir.resolve(DEFAULT_EVENTS_REPORT).toString());
+    }
+
+    /**
+     * Selects the tests discovery finds: the processed and external Java tests, the included classes and the pytest
+     * sources.
+     *
+     * @return false when an included class cannot be loaded, which is reported on the console
+     */
+    private boolean selectDiscoveredTests(TestRun run,
+                                          ResolvedProjectLayout layout,
+                                          LauncherDiscoveryRequestBuilder requestBuilder,
+                                          ClassLoader applicationClassLoader) {
+        Path root = run.root();
+        java.util.LinkedHashSet<Path> classpathRoots = new java.util.LinkedHashSet<>();
+        if (run.junitEnabled()) {
+            classpathRoots.add(layout.processedClassesRoot());
+        }
+        if (run.junitEnabled() && ExternalProjectLayout.isExternal(root)) {
+            Path mainClasses = root.resolve(classesDir).normalize();
+            if (Files.isDirectory(mainClasses)) {
+                classpathRoots.add(mainClasses);
+            }
+            for (Class<?> testClass : externalTestClasses(root.resolve(testClassesDir).normalize(), applicationClassLoader)) {
+                requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
+            }
+        }
+        if (!selectIncludedClasses(requestBuilder, applicationClassLoader, run.console())) {
+            return false;
+        }
+        if (run.junitEnabled() && !classpathRoots.isEmpty()) {
+            requestBuilder.selectors(DiscoverySelectors.selectClasspathRoots(classpathRoots));
+        }
+        if (run.pytestEnabled()) {
+            selectPytestTests(run, requestBuilder);
+        }
+        return true;
+    }
+
+    private void selectPytestTests(TestRun run, LauncherDiscoveryRequestBuilder requestBuilder) {
+        Path root = run.root();
+        Path resolvedTestsDir = run.testsDir();
+        Path resolvedPytestSourceDir = run.pytestSourceDir();
+        Optional<String> pytestTests = buildPytestTestsParameter(normalizePytestTestSelectors(root, resolvedTestsDir, tests));
+        if (Files.isDirectory(resolvedPytestSourceDir)) {
+            List<Path> explicitFiles = resolveDirectTestFileSelectors(root, resolvedTestsDir, tests);
+            List<Path> selectedFiles = mapToPytestSourceFiles(resolvedTestsDir, resolvedPytestSourceDir, explicitFiles);
+            boolean onlyDirectSelectors = hasOnlyDirectFileSelectors(tests);
+            if (explicitFiles.isEmpty() || !onlyDirectSelectors) {
+                requestBuilder.selectors(DiscoverySelectors.selectDirectory(resolvedPytestSourceDir.toString()));
+                requestBuilder.configurationParameter(PYTEST_SOURCE_DIR, resolvedPytestSourceDir.toString());
+            } else {
+                for (Path file : selectedFiles) {
+                    requestBuilder.selectors(DiscoverySelectors.selectFile(file.toString()));
+                }
+            }
+        }
+        pytestTests.ifPresent(value -> requestBuilder.configurationParameter(PYTEST_TESTS, value));
+        if (!pytestArguments.isEmpty()) {
+            requestBuilder.configurationParameter(PYTEST_ARGS, encodePytestArguments(pytestArguments));
+        }
+    }
+
+    /**
+     * Selects only the classes of {@code --select-class}.
+     *
+     * @return false when one of them cannot be loaded, which is reported on the console
+     */
+    private boolean selectNamedClasses(LauncherDiscoveryRequestBuilder requestBuilder, ClassLoader classLoader, PrintStream console) {
+        for (String className : selectClasses) {
+            try {
+                Class<?> testClass = Class.forName(className, false, classLoader);
+                requestBuilder.selectors(DiscoverySelectors.selectClass(testClass));
+            } catch (ClassNotFoundException _) {
+                console.println("Unable to load selected test class: " + className);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void writeJUnitReport(Path reportsDir,
+                                         TestExecutionSummary summary,
+                                         List<JUnitReportWriter.TestResult> testResults,
+                                         PrintStream console) {
+        try {
+            JUnitReportWriter.write(reportsDir, summary, testResults);
+        } catch (IOException e) {
+            console.println("Unable to write test report: " + e.getMessage());
+        }
+    }
+
+    private int exitCode(TestExecutionSummary summary,
+                         TestProgressReporter reporter,
+                         Path reportsDir,
+                         PytestExitStatuses pytestExitStatuses,
+                         PrintStream console) {
+        if (verboseLogger != null) {
+            summary.printTo(new java.io.PrintWriter(console, true));
+        }
+        Optional<Throwable> pytestPreconditionFailure = findPytestPreconditionFailure(summary);
+        if (pytestPreconditionFailure.isPresent()) {
+            reporter.error(pytestPreconditionMessage(pytestPreconditionFailure.get()));
+            return 8;
+        }
+        reporter.summary(reportsDir);
+        long failures = summary.getTotalFailureCount();
+        if (failures == 0 && summary.getTestsStartedCount() == 0 && pytestExitStatuses.noTestsRan()) {
+            // the pytest arguments deselected every test: exit as pytest does when no tests ran, but not when
+            // pytest itself succeeded without running any, as --collect-only does
+            return PYTEST_NO_TESTS_EXIT_CODE;
+        }
+        return failures == 0 ? 0 : 7;
+    }
+
+    private static int failureExitCode(Exception e, PrintStream console) {
+        if (isPytestPreconditionFailure(e)) {
+            console.println(pytestPreconditionMessage(e));
+            return 8;
+        }
+        if (e instanceof IllegalStateException) {
+            console.println(e.getMessage());
+            return 8;
+        }
+        console.println("Test execution failed: " + e.getMessage());
+        return 7;
     }
 
     /**
@@ -1155,6 +1152,145 @@ public final class PyronautTestMain implements Callable<Integer> {
     }
 
     private record TestResourcesProperty(String environmentVariable, String systemProperty) {
+    }
+
+    /**
+     * A project as this command resolves it.
+     *
+     * @param model The project's model, null for an external build without a project.toml
+     * @param layout The project's layout
+     * @param testsDir The Python tests directory
+     */
+    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout, Path testsDir) {
+    }
+
+    /**
+     * What one run of the tests is set up with.
+     *
+     * @param root The project directory
+     * @param testEngine The engines that run the tests
+     * @param testsDir The Python tests directory
+     * @param pytestSourceDir The directory pytest collects from
+     * @param streamOutput Whether the tests' output streams to the console rather than into the reports
+     * @param console The console the reporter writes to
+     * @param capture The console capture, null when the output streams
+     */
+    private record TestRun(Path root,
+                           PyprojectModel.TestEngine testEngine,
+                           Path testsDir,
+                           Path pytestSourceDir,
+                           boolean streamOutput,
+                           PrintStream console,
+                           ConsoleCapture capture) {
+        boolean junitEnabled() {
+            return testEngine != PyprojectModel.TestEngine.PYTEST;
+        }
+
+        boolean pytestEnabled() {
+            return testEngine != PyprojectModel.TestEngine.JUNIT;
+        }
+    }
+
+    /**
+     * The JVM state a run of the tests changes, as it was before, which {@link #restore()} puts back.
+     */
+    private static final class JvmState {
+        private final ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
+        private final String introspectionClassLoaderProperty = System.getProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER);
+        private final String pythonEnabledProperty = System.getProperty(MICRONAUT_PYTHON_ENABLED);
+        private final String serverPortProperty = System.getProperty(MICRONAUT_SERVER_PORT);
+        private final String failOnNotPresentProperty = System.getProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT);
+        private final String configurationSuppressionsProperty = System.getProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS);
+        private final String loggerConfigProperty = System.getProperty(LOGGER_CONFIG_PROPERTY);
+        private BeanIntrospectionsProvider beanIntrospectionsProvider;
+
+        static JvmState capture() {
+            return new JvmState();
+        }
+
+        void restore() {
+            Thread.currentThread().setContextClassLoader(contextClassLoader);
+            if (beanIntrospectionsProvider != null) {
+                BeanIntrospectionProviders.set(beanIntrospectionsProvider);
+            }
+            restoreSystemProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, introspectionClassLoaderProperty);
+            restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, pythonEnabledProperty);
+            restoreSystemProperty(MICRONAUT_SERVER_PORT, serverPortProperty);
+            restoreSystemProperty(CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT, failOnNotPresentProperty);
+            restoreSystemProperty(CONFIGURATION_VALIDATOR_SUPPRESSIONS, configurationSuppressionsProperty);
+            restoreSystemProperty(LOGGER_CONFIG_PROPERTY, loggerConfigProperty);
+        }
+    }
+
+    /**
+     * Collects each test's result for the JUnit report, with what it printed: the pytest engine publishes each test's
+     * captured stdout, stderr and log as report entries keyed by stream.
+     */
+    private static final class TestResultCollector implements TestExecutionListener {
+        private final Map<TestIdentifier, Map<String, StringBuilder>> published = new ConcurrentHashMap<>();
+        private final Map<TestIdentifier, Long> started = new ConcurrentHashMap<>();
+        private final List<JUnitReportWriter.TestResult> testResults;
+        private final boolean streamOutput;
+        private final ConsoleCapture capture;
+
+        TestResultCollector(List<JUnitReportWriter.TestResult> testResults, boolean streamOutput, ConsoleCapture capture) {
+            this.testResults = testResults;
+            this.streamOutput = streamOutput;
+            this.capture = capture;
+        }
+
+        @Override
+        public void executionStarted(TestIdentifier identifier) {
+            if (identifier.isTest()) {
+                started.put(identifier, System.nanoTime());
+            }
+        }
+
+        @Override
+        public void reportingEntryPublished(TestIdentifier identifier, ReportEntry entry) {
+            Map<String, StringBuilder> streams = published.computeIfAbsent(identifier, ignored -> new ConcurrentHashMap<>());
+            entry.getKeyValuePairs().forEach((stream, text) ->
+                streams.computeIfAbsent(stream, ignored -> new StringBuilder()).append(text));
+        }
+
+        @Override
+        public void executionSkipped(TestIdentifier identifier, String reason) {
+            // a skipped test never finishes: the reports name it all the same, such as a pytest
+            // case the pytest arguments deselected
+            if (identifier.isTest()) {
+                testResults.add(skippedResult(identifier, reason));
+            }
+        }
+
+        @Override
+        public void executionFinished(TestIdentifier identifier, org.junit.platform.engine.TestExecutionResult result) {
+            if (!identifier.isTest()) {
+                return;
+            }
+            if (streamOutput) {
+                result.getThrowable().ifPresent(Throwable::printStackTrace);
+            }
+            JUnitReportWriter.Status reportStatus = switch (result.getStatus()) {
+                case SUCCESSFUL -> JUnitReportWriter.Status.PASSED;
+                case FAILED -> JUnitReportWriter.Status.FAILED;
+                case ABORTED -> JUnitReportWriter.Status.SKIPPED;
+            };
+            Map<String, StringBuilder> streams = published.getOrDefault(identifier, Map.of());
+            StringBuilder stdout = new StringBuilder(streams.getOrDefault("log", new StringBuilder()));
+            stdout.append(streams.getOrDefault("stdout", new StringBuilder()));
+            StringBuilder stderr = new StringBuilder(streams.getOrDefault("stderr", new StringBuilder()));
+            // Java tests take whatever reached the console meanwhile;
+            // pytest tests already attached theirs through the plugin.
+            if (capture != null && TestProgressReporter.isJavaTest(identifier)) {
+                stdout.append(capture.drain("stdout"));
+                stderr.append(capture.drain("stderr"));
+            }
+            Long startNanos = started.remove(identifier);
+            testResults.add(new JUnitReportWriter.TestResult(
+                TestProgressReporter.name(identifier), reportStatus,
+                result.getThrowable().map(Throwable::toString).orElse(""), stdout.toString(), stderr.toString(),
+                startNanos == null ? -1 : System.nanoTime() - startNanos));
+        }
     }
 
     /**
