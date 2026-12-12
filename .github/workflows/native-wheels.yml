@@ -1,15 +1,14 @@
 name: Linux native wheels
 
+# Each matrix entry builds GraalPy native images for close to an hour, so pull requests do not run this workflow by
+# default: it runs after a merge, on demand, and on a pull request labeled native-wheels.
 on:
   pull_request:
     branches: [master, '[0-9]+.[0-9]+.x']
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [master, '[0-9]+.[0-9]+.x']
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -17,6 +16,21 @@ permissions:
 jobs:
   startup:
     name: Wheel startup (${{ matrix.mode }})
+    # On a pull request only when it is labeled native-wheels and not a draft, and in a stack only on the lowest
+    # unmerged pull request (it targets the stack's base) and the top one (all the changes): GitHub runs every pull
+    # request of a native stack as if it targeted the stack's base. Adding another label does not start a run.
+    if: >-
+      (github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+        contains(github.event.pull_request.labels.*.name, 'native-wheels') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'native-wheels') &&
+        (github.event.pull_request.stack == null ||
+          github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref ||
+          github.event.pull_request.stack.position == github.event.pull_request.stack.size)))
+    # On the job, not the workflow: a skipped run (a pull request labeled with another label) must not cancel one in
+    # progress.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ matrix.mode }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     # GraalPy native-image generation can exceed an hour on the hosted runner.
     timeout-minutes: 180

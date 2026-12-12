@@ -42,9 +42,13 @@ The full user guide lives in `src/main/docs/guide`.
 Install the CLI with Python 3.10 or later on Linux or macOS, then provision the SDK:
 
 ```bash
-python3 -m pip install pyronaut
+uv tool install pyronaut
 pyronaut setup
 ```
+
+`pipx install pyronaut` works too. A plain `python3 -m pip install pyronaut` fails with
+`externally-managed-environment` on Homebrew and most Linux system Pythons (PEP 668); use it only inside a
+virtual environment.
 
 The [Pyronaut guide](https://pyronaut.io/docs/) contains the user-facing installation, setup, project,
 testing, configuration, and packaging instructions.
@@ -246,7 +250,7 @@ Create `src/controllers.py`:
 from pyronaut import http
 
 
-@http.Get(value="/", produces=http.TEXT_PLAIN)
+@http.get(value="/", produces=http.TEXT_PLAIN)
 def index() -> str:
     return "Hello from Pyronaut"
 ```
