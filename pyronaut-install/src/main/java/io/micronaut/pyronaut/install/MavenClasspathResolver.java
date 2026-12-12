@@ -444,11 +444,7 @@ final class MavenClasspathResolver {
                 );
             } else {
                 scopeCoordinates = coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
-                if (withTestResourcesClient) {
-                    LinkedHashSet<String> withClient = new LinkedHashSet<>(scopeCoordinates);
-                    addTestResourcesClient(withClient, model, managedVersions);
-                    scopeCoordinates = List.copyOf(withClient);
-                }
+                scopeCoordinates = withTestResourcesClientIf(withTestResourcesClient, scopeCoordinates, model, managedVersions);
             }
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
@@ -1153,6 +1149,15 @@ final class MavenClasspathResolver {
             }
         }
         return false;
+    }
+
+    private List<String> withTestResourcesClientIf(boolean requested, List<String> coordinates, PyprojectModel model, Map<String, String> managedVersions) {
+        if (!requested) {
+            return coordinates;
+        }
+        LinkedHashSet<String> withClient = new LinkedHashSet<>(coordinates);
+        addTestResourcesClient(withClient, model, managedVersions);
+        return List.copyOf(withClient);
     }
 
     /**
