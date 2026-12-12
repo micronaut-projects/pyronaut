@@ -110,9 +110,11 @@ final class ScopeCoordinatePlanner {
         for (String module : language.runtimeModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
         }
-        String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
-        if (testResourcesClient != null) {
-            runtime.add(testResourcesClient);
+        if (language.testResourcesClientAtRuntime()) {
+            String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
+            if (testResourcesClient != null) {
+                runtime.add(testResourcesClient);
+            }
         }
         if (ControlPanelFeatureResolver.controlPanelProductionEnabled(model)) {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
@@ -144,6 +146,7 @@ final class ScopeCoordinatePlanner {
         }
         addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
         addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+        addTestResourcesClient(runtime, model, managedVersions, language, testResourcesPlanner);
         if (!model.settings().controlPanelConfigured() || ControlPanelFeatureResolver.controlPanelEnabled(model)) {
             runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
             runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
@@ -165,6 +168,7 @@ final class ScopeCoordinatePlanner {
         }
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
+        addTestResourcesClient(merged, model, managedVersions, language, testResourcesPlanner);
         return merged;
     }
 
@@ -311,6 +315,20 @@ final class ScopeCoordinatePlanner {
             .anyMatch(MICRONAUT_CACHE_IMPLEMENTATION_MODULES::contains);
         if (!hasCache) {
             addDefaultCoordinate(coordinates, MICRONAUT_CACHE_CAFFEINE_MODULE, managedVersions);
+        }
+    }
+
+    private static void addTestResourcesClient(Set<String> coordinates,
+                                               ProjectModel model,
+                                               Map<String, String> managedVersions,
+                                               GuestLanguage language,
+                                               TestResourcesScopePlanner testResourcesPlanner) {
+        if (language.testResourcesClientAtRuntime()) {
+            return;
+        }
+        String client = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
+        if (client != null) {
+            coordinates.add(client);
         }
     }
 }

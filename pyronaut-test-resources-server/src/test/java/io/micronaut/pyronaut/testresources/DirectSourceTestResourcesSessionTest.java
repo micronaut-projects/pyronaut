@@ -180,12 +180,189 @@ final class DirectSourceTestResourcesSessionTest {
         assertTrue(Files.exists(projectRoot.resolve(".micronaut/test-resources/test-resources.properties")));
     }
 
+    @Test
+    void malformedPyprojectFallsBackToDefaultTimeoutAndSetsIdleTimeout(@TempDir Path projectRoot) throws Exception {
+        Files.writeString(projectRoot.resolve("pyproject.toml"), "[invalid toml");
+        RecordingServerManager manager = new RecordingServerManager();
+
+        try (DirectSourceTestResourcesSession session =
+                 DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { })) {
+            assertEquals("60", session.clientProperties().get("micronaut.test.resources.server.client.read.timeout"));
+            assertEquals(Integer.valueOf(60), manager.lastIdleTimeoutMinutes);
+        }
+    }
+
+    @Test
+    void closeLeavesTheServerOfAnotherCommandRunning(@TempDir Path projectRoot) throws Exception {
+        RecordingServerManager manager = new RecordingServerManager();
+        Path settingsDirectory = projectRoot.resolve(".micronaut/test-resources");
+        DirectSourceTestResourcesSession session = DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { });
+        // the server of this session ended, and another command started one of its own in the same directory
+        ServerUtils.writeServerSettings(settingsDirectory, new ServerSettings(9124, "token-of-another-command", null, null));
+
+        session.close();
+
+        assertEquals(0, manager.stopCalls);
+        assertEquals(9124, ServerUtils.readServerSettings(settingsDirectory).orElseThrow().getPort());
+    }
+
+    @Test
+    void closeSaysWhyTheServerDidNotStopUnlessItWasGoneAlready(@TempDir Path projectRoot) throws Exception {
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream originalErr = System.err;
+        System.setErr(new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            RecordingServerManager manager = new RecordingServerManager();
+            manager.stopFailure = new java.net.ConnectException("Connection refused");
+            DirectSourceTestResourcesSession.open(projectRoot.resolve("gone"), manager, line -> { }).close();
+            assertEquals("", err.toString(java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(Files.exists(projectRoot.resolve("gone/.micronaut/test-resources/test-resources.properties")));
+
+            // a server that answers the stop with an error runs on, and keeps the port and token a later stop needs
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("the server answered 500");
+            RecordingServerManager failingManager = manager;
+            Path failing = projectRoot.resolve("failing");
+            Path settings = failing.resolve(".micronaut/test-resources/test-resources.properties");
+            DirectSourceTestResourcesSession.open(failing, manager, line -> { }).close();
+            assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8)
+                .contains("Unable to stop direct-source Test Resources server: the server answered 500"), err::toString);
+            assertTrue(manager.running);
+            assertEquals(manager.startedToken, ServerUtils.readServerSettings(settings.getParent()).flatMap(ServerSettings::getAccessToken).orElseThrow());
+
+            // as does one whose connection closed before it answered the stop, and which runs on
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("Connection reset");
+            Path dropped = projectRoot.resolve("dropped");
+            Path droppedSettings = dropped.resolve(".micronaut/test-resources/test-resources.properties");
+            DirectSourceTestResourcesSession.open(dropped, manager, line -> { }).close();
+            assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8)
+                .contains("Unable to stop direct-source Test Resources server: Connection reset, and the server still runs"), err::toString);
+            assertTrue(manager.running);
+            assertTrue(Files.exists(droppedSettings));
+
+            // where it ended as it closed the connection, it is gone, with its settings
+            manager = new RecordingServerManager();
+            manager.stopFailure = new IOException("Connection reset");
+            manager.endsAsTheConnectionCloses = true;
+            Path ended = projectRoot.resolve("ended");
+            DirectSourceTestResourcesSession.open(ended, manager, line -> { }).close();
+            assertFalse(manager.running);
+            assertFalse(Files.exists(ended.resolve(".micronaut/test-resources/test-resources.properties")));
+
+            // and the stop is tried again with them
+            manager = failingManager;
+            manager.stopFailure = null;
+            int exit = new picocli.CommandLine(new PyronautTestResourcesServerMain(io.micronaut.pyronaut.config.model.python.PythonProject.reader(), manager))
+                .execute("stop", "--project-dir", failing.toString());
+            assertEquals(0, exit);
+            assertEquals(2, manager.stopCalls);
+            assertFalse(manager.running);
+            assertFalse(Files.exists(settings));
+        } finally {
+            System.setErr(originalErr);
+        }
+    }
+
+    @Test
+    void openAttachesToNoListenerWhoseAnswerIsCutShort(@TempDir Path projectRoot) throws Exception {
+        com.sun.net.httpserver.HttpServer listener = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicReference<String> answer = new java.util.concurrent.atomic.AtomicReference<>();
+        listener.createContext("/requirements/entries", exchange -> {
+            byte[] body = answer.get().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        listener.start();
+        try {
+            // stale settings name a port where something else answers with what starts as a list of entries: cut
+            // short, or with an escape JSON has not, one of them with fullwidth digits
+            for (String body : List.of("[\"datasources.default.url\"", "[\"datasources.\\u12\"]", "[\"datasources\\.default\"]",
+                "[\"datasources.\\u\uFF10\uFF10\uFF14\uFF11\"]")) {
+                answer.set(body);
+                Path project = Files.createDirectories(projectRoot.resolve("project-" + body.length()));
+                ServerUtils.writeServerSettings(project.resolve(".micronaut/test-resources"),
+                    new ServerSettings(listener.getAddress().getPort(), "stale-token", null, null));
+                List<String> output = new CopyOnWriteArrayList<>();
+                // it is not attached to: a server of its own is started, which fails here for want of its classpath
+                assertThrows(Exception.class, () -> DirectSourceTestResourcesSession.open(
+                    project, new PyronautTestResourcesServerMain.DefaultServerManager(), output::add), body);
+                assertFalse(output.contains("[test-resources] attach external server"), body + " " + output);
+                assertTrue(output.contains("[test-resources] start owned server"), body + " " + output);
+            }
+        } finally {
+            listener.stop(0);
+        }
+    }
+
+    @Test
+    void aServerWhoseStopWasDroppedAndThatAnswersNoStatusKeepsItsSettings(@TempDir Path projectRoot) throws Exception {
+        com.sun.net.httpserver.HttpServer listener = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        // the stop is dropped before it is answered, and the server, still up, answers it is unavailable
+        listener.createContext("/", exchange -> {
+            if (exchange.getRequestURI().getPath().endsWith("/requirements/entries")) {
+                exchange.sendResponseHeaders(503, -1);
+            }
+            exchange.close();
+        });
+        listener.start();
+        int port = listener.getAddress().getPort();
+        PyronautTestResourcesServerMain.DefaultServerManager probing = new PyronautTestResourcesServerMain.DefaultServerManager();
+        PyronautTestResourcesServerMain.ServerManager manager = new PyronautTestResourcesServerMain.ServerManager() {
+            @Override
+            public PyronautTestResourcesServerMain.ServerStatus start(PyronautTestResourcesServerMain.ServerStartRequest request)
+                throws IOException {
+                ServerUtils.writeServerSettings(request.settingsDir(), new ServerSettings(port, request.accessToken(), null, null));
+                return new PyronautTestResourcesServerMain.ServerStatus(true, port, "http://localhost:" + port);
+            }
+
+            @Override
+            public PyronautTestResourcesServerMain.ServerStatus status(Path settingsDir) {
+                return probing.status(settingsDir);
+            }
+
+            @Override
+            public boolean stop(Path settingsDir) throws IOException {
+                return probing.stop(settingsDir);
+            }
+
+            @Override
+            public boolean hasStopped(Path settingsDir) {
+                return probing.hasStopped(settingsDir);
+            }
+        };
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream originalErr = System.err;
+        System.setErr(new java.io.PrintStream(err, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            DirectSourceTestResourcesSession session = DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { });
+            assertTrue(session.owned());
+            assertFalse(probing.status(projectRoot.resolve(".micronaut/test-resources")).running());
+            session.close();
+            assertTrue(err.toString(java.nio.charset.StandardCharsets.UTF_8).contains("and the server still runs"), err::toString);
+            assertEquals(port, ServerUtils.readServerSettings(projectRoot.resolve(".micronaut/test-resources")).orElseThrow().getPort());
+        } finally {
+            System.setErr(originalErr);
+            listener.stop(0);
+        }
+        // once nothing listens on the port, the server is gone
+        assertTrue(probing.hasStopped(projectRoot.resolve(".micronaut/test-resources")));
+    }
+
     private static final class RecordingServerManager implements PyronautTestResourcesServerMain.ServerManager {
         private boolean running;
         private int stopCalls;
         private String startedToken;
+        private Integer lastIdleTimeoutMinutes;
         private boolean failStart;
         private boolean externalTokenOnStart;
+        private IOException stopFailure;
+        // whether the server ends as the connection of a stop that fails closes
+        private boolean endsAsTheConnectionCloses;
 
         @Override
         public PyronautTestResourcesServerMain.ServerStatus start(
@@ -193,6 +370,7 @@ final class DirectSourceTestResourcesSessionTest {
         ) throws IOException {
             running = true;
             startedToken = request.accessToken();
+            lastIdleTimeoutMinutes = request.idleTimeoutMinutes();
             String persistedToken = externalTokenOnStart ? "external-token" : startedToken;
             ServerUtils.writeServerSettings(
                 request.settingsDir(),
@@ -213,9 +391,23 @@ final class DirectSourceTestResourcesSessionTest {
         }
 
         @Override
-        public boolean stop(Path settingsDir) {
+        public boolean hasStopped(Path settingsDir) {
+            return !running;
+        }
+
+        @Override
+        public boolean stop(Path settingsDir) throws IOException {
             stopCalls++;
+            // a server that refuses the connection is gone, and one that answers with an error runs on
+            if (stopFailure != null && !(stopFailure instanceof java.net.ConnectException) && !endsAsTheConnectionCloses) {
+                throw stopFailure;
+            }
             running = false;
+            if (stopFailure != null) {
+                throw stopFailure;
+            }
+            // the build tools delete the settings of a server they stopped
+            Files.deleteIfExists(settingsDir.resolve(ServerUtils.PROPERTIES_FILE_NAME));
             return true;
         }
     }

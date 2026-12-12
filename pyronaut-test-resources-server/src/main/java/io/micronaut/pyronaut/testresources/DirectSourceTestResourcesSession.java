@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.testresources;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.testresources.buildtools.ServerSettings;
@@ -23,8 +25,10 @@ import io.micronaut.testresources.buildtools.ServerUtils;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -38,7 +42,14 @@ import java.util.function.Consumer;
 @Internal
 public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static final int DEFAULT_CLIENT_TIMEOUT_SECONDS = 60;
+    private static final int DEFAULT_IDLE_TIMEOUT_MINUTES = 60;
     private static final String SETTINGS_DIRECTORY = ".micronaut/test-resources";
+    private static final String LOCK_FILE = "start.lock";
+    private static final String ACCESS_TOKEN_PROPERTY = "micronaut.test.resources.server.access.token";
+    private static final String STOP_FAILURE = "Unable to stop direct-source Test Resources server: ";
+    // how long a server whose connection closed as it was asked to stop is given to end, and how often it is asked
+    private static final long STOP_EXIT_WAIT_MILLIS = 5_000;
+    private static final long STOP_EXIT_POLL_MILLIS = 100;
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
     private static final String SERVER_CLASSPATH_MANIFEST =
@@ -102,68 +113,73 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                                                  Consumer<String> statusSink) throws IOException {
         Path root = projectRoot.toAbsolutePath().normalize();
         Path settingsDirectory = root.resolve(SETTINGS_DIRECTORY).normalize();
-        PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
-        if (existing.running()) {
-            statusSink.accept("[test-resources] attach external server");
-            ServerSettings settings = readSettings(settingsDirectory);
-            return new DirectSourceTestResourcesSession(
-                serverManager,
-                settingsDirectory,
-                false,
-                clientProperties(existing.uri(), settings),
-                statusSink,
-                null
-            );
-        }
-
-        String requestedToken = UUID.randomUUID().toString();
-        Path logsDirectory = settingsDirectory.resolve(LOGS_DIRECTORY);
-        // Watch before the server starts so a failure it logs on the way up is
-        // reported rather than skipped.
-        TestResourcesLogMirror logMirror =
-            TestResourcesLogMirror.watch(logsDirectory, entry -> statusSink.accept(entry.message()));
-        PyronautTestResourcesServerMain.ServerStartRequest request =
-            new PyronautTestResourcesServerMain.ServerStartRequest(
-                settingsDirectory,
-                logsDirectory,
-                settingsDirectory.resolve("server.port"),
-                root.resolve(SERVER_CLASSPATH_MANIFEST),
-                null,
-                requestedToken,
-                null,
-                clientTimeout(root),
-                null,
-                Map.of(),
-                Map.of(),
-                false,
-                null
-            );
-        statusSink.accept("[test-resources] start owned server");
-        try {
-            PyronautTestResourcesServerMain.ServerStatus started = serverManager.start(request);
-            ServerSettings settings = readSettings(settingsDirectory);
-            boolean owned = settings.getAccessToken().filter(requestedToken::equals).isPresent();
-            if (owned && Boolean.getBoolean(RESTARTABLE_PROPERTY)) {
-                // The server outlives this JVM across restarts; the parent CLI
-                // stops it on exit with `stop --owner-token` using this session.
-                writeOwnedSession(root, requestedToken);
+        Files.createDirectories(settingsDirectory);
+        try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                var _ = channel.lock()) {
+            PyronautTestResourcesServerMain.ServerStatus existing = serverManager.status(settingsDirectory);
+            if (existing.running()) {
+                statusSink.accept("[test-resources] attach external server");
+                ServerSettings settings = readSettings(settingsDirectory);
+                return new DirectSourceTestResourcesSession(
+                    serverManager,
+                    settingsDirectory,
+                    false,
+                    clientProperties(existing.uri(), settings),
+                    statusSink,
+                    null
+                );
             }
-            statusSink.accept("[test-resources] server running on port " + started.port()
-                + " (" + started.uri() + "); logs: " + logsDirectory);
-            logMirror.start();
-            DirectSourceTestResourcesSession session = new DirectSourceTestResourcesSession(
-                serverManager,
-                settingsDirectory,
-                owned,
-                clientProperties(started.uri(), settings),
-                statusSink,
-                logMirror
-            );
-            return session;
-        } catch (IOException | RuntimeException e) {
-            logMirror.close();
-            cleanupFailedStart(serverManager, settingsDirectory, requestedToken);
-            throw e;
+
+            String requestedToken = UUID.randomUUID().toString();
+            Path logsDirectory = settingsDirectory.resolve(LOGS_DIRECTORY);
+            // Watch before the server starts so a failure it logs on the way up is
+            // reported rather than skipped.
+            TestResourcesLogMirror logMirror =
+                TestResourcesLogMirror.watch(logsDirectory, entry -> statusSink.accept(entry.message()));
+            PyronautTestResourcesServerMain.ServerStartRequest request =
+                new PyronautTestResourcesServerMain.ServerStartRequest(
+                    settingsDirectory,
+                    logsDirectory,
+                    settingsDirectory.resolve("server.port"),
+                    root.resolve(SERVER_CLASSPATH_MANIFEST),
+                    null,
+                    requestedToken,
+                    null,
+                    clientTimeout(root),
+                    DEFAULT_IDLE_TIMEOUT_MINUTES,
+                    Map.of(),
+                    Map.of(),
+                    false,
+                    null
+                );
+            statusSink.accept("[test-resources] start owned server");
+            try {
+                PyronautTestResourcesServerMain.ServerStatus started = serverManager.start(request);
+                ServerSettings settings = readSettings(settingsDirectory);
+                boolean owned = settings.getAccessToken().filter(requestedToken::equals).isPresent();
+                if (owned && Boolean.getBoolean(RESTARTABLE_PROPERTY)) {
+                    // The server outlives this JVM across restarts; the parent CLI
+                    // stops it on exit with `stop --owner-token` using this session.
+                    writeOwnedSession(root, requestedToken);
+                }
+                statusSink.accept("[test-resources] server running on port " + started.port()
+                    + " (" + started.uri() + "); logs: " + logsDirectory);
+                logMirror.start();
+                DirectSourceTestResourcesSession session = new DirectSourceTestResourcesSession(
+                    serverManager,
+                    settingsDirectory,
+                    owned,
+                    clientProperties(started.uri(), settings),
+                    statusSink,
+                    logMirror
+                );
+                return session;
+            } catch (IOException | RuntimeException e) {
+                logMirror.close();
+                cleanupFailedStart(serverManager, settingsDirectory, requestedToken);
+                throw e;
+            }
         }
     }
 
@@ -172,12 +188,15 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         if (!Files.isRegularFile(pyproject)) {
             return DEFAULT_CLIENT_TIMEOUT_SECONDS;
         }
-        Integer configured = PythonProject.reader()
-            .readFile(pyproject)
-            .settings()
-            .testResources()
-            .clientTimeout();
-        return configured == null ? DEFAULT_CLIENT_TIMEOUT_SECONDS : configured;
+        try {
+            ProjectModel model = PythonProject.reader().readFile(pyproject);
+            Integer configured = model.settings() == null || model.settings().testResources() == null
+                ? null
+                : model.settings().testResources().clientTimeout();
+            return configured == null ? DEFAULT_CLIENT_TIMEOUT_SECONDS : configured;
+        } catch (ProjectModelException _) {
+            return DEFAULT_CLIENT_TIMEOUT_SECONDS;
+        }
     }
 
     /**
@@ -207,7 +226,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         if (shutdownHook != null && Thread.currentThread() != shutdownHook) {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
+            } catch (IllegalStateException _) {
                 // JVM shutdown is already in progress.
             }
         }
@@ -222,15 +241,73 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             return;
         }
         statusSink.accept("[test-resources] stop owned server");
+        if (Files.isDirectory(settingsDirectory)) {
+            stopOwnedServer();
+        }
+    }
+
+    // Under the lock a launcher starts a server with: what is stopped and deleted is this session's server alone, not
+    // one another command started after it ended
+    private void stopOwnedServer() {
+        try (FileChannel channel = FileChannel.open(settingsDirectory.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                var _ = channel.lock()) {
+            Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
+            if (settings.isPresent() && !isThisSessionsServer(settings.get())) {
+                return;
+            }
+            // a server that did not stop runs on: its settings stay, with the port and token a later stop needs
+            if (stopServer()) {
+                deleteServerSettings(settingsDirectory);
+            }
+        } catch (IOException e) {
+            System.err.println(STOP_FAILURE + e.getMessage());
+        }
+    }
+
+    private boolean isThisSessionsServer(ServerSettings settings) {
+        String token = clientProperties.get(ACCESS_TOKEN_PROPERTY);
+        return token != null && settings.getAccessToken().filter(token::equals).isPresent();
+    }
+
+    // whether the server stopped, or was gone already
+    private boolean stopServer() {
         try {
             serverManager.stop(settingsDirectory);
+            return true;
         } catch (IOException e) {
-            if (!isAlreadyStoppedFailure(e)) {
-                System.err.println("Unable to stop direct-source Test Resources server: " + e.getMessage());
+            if (isRefused(e)) {
+                return true;
             }
-        } finally {
-            deleteServerSettings(settingsDirectory);
+            // a connection that closed before the answer was read is the end of a server that stops as it answers,
+            // or of the connection alone: the server is asked whether it runs before what a later stop needs is gone
+            if (isDropped(e)) {
+                if (hasEnded()) {
+                    return true;
+                }
+                System.err.println(STOP_FAILURE + e.getMessage() + ", and the server still runs");
+                return false;
+            }
+            System.err.println(STOP_FAILURE + e.getMessage());
+            return false;
         }
+    }
+
+    // whether the server of the settings is gone for certain, within the time a server is given to end: one that does
+    // not answer as it should, or in time, may run on, and keeps the port and token a later stop needs
+    private boolean hasEnded() {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(STOP_EXIT_WAIT_MILLIS);
+        while (!serverManager.hasStopped(settingsDirectory)) {
+            if (System.nanoTime() - deadline >= 0) {
+                return false;
+            }
+            try {
+                Thread.sleep(STOP_EXIT_POLL_MILLIS);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private static ServerSettings readSettings(Path settingsDirectory) throws IOException {
@@ -246,7 +323,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
         properties.put("micronaut.test.resources.enabled", "true");
         properties.put("micronaut.test.resources.server.uri", uri);
         settings.getAccessToken().ifPresent(token ->
-            properties.put("micronaut.test.resources.server.access.token", token)
+            properties.put(ACCESS_TOKEN_PROPERTY, token)
         );
         properties.put(
             "micronaut.test.resources.server.client.read.timeout",
@@ -263,7 +340,8 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             if (settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent()) {
                 serverManager.stop(settingsDirectory);
             }
-        } catch (IOException ignored) {
+        } catch (IOException | RuntimeException _) {
+            // the server the start left behind may be gone already: its settings are deleted below all the same
         } finally {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.isEmpty()
@@ -290,25 +368,32 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                     }
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
+            // The server has stopped: settings left behind name a server that no longer runs, and are only tidied away
         }
     }
 
-    private static boolean isAlreadyStoppedFailure(Throwable throwable) {
-        Throwable current = throwable;
-        while (current != null) {
-            if (current instanceof ConnectException) {
+    // whether nothing listens where the server did: it is gone
+    private static boolean isRefused(Throwable throwable) {
+        return causes(throwable, current -> current instanceof ConnectException || messageContains(current, "connection refused"));
+    }
+
+    // whether the connection closed before the answer to the stop was read
+    private static boolean isDropped(Throwable throwable) {
+        return causes(throwable, current -> messageContains(current, "connection reset") || messageContains(current, "unexpected end of file"));
+    }
+
+    private static boolean causes(Throwable throwable, java.util.function.Predicate<Throwable> test) {
+        for (Throwable current = throwable; current != null; current = current.getCause()) {
+            if (test.test(current)) {
                 return true;
             }
-            String message = current.getMessage();
-            if (message != null) {
-                String normalized = message.toLowerCase(Locale.ROOT);
-                if (normalized.contains("connection refused") || normalized.contains("connection reset")) {
-                    return true;
-                }
-            }
-            current = current.getCause();
         }
         return false;
+    }
+
+    private static boolean messageContains(Throwable throwable, String text) {
+        String message = throwable.getMessage();
+        return message != null && message.toLowerCase(Locale.ROOT).contains(text);
     }
 }
