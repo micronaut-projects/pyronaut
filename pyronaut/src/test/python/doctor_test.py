@@ -1251,7 +1251,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
             with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
                 overridden = check()
             self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", overridden.detail)
-            self.assertTrue(overridden.fix.startswith("Set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true, or unset it\n"), overridden.fix)
+            self.assertTrue(overridden.fix.startswith("Set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true\n"), overridden.fix)
             # a file that disables it explicitly is the one to change
             self._write_config("[graalpy.context]\nallow-native-access = false\n")
             explicit = check()

@@ -15490,7 +15490,7 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
                 f"{source.label} disables graalpy.context.allow-native-access, so importing them "
                 f"in the application fails with {failure}"
             )
-            fix = f"Set {variable}=true, or unset it"
+            fix = f"Set {variable}=true"
         elif source is not None:
             where = source.path
             state = (
