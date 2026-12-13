@@ -67,7 +67,7 @@ final class TypeScriptCompiler {
         }
         List<String> command = jvm.javaWithArgsFile(buildClasspath, toolArgs, project.work(kind).resolve("compile.args"));
         int status = jvm.execute(project, command);
-        if (status == 0 && application && "main".equals(kind)) {
+        if (status == 0 && application && "main".equals(kind) && project.web() != null && FrontEndRunner.writesClient(project, libraries)) {
             FrontEnd.recordClientInputs(project, libraries);
         }
         jvm.timed("sources compiled", started);

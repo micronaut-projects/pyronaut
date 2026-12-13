@@ -55,7 +55,9 @@ public final class TypeScriptApplication {
         if (System.getenv(FAIL) != null) {
             throw new IllegalStateException("The application does not start: " + FAIL + " is set");
         }
-        Files.writeString(Path.of("listened.txt"), System.getProperty("micronaut.environments", ""));
+        // and a system property the project names for the application, where it names one
+        String marker = System.getProperty("shop.marker");
+        Files.writeString(Path.of("listened.txt"), System.getProperty("micronaut.environments", "") + (marker == null ? "" : "\n" + marker));
         try (ServerSocket server = new ServerSocket(Integer.parseInt(port))) {
             while (!server.isClosed()) {
                 server.accept().close();

@@ -27,7 +27,9 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,6 +54,28 @@ class ApplicationStartTest {
                 application.destroy();
             }
         }
+    }
+
+    @Test
+    void theEndOfALogIsReadFromItsLastBytesWhateverItHolds(@TempDir Path directory) throws Exception {
+        Path log = directory.resolve("log");
+        StringBuilder large = new StringBuilder();
+        for (int line = 0; line < 20_000; line++) {
+            large.append("line ").append(line).append('\n');
+        }
+        Files.writeString(log, large, StandardCharsets.UTF_8);
+        // bytes that are no UTF-8 in what is read
+        Files.write(log, new byte[] {(byte) 0xC3, (byte) 0x28, '\n'}, StandardOpenOption.APPEND);
+        Files.writeString(log, "failed\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+        List<String> tail = ApplicationStart.tail(log, 3);
+        assertEquals(3, tail.size(), tail::toString);
+        assertEquals("line 19999", tail.get(0));
+        assertEquals("\uFFFD(", tail.get(1));
+        assertEquals("failed", tail.get(2));
+        // a short log is all of it, and one that is not there says so
+        Files.writeString(log, "one\ntwo\n");
+        assertEquals(List.of("one", "two"), ApplicationStart.tail(log, 30));
+        assertEquals(1, ApplicationStart.tail(directory.resolve("missing"), 30).size());
     }
 
     @Test

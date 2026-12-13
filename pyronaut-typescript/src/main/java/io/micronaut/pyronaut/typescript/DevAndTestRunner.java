@@ -105,14 +105,33 @@ final class DevAndTestRunner {
         if (frontEndResult.status() != 0) {
             return frontEndResult.status();
         }
+        // Of what was asked for, a file or a directory of the front end is a test of a page, which runs on Node.js,
+        // and the rest is the application's. Without a selection both run. Once, the tests of the pages run first;
+        // under --watch they run beside those of the application, and both until the command ends.
         List<String> selected = new ArrayList<>(options.selected());
         List<String> pages = pagesOf(project, selected);
-        int pageTests = options.selected().isEmpty() || !pages.isEmpty()
-            ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages)
-            : 0;
-        if (!pages.isEmpty() && selected.isEmpty()) {
-            return pageTests;
+        boolean pagesOnly = !pages.isEmpty() && selected.isEmpty();
+        FrontEndRunner.PageTests pageRun = options.selected().isEmpty() || !pages.isEmpty()
+            ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages, pagesOnly)
+            : FrontEndRunner.PageTests.done(0);
+        int pageTests = 0;
+        if (pagesOnly || !options.watch() || pageRun.failedToStart()) {
+            pageTests = pageRun.waitFor();
+            if (pagesOnly || options.watch()) {
+                return pageTests;
+            }
         }
+        try {
+            return applicationTests(project, libraries, options, jvm, testResources, selected, needed, pageTests);
+        } finally {
+            pageRun.stop();
+        }
+    }
+
+    // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
+    // and these did not
+    private static int applicationTests(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, TestResourcesManager testResources,
+                                        List<String> selected, List<String> needed, int pageTests) throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         List<Path> testClasspath = DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "test"),
             DependencySync.classpath(project, libraries, BUILD));
@@ -483,8 +502,10 @@ final class DevAndTestRunner {
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
         List<Path> resources = new ArrayList<>(project.resourceRoots());
-        if (project.web() != null && Files.isDirectory(project.webOutput())) {
-            resources.add(project.webOutput());
+        if (project.web() != null) {
+            // the bundles of the front end, which the command wrote and writes again as the pages change: made where
+            // the first bundle failed, so that the application has the bundle once the page is fixed
+            resources.add(Files.createDirectories(project.webOutput()));
         }
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
