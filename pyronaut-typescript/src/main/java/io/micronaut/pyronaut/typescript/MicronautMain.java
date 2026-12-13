@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.resolve.GuestLanguage;
 import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
@@ -533,14 +534,33 @@ public final class MicronautMain {
         // and the schema of the application's configuration, which a configuration in JSON names: one that names
         // none is given the entry, as Pyronaut gives a configuration in TOML its line
         Path configuration = ConfigurationSchema.write(schema.getParent(), classpath(RUNTIME));
-        if (configuration != null) {
-            List<Path> roots = new ArrayList<>(project.resourceRoots());
-            roots.addAll(project.testResourceRoots());
-            for (Path root : roots) {
+        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        roots.addAll(project.testResourceRoots());
+        for (Path root : roots) {
+            if (configuration != null) {
                 for (Path named : ConfigurationSchema.name(root, configuration)) {
-                    System.err.println(LOG_PREFIX + project.directory().relativize(named) + " names the schema of its configuration now, for an editor");
+                    System.err.println(LOG_PREFIX + shown(project.directory(), named) + " names the schema of its configuration now, for an editor");
+                }
+            } else {
+                // no jar describes the configuration any more, and the schema that was written is gone
+                Path removed = schema.getParent().resolve(MicronautApplicationJsonSchemaBundler.SCHEMA_FILE_NAME);
+                for (Path unnamed : ConfigurationSchema.unname(root, removed)) {
+                    System.err.println(LOG_PREFIX + shown(project.directory(), unnamed) + " names no schema of its configuration now: no dependency describes it");
                 }
             }
+        }
+    }
+
+    /**
+     * @param directory the directory of the project
+     * @param file      a file
+     * @return the file as it is said: relative to the project, or as it is where it cannot be, as on another drive
+     */
+    static String shown(Path directory, Path file) {
+        try {
+            return directory.relativize(file).toString();
+        } catch (IllegalArgumentException e) {
+            return file.toAbsolutePath().toString();
         }
     }
 
