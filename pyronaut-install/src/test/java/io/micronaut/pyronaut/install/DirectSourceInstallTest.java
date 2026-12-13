@@ -329,6 +329,46 @@ final class DirectSourceInstallTest {
     }
 
     @Test
+    void expandsDotRelativeGlobsThroughCliParser(@TempDir Path tempDir) throws Exception {
+        Path project = tempDir.resolve("dot-glob-project");
+        Path sources = project.resolve("example");
+        Path localRepository = tempDir.resolve("dot-glob-maven-local");
+        Files.createDirectories(sources);
+        writeEmptyPlatformBom(localRepository);
+        Files.writeString(sources.resolve("App.java"), """
+            package example;
+
+            class App {
+            }
+            """);
+        Files.writeString(project.resolve("RootApp.java"), "class RootApp {}\n");
+
+        int subdirExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            java.io.File.separatorChar == '\\' ? ".\\example\\*.java" : "./example/*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), subdirExitCode);
+
+        int dotForwardExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            "./example/*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), dotForwardExitCode);
+
+        int rootDotExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            java.io.File.separatorChar == '\\' ? ".\\*.java" : "./*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), rootDotExitCode);
+    }
+
+    @Test
     void rejectsMixedDirectSourceLanguages(@TempDir Path project) throws Exception {
         Files.writeString(project.resolve("App.java"), "class App {}\n");
         Files.writeString(project.resolve("app.py"), "class App:\n    pass\n");

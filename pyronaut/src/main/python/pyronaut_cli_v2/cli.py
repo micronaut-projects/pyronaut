@@ -11132,12 +11132,52 @@ def _windows_launch(command_line: list[str], env: dict[str, str] | None = None) 
     return _spill_native_process_args(command_line, limit), ({"shell": True} if batch else {})
 
 
-def _create_java_args_file(content: str) -> str:
-    """Write a Java @argfile in the platform ANSI code page and schedule cleanup."""
-    encoding = "utf-8"
+def _windows_argfile_encoding() -> str:
+    """Return the encoding Java uses for @argfile on the current platform."""
     if os.name == "nt":
         import ctypes
-        encoding = f"cp{ctypes.windll.kernel32.GetACP()}"
+        return f"cp{ctypes.windll.kernel32.GetACP()}"
+    return "utf-8"
+
+
+def _can_encode(text: str, encoding: str) -> bool:
+    try:
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _windows_short_path(path: str) -> str:
+    """Return an existing path's 8.3 short name on Windows when available."""
+    if os.name != "nt" or not path:
+        return path
+    try:
+        if not Path(path).exists():
+            return path
+    except OSError:
+        return path
+    import ctypes
+    length = ctypes.windll.kernel32.GetShortPathNameW(path, None, 0)
+    if length == 0:
+        return path
+    buffer = ctypes.create_unicode_buffer(length)
+    written = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, length)
+    return buffer.value if 0 < written < length else path
+
+
+def _shorten_unencodable_classpath(value: str, encoding: str) -> str:
+    if _can_encode(value, encoding):
+        return value
+    entries = value.split(";")
+    return ";".join(entry if _can_encode(entry, encoding) else _windows_short_path(entry) for entry in entries)
+
+
+def _create_java_args_file(content: str) -> str:
+    """Write a Java @argfile in the platform ANSI code page and schedule cleanup."""
+    encoding = _windows_argfile_encoding()
+    if not _can_encode(content, encoding):
+        encoding = "utf-8"
     with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
                                      prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
         args_file.write(content)
@@ -11155,6 +11195,37 @@ def _write_java_args_file(entries: Sequence[str]) -> str:
     return _create_java_args_file("\n".join(lines) + "\n")
 
 
+def _partition_java_command_args(args: Sequence[str], encoding: str) -> tuple[list[str], list[str], list[str]]:
+    """Split Java arguments into @argfile entries, preserved JVM args, and preserved trailing args."""
+    argfile_entries: list[str] = []
+    preserved_jvm: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("-cp", "-classpath", "--class-path") and index + 1 < len(args):
+            cp_value = _shorten_unencodable_classpath(args[index + 1], encoding)
+            if _can_encode(arg, encoding) and _can_encode(cp_value, encoding):
+                argfile_entries.extend((arg, cp_value))
+            else:
+                preserved_jvm.extend((arg, cp_value))
+            index += 2
+            continue
+        if arg.startswith("-"):
+            if _can_encode(arg, encoding):
+                argfile_entries.append(arg)
+            else:
+                preserved_jvm.append(arg)
+            index += 1
+            continue
+        # Positional main class / module and program arguments must stay in order.
+        tail = list(args[index:])
+        if all(_can_encode(item, encoding) for item in tail):
+            argfile_entries.extend(tail)
+            return argfile_entries, preserved_jvm, []
+        return argfile_entries, preserved_jvm, tail
+    return argfile_entries, preserved_jvm, []
+
+
 def _windows_java_command_argfile(command_line: list[str]) -> list[str] | None:
     """Spill long direct java.exe command lines into an @argfile on Windows."""
     if not command_line or _windows_command_line_utf16_length(command_line) <= _WINDOWS_COMMAND_LINE_LIMIT:
@@ -11162,7 +11233,15 @@ def _windows_java_command_argfile(command_line: list[str]) -> list[str] | None:
     executable = PureWindowsPath(command_line[0]).name.lower()
     if executable not in {"java", "java.exe", "javaw", "javaw.exe"}:
         return None
-    args_file = _write_java_args_file(command_line[1:])
+    encoding = _windows_argfile_encoding()
+    raw_args = command_line[1:]
+    argfile_entries, preserved_jvm, preserved_tail = _partition_java_command_args(raw_args, encoding)
+    if argfile_entries and (preserved_jvm or preserved_tail):
+        placeholder = [command_line[0], *preserved_jvm, f"@{tempfile.gettempdir()}\\pyronaut-java-00000000.args", *preserved_tail]
+        if _windows_command_line_utf16_length(placeholder) <= _WINDOWS_COMMAND_LINE_LIMIT:
+            args_file = _write_java_args_file(argfile_entries)
+            return [command_line[0], *preserved_jvm, f"@{args_file}", *preserved_tail]
+    args_file = _write_java_args_file(raw_args)
     return [command_line[0], f"@{args_file}"]
 
 
@@ -11199,7 +11278,11 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
             java = _resolve_java_executable(environment)
         except RuntimeError as exc:
             raise FileNotFoundError(str(exc)) from exc
-    entries = classpath.group(1).strip().replace("%APP_HOME%", str(script.parent.parent))
+    encoding = _windows_argfile_encoding()
+    entries = _shorten_unencodable_classpath(
+        classpath.group(1).strip().replace("%APP_HOME%", str(script.parent.parent)),
+        encoding,
+    )
     # Pass the option strings unchanged to Windows' Java launcher, not through shlex/cmd.exe.
     # JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS are still read by Java from the child's environment.
     options = " ".join(value for value in (

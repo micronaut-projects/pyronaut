@@ -13706,7 +13706,7 @@ java-version = 25
             tempfile.TemporaryDirectory() as temp_dir,
             patch.object(cli.sys, "platform", "win32"),
             patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
-            patch.object(cli.os, "name", "posix"),
+            patch.object(cli, "_windows_argfile_encoding", return_value="cp1252"),
         ):
             launched = cli._windows_java_command_argfile(command_line)
             self.assertIsNotNone(launched)
@@ -13732,6 +13732,93 @@ java-version = 25
             self.assertEqual({"shell": True}, options)
             self.assertEqual("process", spilled[1])
             self.assertTrue(spilled[2].startswith("@"))
+
+    def test_windows_java_argfile_preserves_unencodable_arguments_under_cp1252(self):
+        long_cp = ";".join(f"C:\\repo\\dep-{index:04d}.jar" for index in range(1700))
+        command_line = [
+            "C:\\jdk\\bin\\java.exe",
+            "-Dlabel=\U0001f600",
+            "-cp",
+            long_cp,
+            "example.Main",
+            "arg-\u65e5\u672c\u8a9e",
+        ]
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+            patch.object(cli, "_windows_argfile_encoding", return_value="cp1252"),
+        ):
+            launched = cli._windows_java_command_argfile(command_line)
+            self.assertIsNotNone(launched)
+            self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+            self.assertEqual("-Dlabel=\U0001f600", launched[1])
+            self.assertTrue(launched[2].startswith("@"))
+            self.assertEqual(["example.Main", "arg-\u65e5\u672c\u8a9e"], launched[3:])
+            args_file = Path(launched[2][1:])
+            try:
+                content = args_file.read_text(encoding="cp1252")
+                self.assertIn("dep-1699.jar", content)
+                self.assertNotIn("\U0001f600", content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+    def test_aot_cache_create_spills_long_classpath_on_windows(self):
+        import json
+        long_cp = ";".join(f"C:\\repo\\lib-{index:04d}.jar" for index in range(1700))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            request_file = root / "create-request.json"
+            temporary = root / "app.aot.tmp-1"
+            cache = root / "app.aot"
+            configuration = root / "app.aotconf"
+            configuration.write_bytes(b"aot-configuration")
+            command = [
+                "C:\\jdk\\bin\\java.exe",
+                "-XX:AOTMode=create",
+                f"-XX:AOTConfiguration={configuration}",
+                f"-XX:AOTCache={temporary}",
+                "-cp",
+                long_cp,
+            ]
+            request_file.write_text(
+                json.dumps({
+                    "command": command,
+                    "temporary": str(temporary),
+                    "cache": str(cache),
+                    "configuration": str(configuration),
+                }),
+                encoding="utf-8",
+            )
+            seen = {}
+
+            def run_create(spawned_command, **kwargs):
+                seen["command"] = list(spawned_command)
+                seen["shell"] = kwargs.get("shell")
+                args_file = Path(spawned_command[1][1:])
+                seen["args_exists_during_run"] = args_file.is_file()
+                seen["args_content"] = args_file.read_text(encoding="cp1252")
+                temporary.write_bytes(b"aot-cache")
+                return subprocess.CompletedProcess(spawned_command, 0)
+
+            with (
+                patch.object(cli._aot_cache.sys, "platform", "win32"),
+                patch.object(cli._aot_cache.tempfile, "gettempdir", return_value=temp_dir),
+                patch.object(cli._aot_cache, "_windows_argfile_encoding", return_value="cp1252"),
+                patch.object(cli._aot_cache.subprocess, "run", side_effect=run_create),
+            ):
+                exit_code = cli._aot_cache._create(request_file)
+
+            self.assertEqual(0, exit_code)
+            self.assertFalse(seen["shell"])
+            self.assertEqual("C:\\jdk\\bin\\java.exe", seen["command"][0])
+            self.assertTrue(seen["command"][1].startswith("@"))
+            self.assertTrue(seen["args_exists_during_run"])
+            self.assertIn("-XX:AOTMode=create", seen["args_content"])
+            self.assertIn("lib-1699.jar", seen["args_content"])
+            self.assertFalse(Path(seen["command"][1][1:]).exists())
+            self.assertTrue(cache.is_file())
+            self.assertEqual(b"aot-cache", cache.read_bytes())
 
     @staticmethod
     def _resolver():

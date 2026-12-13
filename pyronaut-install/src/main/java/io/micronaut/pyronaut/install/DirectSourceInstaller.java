@@ -216,13 +216,25 @@ final class DirectSourceInstaller {
         }
         int globIndex = firstGlobIndex(selector);
         int separatorIndex = lastSeparatorIndex(selector, globIndex);
-        Path prefix = separatorIndex >= 0 ? Path.of(selector.substring(0, separatorIndex + 1)) : null;
+        Path prefix = separatorIndex >= 0 ? Path.of(selector.substring(0, separatorIndex + 1)).normalize() : null;
+        String globTail = separatorIndex >= 0 ? selector.substring(separatorIndex + 1) : selector;
         boolean absolute = prefix != null && prefix.isAbsolute();
-        Path searchRoot = absolute ? prefix.normalize() : projectDir;
+        boolean escapesProject = prefix != null && !absolute && prefix.startsWith("..");
+        Path searchRoot = absolute ? prefix : (escapesProject ? projectDir.resolve(prefix).normalize() : projectDir);
         if (!Files.exists(searchRoot)) {
             throw new IllegalArgumentException("Direct source pattern matched no paths: " + selector);
         }
-        String pattern = File.separatorChar == '\\' ? selector.replace('\\', '/') : selector;
+        String normalizedTail = File.separatorChar == '\\' ? globTail.replace('\\', '/') : globTail;
+        String patternPrefix = "";
+        if (prefix != null) {
+            String rawPrefix = prefix.toString();
+            if (absolute || (!rawPrefix.isEmpty() && !rawPrefix.equals("."))) {
+                patternPrefix = File.separatorChar == '\\' ? rawPrefix.replace('\\', '/') : rawPrefix;
+            }
+        }
+        String pattern = patternPrefix.isEmpty()
+            ? normalizedTail
+            : (patternPrefix.endsWith("/") ? patternPrefix : patternPrefix + "/") + normalizedTail;
         PathMatcher matcher = projectDir.getFileSystem().getPathMatcher("glob:" + pattern);
         try (var paths = Files.walk(searchRoot)) {
             List<Path> matches = paths
