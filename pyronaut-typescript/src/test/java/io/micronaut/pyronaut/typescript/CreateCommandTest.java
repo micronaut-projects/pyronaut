@@ -205,6 +205,21 @@ class CreateCommandTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void anInterruptedWaitForLaunchEndsItBeforeItIsThrown() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedException.class, () -> CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MINUTES));
+            // what Launch was writing is cleaned up only once it has ended
+            assertFalse(process.isAlive());
+        } finally {
+            Thread.interrupted();
+            process.destroyForcibly();
+        }
+    }
+
+    @Test
     void aWindowsScriptOfLaunchIsRunByItsShellOnlyWithArgumentsTheShellReadsAsThey() {
         List<String> arguments = List.of("library", "--lang", "typescript", "--features", "data-jdbc,postgres");
         assertEquals(List.of("cmd.exe", "/c", "C:\\Launch\\mn.bat", "create-app", "library", "--lang", "typescript", "--features", "data-jdbc,postgres"),
