@@ -394,6 +394,8 @@ class MicronautMainBuildTest {
 
         assertEquals(0, command("build", "--timings"), this::err);
         assertTrue(err().contains("[micronaut] front end in "), this::err);
+        // the pages are checked and nothing is written beside them, whatever their configuration says
+        assertEquals(List.of("-p", web.toString(), "--noEmit"), Files.readAllLines(project.resolve("tsc-ran.txt")));
         Path bundles = project.resolve(".micronaut/web");
         List<String> server = Files.readAllLines(bundles.resolve(FrontEnd.SERVER_BUNDLE));
         assertTrue(server.containsAll(List.of(web.resolve("server.tsx").toString(), "--format=esm", "--define:process.env.NODE_ENV=\"production\"")),
@@ -406,6 +408,24 @@ class MicronautMainBuildTest {
             assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.SERVER_BUNDLE)), entries::toString);
             assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.BROWSER_BUNDLE)), entries::toString);
         }
+
+        // the stylesheet of the CSS the entry of the browser imports is a resource as well, and goes with the import
+        Files.writeString(web.resolve("client.tsx"), "import './shelf.css';\n");
+        assertEquals(0, command("build"), this::err);
+        Path stylesheet = bundles.resolve("static/client.css");
+        assertTrue(Files.isRegularFile(stylesheet));
+        assertTrue(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+        Files.writeString(web.resolve("client.tsx"), "");
+        assertEquals(0, command("build"), this::err);
+        assertFalse(Files.exists(stylesheet));
+        assertFalse(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+        assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+
+        // a bundle that fails leaves the one written before
+        Files.writeString(web.resolve("esbuild-fails"), "");
+        assertNotEquals(0, command("build"));
+        assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+        Files.delete(web.resolve("esbuild-fails"));
 
         // the bundle of an entry that was taken away goes with it
         Files.delete(web.resolve("client.tsx"));
@@ -439,6 +459,16 @@ class MicronautMainBuildTest {
         writeClasspath("build", build);
         stamp(List.of("build", "runtime", "development-runtime", "test"));
         Path inputs = project.resolve(".micronaut/front-end-client.inputs");
+
+        // a first bundle that fails: the directory of the bundles is among the resources of the application all the
+        // same, which has the bundle once the page is fixed and esbuild writes it
+        Files.writeString(web.resolve("esbuild-fails"), "");
+        assertNotEquals(0, command("dev"));
+        Path bundles = project.resolve(".micronaut/web");
+        assertFalse(Files.exists(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+        assertTrue(Files.isDirectory(bundles));
+        assertTrue(Files.readString(project.resolve(".micronaut/dev/resources-other.argfile")).contains(bundles.toString()), this::err);
+        Files.delete(web.resolve("esbuild-fails"));
 
         // the launcher cannot start without the development runtime, and the command ends with it
         assertNotEquals(0, command("dev"));
@@ -483,6 +513,33 @@ class MicronautMainBuildTest {
         assertTrue(err().contains("[micronaut] Starting the application for the tests of the pages, which logs to "
             + Path.of(".micronaut", "test", "pages-application.log")), this::err);
 
+        // as it is where the start of its name is asked for, which Vitest runs it for
+        Files.delete(project.resolve("listened.txt"));
+        assertEquals(0, command("test", "web/Shelf"), this::err);
+        run = Files.readString(ran);
+        assertTrue(run.contains("\"Shelf\"]"), run);
+        assertTrue(run.contains("\"url\":\"http://localhost:"), run);
+
+        // the application runs with the options of its JVM the project names
+        Path description = project.resolve(Project.FILE_NAME);
+        String described = Files.readString(description);
+        Files.writeString(description, described.replace("\"micronaut\": {\n", "\"micronaut\": {\n    \"jvm\": { \"options\": [\"-Dshop.marker=configured\"] },\n"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        assertEquals(0, command("test", "web/Shelf.integration.test.tsx"), this::err);
+        assertEquals("test\nconfigured", Files.readString(project.resolve("listened.txt")));
+        Files.writeString(description, described);
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+
+        // a test that is asked for and is not there, as one that was taken away, fails the command
+        Files.delete(ran);
+        assertEquals(1, command("test", "web/Gone.test.tsx"));
+        assertTrue(err().contains("[micronaut] No test of the pages is among " + Path.of("web", "Gone.test.tsx")), this::err);
+        assertFalse(Files.exists(ran));
+
+        // under --watch Vitest goes on and runs the tests again as they change
+        assertEquals(0, command("test", "--watch", "web/Shelf.test.tsx"), this::err);
+        assertTrue(Files.readString(ran).contains("\"args\":[\"watch\",\"--root\""), Files.readString(ran));
+
         // a test of a page that fails fails the command
         Files.writeString(web.resolve("failing"), "");
         assertEquals(1, command("test", "web"));
@@ -514,14 +571,24 @@ class MicronautMainBuildTest {
             #!/bin/sh
             # the bundle that is written again as its files change is written once, before
             case "$*" in *--watch=forever*) exit 0 ;; esac
+            if [ -f "$(dirname "$1")/esbuild-fails" ]; then
+              exit 1
+            fi
             for argument in "$@"; do
               case "$argument" in --outfile=*) out="${argument#--outfile=}" ;; esac
             done
             mkdir -p "$(dirname "$out")"
             printf '%s\\n' "$@" > "$out"
+            # an entry that imports CSS has its stylesheet written beside the bundle
+            if grep -q css "$1"; then
+              printf 'body {}\\n' > "${out%.*}.css"
+            fi
             """);
         executable(project.resolve("node_modules/@typescript/typescript-" + platform() + "-" + cpu() + "/lib/tsc"), """
             #!/bin/sh
+            # the checker that goes on as the pages change is started, and not followed here
+            case "$*" in *--watch*) exit 0 ;; esac
+            printf '%s\\n' "$@" > "$2/../tsc-ran.txt"
             if [ -f "$2/tsc-fails" ]; then
               exit 2
             fi
@@ -564,6 +631,12 @@ class MicronautMainBuildTest {
             for (Path file : files.sorted((a, b) -> b.compareTo(a)).toList()) {
                 Files.delete(file);
             }
+        }
+    }
+
+    private List<String> jarEntries() throws IOException {
+        try (JarFile jar = new JarFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            return jar.stream().map(JarEntry::getName).toList();
         }
     }
 

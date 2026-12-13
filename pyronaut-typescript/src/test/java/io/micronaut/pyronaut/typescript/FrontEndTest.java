@@ -53,8 +53,9 @@ class FrontEndTest {
         Path entry = Path.of("/web/server.tsx");
         Path output = Path.of("/out/views/ssr-components.mjs");
         List<String> server = FrontEnd.bundle(esbuild, entry, output, true, false, false);
-        assertEquals(List.of("/bin/esbuild", "/web/server.tsx", "--bundle", "--platform=browser", "--jsx=automatic",
-            "--define:process.env.NODE_ENV=\"production\"", "--log-level=warning", "--outfile=/out/views/ssr-components.mjs", "--format=esm", "--keep-names"), server);
+        // the paths as the platform writes them
+        assertEquals(List.of(esbuild.toString(), entry.toString(), "--bundle", "--platform=browser", "--jsx=automatic",
+            "--define:process.env.NODE_ENV=\"production\"", "--log-level=warning", "--outfile=" + output, "--format=esm", "--keep-names"), server);
 
         List<String> browser = FrontEnd.bundle(esbuild, Path.of("/web/client.tsx"), Path.of("/out/static/client.js"), false, false, false);
         assertTrue(browser.containsAll(List.of("--format=iife", "--minify")), browser.toString());
@@ -87,23 +88,26 @@ class FrontEndTest {
         // without a DOM installed the tests run without one
         Path root = web.getParent();
         assertNull(FrontEnd.environment(modules, root));
-        assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString()), FrontEnd.runTests(modules, root, null, List.of()));
+        assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString()), FrontEnd.runTests(modules, root, null, List.of(), false));
         Files.createDirectories(modules.resolve("happy-dom"));
         assertEquals("happy-dom", FrontEnd.environment(modules, root));
         Files.createDirectories(modules.resolve("jsdom"));
         assertEquals("jsdom", FrontEnd.environment(modules, root));
         assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "run", "--root", root.toString(), "--environment", "jsdom", "-t", "adds", "Shelf.test.tsx"),
-            FrontEnd.runTests(modules, root, "adds", List.of("Shelf.test.tsx")));
+            FrontEnd.runTests(modules, root, "adds", List.of("Shelf.test.tsx"), false));
+        // under --watch Vitest goes on and runs them again as they change
+        assertEquals(List.of("node", modules.resolve("vitest/vitest.mjs").toString(), "watch", "--root", root.toString(), "--environment", "jsdom", "Shelf.test.tsx"),
+            FrontEnd.runTests(modules, root, null, List.of("Shelf.test.tsx"), true));
         // a test named as one of the page with the application asks for the application, where it is among those that run
         List<Path> tests = FrontEnd.tests(root);
-        assertFalse(FrontEnd.needsApplication(tests, List.of()));
+        assertFalse(FrontEnd.needsApplication(root, tests, List.of()));
         Path live = Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
         tests = FrontEnd.tests(root);
-        assertTrue(FrontEnd.needsApplication(tests, List.of()));
-        assertTrue(FrontEnd.needsApplication(tests, List.of(live.toString())));
-        assertTrue(FrontEnd.needsApplication(tests, List.of(web.toString())));
-        assertFalse(FrontEnd.needsApplication(tests, List.of(web.resolve("Shelf.test.tsx").toString())));
-        assertFalse(FrontEnd.needsApplication(tests, List.of(root.resolve("api.spec.ts").toString())));
+        assertTrue(FrontEnd.needsApplication(root, tests, List.of()));
+        assertTrue(FrontEnd.needsApplication(root, tests, List.of(live.toString())));
+        assertTrue(FrontEnd.needsApplication(root, tests, List.of(web.toString())));
+        assertFalse(FrontEnd.needsApplication(root, tests, List.of(web.resolve("Shelf.test.tsx").toString())));
+        assertFalse(FrontEnd.needsApplication(root, tests, List.of(root.resolve("api.spec.ts").toString())));
         Files.delete(live);
         // a configuration of Vitest in the front end says the environment itself
         Files.writeString(root.resolve("vitest.config.ts"), "");
@@ -152,15 +156,17 @@ class FrontEndTest {
         Files.writeString(vitestDir.resolve("package.json"), "{\"name\":\"vitest\",\"bin\":{\"vitest\":\"dist/cli.mjs\"}}");
 
         List<String> cmd = FrontEnd.runTests(modules, root, null,
-            List.of("pages\\Card.integration.test.tsx", root.resolve("pages/Card.test.tsx").toString(), root.toString()));
+            List.of("pages\\Card.integration.test.tsx", root.resolve("pages/Card.test.tsx").toString()), false);
         assertEquals(
             List.of("node", vitestDir.resolve("dist/cli.mjs").toString(), "run", "--root", root.toString(),
                 "pages/Card.integration.test.tsx", "pages/Card.test.tsx"),
             cmd);
+        // the front end itself asked for beside a file of it is every test, and no filter
+        assertEquals(List.of("node", vitestDir.resolve("dist/cli.mjs").toString(), "run", "--root", root.toString()),
+            FrontEnd.runTests(modules, root, null, List.of("pages/Card.test.tsx", root.toString()), false));
 
         assertTrue(FrontEnd.needsApplication(root, List.of(unit, integration), List.of("pages\\Card.integration.test.tsx")));
         assertFalse(FrontEnd.needsApplication(root, List.of(unit, integration), List.of("pages/Card.test.tsx")));
-        assertTrue(FrontEnd.needsApplication(List.of(unit, integration), List.of("pages\\Card.integration.test.tsx")));
     }
 
     @Test
@@ -207,16 +213,16 @@ class FrontEndTest {
         Path web = directory.resolve("web");
         // a bin that is a path
         Files.writeString(packageJson, "{\"bin\": \"cli.mjs\"}");
-        assertEquals(vitest.resolve("cli.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1));
+        assertEquals(vitest.resolve("cli.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of(), false).get(1));
         // the one bin of a package, by any name
         Files.writeString(packageJson, "{\"bin\": {\"vt\": \"bin/vt.mjs\"}}");
-        assertEquals(vitest.resolve("bin/vt.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1));
+        assertEquals(vitest.resolve("bin/vt.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of(), false).get(1));
         // else the entry Vitest has: for bins none of which is vitest, a bin that is no path, a path out of the
         // package, and metadata that is no object or no JSON
         for (String metadata : List.of("{\"bin\": {\"a\": \"a.mjs\", \"b\": \"b.mjs\"}}", "{\"bin\": {\"vitest\": 1}}", "{\"bin\": \"../evil.mjs\"}",
             "{\"bin\": \" \"}", "{}", "[]", "{ not json")) {
             Files.writeString(packageJson, metadata);
-            assertEquals(vitest.resolve("vitest.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of()).get(1), metadata);
+            assertEquals(vitest.resolve("vitest.mjs").toString(), FrontEnd.runTests(modules, web, null, List.of(), false).get(1), metadata);
         }
     }
 
@@ -226,27 +232,79 @@ class FrontEndTest {
         Path web = Path.of("front");
         Path outside = directory.resolve("other/C.test.ts").toAbsolutePath();
         List<String> command = FrontEnd.runTests(modules, web, null,
-            List.of("front/pages/A.test.ts", web.toAbsolutePath().resolve("B.test.ts").toString(), outside.toString(), "D.test.ts", "."));
-        // the directory the command runs in is every test, and no filter
+            List.of("front/pages/A.test.ts", web.toAbsolutePath().resolve("B.test.ts").toString(), outside.toString(), "D.test.ts"), false);
         assertEquals(List.of("pages/A.test.ts", "B.test.ts", outside.toString().replace('\\', '/'), "D.test.ts"), command.subList(5, command.size()));
+        // the directory the command runs in is every test, and no filter
+        assertEquals(5, FrontEnd.runTests(modules, web, null, List.of("front/pages/A.test.ts", "."), false).size());
     }
 
     @Test
-    void aTestIsSelectedByItsPathADirectoryOfItOrTheEndOfItsPath() throws IOException {
+    void aTestIsSelectedAsVitestSelectsItByAPartOfItsPathInTheFrontEnd() throws IOException {
         Path web = directory.resolve("web");
-        Path live = Files.writeString(Files.createDirectories(web.resolve("pages")).resolve("Cart.integration.test.tsx"), "");
-        List<Path> tests = List.of(live);
+        Path pages = Files.createDirectories(web.resolve("pages"));
+        Path live = Files.writeString(pages.resolve("Cart.integration.test.tsx"), "");
+        Path card = Files.writeString(pages.resolve("Card.integration.test.tsx"), "");
+        Path unit = Files.writeString(pages.resolve("Card.test.tsx"), "");
+        List<Path> tests = List.of(live, card, unit);
         assertTrue(FrontEnd.needsApplication(web, tests, List.of(web.toAbsolutePath().toString())));
-        assertFalse(FrontEnd.needsApplication(web, tests, List.of(directory.resolve("elsewhere").toAbsolutePath().toString())));
+        assertEquals(List.of(), FrontEnd.selected(web, tests, List.of(directory.resolve("elsewhere").toAbsolutePath().toString())));
         // the directory the command runs in has every test
-        assertTrue(FrontEnd.needsApplication(web, tests, List.of(".")));
+        assertEquals(tests, FrontEnd.selected(web, tests, List.of(".")));
         // relative to the front end
-        assertTrue(FrontEnd.needsApplication(web, tests, List.of("pages")));
-        // the end of the path of a test
-        assertTrue(FrontEnd.needsApplication(null, tests, List.of("pages/Cart.integration.test.tsx")));
-        assertFalse(FrontEnd.needsApplication(null, tests, List.of("Other.integration.test.tsx")));
-        // a test of a relative path, by a directory relative to the one the command runs in
-        assertTrue(FrontEnd.needsApplication(null, List.of(Path.of("web", "pages", "Cart.integration.test.tsx")), List.of("web/pages")));
+        assertEquals(tests, FrontEnd.selected(web, tests, List.of("pages")));
+        // a part of the path of a test, as Vitest takes it: the start of a name is every test that starts with it,
+        // integration tests among them, whatever the case of its letters
+        assertEquals(List.of(card, unit), FrontEnd.selected(web, tests, List.of(web.resolve("pages/Card").toAbsolutePath().toString())));
+        assertTrue(FrontEnd.needsApplication(web, tests, List.of(web.resolve("pages/Card").toAbsolutePath().toString())));
+        assertEquals(List.of(card, unit), FrontEnd.selected(web, tests, List.of("pages/card")));
+        assertEquals(List.of(live), FrontEnd.selected(web, tests, List.of("Cart.integration")));
+        // what has none is none
+        assertEquals(List.of(), FrontEnd.selected(web, tests, List.of("pages/Gone.test.tsx")));
+        assertFalse(FrontEnd.needsApplication(web, tests, List.of("pages/Gone.test.tsx")));
+        assertFalse(FrontEnd.needsApplication(web, List.of(unit), List.of()));
+    }
+
+    @Test
+    void thePagesAreCheckedWithoutWritingAnything() {
+        Path tsc = directory.resolve("bin/tsc");
+        Path web = directory.resolve("web");
+        assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit"), FrontEnd.check(tsc, web, false));
+        assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit", "--watch", "--preserveWatchOutput"), FrontEnd.check(tsc, web, true));
+    }
+
+    @Test
+    void whatABundleWroteTakesThePlaceOfWhatItWroteBeforeAndWhatItNoLongerWritesGoes() throws IOException {
+        Path root = directory.resolve("out");
+        Path output = root.resolve("static/client.js");
+        Path record = directory.resolve("outputs/client.txt");
+        Path other = Files.writeString(Files.createDirectories(root.resolve("views")).resolve("ssr-components.mjs"), "server");
+
+        // a bundle and the stylesheet of the CSS its entry imports
+        Path staged = Files.createDirectories(directory.resolve("staged"));
+        Files.writeString(staged.resolve("client.js"), "one");
+        Files.writeString(staged.resolve("client.css"), "body {}");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        assertEquals("one", Files.readString(output));
+        assertTrue(Files.isRegularFile(root.resolve("static/client.css")));
+        assertEquals(List.of("static/client.css", "static/client.js"), Files.readAllLines(record));
+
+        // the entry no longer imports CSS: its stylesheet goes
+        Files.writeString(staged.resolve("client.js"), "two");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        assertEquals("two", Files.readString(output));
+        assertFalse(Files.exists(root.resolve("static/client.css")));
+        assertEquals(List.of("static/client.js"), Files.readAllLines(record));
+
+        // the entry was taken away: the bundle goes, and the record of it, and another bundle stays
+        FrontEnd.replaceOutputs(root, output, null, record);
+        assertFalse(Files.exists(output));
+        assertFalse(Files.exists(record));
+        assertEquals("server", Files.readString(other));
+
+        // without a record, the bundle that was there before goes as well
+        Files.writeString(output, "old");
+        FrontEnd.replaceOutputs(root, output, null, record);
+        assertFalse(Files.exists(output));
     }
 
     @Test
