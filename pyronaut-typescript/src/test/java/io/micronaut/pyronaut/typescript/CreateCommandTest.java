@@ -230,19 +230,72 @@ class CreateCommandTest {
     }
 
     @Test
-    @DisabledOnOs(OS.WINDOWS)
     void aLaunchThatStartedNothingIsEndedAtOnceWhenItsWaitIsCutShort() throws Exception {
-        Process process = new ProcessBuilder("sleep", "60").start();
-        try {
-            long before = System.nanoTime();
-            assertFalse(assertTimeoutPreemptively(java.time.Duration.ofSeconds(30),
-                () -> CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS)));
-            assertFalse(process.isAlive());
-            // no while given to reap what it did not start
-            assertTrue(System.nanoTime() - before < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1_500));
-        } finally {
-            process.destroyForcibly();
-        }
+        // a process that started nothing is ended before its exit is waited for: no while is given to reap
+        List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Process process = new Process() {
+            private volatile boolean destroyed;
+
+            @Override
+            public java.io.OutputStream getOutputStream() {
+                return java.io.OutputStream.nullOutputStream();
+            }
+
+            @Override
+            public java.io.InputStream getInputStream() {
+                return java.io.InputStream.nullInputStream();
+            }
+
+            @Override
+            public java.io.InputStream getErrorStream() {
+                return java.io.InputStream.nullInputStream();
+            }
+
+            @Override
+            public int waitFor() {
+                return 0;
+            }
+
+            @Override
+            public boolean waitFor(long timeout, java.util.concurrent.TimeUnit unit) {
+                return false;
+            }
+
+            @Override
+            public int exitValue() {
+                return 0;
+            }
+
+            @Override
+            public void destroy() {
+                destroyed = true;
+            }
+
+            @Override
+            public Process destroyForcibly() {
+                calls.add("destroyForcibly");
+                destroyed = true;
+                return this;
+            }
+
+            @Override
+            public boolean isAlive() {
+                return !destroyed;
+            }
+
+            @Override
+            public java.util.stream.Stream<ProcessHandle> descendants() {
+                return java.util.stream.Stream.empty();
+            }
+
+            @Override
+            public java.util.concurrent.CompletableFuture<Process> onExit() {
+                calls.add("onExit");
+                return java.util.concurrent.CompletableFuture.completedFuture(this);
+            }
+        };
+        assertFalse(CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS));
+        assertEquals(List.of("destroyForcibly", "onExit"), calls);
     }
 
     @Test
