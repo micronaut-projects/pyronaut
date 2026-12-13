@@ -218,6 +218,29 @@ class CreateCommandTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void aWaitForLaunchCutShortEndsInTimeWhereNothingReapsWhatItStarted() throws Exception {
+        // a parent that never reaps the process it started: that one is a zombie once ended, until its parent is gone
+        Path started = directory.resolve("started.pid");
+        Process process = new ProcessBuilder("sh", "-c", "sleep 60 & echo $! > \"$0\"; exec sleep 61", started.toString()).start();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (!(Files.isRegularFile(started) && Files.readString(started).endsWith("\n")) && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        ProcessHandle worker = ProcessHandle.of(Long.parseLong(Files.readString(started).strip())).orElseThrow();
+        try {
+            long before = System.nanoTime();
+            assertFalse(CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS));
+            // the wait for what is ended is bounded, whether or not something reaps it
+            assertTrue(System.nanoTime() - before < java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            assertFalse(process.isAlive());
+        } finally {
+            worker.destroyForcibly();
+            process.destroyForcibly();
+        }
+    }
+
+    @Test
     void aWindowsScriptOfLaunchIsRunByItsShellOnlyWithArgumentsTheShellReadsAsThey() {
         List<String> arguments = List.of("library", "--lang", "typescript", "--features", "data-jdbc,postgres");
         assertEquals(List.of("cmd.exe", "/c", "C:\\Launch\\mn.bat", "create-app", "library", "--lang", "typescript", "--features", "data-jdbc,postgres"),
