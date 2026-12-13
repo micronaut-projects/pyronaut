@@ -36,6 +36,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CreateCommandTest {
@@ -229,10 +230,9 @@ class CreateCommandTest {
         }
         ProcessHandle worker = ProcessHandle.of(Long.parseLong(Files.readString(started).strip())).orElseThrow();
         try {
-            long before = System.nanoTime();
-            assertFalse(CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS));
-            // the wait for what is ended is bounded, whether or not something reaps it
-            assertTrue(System.nanoTime() - before < java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            // the wait for what is ended is bounded, whether or not something reaps it: a wait that hangs fails here
+            assertFalse(assertTimeoutPreemptively(java.time.Duration.ofSeconds(30),
+                () -> CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS)));
             assertFalse(process.isAlive());
         } finally {
             worker.destroyForcibly();
