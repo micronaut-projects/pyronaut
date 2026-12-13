@@ -269,13 +269,50 @@ final class CreateCommand {
             .directory(workingDirectory.toAbsolutePath().toFile())
             .inheritIO()
             .start();
-        if (!process.waitFor(LAUNCH_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
-            process.destroyForcibly();
-            process.waitFor(5, TimeUnit.SECONDS);
+        if (!awaitExit(process, LAUNCH_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
             System.err.println(ERROR_PREFIX + "Micronaut Launch timed out after " + LAUNCH_TIMEOUT_MINUTES + " minutes");
             return 1;
         }
         return process.exitValue();
+    }
+
+    /**
+     * Waits for a process, and ends it where it does not end in time or the wait is interrupted: what it writes in a
+     * directory is cleaned up only once it is gone.
+     *
+     * @param process the process
+     * @param timeout how long it may run
+     * @param unit    the unit of the timeout
+     * @return whether it ended of itself in time
+     * @throws InterruptedException where the wait was interrupted, once the process has ended
+     */
+    static boolean awaitExit(Process process, long timeout, TimeUnit unit) throws InterruptedException {
+        try {
+            if (process.waitFor(timeout, unit)) {
+                return true;
+            }
+        } catch (InterruptedException e) {
+            endUninterruptibly(process);
+            throw e;
+        }
+        endUninterruptibly(process);
+        return false;
+    }
+
+    // Ends a process and waits until it has, through interruptions, which are kept for the caller
+    private static void endUninterruptibly(Process process) {
+        process.destroyForcibly();
+        boolean interrupted = false;
+        while (process.isAlive()) {
+            try {
+                process.waitFor();
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     static void createOfflineStarter(Path directory, Request request) throws IOException {
