@@ -177,6 +177,17 @@ class CreateCommandTest {
         assertEquals(0, CreateCommand.run(List.of("library"), directory, "./launch.sh"), this::err);
         assertTrue(Files.isRegularFile(directory.resolve("library/package.json")));
         assertEquals(directory.toAbsolutePath().resolve("tools/mn").toString(), CreateCommand.launchPath("tools/mn", directory));
+        // a .. is followed as the file system follows it: after a link, to the directory the link leads into
+        Path real = Files.createDirectories(directory.resolve("real/bin"));
+        Files.copy(directory.resolve("launch.sh"), real.getParent().resolve("launch.sh"));
+        assertTrue(real.getParent().resolve("launch.sh").toFile().setExecutable(true));
+        Files.createDirectories(directory.resolve("tools"));
+        Files.createSymbolicLink(directory.resolve("tools/current"), real);
+        Files.writeString(directory.resolve("tools/launch.sh"), "#!/bin/sh\nexit 9\n");
+        assertTrue(directory.resolve("tools/launch.sh").toFile().setExecutable(true));
+        assertEquals(directory.toAbsolutePath().resolve("tools/current/../launch.sh").toString(), CreateCommand.launchPath("tools/current/../launch.sh", directory));
+        assertEquals(0, CreateCommand.run(List.of("linked"), directory, "tools/current/../launch.sh"), this::err);
+        assertTrue(Files.isRegularFile(directory.resolve("linked/package.json")));
         // a bare name is looked for on the PATH, and an absolute path is as it is
         assertEquals("mn", CreateCommand.launchPath("mn", directory));
         assertEquals("/opt/mn", CreateCommand.launchPath("/opt/mn", directory));
