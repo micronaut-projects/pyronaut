@@ -28,6 +28,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +79,38 @@ class ConfigurationSchemaTest {
         // a second time there is nothing to name, and the schema is the one that was written
         assertEquals(List.of(), ConfigurationSchema.name(resources, schema));
         assertEquals(schema, ConfigurationSchema.write(directory.resolve(".micronaut/schemas"), List.of(jar)));
+
+        // the last jar that describes the configuration is taken away: the schema goes, and the files that named it
+        // name it no more, but a file that names a schema of its own
+        Files.writeString(resources.resolve("application-dev.json"), "{\n  \"$schema\": \"https://example.com/own.json\"\n}\n");
+        assertNull(ConfigurationSchema.write(directory.resolve(".micronaut/schemas"), List.of()));
+        assertFalse(Files.exists(schema));
+        assertEquals(List.of(resources.resolve("application-test.json"), resources.resolve("application.json")), ConfigurationSchema.unname(resources, schema));
+        assertEquals("{\n  \"greeting\": { \"word\": \"Howdy\" }\n}\n", Files.readString(resources.resolve("application.json")));
+        assertEquals("{\n}\n", Files.readString(resources.resolve("application-test.json")));
+        assertEquals("{\n  \"$schema\": \"https://example.com/own.json\"\n}\n", Files.readString(resources.resolve("application-dev.json")));
+        assertEquals(List.of(), ConfigurationSchema.unname(resources, schema));
+    }
+
+    @Test
+    void theEntryThatNamesTheSchemaIsTakenOutWithItsComma() {
+        assertEquals("{ \"a\":1}", ConfigurationSchema.unnamed("{\"$schema\": \"../s.json\", \"a\":1}", "../s.json"));
+        assertEquals("{\"a\":1}", ConfigurationSchema.unnamed("{\"a\":1, \"$schema\": \"../s.json\"}", "../s.json"));
+        assertEquals("\uFEFF{\r\n  \"a\": 1\r\n}\r\n", ConfigurationSchema.unnamed(ConfigurationSchema.named("\uFEFF{\r\n  \"a\": 1\r\n}\r\n", "../s.json"), "../s.json"));
+        // another schema, none, or no object, is left
+        assertEquals("{\"$schema\": \"other.json\"}", ConfigurationSchema.unnamed("{\"$schema\": \"other.json\"}", "../s.json"));
+        assertEquals("{\"a\": {\"$schema\": \"../s.json\"}}", ConfigurationSchema.unnamed("{\"a\": {\"$schema\": \"../s.json\"}}", "../s.json"));
+        assertEquals("[1]", ConfigurationSchema.unnamed("[1]", "../s.json"));
+        assertEquals("{nope", ConfigurationSchema.unnamed("{nope", "../s.json"));
+    }
+
+    @Test
+    void aFileOnAnotherDriveIsShownAsItIs() {
+        // paths that cannot be relativized, as those on two drives of Windows
+        Path elsewhere = Path.of("relative", "application.json");
+        assertEquals(elsewhere.toAbsolutePath().toString(), MicronautMain.shown(Path.of("").toAbsolutePath(), elsewhere));
+        Path project = Path.of("").toAbsolutePath();
+        assertEquals(Path.of("resources", "application.json").toString(), MicronautMain.shown(project, project.resolve("resources/application.json")));
     }
 
     @Test
