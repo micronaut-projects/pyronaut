@@ -147,7 +147,9 @@ final class CreateCommand {
         return 0;
     }
 
-    private static int runWithLaunch(String launch, Request request, Path workingDirectory) throws IOException, InterruptedException {
+    private static int runWithLaunch(String named, Request request, Path workingDirectory) throws IOException, InterruptedException {
+        // Launch runs in a directory of its own: a path relative to where the command was run is resolved first
+        String launch = launchPath(named, workingDirectory);
         if (request.listFeatures()) {
             List<String> arguments = new ArrayList<>(List.of("--list-features"));
             arguments.addAll(TYPESCRIPT);
@@ -212,6 +214,21 @@ final class CreateCommand {
         for (Path entry : entries) {
             Files.move(entry, to.resolve(entry.getFileName().toString()));
         }
+    }
+
+    /**
+     * @param launch           the Micronaut Launch CLI, as {@value #LAUNCH} names it
+     * @param workingDirectory the directory the command was run in
+     * @return a path that names a directory, relative to the one the command was run in, as an absolute path; a bare
+     *     name as it is, for the shell's search of the PATH
+     */
+    static String launchPath(String launch, Path workingDirectory) {
+        String stripped = launch.strip();
+        if (stripped.indexOf('/') < 0 && stripped.indexOf('\\') < 0) {
+            return stripped;
+        }
+        Path path = Path.of(stripped);
+        return path.isAbsolute() ? stripped : workingDirectory.toAbsolutePath().resolve(path).normalize().toString();
     }
 
     /**

@@ -118,12 +118,12 @@ final class ConfigurationSchema {
         } catch (IllegalArgumentException e) {
             return json;
         }
-        Matcher entry = Pattern.compile("\\s*" + Pattern.quote(ENTRY) + "\\s*:\\s*\"" + Pattern.quote(escapeJsonString(reference)) + "\"").matcher(body);
-        if (!entry.find()) {
+        int[] member = rootMember(body, ENTRY);
+        if (member.length == 0) {
             return json;
         }
-        int start = entry.start();
-        int end = entry.end();
+        int start = member[0];
+        int end = member[1];
         Matcher following = Pattern.compile("\\s*,").matcher(body).region(end, body.length());
         if (following.lookingAt()) {
             // an entry with others after it: the comma that ends it goes with it
@@ -139,6 +139,64 @@ final class ConfigurationSchema {
             }
         }
         return bom + body.substring(0, start) + body.substring(end);
+    }
+
+    // The offsets of a member of the top-level object whose value is a string: from the white space before its key to
+    // past the quote that ends its value; none where the object has no such member. What is in a string, or in an
+    // object or an array within, is no member of it.
+    private static int[] rootMember(String body, String key) {
+        int depth = 0;
+        int afterPrevious = 0;
+        int at = 0;
+        while (at < body.length()) {
+            char c = body.charAt(at);
+            if (c == '"') {
+                int close = stringEnd(body, at);
+                if (close < 0) {
+                    return new int[0];
+                }
+                int colon = skipWhitespace(body, close + 1);
+                boolean isKey = depth == 1 && colon < body.length() && body.charAt(colon) == ':';
+                if (isKey && body.substring(at, close + 1).equals(key)) {
+                    int value = skipWhitespace(body, colon + 1);
+                    int valueEnd = value < body.length() && body.charAt(value) == '"' ? stringEnd(body, value) : -1;
+                    return valueEnd < 0 ? new int[0] : new int[] {afterPrevious, valueEnd + 1};
+                }
+                at = close + 1;
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+            if (depth == 1 && (c == '{' || c == ',')) {
+                afterPrevious = at + 1;
+            }
+            at++;
+        }
+        return new int[0];
+    }
+
+    // The offset of the quote that closes the string a quote opens, or -1 where none does
+    private static int stringEnd(String text, int open) {
+        int at = open + 1;
+        while (at < text.length()) {
+            char c = text.charAt(at);
+            if (c == '"') {
+                return at;
+            }
+            at += c == '\\' ? 2 : 1;
+        }
+        return -1;
+    }
+
+    private static int skipWhitespace(String text, int from) {
+        int at = from;
+        while (at < text.length() && Character.isWhitespace(text.charAt(at))) {
+            at++;
+        }
+        return at;
     }
 
     // The configuration files of a directory that are written in JSON, in the order of their names
