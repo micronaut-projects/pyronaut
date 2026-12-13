@@ -207,13 +207,22 @@ class CreateCommandTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     void anInterruptedWaitForLaunchEndsItBeforeItIsThrown() throws Exception {
-        Process process = new ProcessBuilder("sleep", "60").start();
+        // a script that starts the process that does the work, as Launch's does
+        Path started = directory.resolve("started.pid");
+        Process process = new ProcessBuilder("sh", "-c", "sleep 60 & echo $! > \"$0\"; wait", started.toString()).start();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (!(Files.isRegularFile(started) && Files.readString(started).endsWith("\n")) && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        ProcessHandle worker = ProcessHandle.of(Long.parseLong(Files.readString(started).strip())).orElseThrow();
         Thread.currentThread().interrupt();
         try {
             assertThrows(InterruptedException.class, () -> CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MINUTES));
-            // what Launch was writing is cleaned up only once it has ended
+            // what Launch was writing is cleaned up only once it and what it started have ended
             assertFalse(process.isAlive());
+            assertFalse(worker.isAlive());
         } finally {
+            worker.destroyForcibly();
             Thread.interrupted();
             process.destroyForcibly();
         }

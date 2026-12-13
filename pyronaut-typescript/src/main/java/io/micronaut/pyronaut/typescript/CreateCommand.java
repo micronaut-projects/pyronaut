@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -306,19 +307,18 @@ final class CreateCommand {
         return false;
     }
 
-    // Ends a process and waits until it has, through interruptions, which are kept for the caller
+    // Ends a process and those it started, as a script starts the one that does the work, and waits until all have
+    // ended; an interruption meanwhile is kept for the caller
     private static void endUninterruptibly(Process process) {
+        List<ProcessHandle> started = process.descendants().toList();
         process.destroyForcibly();
-        boolean interrupted = false;
-        while (process.isAlive()) {
-            try {
-                process.waitFor();
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
+        started.forEach(ProcessHandle::destroyForcibly);
+        List<CompletableFuture<?>> exits = new ArrayList<>();
+        exits.add(process.onExit());
+        started.forEach(handle -> exits.add(handle.onExit()));
+        for (CompletableFuture<?> exit : exits) {
+            // join waits through interruptions, and leaves the flag as it is
+            exit.join();
         }
     }
 
