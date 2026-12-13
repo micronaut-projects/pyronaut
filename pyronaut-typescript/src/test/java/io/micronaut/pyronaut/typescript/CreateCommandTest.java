@@ -220,6 +220,22 @@ class CreateCommandTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void aLaunchThatStartedNothingIsEndedAtOnceWhenItsWaitIsCutShort() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        try {
+            long before = System.nanoTime();
+            assertFalse(assertTimeoutPreemptively(java.time.Duration.ofSeconds(30),
+                () -> CreateCommand.awaitExit(process, 1, java.util.concurrent.TimeUnit.MILLISECONDS)));
+            assertFalse(process.isAlive());
+            // no while given to reap what it did not start
+            assertTrue(System.nanoTime() - before < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1_500));
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void aWaitForLaunchCutShortEndsInTimeWhereNothingReapsWhatItStarted() throws Exception {
         // a parent that never reaps the process it started: that one is a zombie once ended, until its parent is gone
         Path started = directory.resolve("started.pid");

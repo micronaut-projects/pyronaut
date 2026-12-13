@@ -314,11 +314,14 @@ final class CreateCommand {
         boolean interrupted = false;
         List<ProcessHandle> started = process.descendants().toList();
         started.forEach(ProcessHandle::destroyForcibly);
-        long reaped = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REAP_MILLIS);
-        for (ProcessHandle handle : started) {
-            interrupted |= awaitUntil(handle.onExit(), reaped);
+        if (!started.isEmpty()) {
+            // a process that started nothing has nothing to reap, and is ended at once
+            long reaped = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REAP_MILLIS);
+            for (ProcessHandle handle : started) {
+                interrupted |= awaitUntil(handle.onExit(), reaped);
+            }
+            interrupted |= awaitUntil(process.onExit(), reaped);
         }
-        interrupted |= awaitUntil(process.onExit(), reaped);
         process.destroyForcibly();
         interrupted |= awaitUntil(process.onExit(), System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS);
