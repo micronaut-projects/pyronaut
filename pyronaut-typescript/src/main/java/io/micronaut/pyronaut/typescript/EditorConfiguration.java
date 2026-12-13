@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.config.model.ProjectJsonSchemaGenerator;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 
 import java.io.File;
 import java.io.IOException;
@@ -53,15 +54,35 @@ final class EditorConfiguration {
             JvmCommand.write(schema, described);
         }
         Path configuration = ConfigurationSchema.write(schema.getParent(), runtimeClasspath);
-        if (configuration != null) {
-            List<Path> roots = new ArrayList<>(project.resourceRoots());
-            roots.addAll(project.testResourceRoots());
-            for (Path root : roots) {
+        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        roots.addAll(project.testResourceRoots());
+        for (Path root : roots) {
+            if (configuration != null) {
                 for (Path named : ConfigurationSchema.name(root, configuration)) {
-                    System.err.println("[micronaut] " + project.directory().relativize(named)
+                    System.err.println("[micronaut] " + shown(project.directory(), named)
                         + " names the schema of its configuration now, for an editor");
                 }
+            } else {
+                // no jar describes the configuration any more, and the schema that was written is gone
+                Path removed = schema.getParent().resolve(MicronautApplicationJsonSchemaBundler.SCHEMA_FILE_NAME);
+                for (Path unnamed : ConfigurationSchema.unname(root, removed)) {
+                    System.err.println("[micronaut] " + shown(project.directory(), unnamed)
+                        + " names no schema of its configuration now: no dependency describes it");
+                }
             }
+        }
+    }
+
+    /**
+     * @param directory the directory of the project
+     * @param file      a file
+     * @return the file as it is said: relative to the project, or as it is where it cannot be, as on another drive
+     */
+    static String shown(Path directory, Path file) {
+        try {
+            return directory.relativize(file).toString();
+        } catch (IllegalArgumentException e) {
+            return file.toAbsolutePath().toString();
         }
     }
 

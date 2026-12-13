@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -80,9 +81,17 @@ class CreateCommandTest {
     @Test
     void theOfflineStarterCreatesTheProjectInTheWorkingDirectoryAndSaysWhatIsNext() throws Exception {
         assertEquals(0, CreateCommand.run(List.of("shop"), directory, null));
-        assertEquals("shop", Project.load(directory.resolve("shop")).name());
-        assertTrue(out().contains("  cd shop\n"), this::out);
-        assertTrue(out().contains("  npm test\n"), this::out);
+        Project created = Project.load(directory.resolve("shop"));
+        assertEquals("shop", created.name());
+        // the lines as the platform ends them
+        assertTrue(out().lines().toList().contains("  cd shop"), this::out);
+        assertTrue(out().lines().toList().contains("  npm test"), this::out);
+        // a snapshot of Micronaut Core is resolved where a checkout of Core publishes it, or from the snapshots of
+        // Maven Central: the first sync of the project has them, whatever is in the local repository
+        if (CreateCommand.isSnapshot(CommandVersions.CORE)) {
+            assertEquals(List.of("mavenCentral", "mavenLocal", "https://central.sonatype.com/repository/maven-snapshots/"),
+                created.model().settings().repositories());
+        }
 
         // a directory that is there is left as it is
         assertEquals(2, CreateCommand.run(List.of("shop"), directory, null));
@@ -91,7 +100,7 @@ class CreateCommandTest {
         // the minimal project has no tests to run
         out.reset();
         assertEquals(0, CreateCommand.run(List.of("try", "--minimal"), directory, null));
-        assertFalse(out().contains("npm test"), this::out);
+        assertFalse(out().lines().toList().contains("  npm test"), this::out);
     }
 
     @Test
@@ -113,12 +122,12 @@ class CreateCommandTest {
     }
 
     @Test
-    void nothingIsLeftOfAProjectThatCouldNotBeCreatedWhole() throws IOException {
+    void aCreationThatFindsTheDirectoryClaimedLeavesWhatIsInIt() throws IOException {
+        // another creation of the same name claimed it between the check and the writing
         Path project = Files.createDirectories(directory.resolve("shop"));
-        // where the directory of the tests is to be, a file is
-        Files.writeString(project.resolve("test"), "");
-        assertThrows(IOException.class, () -> CreateCommand.createOfflineStarter(project, CreateCommand.Request.parse(List.of("shop"))));
-        assertFalse(Files.exists(project));
+        Path winners = Files.writeString(project.resolve("package.json"), "{}");
+        assertThrows(FileAlreadyExistsException.class, () -> CreateCommand.createOfflineStarter(project, CreateCommand.Request.parse(List.of("shop"))));
+        assertEquals("{}", Files.readString(winners));
     }
 
     @Test
@@ -131,7 +140,15 @@ class CreateCommandTest {
         String description = Files.readString(directory.resolve("library/package.json"));
         assertTrue(description.contains("\"core\": \"" + CommandVersions.CORE + "\""), description);
         assertTrue(description.contains("\"platform\": \"" + CommandVersions.PLATFORM + "\""), description);
-        assertTrue(out().contains("  cd library\n"), this::out);
+        if (CreateCommand.isSnapshot(CommandVersions.CORE)) {
+            assertEquals(List.of("mavenCentral", "mavenLocal", "https://central.sonatype.com/repository/maven-snapshots/"),
+                Project.load(directory.resolve("library")).model().settings().repositories());
+        }
+        assertTrue(out().lines().toList().contains("  cd library"), this::out);
+        // what Launch wrote apart is moved in, and nothing is left beside the project
+        try (var listed = Files.list(directory)) {
+            assertEquals(List.of(), listed.map(path -> path.getFileName().toString()).filter(name -> name.startsWith(".")).toList());
+        }
 
         // a project Launch wrote with what this command has is left as it was written
         assertEquals(0, CreateCommand.run(List.of("current"), directory, launch));
@@ -146,13 +163,37 @@ class CreateCommandTest {
     @DisabledOnOs(OS.WINDOWS)
     void whatLaunchCouldNotCreateIsSaid() throws Exception {
         String launch = launch().toString();
+        // nothing is left of a project that was not created: the directory it claimed goes
         assertEquals(3, CreateCommand.run(List.of("failing"), directory, launch));
+        assertFalse(Files.exists(directory.resolve("failing")));
 
         assertEquals(1, CreateCommand.run(List.of("empty"), directory, launch));
         assertTrue(err().contains("micronaut: Micronaut Launch wrote no package.json in " + directory.resolve("empty").toAbsolutePath().normalize()), this::err);
+        assertFalse(Files.exists(directory.resolve("empty")));
 
-        assertEquals(2, CreateCommand.run(List.of("empty"), directory, launch));
+        // a directory another creation claimed is left as it is, and Launch is not run
+        Path winners = Files.writeString(Files.createDirectories(directory.resolve("taken")).resolve("package.json"), "{}");
+        Files.deleteIfExists(directory.resolve("arguments.txt"));
+        assertEquals(2, CreateCommand.run(List.of("taken"), directory, launch));
         assertTrue(err().contains(" is there already"), this::err);
+        assertEquals("{}", Files.readString(winners));
+        assertFalse(Files.exists(directory.resolve("arguments.txt")));
+    }
+
+    @Test
+    void aWindowsScriptOfLaunchIsRunByItsShellOnlyWithArgumentsTheShellReadsAsThey() {
+        List<String> arguments = List.of("library", "--lang", "typescript", "--features", "data-jdbc,postgres");
+        assertEquals(List.of("cmd.exe", "/c", "C:\\Launch\\mn.bat", "create-app", "library", "--lang", "typescript", "--features", "data-jdbc,postgres"),
+            CreateCommand.launchCommand("C:\\Launch\\mn.bat", arguments, true));
+        // an executable is run as it is, and elsewhere a script as well
+        assertEquals(List.of("C:\\Launch\\mn.exe", "create-app", "library"), CreateCommand.launchCommand("C:\\Launch\\mn.exe", List.of("library"), true));
+        assertEquals(List.of("/opt/mn.cmd", "create-app", "a&b"), CreateCommand.launchCommand("/opt/mn.cmd", List.of("a&b"), false));
+        // what the shell would read as more than an argument, or a path, is refused
+        for (String argument : List.of("a&calc", "a|b", "%PATH%", "a^b", "\"a\"", "a b", "!x!", "a<b", "a>b", "a(b)")) {
+            assertThrows(IllegalArgumentException.class, () -> CreateCommand.launchCommand("C:\\mn.cmd", List.of(argument), true), argument);
+        }
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.launchCommand("C:\\a&b\\mn.bat", List.of("library"), true));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.launchCommand("C:\\%TEMP%\\mn.bat", List.of("library"), true));
     }
 
     @Test
@@ -231,6 +272,10 @@ class CreateCommandTest {
         assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("../elsewhere")));
         assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("a..b")));
         assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("--features")));
+        // a feature is a name, and nothing a shell reads more in
+        assertEquals(List.of("views-react", "micronaut:x.y_z"), CreateCommand.Request.parse(List.of("library", "-f", "views-react,micronaut:x.y_z")).features());
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("library", "-f", "a&calc")));
+        assertThrows(IllegalArgumentException.class, () -> CreateCommand.Request.parse(List.of("library", "-f", "%PATH%")));
     }
 
     @Test
@@ -321,8 +366,15 @@ class CreateCommandTest {
         String aligned = CreateCommand.align(written, "0.3.0", "5.3.0-SNAPSHOT");
         assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
         assertTrue(aligned.contains("\"core\": \"5.3.0-SNAPSHOT\""), aligned);
-        // and nothing else of it is other than it was
-        assertEquals(written.replace("0.0.1", "0.3.0").replace("5.2.1", "5.3.0-SNAPSHOT"), aligned);
+        // and nothing else of it is other than it was, but the repositories of a snapshot of Core, which Maven Central
+        // does not have
+        assertEquals(written.replace("0.0.1", "0.3.0").replace("5.2.1", "5.3.0-SNAPSHOT").replace("\"micronaut\": {\n",
+            "\"micronaut\": {\n    \"repositories\": [\"mavenCentral\", \"mavenLocal\", \"https://central.sonatype.com/repository/maven-snapshots/\"],\n"), aligned);
+        // repositories the project names are its own
+        String named = written.replace("\"micronaut\": {\n", "\"micronaut\": {\n    \"repositories\": [\"https://repo.example.com/maven\"],\n");
+        assertFalse(CreateCommand.align(named, "0.3.0", "5.3.0-SNAPSHOT").contains("sonatype"));
+        // a release has none added
+        assertFalse(CreateCommand.align(written, "0.3.0", "5.3.0").contains("repositories"));
 
         // a command that is not installed from npm leaves the name of the package, and a Core that Launch wrote
         // newer than the command's stays
@@ -369,7 +421,7 @@ class CreateCommandTest {
         Path script = directory.resolve("launch.sh");
         Files.writeString(script, """
             #!/bin/sh
-            echo "$@" > arguments.txt
+            echo "$@" > "%s"
             case "$2" in
               --list-features) exit 0 ;;
               failing) exit 3 ;;
@@ -378,7 +430,7 @@ class CreateCommandTest {
             esac
             mkdir "$2"
             printf '{\\n  "micronaut": {\\n    "core": "1.0.0",\\n    "platform": "1.0.0"\\n  }\\n}\\n' > "$2/package.json"
-            """);
+            """.formatted(directory.resolve("arguments.txt").toAbsolutePath()));
         assertTrue(script.toFile().setExecutable(true));
         return script;
     }

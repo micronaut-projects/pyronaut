@@ -24,6 +24,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -64,15 +66,8 @@ final class ConfigurationSchema {
      */
     static List<Path> name(Path resources, Path schema) throws IOException {
         List<Path> named = new ArrayList<>();
-        if (!Files.isDirectory(resources)) {
-            return named;
-        }
-        List<Path> files;
-        try (Stream<Path> all = Files.list(resources)) {
-            files = all.filter(file -> file.getFileName().toString().matches("application(-[^.]+)?\\.json") && Files.isRegularFile(file)).sorted().toList();
-        }
         String reference = relativeSchemaReference(resources, schema);
-        for (Path file : files) {
+        for (Path file : configurationFiles(resources)) {
             String text = Files.readString(file, StandardCharsets.UTF_8);
             String with = named(text, reference);
             if (!with.equals(text)) {
@@ -81,6 +76,79 @@ final class ConfigurationSchema {
             }
         }
         return named;
+    }
+
+    /**
+     * Takes the entry that names the schema out of the configuration files of a directory that name it, where no jar
+     * describes the configuration any more and the schema was removed. An entry that names another schema is the
+     * project's, and stays.
+     *
+     * @param resources a directory of resources
+     * @param schema    the schema that was written before
+     * @return the files that name the schema no more
+     * @throws IOException if a file cannot be read or written
+     */
+    static List<Path> unname(Path resources, Path schema) throws IOException {
+        List<Path> unnamed = new ArrayList<>();
+        String reference = relativeSchemaReference(resources, schema);
+        for (Path file : configurationFiles(resources)) {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            String without = unnamed(text, reference);
+            if (!without.equals(text)) {
+                Files.writeString(file, without, StandardCharsets.UTF_8);
+                unnamed.add(file);
+            }
+        }
+        return unnamed;
+    }
+
+    /**
+     * @param json      a configuration in JSON
+     * @param reference where the schema was, from the file
+     * @return the configuration without the entry of its object that names the schema, or as it was where its object
+     *     names another schema, or none, or it is no object
+     */
+    static String unnamed(String json, String reference) {
+        String bom = json.startsWith("\uFEFF") ? "\uFEFF" : "";
+        String body = bom.isEmpty() ? json : json.substring(1);
+        try {
+            if (!(Json.parse(body) instanceof Map<?, ?> object) || !reference.equals(object.get(ENTRY.substring(1, ENTRY.length() - 1)))) {
+                return json;
+            }
+        } catch (IllegalArgumentException e) {
+            return json;
+        }
+        Matcher entry = Pattern.compile("\\s*" + Pattern.quote(ENTRY) + "\\s*:\\s*\"" + Pattern.quote(escapeJsonString(reference)) + "\"").matcher(body);
+        if (!entry.find()) {
+            return json;
+        }
+        int start = entry.start();
+        int end = entry.end();
+        Matcher following = Pattern.compile("\\s*,").matcher(body).region(end, body.length());
+        if (following.lookingAt()) {
+            // an entry with others after it: the comma that ends it goes with it
+            end = following.end();
+        } else {
+            // the last entry: the comma before it goes with it, where there is one
+            int before = start;
+            while (before > 0 && Character.isWhitespace(body.charAt(before - 1))) {
+                before--;
+            }
+            if (before > 0 && body.charAt(before - 1) == ',') {
+                start = before - 1;
+            }
+        }
+        return bom + body.substring(0, start) + body.substring(end);
+    }
+
+    // The configuration files of a directory that are written in JSON, in the order of their names
+    private static List<Path> configurationFiles(Path resources) throws IOException {
+        if (!Files.isDirectory(resources)) {
+            return List.of();
+        }
+        try (Stream<Path> all = Files.list(resources)) {
+            return all.filter(file -> file.getFileName().toString().matches("application(-[^.]+)?\\.json") && Files.isRegularFile(file)).sorted().toList();
+        }
     }
 
     static String relativeSchemaReference(Path resources, Path schema) {

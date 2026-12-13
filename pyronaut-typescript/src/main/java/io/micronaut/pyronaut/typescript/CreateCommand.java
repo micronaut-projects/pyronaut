@@ -17,16 +17,19 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Creates a project. When {@value #LAUNCH} names a Micronaut Launch CLI that supports TypeScript, it delegates to
@@ -56,6 +59,14 @@ final class CreateCommand {
           --list-features             Lists the features there are
           --project-dir <dir>         The directory the project is created in
         """;
+    // what the Windows shell reads as an argument and nothing more: no quote, no variable, no escape, no operator
+    private static final Pattern BATCH_SAFE_ARGUMENT = Pattern.compile("[A-Za-z0-9._,:=/+-]+");
+    private static final Pattern BATCH_SAFE_PATH = Pattern.compile("[^\"%!^&|<>()\r\n]+");
+    // what a feature of Launch is named with
+    private static final Pattern FEATURE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]*");
+    // the repositories a starter on a snapshot of Micronaut Core resolves it from: the local one, where a checkout
+    // of Core publishes it, and that of the snapshots of Maven Central
+    private static final String SNAPSHOT_REPOSITORIES = "[\"mavenCentral\", \"mavenLocal\", \"https://central.sonatype.com/repository/maven-snapshots/\"]";
     private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
@@ -95,7 +106,12 @@ final class CreateCommand {
             return 0;
         }
         if (launch != null && !launch.isBlank()) {
-            return runWithLaunch(launch, request, workingDirectory);
+            try {
+                return runWithLaunch(launch, request, workingDirectory);
+            } catch (IllegalArgumentException e) {
+                System.err.println(ERROR_PREFIX + e.getMessage());
+                return 2;
+            }
         }
         return runOffline(request, workingDirectory);
     }
@@ -121,43 +137,70 @@ final class CreateCommand {
                 + "; set " + LAUNCH + " to create a project with features: " + String.join(", ", unsupported));
             return 8;
         }
-        createOfflineStarter(directory, request);
+        try {
+            createOfflineStarter(directory, request);
+        } catch (FileAlreadyExistsException e) {
+            // another creation of the same name claimed it first: what it writes is its own
+            System.err.println(ERROR_PREFIX + directory + " is there already");
+            return 2;
+        }
         AgentsFile.write(directory, request.features().contains(MINIMAL));
         printNextSteps(workingDirectory, directory, request.features().contains(MINIMAL));
         return 0;
     }
 
     private static int runWithLaunch(String launch, Request request, Path workingDirectory) throws IOException, InterruptedException {
-        List<String> command = launchCommand(launch);
         if (request.listFeatures()) {
-            command.add("--list-features");
-            command.addAll(TYPESCRIPT);
-            return runSubprocess(command, request.parentIn(workingDirectory));
+            List<String> arguments = new ArrayList<>(List.of("--list-features"));
+            arguments.addAll(TYPESCRIPT);
+            return runSubprocess(launchCommand(launch, arguments, isWindows()), request.parentIn(workingDirectory));
         }
+        List<String> arguments = new ArrayList<>(List.of(request.name()));
+        arguments.addAll(TYPESCRIPT);
+        if (!request.features().isEmpty()) {
+            arguments.add("--features");
+            arguments.add(String.join(",", request.features()));
+        }
+        List<String> command = launchCommand(launch, arguments, isWindows());
         Path directory = request.directoryIn(workingDirectory);
-        if (Files.exists(directory)) {
+        // the directory is claimed before anything is written, so that a creation of the same name at the same time
+        // fails and neither removes what the other wrote; Launch writes the project apart, and it is moved in
+        try {
+            Files.createDirectories(directory.getParent());
+            Files.createDirectory(directory);
+        } catch (FileAlreadyExistsException e) {
             System.err.println(ERROR_PREFIX + directory + " is there already");
             return 2;
         }
-        command.add(request.name());
-        command.addAll(TYPESCRIPT);
-        if (!request.features().isEmpty()) {
-            command.add("--features");
-            command.add(String.join(",", request.features()));
-        }
-        int status = runSubprocess(command, request.parentIn(workingDirectory));
-        if (status != 0) {
-            return status;
-        }
-        Path description = directory.resolve(Project.FILE_NAME);
-        if (!Files.isRegularFile(description)) {
-            System.err.println(ERROR_PREFIX + "Micronaut Launch wrote no " + Project.FILE_NAME + " in " + directory);
-            return 1;
-        }
-        String written = Files.readString(description, StandardCharsets.UTF_8);
-        String aligned = align(written, ownVersion().orElse(null), CommandVersions.CORE, CommandVersions.PLATFORM);
-        if (!aligned.equals(written)) {
-            Files.writeString(description, aligned, StandardCharsets.UTF_8);
+        Path apart = null;
+        boolean created = false;
+        try {
+            apart = Files.createTempDirectory(directory.getParent(), "." + request.name() + "-launch-");
+            int status = runSubprocess(command, apart);
+            if (status != 0) {
+                return status;
+            }
+            Path generated = apart.resolve(request.name());
+            if (!Files.isRegularFile(generated.resolve(Project.FILE_NAME))) {
+                System.err.println(ERROR_PREFIX + "Micronaut Launch wrote no " + Project.FILE_NAME + " in " + directory);
+                return 1;
+            }
+            moveContents(generated, directory);
+            Path description = directory.resolve(Project.FILE_NAME);
+            String written = Files.readString(description, StandardCharsets.UTF_8);
+            String aligned = align(written, ownVersion().orElse(null), CommandVersions.CORE, CommandVersions.PLATFORM);
+            if (!aligned.equals(written)) {
+                Files.writeString(description, aligned, StandardCharsets.UTF_8);
+            }
+            created = true;
+        } finally {
+            if (apart != null) {
+                deleteRecursivelyQuietly(apart);
+            }
+            if (!created) {
+                // the directory this creation claimed, and nothing else
+                deleteRecursivelyQuietly(directory);
+            }
         }
         // what a coding agent has to know of such a project, unless Launch wrote the file itself
         AgentsFile.write(directory, request.features().contains(MINIMAL));
@@ -165,16 +208,46 @@ final class CreateCommand {
         return 0;
     }
 
-    // The command line of Launch's create-app: a script on Windows is run by its shell
-    private static List<String> launchCommand(String launch) {
+    // Moves what a directory holds into another, which is empty
+    private static void moveContents(Path from, Path to) throws IOException {
+        List<Path> entries;
+        try (Stream<Path> listed = Files.list(from)) {
+            entries = listed.toList();
+        }
+        for (Path entry : entries) {
+            Files.move(entry, to.resolve(entry.getFileName().toString()));
+        }
+    }
+
+    /**
+     * The command line of Launch's create-app. A script on Windows is run by its shell, which reads its command line
+     * as a line of its own language: what is passed to it is refused where it has a character that language gives a
+     * meaning to, so that a name or a feature can run nothing.
+     *
+     * @param launch    the Micronaut Launch CLI
+     * @param arguments what create-app is given
+     * @param windows   whether the command runs on Windows
+     * @return the command line
+     */
+    static List<String> launchCommand(String launch, List<String> arguments, boolean windows) {
         List<String> command = new ArrayList<>();
         String lowerCase = launch.toLowerCase(Locale.ROOT);
-        if (isWindows() && (lowerCase.endsWith(".bat") || lowerCase.endsWith(".cmd"))) {
+        boolean script = windows && (lowerCase.endsWith(".bat") || lowerCase.endsWith(".cmd"));
+        if (script) {
+            if (!BATCH_SAFE_PATH.matcher(launch).matches()) {
+                throw new IllegalArgumentException(LAUNCH + " names a script whose path the Windows shell would read as more than a path: " + launch);
+            }
+            for (String argument : arguments) {
+                if (!BATCH_SAFE_ARGUMENT.matcher(argument).matches()) {
+                    throw new IllegalArgumentException("The Windows shell that runs " + LAUNCH + " would read this as more than an argument: " + argument);
+                }
+            }
             command.add("cmd.exe");
             command.add("/c");
         }
         command.add(launch);
         command.add("create-app");
+        command.addAll(arguments);
         return command;
     }
 
@@ -196,6 +269,9 @@ final class CreateCommand {
 
     static void createOfflineStarter(Path directory, Request request) throws IOException {
         boolean minimal = request.features().contains(MINIMAL);
+        // claimed first: a creation of the same name at the same time fails here, and removes nothing of this one
+        Files.createDirectories(directory.getParent());
+        Files.createDirectory(directory);
         try {
             Files.createDirectories(directory.resolve("resources"));
             Files.createDirectories(directory.resolve("src"));
@@ -271,7 +347,7 @@ final class CreateCommand {
             %s  },
               "micronaut": {
                 "core": "%s",
-                "platform": "%s",
+                "platform": "%s",%s
                 "dependencies": {
                   "runtime": [
                     "ch.qos.logback:logback-classic",
@@ -291,6 +367,7 @@ final class CreateCommand {
             indentBlock(devDependencies, "    "),
             escapeJson(CommandVersions.CORE),
             escapeJson(CommandVersions.PLATFORM),
+            isSnapshot(CommandVersions.CORE) ? "\n    \"repositories\": " + SNAPSHOT_REPOSITORIES + "," : "",
             testDependenciesBlock
         );
     }
@@ -454,8 +531,39 @@ final class CreateCommand {
             return aligned;
         }
         String block = aligned.substring(micronaut[0], micronaut[1]);
-        String updated = withNewerVersion(withNewerVersion(block, CORE_VERSION, core), PLATFORM_VERSION, platform);
+        String updated = withSnapshotRepositories(withNewerVersion(withNewerVersion(block, CORE_VERSION, core), PLATFORM_VERSION, platform));
         return updated.equals(block) ? aligned : aligned.substring(0, micronaut[0]) + updated + aligned.substring(micronaut[1]);
+    }
+
+    /**
+     * @param version a version of Micronaut Core
+     * @return whether it is a snapshot, which Maven Central does not have
+     */
+    static boolean isSnapshot(String version) {
+        return version != null && version.endsWith("-SNAPSHOT");
+    }
+
+    // The "micronaut" object of a package.json with the repositories of a snapshot of Micronaut Core, where it names
+    // a snapshot and no repositories: those it names are the project's
+    private static String withSnapshotRepositories(String block) {
+        Matcher core = CORE_VERSION.matcher(block);
+        if (!core.find() || !isSnapshot(core.group(2)) || objectHasKey(block, "repositories")) {
+            return block;
+        }
+        int open = block.indexOf('{');
+        Matcher indentation = Pattern.compile("\\{(\\r?\\n)([ \\t]*)").matcher(block);
+        String lineBreak = indentation.lookingAt() ? indentation.group(1) : "\n";
+        String indent = indentation.lookingAt() ? indentation.group(2) : "  ";
+        return block.substring(0, open + 1) + lineBreak + indent + "\"repositories\": " + SNAPSHOT_REPOSITORIES + "," + block.substring(open + 1);
+    }
+
+    // Whether an object of JSON has a key of its own, by its name
+    private static boolean objectHasKey(String object, String key) {
+        try {
+            return Json.parse(object) instanceof Map<?, ?> map && map.containsKey(key);
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
     }
 
     // The text with the version the pattern finds first replaced, where the pattern finds one
@@ -485,22 +593,28 @@ final class CreateCommand {
         int depth = 1;
         while (at < json.length() && depth > 0) {
             char c = json.charAt(at);
-            if (c == '"') {
-                int end = stringEnd(json, at);
-                if (end < 0) {
-                    return NO_SPAN;
-                }
-                int[] value = depth == 1 ? valueOfKey(json, at, end, key) : NO_SPAN;
-                if (value.length > 0) {
-                    return value;
-                }
-                at = end + 1;
-            } else {
+            if (c != '"') {
                 depth += depthChange(c);
                 at++;
+                continue;
             }
+            int end = stringEnd(json, at);
+            if (end < 0) {
+                return NO_SPAN;
+            }
+            int[] value = keyValueAtTopLevel(json, at, end, key, depth);
+            if (value.length > 0) {
+                return value;
+            }
+            at = end + 1;
         }
         return NO_SPAN;
+    }
+
+    // The offsets of the object that is the value of a key, where the string between two quotes is the key asked for
+    // and is one of the top-level object
+    private static int[] keyValueAtTopLevel(String json, int open, int close, String key, int depth) {
+        return depth == 1 ? valueOfKey(json, open, close, key) : NO_SPAN;
     }
 
     // The offsets of the object that is the value of the string between two quotes, where the string is the key
@@ -880,7 +994,11 @@ final class CreateCommand {
         private void addFeatures(String value) {
             for (String feature : value.split(",")) {
                 if (!feature.isBlank()) {
-                    features.add(feature.strip());
+                    String named = feature.strip();
+                    if (!FEATURE.matcher(named).matches()) {
+                        throw new IllegalArgumentException("A feature is named with letters, digits, dots, colons, dashes and underscores: " + named);
+                    }
+                    features.add(named);
                 }
             }
         }
