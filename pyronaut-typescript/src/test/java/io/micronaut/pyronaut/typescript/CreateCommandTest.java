@@ -170,6 +170,19 @@ class CreateCommandTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void aLaunchNamedByAPathRelativeToTheWorkingDirectoryIsFoundThough() throws Exception {
+        launch();
+        // Launch runs in a directory of its own, and is found where the command was run
+        assertEquals(0, CreateCommand.run(List.of("library"), directory, "./launch.sh"), this::err);
+        assertTrue(Files.isRegularFile(directory.resolve("library/package.json")));
+        assertEquals(directory.toAbsolutePath().resolve("tools/mn").toString(), CreateCommand.launchPath("tools/mn", directory));
+        // a bare name is looked for on the PATH, and an absolute path is as it is
+        assertEquals("mn", CreateCommand.launchPath("mn", directory));
+        assertEquals("/opt/mn", CreateCommand.launchPath("/opt/mn", directory));
+    }
+
+    @Test
     void aWindowsScriptOfLaunchIsRunByItsShellOnlyWithArgumentsTheShellReadsAsThey() {
         List<String> arguments = List.of("library", "--lang", "typescript", "--features", "data-jdbc,postgres");
         assertEquals(List.of("cmd.exe", "/c", "C:\\Launch\\mn.bat", "create-app", "library", "--lang", "typescript", "--features", "data-jdbc,postgres"),
