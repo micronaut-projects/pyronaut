@@ -29,7 +29,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -48,6 +50,7 @@ final class ApplicationStart {
 
     private static final long POLL_MILLIS = 100;
     private static final int CONNECT_MILLIS = 200;
+    private static final int TAIL_BYTES = 65_536;
 
     private ApplicationStart() {
     }
@@ -77,6 +80,35 @@ final class ApplicationStart {
             Thread.sleep(POLL_MILLIS);
         }
         return Optional.of("it did not listen on port " + port + " within " + timeout.toSeconds() + " s");
+    }
+
+    /**
+     * @param log   the file an application writes what it logs to
+     * @param lines how many of its last lines
+     * @return its last lines, read from no more than its last {@value #TAIL_BYTES} bytes and with what is no UTF-8
+     *     replaced: what a log ends with, however large it is or whatever it holds
+     */
+    static List<String> tail(Path log, int lines) {
+        try (RandomAccessFile in = new RandomAccessFile(log.toFile(), "r")) {
+            long length = in.length();
+            int size = (int) Math.min(length, TAIL_BYTES);
+            byte[] bytes = new byte[size];
+            in.seek(length - size);
+            in.readFully(bytes);
+            String text = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
+            List<String> all = new ArrayList<>(text.lines().toList());
+            if (size < length && !all.isEmpty()) {
+                // the first line read is the end of one
+                all.remove(0);
+            }
+            return List.copyOf(all.subList(Math.max(0, all.size() - lines), all.size()));
+        } catch (IOException e) {
+            return List.of("(" + log + " could not be read: " + e.getMessage() + ")");
+        }
     }
 
     static boolean isListening(int port) {

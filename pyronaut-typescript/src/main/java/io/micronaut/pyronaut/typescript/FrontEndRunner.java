@@ -61,9 +61,7 @@ final class FrontEndRunner {
     // The sources compiled where the client of the front end, which the build writes from them, is older than one of
     // them or than one of the libraries the project works on
     private static Result clientCompiled(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
-        boolean writesClient = DependencySync.classpath(project, libraries, "build").stream()
-            .anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
-        if (!writesClient || !FrontEnd.clientStale(project, libraries)) {
+        if (!writesClient(project, libraries) || !FrontEnd.clientStale(project, libraries)) {
             return new Result(0, false);
         }
         int status = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(),
@@ -71,12 +69,23 @@ final class FrontEndRunner {
         return new Result(status, status == 0);
     }
 
+    /**
+     * @param project   the project
+     * @param libraries its libraries
+     * @return whether the build writes the client the pages import, from the routes: where it has the module that does
+     * @throws IOException if the class path of the build cannot be read
+     */
+    static boolean writesClient(Project project, Libraries libraries) throws IOException {
+        return DependencySync.classpath(project, libraries, "build").stream()
+            .anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
+    }
+
     // The pages checked by the compiler of the project, where the front end has a configuration of it
     private static int checked(Project project, JvmCommand jvm, Path web) throws IOException, InterruptedException {
         if (!Files.isRegularFile(web.resolve("tsconfig.json"))) {
             return 0;
         }
-        int status = jvm.execute(project, List.of(project.tsc().toString(), "-p", web.toString()));
+        int status = jvm.execute(project, FrontEnd.check(project.tsc(), web, false));
         if (status != 0) {
             System.err.println("[micronaut] The front end does not compile");
         }
@@ -84,18 +93,31 @@ final class FrontEndRunner {
     }
 
     // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
-    // taken away is no part of the application any more.
+    // taken away is no part of the application any more, and neither is what a bundle wrote beside it before and
+    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first: what was
+    // written before stays where a bundle fails.
     private static int bundled(Project project, JvmCommand jvm, Path web, boolean development, boolean lenient)
         throws IOException, InterruptedException {
         int failed = 0;
         for (boolean server : List.of(true, false)) {
-            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            String name = server ? "server" : "client";
+            Path entry = FrontEnd.entry(web, name);
             Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            Path record = project.state().resolve("web-outputs").resolve(name + ".txt");
             int status = 0;
             if (entry == null) {
-                Files.deleteIfExists(output);
+                FrontEnd.replaceOutputs(project.webOutput(), output, null, record);
             } else {
-                status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, output, server, development, false));
+                Path staged = project.state().resolve("web-staging").resolve(name);
+                JvmCommand.deleteRecursively(staged);
+                try {
+                    status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
+                    if (status == 0) {
+                        FrontEnd.replaceOutputs(project.webOutput(), output, staged, record);
+                    }
+                } finally {
+                    JvmCommand.deleteRecursively(staged);
+                }
             }
             if (status != 0 && !lenient) {
                 return status;
@@ -105,6 +127,9 @@ final class FrontEndRunner {
         return failed;
     }
 
+    // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
+    // ends; and the compiler of the project, which checks the pages again as they change, where the front end has a
+    // configuration of it: esbuild bundles a page whatever its types say
     static List<ManagedProcess> watchBundlers(Project project, JvmCommand jvm) throws IOException {
         List<ManagedProcess> bundlers = new ArrayList<>();
         Path web = project.web();
@@ -112,6 +137,13 @@ final class FrontEndRunner {
             return bundlers;
         }
         try {
+            if (Files.isRegularFile(web.resolve("tsconfig.json"))) {
+                ManagedProcess checker = ManagedProcess.start(
+                    jvm.process(project, FrontEnd.check(project.tsc(), web, true)).inheritIO().redirectInput(ProcessBuilder.Redirect.PIPE),
+                    "micronaut-front-end-check");
+                bundlers.add(checker);
+                checker.process().getOutputStream().close();
+            }
             for (boolean server : List.of(true, false)) {
                 Path entry = FrontEnd.entry(web, server ? "server" : "client");
                 if (entry != null) {
@@ -135,38 +167,54 @@ final class FrontEndRunner {
         }
     }
 
-    static int pageTests(Project project, Libraries libraries, CliOptions options, JvmCommand jvm,
-                         TestResourcesManager testResources, boolean mainCompiled, List<String> files)
+    // The tests of the pages of the front end, where it has any, on Node.js with the Vitest of the project: once, or
+    // under --watch until the command ends. A selection that has none of them fails, as a test that was taken away
+    // and is still asked for.
+    static PageTests pageTests(Project project, Libraries libraries, CliOptions options, JvmCommand jvm,
+                               TestResourcesManager testResources, boolean mainCompiled, List<String> files, boolean ownsInput)
         throws IOException, InterruptedException {
         Path web = project.web();
         if (web == null || !Files.isDirectory(web)) {
-            return 0;
+            return PageTests.done(0);
         }
-        List<Path> discoveredTests = FrontEnd.tests(web);
-        if (discoveredTests.isEmpty()) {
-            return 0;
+        List<Path> selected = FrontEnd.selected(web, FrontEnd.tests(web), files);
+        if (selected.isEmpty()) {
+            if (files.isEmpty()) {
+                return PageTests.done(0);
+            }
+            Path directory = project.directory().toAbsolutePath().normalize();
+            List<String> asked = files.stream().map(file -> {
+                Path path = Path.of(file).toAbsolutePath().normalize();
+                return (path.startsWith(directory) ? directory.relativize(path) : path).toString();
+            }).toList();
+            System.err.println("[micronaut] No test of the pages is among " + String.join(", ", asked));
+            return PageTests.done(1);
         }
         long started = System.nanoTime();
         ManagedProcess application = null;
         String applicationUrl = null;
-        if (FrontEnd.needsApplication(web, discoveredTests, files)) {
+        if (FrontEnd.needsApplication(web, selected, List.of())) {
             int port;
             try (ServerSocket free = new ServerSocket(0)) {
                 port = free.getLocalPort();
             }
             application = pageApplication(project, libraries, options, jvm, testResources, mainCompiled, port);
             if (application == null) {
-                return 1;
+                return PageTests.done(1);
             }
             applicationUrl = "http://localhost:" + port;
             jvm.timed("application for the tests of the pages", started);
         }
         try {
-            List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files);
+            List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files, options.watch());
             if (System.getenv("MICRONAUT_TRACE") != null) {
                 System.err.println("[micronaut] " + String.join(" ", command));
             }
             ProcessBuilder tests = jvm.process(project, command).inheritIO();
+            if (!ownsInput) {
+                // the launcher reads what is typed: Vitest, beside it, is told of no terminal and has no shortcuts
+                tests.redirectInput(ProcessBuilder.Redirect.PIPE);
+            }
             // as for the application: what the environment has wins over .env, and the URL is the application's
             JvmCommand.applyDotEnv(tests.environment(), project.directory());
             if (applicationUrl != null) {
@@ -178,11 +226,12 @@ final class FrontEndRunner {
             } catch (IOException e) {
                 throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
             }
-            try {
-                return process.waitFor();
-            } finally {
-                jvm.timed("tests of the pages", started);
+            if (!ownsInput) {
+                process.process().getOutputStream().close();
             }
+            PageTests run = new PageTests(0, process, application, () -> jvm.timed("tests of the pages", started));
+            application = null;
+            return run;
         } finally {
             if (application != null) {
                 application.stop();
@@ -204,7 +253,10 @@ final class FrontEndRunner {
         List<Path> classpath = new ArrayList<>(project.testResourceRoots());
         classpath.addAll(BuildCommand.applicationRoots(project));
         classpath.addAll(DependencySync.classpath(project, libraries, "test"));
+        classpath.addAll(DependencySync.inspector(project, options, classpath));
         List<String> command = jvm.java(project, classpath);
+        // what the application runs with elsewhere: the options the project names, MICRONAUT_JVM_OPTIONS and the
+        // inspector that was asked for
         command.addAll(JvmCommand.applicationOptions(project, options));
         command.addAll(testResources.properties(project, libraries, jvm));
         command.add("-Dmicronaut.environments=test");
@@ -226,8 +278,7 @@ final class FrontEndRunner {
         managed.stop();
         System.err.println("[micronaut] The application did not start for the tests of the pages: " + failed.get()
             + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
-        List<String> lines = Files.readAllLines(log);
-        lines.subList(Math.max(0, lines.size() - 30), lines.size()).forEach(System.err::println);
+        ApplicationStart.tail(log, 30).forEach(System.err::println);
         return null;
     }
 
@@ -238,5 +289,68 @@ final class FrontEndRunner {
      * @param mainCompiled whether main server sources are compiled
      */
     record Result(int status, boolean mainCompiled) {
+    }
+
+    /**
+     * The tests of the pages as they run on Node.js, with the application they call where they call it; or the
+     * status of tests that did not start, or that there were none of.
+     */
+    static final class PageTests {
+        private final int status;
+        private final ManagedProcess tests;
+        private final ManagedProcess application;
+        private final Runnable ended;
+        private boolean stopped;
+
+        private PageTests(int status, ManagedProcess tests, ManagedProcess application, Runnable ended) {
+            this.status = status;
+            this.tests = tests;
+            this.application = application;
+            this.ended = ended;
+        }
+
+        static PageTests done(int status) {
+            return new PageTests(status, null, null, () -> { });
+        }
+
+        /**
+         * @return whether nothing runs, and the status says why
+         */
+        boolean failedToStart() {
+            return tests == null && status != 0;
+        }
+
+        /**
+         * @return the status of the tests once they ended, or that of the tests that did not start
+         * @throws InterruptedException if the thread is interrupted while it waits
+         */
+        int waitFor() throws InterruptedException {
+            if (tests == null) {
+                return status;
+            }
+            try {
+                return tests.waitFor();
+            } finally {
+                stop();
+            }
+        }
+
+        /**
+         * Ends the tests where they still run, and the application they call.
+         */
+        void stop() {
+            if (tests == null || stopped) {
+                return;
+            }
+            stopped = true;
+            try {
+                tests.stop();
+            } finally {
+                if (application != null) {
+                    application.stop();
+                }
+                ended.run();
+            }
+        }
     }
 }

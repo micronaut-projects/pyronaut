@@ -28,9 +28,12 @@ import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The front end of a project: the pages a browser shows, which are sources of their own in a directory the project
@@ -119,6 +122,70 @@ final class FrontEnd {
     }
 
     /**
+     * @param tsc   the executable of the compiler of the project
+     * @param web   the directory of the front end, which has a {@code tsconfig.json}
+     * @param watch whether the compiler goes on and checks the pages again as they change, until it is ended
+     * @return the command line that checks the pages: it writes nothing, whatever the configuration says, so that no
+     *     JavaScript is written beside a page or a test of one
+     */
+    static List<String> check(Path tsc, Path web, boolean watch) {
+        List<String> command = new ArrayList<>(List.of(tsc.toString(), "-p", web.toString(), "--noEmit"));
+        if (watch) {
+            command.addAll(List.of("--watch", "--preserveWatchOutput"));
+        }
+        return command;
+    }
+
+    /**
+     * Puts what esbuild wrote of a bundle in the place of what it wrote of it before: the bundle, and what its entry
+     * imports that it writes beside it, as the stylesheet of the CSS it imports. A file that was written before and is
+     * not now, as the stylesheet of an entry that no longer imports CSS, is no part of the application any more.
+     *
+     * @param root   the directory of the bundles, among the resources of the application
+     * @param output the file of the bundle, in the root
+     * @param staged the directory esbuild wrote the bundle into, in the place of the directory of the file, or null
+     *               where the bundle has no entry any more
+     * @param record the file the paths that were written are noted in, relative to the root
+     * @throws IOException if a file cannot be moved, removed or noted
+     */
+    static void replaceOutputs(Path root, Path output, Path staged, Path record) throws IOException {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path directory = normalizedRoot.relativize(output.toAbsolutePath().normalize()).getParent();
+        Set<String> written = new TreeSet<>();
+        if (staged != null && Files.isDirectory(staged)) {
+            List<Path> files;
+            try (Stream<Path> walk = Files.walk(staged)) {
+                files = walk.filter(Files::isRegularFile).toList();
+            }
+            for (Path file : files) {
+                Path relative = staged.relativize(file);
+                Path target = normalizedRoot.resolve(directory == null ? relative : directory.resolve(relative)).normalize();
+                Files.createDirectories(target.getParent());
+                Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+                written.add(normalizedRoot.relativize(target).toString().replace('\\', '/'));
+            }
+        }
+        Set<String> before = new TreeSet<>();
+        if (Files.isRegularFile(record)) {
+            Files.readAllLines(record, StandardCharsets.UTF_8).stream().filter(line -> !line.isBlank()).forEach(before::add);
+        }
+        // the bundle itself goes where no record of it was kept
+        before.add(normalizedRoot.relativize(output.toAbsolutePath().normalize()).toString().replace('\\', '/'));
+        for (String path : before) {
+            Path file = normalizedRoot.resolve(path).normalize();
+            if (!written.contains(path) && file.startsWith(normalizedRoot) && !file.equals(normalizedRoot)) {
+                Files.deleteIfExists(file);
+            }
+        }
+        if (written.isEmpty()) {
+            Files.deleteIfExists(record);
+        } else {
+            Files.createDirectories(record.getParent());
+            Files.write(record, written, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
      * @param web the directory of the front end
      * @return its test files, by the names Vitest goes by, in the order of their paths; none of the client the build
      *     writes and none of an installed package
@@ -137,45 +204,54 @@ final class FrontEnd {
     }
 
     /**
-     * @param tests    the test files of a front end
-     * @param selected the files and directories that were asked for, or none for every test
-     * @return whether a test that runs is one whose page calls the application, by its name
-     */
-    static boolean needsApplication(List<Path> tests, List<String> selected) {
-        return needsApplication(null, tests, selected);
-    }
-
-    /**
-     * @param web      optional front-end directory used to resolve relative filter paths
+     * @param web      the directory of the front end
      * @param tests    the test files of a front end
      * @param selected the files and directories that were asked for, or none for every test
      * @return whether a test that runs is one whose page calls the application, by its name
      */
     static boolean needsApplication(Path web, List<Path> tests, List<String> selected) {
-        Path normalizedWeb = web == null ? null : web.toAbsolutePath().normalize();
-        return tests.stream()
-            .filter(test -> selected.isEmpty() || selected.stream().anyMatch(asked -> matchesSelection(normalizedWeb, test, asked)))
+        return selected(web, tests, selected).stream()
             .anyMatch(test -> INTEGRATION_TEST_FILE.matcher(test.getFileName().toString()).matches());
     }
 
-    // Whether a test is among what was asked for: a file or a directory, absolute, relative to the front end or to the
-    // project, or the end of the path of the test
-    private static boolean matchesSelection(Path normalizedWeb, Path test, String asked) {
-        Path askedPath = Path.of(asked.replace('\\', '/')).normalize();
-        Path testAbsolute = test.toAbsolutePath().normalize();
-        if (askedPath.isAbsolute()) {
-            return testAbsolute.startsWith(askedPath);
+    /**
+     * The tests that run of those asked for, by the rule Vitest selects its test files by: a file is among them where
+     * an absolute filter is a start of its path, or where another is a part of its path in the front end, whatever
+     * the case of its letters.
+     *
+     * @param web      the directory of the front end
+     * @param tests    the test files of a front end
+     * @param selected the files and directories that were asked for, or none for every test
+     * @return the tests that run, in their order
+     */
+    static List<Path> selected(Path web, List<Path> tests, List<String> selected) {
+        List<String> filters = filters(web, selected);
+        if (filters.isEmpty()) {
+            return tests;
         }
-        if (askedPath.toString().isEmpty()) {
-            // the directory the command runs in: every test
-            return true;
+        Path normalizedWeb = web.toAbsolutePath().normalize();
+        return tests.stream().filter(test -> {
+            Path absolute = test.toAbsolutePath().normalize();
+            String path = absolute.toString().replace('\\', '/');
+            String relative = (absolute.startsWith(normalizedWeb) ? normalizedWeb.relativize(absolute).toString() : path).replace('\\', '/').toLowerCase(Locale.ROOT);
+            return filters.stream().anyMatch(filter -> Path.of(filter).isAbsolute()
+                ? path.startsWith(filter)
+                : relative.contains(filter.toLowerCase(Locale.ROOT)));
+        }).toList();
+    }
+
+    // The filters Vitest is given for what was asked for: none where the front end itself was asked for, which is
+    // every test of it
+    private static List<String> filters(Path web, List<String> selected) {
+        List<String> filters = new ArrayList<>();
+        for (String file : selected) {
+            String filter = normalizeFilter(web, file);
+            if (filter.isEmpty()) {
+                return List.of();
+            }
+            filters.add(filter);
         }
-        if (normalizedWeb != null && testAbsolute.startsWith(normalizedWeb.resolve(askedPath).normalize())) {
-            return true;
-        }
-        Path testNormalized = test.normalize();
-        return testNormalized.startsWith(askedPath) || testAbsolute.startsWith(askedPath.toAbsolutePath().normalize())
-            || testNormalized.endsWith(askedPath) || testAbsolute.endsWith(askedPath);
+        return filters;
     }
 
     /**
@@ -203,10 +279,11 @@ final class FrontEnd {
      * @param web         the directory of the front end
      * @param name        a regular expression the names of the tests to run match, or null for all
      * @param files       the test files to run, or none for all
-     * @return the command line that runs the tests of the pages once, on Node.js
+     * @param watch       whether Vitest goes on and runs the tests again as their files change, until it is ended
+     * @return the command line that runs the tests of the pages on Node.js
      */
-    static List<String> runTests(Path nodeModules, Path web, String name, List<String> files) {
-        List<String> command = new ArrayList<>(List.of("node", vitestBin(nodeModules).toString(), "run", "--root", web.toString()));
+    static List<String> runTests(Path nodeModules, Path web, String name, List<String> files, boolean watch) {
+        List<String> command = new ArrayList<>(List.of("node", vitestBin(nodeModules).toString(), watch ? "watch" : "run", "--root", web.toString()));
         String environment = environment(nodeModules, web);
         if (environment != null) {
             command.addAll(List.of("--environment", environment));
@@ -214,12 +291,7 @@ final class FrontEnd {
         if (name != null) {
             command.addAll(List.of("-t", name));
         }
-        for (String file : files) {
-            String filter = normalizeFilter(web, file);
-            if (!filter.isEmpty()) {
-                command.add(filter);
-            }
-        }
+        command.addAll(filters(web, files));
         return command;
     }
 
