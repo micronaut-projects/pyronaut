@@ -48,6 +48,8 @@ final class CreateCommand {
     private static final int LAUNCH_TIMEOUT_MINUTES = 5;
     // how long the processes of Launch are waited for once they are ended
     private static final long CLEANUP_SECONDS = 10;
+    // how long a script of Launch is given to reap what it started, once that is ended, and to end of itself
+    private static final long REAP_MILLIS = 2_000;
     private static final String ERROR_PREFIX = "micronaut: ";
     // no offsets: the text has no such object
     private static final int[] NO_SPAN = new int[0];
@@ -314,13 +316,18 @@ final class CreateCommand {
     }
 
     // Ends a process and those it started, as a script starts the one that does the work. Those it started are ended
-    // first, while their parents live to reap them, and then the process, which this one reaps. One left without a
-    // parent that reaps it may stay a zombie, as where nothing reaps orphans in a container, so the wait for those it
-    // started is bounded. An interruption meanwhile is kept for the caller.
+    // first, and the process is given a while to reap them and end of itself, as a script that waits for them does;
+    // then it is ended, and this one reaps it. One left without a parent that reaps it may stay a zombie, as where
+    // nothing reaps orphans in a container, so each wait is bounded. An interruption meanwhile is kept for the caller.
     private static void endUninterruptibly(Process process) {
         boolean interrupted = false;
         List<ProcessHandle> started = process.descendants().toList();
         started.forEach(ProcessHandle::destroyForcibly);
+        long reaped = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REAP_MILLIS);
+        for (ProcessHandle handle : started) {
+            interrupted |= awaitUntil(handle.onExit(), reaped);
+        }
+        interrupted |= awaitUntil(process.onExit(), reaped);
         process.destroyForcibly();
         interrupted |= awaitUntil(process.onExit(), System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS);
