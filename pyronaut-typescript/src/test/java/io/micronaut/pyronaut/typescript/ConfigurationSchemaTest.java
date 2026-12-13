@@ -101,6 +101,11 @@ class ConfigurationSchemaTest {
         assertEquals("{\"$schema\": \"other.json\"}", ConfigurationSchema.unnamed("{\"$schema\": \"other.json\"}", "../s.json"));
         assertEquals("{\"a\": {\"$schema\": \"../s.json\"}}", ConfigurationSchema.unnamed("{\"a\": {\"$schema\": \"../s.json\"}}", "../s.json"));
         assertEquals("[1]", ConfigurationSchema.unnamed("[1]", "../s.json"));
+        // of two members of the file that name a schema, the one that names another stays, whichever JSON reads
+        assertEquals("{\"$schema\": \"custom.json\", \"a\": 1}",
+            ConfigurationSchema.unnamed("{\"$schema\": \"custom.json\", \"a\": 1, \"$schema\": \"../s.json\"}", "../s.json"));
+        // a key or a value written with escapes is the one it reads as
+        assertEquals("{ \"a\": 1}", ConfigurationSchema.unnamed("{\"\\u0024schema\": \"..\\/s.json\", \"a\": 1}", "../s.json"));
         // a member of an object within that names the same schema, before the one of the file, stays
         assertEquals("{\"a\": {\"$schema\": \"../s.json\"}}",
             ConfigurationSchema.unnamed("{\"a\": {\"$schema\": \"../s.json\"}, \"$schema\": \"../s.json\"}", "../s.json"));
