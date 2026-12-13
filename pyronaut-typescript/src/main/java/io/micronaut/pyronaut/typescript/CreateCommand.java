@@ -227,7 +227,8 @@ final class CreateCommand {
      * @param launch           the Micronaut Launch CLI, as {@value #LAUNCH} names it
      * @param workingDirectory the directory the command was run in
      * @return a path that names a directory, relative to the one the command was run in, as an absolute path; a bare
-     *     name as it is, for the shell's search of the PATH
+     *     name as it is, for the shell's search of the PATH. A {@code ..} is left for the file system to follow, as it
+     *     does after a link.
      */
     static String launchPath(String launch, Path workingDirectory) {
         String stripped = launch.strip();
@@ -235,7 +236,7 @@ final class CreateCommand {
             return stripped;
         }
         Path path = Path.of(stripped);
-        return path.isAbsolute() ? stripped : workingDirectory.toAbsolutePath().resolve(path).normalize().toString();
+        return path.isAbsolute() ? stripped : workingDirectory.toAbsolutePath().resolve(path).toString();
     }
 
     /**
