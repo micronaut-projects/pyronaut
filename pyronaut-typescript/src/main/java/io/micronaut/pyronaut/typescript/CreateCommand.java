@@ -27,7 +27,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -44,6 +46,8 @@ final class CreateCommand {
     static final String MINIMAL = "typescript-minimal";
 
     private static final int LAUNCH_TIMEOUT_MINUTES = 5;
+    // how long the processes of Launch are waited for once they are ended
+    private static final long CLEANUP_SECONDS = 10;
     private static final String ERROR_PREFIX = "micronaut: ";
     // no offsets: the text has no such object
     private static final int[] NO_SPAN = new int[0];
@@ -307,18 +311,37 @@ final class CreateCommand {
         return false;
     }
 
-    // Ends a process and those it started, as a script starts the one that does the work, and waits until all have
-    // ended; an interruption meanwhile is kept for the caller
+    // Ends a process and those it started, as a script starts the one that does the work. Those it started are ended
+    // first, while their parents live to reap them, and then the process, which this one reaps. One left without a
+    // parent that reaps it may stay a zombie, as where nothing reaps orphans in a container, so the wait for those it
+    // started is bounded. An interruption meanwhile is kept for the caller.
     private static void endUninterruptibly(Process process) {
+        boolean interrupted = false;
         List<ProcessHandle> started = process.descendants().toList();
-        process.destroyForcibly();
         started.forEach(ProcessHandle::destroyForcibly);
-        List<CompletableFuture<?>> exits = new ArrayList<>();
-        exits.add(process.onExit());
-        started.forEach(handle -> exits.add(handle.onExit()));
-        for (CompletableFuture<?> exit : exits) {
-            // join waits through interruptions, and leaves the flag as it is
-            exit.join();
+        process.destroyForcibly();
+        interrupted |= awaitUntil(process.onExit(), System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLEANUP_SECONDS);
+        for (ProcessHandle handle : started) {
+            interrupted |= awaitUntil(handle.onExit(), deadline);
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // Waits for an exit until a time of System.nanoTime(), and returns whether the wait was interrupted meanwhile
+    private static boolean awaitUntil(CompletableFuture<?> exit, long deadline) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                exit.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                return interrupted;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            } catch (TimeoutException | ExecutionException e) {
+                return interrupted;
+            }
         }
     }
 
