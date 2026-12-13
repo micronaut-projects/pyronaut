@@ -112,13 +112,13 @@ final class ConfigurationSchema {
         String bom = json.startsWith("\uFEFF") ? "\uFEFF" : "";
         String body = bom.isEmpty() ? json : json.substring(1);
         try {
-            if (!(Json.parse(body) instanceof Map<?, ?> object) || !reference.equals(object.get(ENTRY.substring(1, ENTRY.length() - 1)))) {
+            if (!(Json.parse(body) instanceof Map<?, ?>)) {
                 return json;
             }
         } catch (IllegalArgumentException e) {
             return json;
         }
-        int[] member = rootMember(body, ENTRY);
+        int[] member = rootMember(body, ENTRY.substring(1, ENTRY.length() - 1), reference);
         if (member.length == 0) {
             return json;
         }
@@ -141,10 +141,10 @@ final class ConfigurationSchema {
         return bom + body.substring(0, start) + body.substring(end);
     }
 
-    // The offsets of a member of the top-level object whose value is a string: from the white space before its key to
-    // past the quote that ends its value; none where the object has no such member. What is in a string, or in an
-    // object or an array within, is no member of it.
-    private static int[] rootMember(String body, String key) {
+    // The offsets of a member of the top-level object with the key and the string value, as JSON reads them: from the
+    // white space before its key to past the quote that ends its value; none where the object has no such member.
+    // What is in a string, or in an object or an array within, is no member of it.
+    private static int[] rootMember(String body, String key, String value) {
         int depth = 0;
         int afterPrevious = 0;
         int at = 0;
@@ -157,10 +157,12 @@ final class ConfigurationSchema {
                 }
                 int colon = skipWhitespace(body, close + 1);
                 boolean isKey = depth == 1 && colon < body.length() && body.charAt(colon) == ':';
-                if (isKey && body.substring(at, close + 1).equals(key)) {
-                    int value = skipWhitespace(body, colon + 1);
-                    int valueEnd = value < body.length() && body.charAt(value) == '"' ? stringEnd(body, value) : -1;
-                    return valueEnd < 0 ? new int[0] : new int[] {afterPrevious, valueEnd + 1};
+                if (isKey && key.equals(decoded(body, at, close))) {
+                    int valueStart = skipWhitespace(body, colon + 1);
+                    int valueEnd = valueStart < body.length() && body.charAt(valueStart) == '"' ? stringEnd(body, valueStart) : -1;
+                    if (valueEnd >= 0 && value.equals(decoded(body, valueStart, valueEnd))) {
+                        return new int[] {afterPrevious, valueEnd + 1};
+                    }
                 }
                 at = close + 1;
                 continue;
@@ -176,6 +178,15 @@ final class ConfigurationSchema {
             at++;
         }
         return new int[0];
+    }
+
+    // The string of JSON between two quotes, as JSON reads it, escapes and all; null where it is none
+    private static String decoded(String text, int open, int close) {
+        try {
+            return Json.parse(text.substring(open, close + 1)) instanceof String string ? string : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     // The offset of the quote that closes the string a quote opens, or -1 where none does
