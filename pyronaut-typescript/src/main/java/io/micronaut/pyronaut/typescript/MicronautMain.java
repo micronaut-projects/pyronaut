@@ -961,9 +961,11 @@ public final class MicronautMain {
     // classes a configuration of Logback among those resources names, which Logback makes by reflection.
     private Path imageResources(List<Path> classpath, List<Path> libraryJars) throws IOException {
         Path directory = project.state().resolve("native").resolve("resources");
-        Logged logged = logged(classpath, project.directory());
+        // the directories of the class path are walked once, for the resources and for what Logback reads of them
+        Map<String, Path> named = resourceFiles(classpath);
+        Logged logged = logged(classpath, named, project.directory());
         // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
-        Set<String> resources = new TreeSet<>(imageResourceNames(classpath, libraryJars));
+        Set<String> resources = new TreeSet<>(imageResourceNames(named, libraryJars));
         resources.addAll(logged.resources());
         write(directory.resolve(NativeResources.FILE_NAME), NativeResources.configuration(resources));
         if (logged.classes().isEmpty()) {
@@ -982,7 +984,12 @@ public final class MicronautMain {
      * @throws IOException if an entry cannot be read
      */
     static Set<String> imageResourceNames(List<Path> classpath, List<Path> libraryJars) throws IOException {
-        Set<String> resources = new TreeSet<>(resourceFiles(classpath).keySet());
+        return imageResourceNames(resourceFiles(classpath), libraryJars);
+    }
+
+    // As above, with the resources of the directories of the class path already read
+    private static Set<String> imageResourceNames(Map<String, Path> named, List<Path> libraryJars) throws IOException {
+        Set<String> resources = new TreeSet<>(named.keySet());
         for (Path jar : libraryJars) {
             try (ZipFile zip = new ZipFile(jar.toFile())) {
                 zip.stream().filter(entry -> !entry.isDirectory()).map(ZipEntry::getName)
@@ -1019,7 +1026,11 @@ public final class MicronautMain {
      *     than a configuration can be
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
-        Map<String, Path> named = resourceFiles(classpath);
+        return logged(classpath, resourceFiles(classpath), directory);
+    }
+
+    // As above, with the resources of the directories of the class path already read
+    private static Logged logged(List<Path> classpath, Map<String, Path> named, Path directory) throws IOException {
         // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
         // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
         // configurations the class path has; another is read beside it for what it needs only where it can be, and
