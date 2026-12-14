@@ -187,7 +187,16 @@ jobs:
           publish() {
             local name="$1" archive="$2"
             if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
-              echo "${name}@${VERSION} is published already"
+              # a release dispatched again builds the archives again: the release on GitHub gets them only where
+              # they are the bytes npm has, so that what is attached is what is installed
+              local published local_integrity
+              published="$(npm view "${name}@${VERSION}" dist.integrity)"
+              local_integrity="$(node -e 'const crypto = require("node:crypto"); const fs = require("node:fs"); console.log("sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "${archive}")"
+              if [[ "${published}" != "${local_integrity}" ]]; then
+                echo "::error::${name}@${VERSION} is published with other bytes than ${archive} (${published}, not ${local_integrity}): the archives are not attached to the release"
+                exit 1
+              fi
+              echo "${name}@${VERSION} is published already, with the same bytes"
             else
               npm publish "${archive}" --access public --provenance --tag "${DIST_TAG}"
             fi
