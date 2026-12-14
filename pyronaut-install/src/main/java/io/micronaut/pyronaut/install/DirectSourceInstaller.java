@@ -76,7 +76,7 @@ final class DirectSourceInstaller {
     }
 
     void install(Path projectDir,
-                 List<Path> selectors,
+                 List<String> selectors,
                  Path localRepository,
                  boolean offline,
                  boolean bypassCache,
@@ -85,7 +85,7 @@ final class DirectSourceInstaller {
     }
 
     void install(Path projectDir,
-                 List<Path> selectors,
+                 List<String> selectors,
                  Path localRepository,
                  boolean offline,
                  boolean bypassCache,
@@ -159,10 +159,10 @@ final class DirectSourceInstaller {
         }
     }
 
-    private static Selection select(Path projectDir, List<Path> selectors) throws IOException {
+    private static Selection select(Path projectDir, List<String> selectors) throws IOException {
         LinkedHashSet<Path> files = new LinkedHashSet<>();
         LinkedHashSet<Path> roots = new LinkedHashSet<>();
-        for (Path selector : selectors) {
+        for (String selector : selectors) {
             for (Path expanded : expandSelector(projectDir, selector)) {
                 selectPath(projectDir, selector, expanded, files, roots);
             }
@@ -183,7 +183,7 @@ final class DirectSourceInstaller {
     }
 
     private static void selectPath(Path projectDir,
-                                   Path selector,
+                                   String selector,
                                    Path resolved,
                                    LinkedHashSet<Path> files,
                                    LinkedHashSet<Path> roots) throws IOException {
@@ -209,17 +209,37 @@ final class DirectSourceInstaller {
         }
     }
 
-    private static List<Path> expandSelector(Path projectDir, Path selector) throws IOException {
-        String pattern = selector.toString();
-        if (!containsGlob(pattern)) {
-            return List.of(selector.isAbsolute() ? selector.normalize() : projectDir.resolve(selector).normalize());
+    private static List<Path> expandSelector(Path projectDir, String selector) throws IOException {
+        if (!containsGlob(selector)) {
+            Path path = Path.of(selector);
+            return List.of(path.isAbsolute() ? path.normalize() : projectDir.resolve(path).normalize());
         }
-        Path searchRoot = selector.isAbsolute() ? globSearchRoot(selector) : projectDir;
-        PathMatcher matcher = selector.getFileSystem().getPathMatcher("glob:" + pattern);
+        int globIndex = firstGlobIndex(selector);
+        int separatorIndex = lastSeparatorIndex(selector, globIndex);
+        Path prefix = separatorIndex >= 0 ? Path.of(selector.substring(0, separatorIndex + 1)).normalize() : null;
+        String globTail = separatorIndex >= 0 ? selector.substring(separatorIndex + 1) : selector;
+        boolean absolute = prefix != null && prefix.isAbsolute();
+        boolean escapesProject = prefix != null && !absolute && prefix.startsWith("..");
+        Path searchRoot = absolute ? prefix : (escapesProject ? projectDir.resolve(prefix).normalize() : projectDir);
+        if (!Files.exists(searchRoot)) {
+            throw new IllegalArgumentException("Direct source pattern matched no paths: " + selector);
+        }
+        String normalizedTail = File.separatorChar == '\\' ? globTail.replace('\\', '/') : globTail;
+        String patternPrefix = "";
+        if (prefix != null) {
+            String rawPrefix = prefix.toString();
+            if (absolute || (!rawPrefix.isEmpty() && !rawPrefix.equals("."))) {
+                patternPrefix = File.separatorChar == '\\' ? rawPrefix.replace('\\', '/') : rawPrefix;
+            }
+        }
+        String pattern = patternPrefix.isEmpty()
+            ? normalizedTail
+            : (patternPrefix.endsWith("/") ? patternPrefix : patternPrefix + "/") + normalizedTail;
+        PathMatcher matcher = projectDir.getFileSystem().getPathMatcher("glob:" + pattern);
         try (var paths = Files.walk(searchRoot)) {
             List<Path> matches = paths
                 .filter(path -> !isIgnoredGeneratedPath(searchRoot, path))
-                .filter(path -> matcher.matches(selector.isAbsolute() ? path : projectDir.relativize(path)))
+                .filter(path -> matcher.matches(absolute ? path : projectDir.relativize(path)))
                 .map(Path::normalize)
                 .sorted()
                 .toList();
@@ -230,16 +250,25 @@ final class DirectSourceInstaller {
         }
     }
 
-    private static Path globSearchRoot(Path selector) {
-        Path root = selector.getRoot();
-        Path searchRoot = root;
-        for (Path segment : selector) {
-            if (containsGlob(segment.toString())) {
-                break;
+    private static int firstGlobIndex(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == '*' || ch == '?' || ch == '[' || ch == '{') {
+                return i;
             }
-            searchRoot = searchRoot == null ? segment : searchRoot.resolve(segment);
         }
-        return searchRoot == null ? Path.of(".").toAbsolutePath().normalize() : searchRoot;
+        return value.length();
+    }
+
+    private static int lastSeparatorIndex(String value, int endExclusive) {
+        int index = -1;
+        for (int i = 0; i < endExclusive; i++) {
+            char ch = value.charAt(i);
+            if (ch == '/' || ch == File.separatorChar) {
+                index = i;
+            }
+        }
+        return index;
     }
 
     private static boolean containsGlob(String value) {

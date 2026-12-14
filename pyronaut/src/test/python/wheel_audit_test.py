@@ -52,7 +52,7 @@ class WheelAuditTest(unittest.TestCase):
                 archive.writestr("origin.txt", "/Users/builder/.gradle/caches/example.jar")
             wheel = root / "nested.whl"
             with zipfile.ZipFile(wheel, "w") as archive:
-                archive.write(nested, "package/lib/micronaut-pyronaut-runtime.jar")
+                archive.writestr("package/lib/micronaut-pyronaut-runtime.jar", nested.read_bytes())
                 write_record(archive)
             with self.assertRaises(WheelAuditError):
                 audit_wheel(
@@ -63,7 +63,7 @@ class WheelAuditTest(unittest.TestCase):
 
             external = root / "external.whl"
             with zipfile.ZipFile(external, "w") as archive:
-                archive.write(nested, "package/lib/chromeinspector-tool-25.2.4.jar")
+                archive.writestr("package/lib/chromeinspector-tool-25.2.4.jar", nested.read_bytes())
                 write_record(archive)
             audit_wheel(external, ["/Users/builder", "/Users/builder/.gradle"])
 

@@ -16,8 +16,8 @@ This separation keeps dependency resolution, processing, run/test execution, and
 
 == Platform support
 
-Phase 1 supports macOS and Linux for the Pyronaut runtime commands. The
-`pyronaut create` command additionally supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
+The Pyronaut runtime commands support macOS, Linux, and Windows x86_64.
+`pyronaut create` also supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
 published Micronaut Launch SDK.
 
 == Command syntax
