@@ -450,6 +450,45 @@ class CreateCommandTest {
     }
 
     @Test
+    void alignPinsTheCompilerCoreWorksWithInAManifestOfAnOlderLaunch() {
+        // an older Launch writes the compiler of its own release, which the Core of this command refuses
+        String written = """
+            {
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1",
+                "typescript": "7.1.0-beta",
+                "vitest": "5.1.0"
+              },
+              "optionalDependencies": {
+                "@typescript/typescript-linux-x64": "7.1.0-beta"
+              },
+              "micronaut": {
+                "core": "5.2.1"
+              }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6", "7.1.1-rc");
+        assertTrue(aligned.contains("\"typescript\": \"7.1.1-rc\""), aligned);
+        assertFalse(aligned.contains("\"typescript\": \"7.1.0-beta\""), aligned);
+        // a package of the compiler's own is not the compiler a project names
+        assertTrue(aligned.contains("\"@typescript/typescript-linux-x64\": \"7.1.0-beta\""), aligned);
+        assertTrue(aligned.contains("\"core\": \"5.4.0\""), aligned);
+        // a newer release is no release Core works with either
+        assertTrue(CreateCommand.align(written.replace("7.1.0-beta", "7.2.0"), null, null, null, "7.1.1-rc")
+            .contains("\"typescript\": \"7.1.1-rc\""));
+        // and without a release to pin, the compiler the manifest names stands
+        assertEquals(written, CreateCommand.align(written, null, null, null, null));
+    }
+
+    @Test
+    void offlineStarterPinsTheCompilerCoreWorksWith(@TempDir Path tempDir) throws Exception {
+        Path directory = tempDir.resolve("pinned");
+        CreateCommand.createOfflineStarter(directory, CreateCommand.Request.parse(List.of("pinned")));
+        String description = Files.readString(directory.resolve(Project.FILE_NAME));
+        assertTrue(description.contains("\"typescript\": \"" + CommandVersions.TYPESCRIPT + "\""), description);
+    }
+
+    @Test
     void offlineStarterCreatesFullAndMinimalProjectsForDottedAndUppercaseNames(@TempDir Path tempDir) throws Exception {
         Path fullDir = tempDir.resolve("My.Demo");
         CreateCommand.createOfflineStarter(fullDir, CreateCommand.Request.parse(List.of("My.Demo")));

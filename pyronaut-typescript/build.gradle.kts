@@ -39,21 +39,39 @@ val commandVersions = tasks.register("commandVersions") {
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
     val metadata = libs.versions.graalvm.reachability.metadata
+    val typescript = providers.gradleProperty("pyronaut.typescript.compiler.version")
+    // the compiler a checkout of Core that is built from source pins, which it accepts alone
+    val corePackage = (gradle.extra.properties["pyronaut.micronaut.core.checkout"] as File?)
+        ?.resolve(".github/typescript/package.json")?.takeIf { it.isFile }
     val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
     inputs.property("core", core)
     inputs.property("platform", platform)
     inputs.property("metadata", metadata)
+    inputs.property("typescript", typescript)
+    if (corePackage != null) {
+        inputs.file(corePackage).withPropertyName("corePackage").withPathSensitivity(PathSensitivity.NONE)
+    }
     outputs.dir(generated)
     doLast {
+        if (corePackage != null) {
+            @Suppress("UNCHECKED_CAST")
+            val pinned = ((groovy.json.JsonSlurper().parse(corePackage) as Map<String, Any?>)["optionalDependencies"] as Map<String, Any?>?)
+                ?.filterKeys { it.startsWith("@typescript/typescript-") }?.values?.toSet().orEmpty()
+            if (pinned != setOf(typescript.get())) {
+                throw GradleException("pyronaut.typescript.compiler.version is ${typescript.get()}, and the Micronaut Core at " +
+                    "${corePackage.parentFile.parentFile.parentFile} works with the TypeScript compiler $pinned: set it to the release Core pins")
+            }
+        }
         val file = generated.get().file("io/micronaut/pyronaut/typescript/CommandVersions.java").asFile
         file.parentFile.mkdirs()
         file.writeText(
             "package io.micronaut.pyronaut.typescript;\n\n" +
-                "/** The versions of Micronaut this command was built with. Written by the build. */\n" +
+                "/** The versions of Micronaut, and of the TypeScript compiler it works with, this command was built with. Written by the build. */\n" +
                 "final class CommandVersions {\n" +
                 "    static final String CORE = \"${core.get()}\";\n" +
                 "    static final String PLATFORM = \"${platform.get()}\";\n" +
-                "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n\n" +
+                "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n" +
+                "    static final String TYPESCRIPT = \"${typescript.get()}\";\n\n" +
                 "    private CommandVersions() {\n    }\n}\n"
         )
     }
