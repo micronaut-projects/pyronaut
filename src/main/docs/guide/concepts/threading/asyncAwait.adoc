@@ -95,6 +95,7 @@ async def dashboard() -> dict:
 
 Cancellation, `except*` handling of `ExceptionGroup`, `asyncio.wait_for` timeouts and `asyncio.shield` behave as in CPython.
 
+[[asyncioApis]]
 == Supported asyncio APIs
 
 The Pyronaut-managed loop implements the parts of `asyncio` that make sense inside a server:
