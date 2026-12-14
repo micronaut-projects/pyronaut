@@ -815,4 +815,50 @@ class MicronautMainTest {
         assertEquals("whole", Files.readString(output.resolve("module.js")));
         assertFalse(Files.exists(output.resolveSibling("npm-modules-main.old-42")));
     }
+
+    @Test
+    void aRunOfTheTestsHasADirectoryOfItsOwnForTheApplicationOfThePages() throws IOException {
+        Path tests = directory.resolve("test");
+        // that of a command that ended goes; that of one that runs, as another run of the tests, stays
+        Path ended = Files.createDirectories(tests.resolve("pages-application-" + Long.MAX_VALUE));
+        long other = ProcessHandle.current().parent().map(ProcessHandle::pid).orElseThrow();
+        Path running = Files.createDirectories(tests.resolve("pages-application-" + other));
+        Files.writeString(running.resolve("application.address"), "http://localhost:1");
+        Path own = MicronautMain.pageApplicationDirectory(tests);
+        assertEquals(tests.resolve("pages-application-" + ProcessHandle.current().pid()), own);
+        assertFalse(Files.exists(ended));
+        assertEquals("http://localhost:1", Files.readString(running.resolve("application.address")));
+        // and what this command's own wrote before is gone
+        Files.writeString(own.resolve("application.address"), "http://localhost:2");
+        assertEquals(own, MicronautMain.pageApplicationDirectory(tests));
+        assertFalse(Files.exists(own.resolve("application.address")));
+    }
+
+    @Test
+    void vitestThatFailsWhileTheTestsAreWatchedEndsTheRunWithItsStatus() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        int[] polled = {0};
+        MicronautMain.Step tests = () -> {
+            polled[0]++;
+            return null;
+        };
+        // Vitest could not load its configuration, after it started
+        Process failed = new ProcessBuilder(java, "-XX:NoSuchOptionAtAll").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun run = MicronautMain.PageTestRun.running(failed, null, () -> { });
+        failed.waitFor();
+        assertEquals(1, MicronautMain.whilePagesTested(run, tests).run());
+        assertEquals(0, polled[0]);
+        // stopped by the command, it is no end of the run
+        run.stop();
+        assertNull(MicronautMain.whilePagesTested(run, tests).run());
+        assertEquals(1, polled[0]);
+
+        // nor where it ended without a failure: the tests of the application go on
+        Process passed = new ProcessBuilder(java, "-version").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun quiet = MicronautMain.PageTestRun.running(passed, null, () -> { });
+        passed.waitFor();
+        assertNull(MicronautMain.whilePagesTested(quiet, tests).run());
+        assertEquals(2, polled[0]);
+        quiet.stop();
+    }
 }

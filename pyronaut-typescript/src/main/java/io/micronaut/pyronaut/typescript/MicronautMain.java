@@ -1324,8 +1324,9 @@ public final class MicronautMain {
 
     // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
     // taken away is no part of the application any more, and neither is what a bundle wrote beside it before and
-    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first: what was
-    // written before stays where a bundle fails.
+    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first, into a
+    // directory of this run's own that another command bundling at the same time does not touch: what was written
+    // before stays where a bundle fails.
     private int bundled(Path web, boolean development, boolean lenient) throws IOException, InterruptedException {
         int failed = 0;
         for (boolean server : List.of(true, false)) {
@@ -1337,8 +1338,7 @@ public final class MicronautMain {
             if (entry == null) {
                 FrontEnd.replaceOutputs(project.webOutput(), output, null, record);
             } else {
-                Path staged = project.state().resolve("web-staging").resolve(name);
-                deleteRecursively(staged);
+                Path staged = Files.createTempDirectory(Files.createDirectories(project.state().resolve("web-staging")), name + "-");
                 try {
                     status = execute(FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
                     if (status == 0) {
@@ -1582,15 +1582,17 @@ public final class MicronautMain {
             }
         }
         try {
-            return applicationTests(selected, needed, pageTests);
+            return applicationTests(selected, needed, pageTests, pageRun);
         } finally {
             pageRun.stop();
         }
     }
 
     // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
-    // and these did not
-    private int applicationTests(List<String> selected, List<String> needed, int pageTests) throws IOException, InterruptedException {
+    // and these did not. Under --watch the tests of the pages run beside them, and where Vitest ends with a failure
+    // of its own, as a configuration it cannot load, the launcher is ended and the command fails with it.
+    private int applicationTests(List<String> selected, List<String> needed, int pageTests, PageTestRun pageRun)
+        throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
         Configured configured = configured();
@@ -1617,7 +1619,7 @@ public final class MicronautMain {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
         properties.addAll(testResources());
-        Step watching = options.watch() ? testsWatcher(sources, needed) : null;
+        Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(sources, needed)) : null;
         int ended = runTests(directory, classpath, properties, manifest, watching, configured);
         // the tests of the pages failed and those of the application did not: the command failed
         return ended == 0 ? pageTests : ended;
@@ -1681,10 +1683,28 @@ public final class MicronautMain {
             writeTestSources(sources);
             long state = sourcesState();
             if (state == seen[0]) {
-                return false;
+                return null;
             }
             seen[0] = state;
-            return !Set.copyOf(project.testPackages()).equals(started);
+            if (Set.copyOf(project.testPackages()).equals(started)) {
+                return null;
+            }
+            System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+            return RESTART;
+        };
+    }
+
+    // What is watched beside the tests of the application: the tests of the pages, which watch until the command
+    // ends, and whose end with a failure ends the run with their status
+    static Step whilePagesTested(PageTestRun pageRun, Step tests) {
+        return () -> {
+            Integer pages = pageRun.endedByItself();
+            if (pages != null && pages != 0) {
+                System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
+                // a status of Vitest is none of those the launcher is started again for
+                return pages == RESTART || pages == RELAUNCH ? 1 : pages;
+            }
+            return tests.run();
         };
     }
 
@@ -1797,9 +1817,9 @@ public final class MicronautMain {
         command.addAll(applicationOptions());
         command.addAll(testResources());
         command.add("-Dmicronaut.environments=test");
-        Path log = project.state().resolve("test").resolve("pages-application.log");
-        Files.createDirectories(log.getParent());
-        Path address = log.resolveSibling("pages-application.address");
+        Path launch = pageApplicationDirectory(project.state().resolve("test"));
+        Path log = launch.resolve("application.log");
+        Path address = launch.resolve("application.address");
         command.addAll(ApplicationStart.reportingAddress(address));
         command.add(Project.MAIN_CLASS);
         trace(command);
@@ -1820,6 +1840,33 @@ public final class MicronautMain {
             + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
         ApplicationStart.tail(log, 30).forEach(System.err::println);
         return null;
+    }
+
+    /**
+     * A directory of this command's own for the address the application for the tests of the pages writes, and what
+     * it logs, which another run of the tests at the same time neither reads nor writes. It stays after the command,
+     * for what was logged, until a later run finds the command that made it ended.
+     *
+     * @param tests the directory of the state of the tests
+     * @return the directory, made empty
+     * @throws IOException if it cannot be made, or one of an ended command cannot be removed
+     */
+    static Path pageApplicationDirectory(Path tests) throws IOException {
+        Files.createDirectories(tests);
+        String prefix = "pages-application-";
+        try (Stream<Path> found = Files.list(tests)) {
+            for (Path other : found.filter(path -> path.getFileName().toString().startsWith(prefix)).toList()) {
+                String pid = other.getFileName().toString().substring(prefix.length());
+                boolean running = pid.chars().allMatch(Character::isDigit) && !pid.isEmpty()
+                    && ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false);
+                if (!running) {
+                    deleteRecursively(other);
+                }
+            }
+        }
+        Path own = tests.resolve(prefix + ProcessHandle.current().pid());
+        deleteRecursively(own);
+        return Files.createDirectories(own);
     }
 
     /**
@@ -2843,6 +2890,9 @@ public final class MicronautMain {
             if (ended == Ended.RESTART) {
                 return RESTART;
             }
+            if (ended == Ended.STOPPED) {
+                return watched.stoppedWith;
+            }
             if (ended == Ended.LIBRARY || ended == Ended.RECOMPILE) {
                 // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
@@ -2859,10 +2909,14 @@ public final class MicronautMain {
     private Ended endedFor(Process process, Path projectFile, Watched watched, Step whileRunning)
         throws IOException, InterruptedException {
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-            if (whileRunning != null && whileRunning.run()) {
-                System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+            Integer step = whileRunning == null ? null : whileRunning.run();
+            if (step != null) {
                 stop(process);
-                return Ended.RESTART;
+                if (step == RESTART) {
+                    return Ended.RESTART;
+                }
+                watched.stoppedWith = step;
+                return Ended.STOPPED;
             }
             String libraryNow = libraries().written();
             boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
@@ -3016,11 +3070,12 @@ public final class MicronautMain {
 
     // What is done every half second while the launcher runs
     @FunctionalInterface
-    private interface Step {
+    interface Step {
         /**
-         * @return whether the launcher is to start again
+         * @return null while the launcher runs on, RESTART where it is to start again, or the status the run ends
+         *     with where it is to end
          */
-        boolean run() throws IOException;
+        Integer run() throws IOException;
     }
 
     /**
@@ -3181,12 +3236,14 @@ public final class MicronautMain {
     }
 
     // How the launcher of development mode ended: by itself, to start again with what the project file says, to
-    // start again with a library that was compiled, or to compile the sources again with other options
+    // start again with a library that was compiled, to compile the sources again with other options, or ended for
+    // what ran beside it, with the status of that
     private enum Ended {
         EXITED,
         RESTART,
         LIBRARY,
-        RECOMPILE
+        RECOMPILE,
+        STOPPED
     }
 
     // What development mode watches while the launcher runs: when the project file was written, the sources of the
@@ -3196,6 +3253,8 @@ public final class MicronautMain {
         private long projectWritten;
         private String libraryFiles;
         private String configured;
+        // the status the run ends with where what ran beside the launcher ended it
+        private int stoppedWith;
 
         private Watched(String configured, List<String> processorOptions) {
             this.configured = configured;
@@ -3221,7 +3280,7 @@ public final class MicronautMain {
      * The tests of the pages as they run on Node.js, with the application they call where they call it; or the
      * status of tests that did not start, or that there were none of.
      */
-    private static final class PageTestRun {
+    static final class PageTestRun {
         private final int status;
         private final Process tests;
         private final Process application;
@@ -3248,6 +3307,12 @@ public final class MicronautMain {
         // whether nothing runs, and the status says why
         boolean failedToStart() {
             return tests == null && status != 0;
+        }
+
+        // the status of the tests where they ended by themselves, which under --watch they do only where Vitest
+        // fails; null while they run, and where they were stopped or never ran
+        Integer endedByItself() {
+            return tests == null || stopped || tests.isAlive() ? null : tests.exitValue();
         }
 
         // the status of the tests once they ended, or that of the tests that did not start

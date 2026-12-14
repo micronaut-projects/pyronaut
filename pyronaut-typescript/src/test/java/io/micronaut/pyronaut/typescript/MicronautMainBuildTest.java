@@ -421,6 +421,13 @@ class MicronautMainBuildTest {
         assertFalse(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
         assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
 
+        // dev, watching, bundled the pages while the entry imported CSS, and the import was taken away after it
+        // stopped: what esbuild wrote as it watched, which no record has, goes with the next build as well
+        Files.writeString(stylesheet, "body {}");
+        assertEquals(0, command("build"), this::err);
+        assertFalse(Files.exists(stylesheet));
+        assertFalse(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+
         // a bundle that fails leaves the one written before
         Files.writeString(web.resolve("esbuild-fails"), "");
         assertNotEquals(0, command("build"));
@@ -511,7 +518,7 @@ class MicronautMainBuildTest {
         assertTrue(run.contains("\"url\":\"http://localhost:"), run);
         assertEquals("test", Files.readString(project.resolve("listened.txt")));
         assertTrue(err().contains("[micronaut] Starting the application for the tests of the pages, which logs to "
-            + Path.of(".micronaut", "test", "pages-application.log")), this::err);
+            + Path.of(".micronaut", "test", "pages-application-" + ProcessHandle.current().pid(), "application.log")), this::err);
 
         // as it is where the start of its name is asked for, which Vitest runs it for
         Files.delete(project.resolve("listened.txt"));
