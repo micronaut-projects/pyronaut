@@ -29,6 +29,32 @@ cd hello-pyronaut
 ----
 
 Add `--features data-jdbc,mysql` to the `pyronaut create` command when you need those Micronaut features.
+With `data-jdbc` or `data-r2dbc` and no migration feature such as `flyway`, the generated `config/application.toml`
+sets `schema-generate = 'CREATE_DROP'`, which drops and recreates the tables each time the application starts. When no
+database driver feature is selected, it also points the default datasource at an in-memory H2 database. A driver
+feature such as `mysql` selects that database instead, and its server comes from test resources unless you configure
+one. `CREATE_DROP` suits tests, but the development data is lost whenever `pyronaut dev` restarts the application. To
+keep it, make two changes before you store data you need: set `schema-generate = 'CREATE'`, which only creates missing
+tables, and use a database that outlives the application, such as a file-backed H2 database or a MySQL server of your
+own:
+
+[source,toml]
+----
+[datasources.default]
+url = 'jdbc:h2:file:./devDb;LOCK_TIMEOUT=10000'
+schema-generate = 'CREATE'
+----
+
+With `data-r2dbc`, change the R2DBC datasource instead:
+
+[source,toml]
+----
+[r2dbc.datasources.default]
+url = 'r2dbc:h2:file:///./devDb'
+schema-generate = 'CREATE'
+----
+
+`CREATE` alone keeps nothing while the database itself is in memory.
 The generated project includes `src/main.py` for logging setup, `tests/test_application.py` as a starter test, and
 `config/application.toml` for application settings. The following steps add an HTTP route, configure its port, and
 replace the starter test. <<completeProjectTree,A complete project>> shows the full file tree of a project like this

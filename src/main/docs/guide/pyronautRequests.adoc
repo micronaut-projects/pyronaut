@@ -1,6 +1,6 @@
 Pyronaut Requests provides a subset of the Python https://requests.readthedocs.io[`requests`] API and delegates HTTP work to the Micronaut HTTP client. Code that uses the supported API can keep `import requests`, and the client can also target an embedded server in tests.
 
-If standard Requests is installed in the virtual environment, `import requests` selects that package without replacing its transports, `Session`, or exceptions. The `requests.with_context` extension remains available for Micronaut-backed test clients. Use `from pyronaut import requests` to select the Micronaut-backed API explicitly, regardless of installed packages.
+If standard Requests is installed in the virtual environment, `import requests` selects that package without replacing its transports, `Session`, or exceptions. Standard Requests cannot open connections inside an application, whose GraalPy contexts have no sockets (see <<pythonCompatibility,What Works Inside an Application>>), so application code should use `from pyronaut import requests`. The `requests.with_context` extension remains available for Micronaut-backed test clients. Use `from pyronaut import requests` to select the Micronaut-backed API explicitly, regardless of installed packages.
 
 Add it to the scope where you need it. For application code declare it under `runtime`; for tests only, under `test`:
 

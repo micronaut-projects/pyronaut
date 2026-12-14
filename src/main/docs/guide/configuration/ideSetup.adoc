@@ -44,6 +44,26 @@ For VS Code Test Explorer integration, see <<vscodeExtension,VS Code Test Explor
 When `ide = "pycharm"`, Pyronaut writes a generated `.idea/pyronaut-editor-stubs.iml` module and registers it in `.idea/modules.xml`.
 The generated module marks the stub directory as a source root without rewriting the main PyCharm project module.
 
+[[lintersAndTypeCheckers]]
+== Linters and type checkers
+
+Pyronaut applications are ordinary Python source, so ruff, Pyright and mypy run over them as over any project. Point
+the type checker at the generated stubs so that it knows the Java types:
+
+* Pyright and Pylance: the `.vscode/settings.json` that Pyronaut writes already sets `python.analysis.extraPaths`.
+  Outside VS Code, add `stubPath = "__pyronaut__/ide-stubs"` to `[tool.pyright]`.
+* mypy: set `mypy_path = "__pyronaut__/ide-stubs"` under `[tool.mypy]`.
+
+Inject module attributes by assignment, `service: GreetingService = context.Inject()`, rather than with a bare
+annotation. A bare `service: Annotated[GreetingService, context.Inject]` declares a name it never assigns, so ruff
+reports `F821 undefined name` wherever the module uses it. With the assignment, ruff reports nothing and Pyright
+types `service` as `GreetingService`.
+
+mypy does not yet accept the assignment with the current stubs: it reports `Incompatible types in assignment`
+because it types `context.Inject()` as an annotation, and it reports names the stubs of some Java packages leave
+undefined. Prefer Pyright, or exclude `__pyronaut__/ide-stubs` from mypy's own checks and silence the assignment with
+`# type: ignore[assignment]`.
+
 == Refresh IDE state
 
 Run `pyronaut install` after changing dependencies, source layout, or IDE stub settings.
