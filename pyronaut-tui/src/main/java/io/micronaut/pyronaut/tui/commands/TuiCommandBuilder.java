@@ -218,7 +218,11 @@ final class TuiCommandBuilder {
     }
 
     static String resolveJavaExecutable(String configuredJavaHome) {
-        String exeName = isWindows() ? "java.exe" : "java";
+        return resolveJavaExecutable(configuredJavaHome, isWindows());
+    }
+
+    static String resolveJavaExecutable(String configuredJavaHome, boolean windows) {
+        String exeName = windows ? "java.exe" : "java";
         String candidateHome = configuredJavaHome != null && !configuredJavaHome.isBlank()
             ? configuredJavaHome
             : System.getenv("JAVA_HOME");
@@ -581,7 +585,7 @@ final class TuiCommandBuilder {
         return grandParent != null && Files.isDirectory(grandParent.resolve("lib"));
     }
 
-    private static boolean isWindows() {
+    static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 

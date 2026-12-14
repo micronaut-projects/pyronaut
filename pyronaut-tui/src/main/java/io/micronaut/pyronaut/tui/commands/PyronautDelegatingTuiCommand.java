@@ -670,7 +670,13 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     }
 
     private static void destroyProcessTree(Process process) {
-        if (!process.isAlive()) {
+        destroyProcessTree(process, TuiCommandBuilder.isWindows());
+    }
+
+    // On Windows the launcher may have exited while what it started still runs, and a process that is asked to stop
+    // leaves its children running: those still alive once it has gone are stopped too
+    static void destroyProcessTree(Process process, boolean windows) {
+        if (!windows && !process.isAlive()) {
             return;
         }
         List<ProcessHandle> descendants = process.descendants().toList();
@@ -681,6 +687,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
                 descendants.forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
                 process.waitFor(3, TimeUnit.SECONDS);
+            } else if (windows) {
+                descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
             }
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
