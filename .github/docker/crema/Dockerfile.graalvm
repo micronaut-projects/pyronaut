@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM debian:12-slim AS unpack
+FROM debian:13-slim AS unpack
 ARG TARGETARCH
 COPY bundles/ /bundles/
 RUN mkdir -p /out/runtime /out/lib \
