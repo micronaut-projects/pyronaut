@@ -19,12 +19,15 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 
 /**
  * Stands in for the application in the tests of the command: it notes the arguments it was started with in the
  * directory it runs in. Started on a port, as for the tests of the pages, it notes its environments instead and
- * listens on the port until it is ended, or fails where the environment variable {@value #FAIL} is set.
+ * listens on the port until it is ended, or fails where the environment variable {@value #FAIL} is set. As the
+ * application does, it listens on a port it chooses where it is given {@code -1}, and writes its address, whole, to
+ * the file {@code micronaut.typescript.server-address-file} names once it listens.
  */
 public final class TypeScriptApplication {
 
@@ -58,7 +61,14 @@ public final class TypeScriptApplication {
         // and a system property the project names for the application, where it names one
         String marker = System.getProperty("shop.marker");
         Files.writeString(Path.of("listened.txt"), System.getProperty("micronaut.environments", "") + (marker == null ? "" : "\n" + marker));
-        try (ServerSocket server = new ServerSocket(Integer.parseInt(port))) {
+        try (ServerSocket server = new ServerSocket(Math.max(0, Integer.parseInt(port)))) {
+            String addressFile = System.getProperty("micronaut.typescript.server-address-file");
+            if (addressFile != null) {
+                Path address = Path.of(addressFile);
+                Path written = Files.writeString(address.resolveSibling(address.getFileName() + ".tmp"),
+                    "http://localhost:" + server.getLocalPort() + "\n");
+                Files.move(written, address, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
             while (!server.isClosed()) {
                 server.accept().close();
             }
