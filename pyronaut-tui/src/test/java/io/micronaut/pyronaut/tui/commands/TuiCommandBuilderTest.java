@@ -319,9 +319,17 @@ class TuiCommandBuilderTest {
         String name = System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java";
         Path java = Files.createDirectories(home.resolve("bin")).resolve(name);
         Files.writeString(java, "");
+        assertTrue(java.toFile().setExecutable(true));
 
         assertEquals(java.toAbsolutePath().normalize().toString(), TuiCommandBuilder.resolveJavaExecutable(home.toString()));
         assertEquals(name, TuiCommandBuilder.resolveJavaExecutable(tempDir.resolve("no-jdk").toString()));
+        // a java without the permission to execute it, where the file system has one, is passed over for that on PATH
+        Path plainHome = tempDir.resolve("plain-jdk");
+        Path plain = Files.createDirectories(plainHome.resolve("bin")).resolve(name);
+        Files.writeString(plain, "");
+        if (plain.toFile().setExecutable(false, false) && !Files.isExecutable(plain)) {
+            assertEquals(name, TuiCommandBuilder.resolveJavaExecutable(plainHome.toString()));
+        }
         // without a home of its own the JDK of JAVA_HOME or of this JVM is taken
         assertTrue(TuiCommandBuilder.resolveJavaExecutable(null).endsWith(name));
     }

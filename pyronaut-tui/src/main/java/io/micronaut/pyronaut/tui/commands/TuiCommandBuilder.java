@@ -231,7 +231,8 @@ final class TuiCommandBuilder {
         }
         if (candidateHome != null && !candidateHome.isBlank()) {
             Path javaBin = Path.of(candidateHome).resolve("bin").resolve(exeName);
-            if (Files.isRegularFile(javaBin)) {
+            // a java the JVM may not run, as one without the permission to execute it, is passed over for the one on PATH
+            if (Files.isRegularFile(javaBin) && Files.isExecutable(javaBin)) {
                 return javaBin.toAbsolutePath().normalize().toString();
             }
         }
