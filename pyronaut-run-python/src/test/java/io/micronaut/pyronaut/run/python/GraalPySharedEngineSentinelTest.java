@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.run.python;
 
+import io.micronaut.context.python.GraalPyContextFactory;
+import io.micronaut.context.python.PythonContextRuntime;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.junit.jupiter.api.Test;
@@ -25,11 +27,15 @@ class GraalPySharedEngineSentinelTest {
     // Isolate the metaclass assignment reported in https://github.com/micronaut-projects/pyronaut/issues/517.
     private static final String CREATE_SENTINEL = """
         class Sentinel(type):
+            def __new__(metaclass, name, bases, attributes):
+                marker = type.__new__(metaclass, name, bases, attributes)
+                marker.__class__ = marker
+                return marker
+
+        class Marker(Sentinel, metaclass=Sentinel):
             pass
 
-        marker = Sentinel("Marker", (Sentinel,), {})
-        marker.__class__ = marker
-        assert type(marker) is marker
+        assert type(Marker) is Marker
         """;
 
     @Test
@@ -47,6 +53,20 @@ class GraalPySharedEngineSentinelTest {
             assertDoesNotThrow(() -> {
                 second.eval("python", CREATE_SENTINEL);
             }, "Sentinel assignment with a shared engine");
+        }
+    }
+
+    @Test
+    void permitsSentinelMetaclassAssignmentInMicronautContext() throws Exception {
+        Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader());
+        try {
+            assertDoesNotThrow(() -> {
+                context.eval("python", CREATE_SENTINEL);
+            }, "Sentinel assignment in Micronaut's GraalPy context");
+        } finally {
+            PythonContextRuntime.setReuseContext(false);
+            PythonContextRuntime.resetContext();
+            context.close();
         }
     }
 }
