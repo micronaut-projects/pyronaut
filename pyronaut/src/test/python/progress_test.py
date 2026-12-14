@@ -77,6 +77,9 @@ def render(output, cols=80):
 
 class ProgressTest(unittest.TestCase):
     def setUp(self):
+        vt_patcher = patch.object(progress, "_enable_windows_vt", return_value=True)
+        vt_patcher.start()
+        self.addCleanup(vt_patcher.stop)
         self.console = progress.Console()
 
     def test_non_interactive_output_is_plain_and_deterministic(self):
