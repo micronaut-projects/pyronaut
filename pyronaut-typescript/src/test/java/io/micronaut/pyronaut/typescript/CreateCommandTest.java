@@ -552,6 +552,36 @@ class CreateCommandTest {
     }
 
     @Test
+    void anOverrideThatRefersToTheCommandUnderItsOlderNameRefersToItUnderItsName() {
+        String written = """
+            {
+              "overrides": {
+                "@micronaut/cli": "$@micronaut/cli",
+                "some-tool": { "@micronaut/cli": "$@micronaut/cli", "other": "\\u0024@micronaut/cli" },
+                "kept": "@micronaut/cli",
+                "$@micronaut/cli": "1.0.0"
+              },
+              "devDependencies": { "@micronaut/cli": "0.0.1" }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", null);
+        assertEquals("""
+            {
+              "overrides": {
+                "@micronaut/cli": "$@micronaut-projects/cli",
+                "some-tool": { "@micronaut/cli": "$@micronaut-projects/cli", "other": "$@micronaut-projects/cli" },
+                "kept": "@micronaut/cli",
+                "$@micronaut/cli": "1.0.0"
+              },
+              "devDependencies": { "@micronaut-projects/cli": "0.3.0" }
+            }
+            """, aligned);
+        // where the project keeps the older name beside the newer one, what refers to it stays
+        String both = "{\"overrides\": {\"x\": \"$@micronaut/cli\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}";
+        assertEquals(both.replace("0.0.2", "0.3.0"), CreateCommand.align(both, "0.3.0", null));
+    }
+
+    @Test
     void onlyTheDependencyOnTheCommandIsAlignedAndAnOverrideThatRefersToItIsKept() {
         String written = """
             {

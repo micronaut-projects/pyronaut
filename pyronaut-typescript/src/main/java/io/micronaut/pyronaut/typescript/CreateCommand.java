@@ -78,6 +78,9 @@ final class CreateCommand {
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
     private static final String CLI_KEY = "\"@micronaut-projects/cli\"";
     private static final String LEGACY_CLI_KEY = "\"@micronaut/cli\"";
+    // what refers in overrides to the version the project depends on under each name
+    private static final String CLI_REFERENCE = "\"$@micronaut-projects/cli\"";
+    private static final String LEGACY_CLI_REFERENCE = "$@micronaut/cli";
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
@@ -680,10 +683,48 @@ final class CreateCommand {
             return text;
         }
         String entry = chosen.group(1);
-        if (entry.startsWith(LEGACY_CLI_KEY)) {
+        boolean renamed = entry.startsWith(LEGACY_CLI_KEY);
+        if (renamed) {
             entry = CLI_KEY + entry.substring(LEGACY_CLI_KEY.length());
         }
-        return text.substring(0, chosen.start(1)) + entry + version + text.substring(chosen.end(2));
+        String aligned = text.substring(0, chosen.start(1)) + entry + version + text.substring(chosen.end(2));
+        return renamed ? withRenamedReferences(aligned) : aligned;
+    }
+
+    // The text with what refers in overrides to the version of the command under its older name, at any depth,
+    // referring to it under the name it was renamed to: npm resolves "$@micronaut/cli" to the version the project
+    // depends on under that name, and with none it cannot apply the override
+    private static String withRenamedReferences(String text) {
+        int[] span = objectOfKey(text, "overrides");
+        if (span.length == 0) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.substring(0, span[0]));
+        int at = span[0];
+        while (at < span[1]) {
+            char c = text.charAt(at);
+            int end = c == '"' ? stringEnd(text, at) : -1;
+            if (end < 0 || end >= span[1]) {
+                out.append(c);
+                at++;
+                continue;
+            }
+            String token = text.substring(at, end + 1);
+            int next = skipWhitespace(text, end + 1);
+            boolean value = next >= text.length() || text.charAt(next) != ':';
+            out.append(value && LEGACY_CLI_REFERENCE.equals(decoded(token)) ? CLI_REFERENCE : token);
+            at = end + 1;
+        }
+        return out.append(text.substring(span[1])).toString();
+    }
+
+    // What a string of JSON, quotes included, holds once its escapes are read; null where it is no string
+    private static String decoded(String token) {
+        try {
+            return Json.parse(token) instanceof String string ? string : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     // The text with the version the pattern finds first replaced, where it is older than the given one
