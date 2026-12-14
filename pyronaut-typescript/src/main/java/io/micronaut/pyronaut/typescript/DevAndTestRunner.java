@@ -122,16 +122,18 @@ final class DevAndTestRunner {
             }
         }
         try {
-            return applicationTests(project, libraries, options, jvm, testResources, selected, needed, pageTests);
+            return applicationTests(project, libraries, options, jvm, testResources, selected, needed, pageTests, pageRun);
         } finally {
             pageRun.stop();
         }
     }
 
     // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
-    // and these did not
+    // and these did not. Under --watch the tests of the pages run beside them, and where Vitest ends with a failure
+    // of its own, as a configuration it cannot load, the launcher is ended and the command fails with it.
     private static int applicationTests(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, TestResourcesManager testResources,
-                                        List<String> selected, List<String> needed, int pageTests) throws IOException, InterruptedException {
+                                        List<String> selected, List<String> needed, int pageTests, FrontEndRunner.PageTests pageRun)
+        throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         List<Path> testClasspath = DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "test"),
             DependencySync.classpath(project, libraries, BUILD));
@@ -149,7 +151,7 @@ final class DevAndTestRunner {
         TestSources.write(sources, project);
         List<String> properties = testProperties(project, options, sources);
         properties.addAll(testResources.properties(project, libraries, jvm));
-        Step watching = options.watch() ? testsWatcher(project, sources, needed) : null;
+        Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(project, sources, needed)) : null;
         int ended = withCoverage(project, options, properties,
             () -> develop(project, libraries, options, jvm, directory, launcher(project, options, jvm, classpath, properties, manifest), watching, configured));
         // the tests of the pages failed and those of the application did not: the command failed
@@ -234,10 +236,28 @@ final class DevAndTestRunner {
             TestSources.write(sources, project);
             long state = sourcesState(roots);
             if (state == seen[0]) {
-                return false;
+                return null;
             }
             seen[0] = state;
-            return !Set.copyOf(project.testPackages()).equals(started);
+            if (Set.copyOf(project.testPackages()).equals(started)) {
+                return null;
+            }
+            System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+            return RESTART;
+        };
+    }
+
+    // What is watched beside the tests of the application: the tests of the pages, which watch until the command
+    // ends, and whose end with a failure ends the run with their status
+    static Step whilePagesTested(FrontEndRunner.PageTests pageRun, Step tests) {
+        return () -> {
+            Integer pages = pageRun.endedByItself();
+            if (pages != null && pages != 0) {
+                System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
+                // a status of Vitest is none of those the launcher is started again for
+                return pages == RESTART || pages == RELAUNCH ? 1 : pages;
+            }
+            return tests.run();
         };
     }
 
@@ -335,6 +355,9 @@ final class DevAndTestRunner {
             if (ended == Ended.RESTART) {
                 return RESTART;
             }
+            if (ended == Ended.STOPPED) {
+                return watched.stoppedWith;
+            }
             if (ended == Ended.LIBRARY || ended == Ended.RECOMPILE) {
                 // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
@@ -367,9 +390,13 @@ final class DevAndTestRunner {
     // project changed and compiled, the configuration switches other options of the processors on, or the project
     // file or the .env file changed
     static Ended watchOnce(Watching watching, Watched watched, Step whileRunning) throws IOException, InterruptedException {
-        if (whileRunning != null && whileRunning.run()) {
-            System.err.println("[micronaut] the tests import other npm packages: reading them and starting again");
-            return Ended.RESTART;
+        Integer step = whileRunning == null ? null : whileRunning.run();
+        if (step != null) {
+            if (step == RESTART) {
+                return Ended.RESTART;
+            }
+            watched.stoppedWith = step;
+            return Ended.STOPPED;
         }
         String libraryNow = watching.libraries().written();
         boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
@@ -600,9 +627,10 @@ final class DevAndTestRunner {
     @FunctionalInterface
     interface Step {
         /**
-         * @return whether the launcher is to start again
+         * @return null while the launcher runs on, RESTART where it is to start again, or the status the run ends
+         *     with where it is to end
          */
-        boolean run() throws IOException;
+        Integer run() throws IOException;
     }
 
     /**
@@ -616,14 +644,15 @@ final class DevAndTestRunner {
     }
 
     // How the launcher of development mode ended, or that it runs on: by itself, to start again with what the
-    // project file or the .env file says, to start again with a library that was compiled, or to compile the
-    // sources again with other options
+    // project file or the .env file says, to start again with a library that was compiled, to compile the
+    // sources again with other options, or ended for what ran beside it, with the status of that
     enum Ended {
         RUNNING,
         EXITED,
         RESTART,
         LIBRARY,
-        RECOMPILE
+        RECOMPILE,
+        STOPPED
     }
 
     /**
@@ -648,6 +677,8 @@ final class DevAndTestRunner {
         private long envWritten;
         private String libraryFiles;
         private String configured;
+        // the status the run ends with where what ran beside the launcher ended it
+        private int stoppedWith;
 
         Watched(Path projectFile, Path envFile, String configured, List<String> processorOptions) {
             this.projectFile = projectFile;

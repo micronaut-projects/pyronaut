@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Type-checks, bundles, watches, and tests front-end pages configured under {@code "web"}.
@@ -92,8 +93,9 @@ final class FrontEndRunner {
 
     // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
     // taken away is no part of the application any more, and neither is what a bundle wrote beside it before and
-    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first: what was
-    // written before stays where a bundle fails.
+    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first, into a
+    // directory of this run's own that another command bundling at the same time does not touch: what was written
+    // before stays where a bundle fails.
     private static int bundled(Project project, JvmCommand jvm, Path web, boolean development, boolean lenient)
         throws IOException, InterruptedException {
         int failed = 0;
@@ -106,8 +108,7 @@ final class FrontEndRunner {
             if (entry == null) {
                 FrontEnd.replaceOutputs(project.webOutput(), output, null, record);
             } else {
-                Path staged = project.state().resolve("web-staging").resolve(name);
-                JvmCommand.deleteRecursively(staged);
+                Path staged = Files.createTempDirectory(Files.createDirectories(project.state().resolve("web-staging")), name + "-");
                 try {
                     status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
                     if (status == 0) {
@@ -224,7 +225,7 @@ final class FrontEndRunner {
             if (!ownsInput) {
                 process.process().getOutputStream().close();
             }
-            PageTests run = new PageTests(0, process, application, () -> jvm.timed("tests of the pages", started));
+            PageTests run = PageTests.running(process, application, () -> jvm.timed("tests of the pages", started));
             application = null;
             return run;
         } finally {
@@ -257,9 +258,9 @@ final class FrontEndRunner {
         command.addAll(JvmCommand.applicationOptions(project, options));
         command.addAll(testResources.properties(project, libraries, jvm));
         command.add("-Dmicronaut.environments=test");
-        Path log = project.state().resolve("test").resolve("pages-application.log");
-        Files.createDirectories(log.getParent());
-        Path address = log.resolveSibling("pages-application.address");
+        Path launch = pageApplicationDirectory(project.state().resolve("test"));
+        Path log = launch.resolve("application.log");
+        Path address = launch.resolve("application.address");
         command.addAll(ApplicationStart.reportingAddress(address));
         command.add(Project.MAIN_CLASS);
         if (System.getenv("MICRONAUT_TRACE") != null) {
@@ -278,6 +279,33 @@ final class FrontEndRunner {
             + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
         ApplicationStart.tail(log, 30).forEach(System.err::println);
         return null;
+    }
+
+    /**
+     * A directory of this command's own for the address the application for the tests of the pages writes, and what
+     * it logs, which another run of the tests at the same time neither reads nor writes. It stays after the command,
+     * for what was logged, until a later run finds the command that made it ended.
+     *
+     * @param tests the directory of the state of the tests
+     * @return the directory, made empty
+     * @throws IOException if it cannot be made, or one of an ended command cannot be removed
+     */
+    static Path pageApplicationDirectory(Path tests) throws IOException {
+        Files.createDirectories(tests);
+        String prefix = "pages-application-";
+        try (Stream<Path> found = Files.list(tests)) {
+            for (Path other : found.filter(path -> path.getFileName().toString().startsWith(prefix)).toList()) {
+                String pid = other.getFileName().toString().substring(prefix.length());
+                boolean running = !pid.isEmpty() && pid.chars().allMatch(Character::isDigit)
+                    && ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false);
+                if (!running) {
+                    JvmCommand.deleteRecursively(other);
+                }
+            }
+        }
+        Path own = tests.resolve(prefix + ProcessHandle.current().pid());
+        JvmCommand.deleteRecursively(own);
+        return Files.createDirectories(own);
     }
 
     /**
@@ -320,11 +348,23 @@ final class FrontEndRunner {
             return new PageTests(status, null, null, () -> { });
         }
 
+        static PageTests running(ManagedProcess tests, ManagedProcess application, Runnable ended) {
+            return new PageTests(0, tests, application, ended);
+        }
+
         /**
          * @return whether nothing runs, and the status says why
          */
         boolean failedToStart() {
             return tests == null && status != 0;
+        }
+
+        /**
+         * @return the status of the tests where they ended by themselves, which under --watch they do only where
+         *     Vitest fails; null while they run, and where they were stopped or never ran
+         */
+        Integer endedByItself() {
+            return tests == null || stopped || tests.process().isAlive() ? null : tests.exitValue();
         }
 
         /**

@@ -23,7 +23,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -270,6 +274,52 @@ class FrontEndTest {
         Path web = directory.resolve("web");
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit"), FrontEnd.check(tsc, web, false));
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit", "--watch", "--preserveWatchOutput"), FrontEnd.check(tsc, web, true));
+    }
+
+    @Test
+    void whatEsbuildWroteAsItWatchedGoesWithTheNextBundleAndBundlesArePublishedOneAtATime() throws Exception {
+        Path root = directory.resolve("out");
+        Path output = root.resolve("static/client.js");
+        Path record = directory.resolve("outputs/client.txt");
+        Path other = Files.writeString(Files.createDirectories(root.resolve("views")).resolve("ssr-components.mjs"), "server");
+        Path staged = Files.createDirectories(directory.resolve("staged"));
+        Files.writeString(staged.resolve("client.js"), "one");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+
+        // esbuild, watching, wrote the stylesheet of an import since taken away beside the bundle, which no record has
+        Files.writeString(root.resolve("static/client.css"), "body {}");
+        Files.writeString(staged.resolve("client.js"), "two");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        assertFalse(Files.exists(root.resolve("static/client.css")));
+        assertEquals(List.of("static/client.js"), Files.readAllLines(record));
+        assertEquals("server", Files.readString(other));
+
+        // commands that bundle at the same time, each into a staging directory of its own, publish one after the
+        // other: what is there is what one of them wrote, and the record is of it
+        ExecutorService commands = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<?>> published = new ArrayList<>();
+            for (int run = 0; run < 16; run++) {
+                int number = run;
+                published.add(commands.submit(() -> {
+                    Path own = Files.createTempDirectory(directory, "staged-");
+                    Files.writeString(own.resolve("client.js"), Integer.toString(number));
+                    if (number % 2 == 1) {
+                        Files.writeString(own.resolve("client.css"), "body {}");
+                    }
+                    FrontEnd.replaceOutputs(root, output, own, record);
+                    return null;
+                }));
+            }
+            for (Future<?> run : published) {
+                run.get();
+            }
+        } finally {
+            commands.shutdownNow();
+        }
+        boolean styled = Integer.parseInt(Files.readString(output)) % 2 == 1;
+        assertEquals(styled, Files.exists(root.resolve("static/client.css")));
+        assertEquals(styled ? List.of("static/client.css", "static/client.js") : List.of("static/client.js"), Files.readAllLines(record));
     }
 
     @Test
