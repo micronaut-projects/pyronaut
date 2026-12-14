@@ -444,8 +444,10 @@ final class BuildCommand {
 
     private static Path imageResources(Project project, List<Path> classpath, List<Path> libraryJars) throws IOException {
         Set<String> resources = new TreeSet<>(jarResourceNames(libraryJars));
-        resources.addAll(resourceFiles(classpath).keySet());
-        Logged logged = logged(classpath, project.directory());
+        // the directories of the class path are walked once, for the resources and for what Logback reads of them
+        Map<String, Path> named = resourceFiles(classpath);
+        resources.addAll(named.keySet());
+        Logged logged = logged(classpath, named, project.directory());
         // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
         resources.addAll(logged.resources());
         Path directory = project.state().resolve("native").resolve("resources");
@@ -485,7 +487,11 @@ final class BuildCommand {
      *     than a configuration can be
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
-        Map<String, Path> named = resourceFiles(classpath);
+        return logged(classpath, resourceFiles(classpath), directory);
+    }
+
+    // As above, with the resources of the directories of the class path already read
+    private static Logged logged(List<Path> classpath, Map<String, Path> named, Path directory) throws IOException {
         // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
         // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
         // configurations the class path has; another is read beside it for what it needs only where it can be, and
