@@ -722,7 +722,7 @@ final class CreateCommand {
     private static String decoded(String token) {
         try {
             return Json.parse(token) instanceof String string ? string : null;
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }
