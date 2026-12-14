@@ -36,7 +36,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.ServerSocket;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -1721,15 +1720,10 @@ public final class MicronautMain {
         Process application = null;
         Map<String, String> environment = new LinkedHashMap<>();
         if (FrontEnd.needsApplication(web, selected, List.of())) {
-            int port;
-            try (ServerSocket free = new ServerSocket(0)) {
-                port = free.getLocalPort();
-            }
-            application = pageApplication(port);
+            application = pageApplication(environment);
             if (application == null) {
                 return PageTestRun.done(1);
             }
-            environment.put(FrontEnd.APPLICATION_URL, "http://localhost:" + port);
             timed("application for the tests of the pages", started);
         }
         try {
@@ -1769,9 +1763,10 @@ public final class MicronautMain {
     }
 
     // The application as a test of a page calls it: compiled as a build compiles it, and started in its test
-    // environment on a port that is free, with its test resources. What it logs is kept in a file, and shown where
-    // it does not start. Null where it does not compile or does not start.
-    private Process pageApplication(int port) throws IOException, InterruptedException {
+    // environment on a port it chooses, with its test resources; its URL, which it reports once it listens, is put
+    // in the environment of the tests. What it logs is kept in a file, and shown where it does not start. Null where
+    // it does not compile or does not start.
+    private Process pageApplication(Map<String, String> environment) throws IOException, InterruptedException {
         int status = compile("main", project.sources(), classpath(RUNTIME), true);
         if (status == 0) {
             status = npmModules("main", project.npmDependencies(), project.npmDependencies());
@@ -1791,10 +1786,11 @@ public final class MicronautMain {
         command.addAll(applicationOptions());
         command.addAll(testResources());
         command.add("-Dmicronaut.environments=test");
-        command.add("-Dmicronaut.server.port=" + port);
-        command.add(Project.MAIN_CLASS);
         Path log = project.state().resolve("test").resolve("pages-application.log");
         Files.createDirectories(log.getParent());
+        Path address = log.resolveSibling("pages-application.address");
+        command.addAll(ApplicationStart.reportingAddress(address));
+        command.add(Project.MAIN_CLASS);
         trace(command);
         ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
         DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
@@ -1802,13 +1798,14 @@ public final class MicronautMain {
             + project.directory().relativize(log));
         Process application = builder.start();
         Runtime.getRuntime().addShutdownHook(new Thread(application::destroy, "micronaut-page-application"));
-        Optional<String> failed = ApplicationStart.await(application, port, log, Duration.ofSeconds(120));
-        if (failed.isEmpty()) {
+        ApplicationStart.Outcome started = ApplicationStart.await(application, address, log, Duration.ofSeconds(120));
+        if (started.hasStarted()) {
+            environment.put(FrontEnd.APPLICATION_URL, started.url());
             return application;
         }
         application.destroy();
         application.waitFor();
-        System.err.println(LOG_PREFIX + "The application did not start for the tests of the pages: " + failed.get()
+        System.err.println(LOG_PREFIX + "The application did not start for the tests of the pages: " + started.failure()
             + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
         ApplicationStart.tail(log, 30).forEach(System.err::println);
         return null;

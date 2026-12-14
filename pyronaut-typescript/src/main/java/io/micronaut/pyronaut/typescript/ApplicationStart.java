@@ -17,10 +17,8 @@ package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.UnknownHostException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharsetDecoder;
@@ -30,16 +28,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 /**
  * Waits for an application that was started in a process of its own, with what it logs written to a file, to listen
- * on its port. It has not started where its process ended, or where its {@code main} method failed: a JVM whose
- * {@code main} method threw goes on running while threads that are not daemons do, as those of the event loops of a
- * context that is left as its failed start left it, and the application then never listens.
+ * on its port. The application chooses a free port itself and writes the address of its server to a file once it
+ * listens, which is how it is known to listen: a port that was free when it was looked for may be taken by another
+ * process before the application binds it, and that process would answer a probe of it. It has not started where its
+ * process ended, or where its {@code main} method failed: a JVM whose {@code main} method threw goes on running while
+ * threads that are not daemons do, as those of the event loops of a context that is left as its failed start left
+ * it, and the application then never listens.
  */
 final class ApplicationStart {
 
@@ -48,38 +46,104 @@ final class ApplicationStart {
      */
     static final String MAIN_FAILED = "Exception in thread \"main\"";
 
+    /**
+     * The property that names the file the application writes the address of its server to once it listens, as
+     * {@code TypeScriptApplication.SERVER_ADDRESS_FILE} of Micronaut Core names it.
+     */
+    static final String SERVER_ADDRESS_FILE = "micronaut.typescript.server-address-file";
+
     private static final long POLL_MILLIS = 100;
-    private static final int CONNECT_MILLIS = 200;
     private static final int TAIL_BYTES = 65_536;
 
     private ApplicationStart() {
     }
 
     /**
+     * @param addressFile the file the application is to write the address of its server to
+     * @return the options of the JVM that have the application listen on a port it chooses and write its address to
+     *     the file, which is deleted here so that the address of an application that ran before is not read
+     * @throws IOException if the file cannot be deleted or its directory not created
+     */
+    static List<String> reportingAddress(Path addressFile) throws IOException {
+        Files.deleteIfExists(addressFile);
+        Files.createDirectories(addressFile.toAbsolutePath().getParent());
+        return List.of("-Dmicronaut.server.port=-1", "-D" + SERVER_ADDRESS_FILE + "=" + addressFile.toAbsolutePath());
+    }
+
+    /**
      * @param application the process of the application
-     * @param port the port it listens on once it started
+     * @param addressFile the file it writes the address of its server to once it listens
      * @param log the file the process writes what it logs to
      * @param timeout how long it may take
-     * @return why it did not start, and nothing where it listens
+     * @return the URL it is called at where it listens, and why it did not start where it does not
      * @throws InterruptedException if the thread is interrupted while it waits
      */
-    static Optional<String> await(Process application, int port, Path log, Duration timeout) throws InterruptedException {
+    static Outcome await(Process application, Path addressFile, Path log, Duration timeout) throws InterruptedException {
         long start = System.nanoTime();
         long limitNanos = Math.max(0L, timeout.toNanos());
         LogScan scan = new LogScan(log);
         while (System.nanoTime() - start < limitNanos) {
             if (!application.isAlive()) {
-                return Optional.of("it ended with the exit status " + application.exitValue());
+                return Outcome.failed("it ended with the exit status " + application.exitValue());
             }
             if (scan.found(MAIN_FAILED)) {
-                return Optional.of("its main method failed");
+                return Outcome.failed("its main method failed");
             }
-            if (isListening(port)) {
-                return Optional.empty();
+            Outcome reported = reported(addressFile);
+            if (reported != null) {
+                return reported;
             }
             Thread.sleep(POLL_MILLIS);
         }
-        return Optional.of("it did not listen on port " + port + " within " + timeout.toSeconds() + " s");
+        return Outcome.failed("it did not report the address it listens on within " + timeout.toSeconds() + " s");
+    }
+
+    // What the application wrote of its address, as the URL it is called at on this machine: the host it names may
+    // be one only it knows by that name, so only its scheme and port are taken. Null where it wrote none yet.
+    private static Outcome reported(Path addressFile) {
+        String text;
+        try {
+            if (!Files.isRegularFile(addressFile)) {
+                return null;
+            }
+            text = Files.readString(addressFile, StandardCharsets.UTF_8).strip();
+        } catch (IOException e) {
+            // it is moved into place whole: one that cannot be read yet is read again
+            return null;
+        }
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            URI address = new URI(text);
+            if (address.getScheme() != null && address.getPort() > 0) {
+                return Outcome.started(address.getScheme() + "://localhost:" + address.getPort());
+            }
+        } catch (URISyntaxException e) {
+            // said below
+        }
+        return Outcome.failed("it reported an address with no port, " + text);
+    }
+
+    /**
+     * How the start of an application ended.
+     *
+     * @param url     the URL it is called at, where it started
+     * @param failure why it did not start, where it did not
+     */
+    record Outcome(String url, String failure) {
+
+        static Outcome started(String url) {
+            return new Outcome(url, null);
+        }
+
+        static Outcome failed(String failure) {
+            return new Outcome(null, failure);
+        }
+
+        boolean hasStarted() {
+            return url != null;
+        }
     }
 
     /**
@@ -109,33 +173,6 @@ final class ApplicationStart {
         } catch (IOException e) {
             return List.of("(" + log + " could not be read: " + e.getMessage() + ")");
         }
-    }
-
-    static boolean isListening(int port) {
-        Set<InetAddress> addresses = new LinkedHashSet<>();
-        try {
-            for (InetAddress address : InetAddress.getAllByName("localhost")) {
-                addresses.add(address);
-            }
-        } catch (UnknownHostException ignored) {
-            // Fall through to explicit IPv4/IPv6 loopback probes.
-        }
-        for (String loopback : new String[] {"127.0.0.1", "::1"}) {
-            try {
-                addresses.add(InetAddress.getByName(loopback));
-            } catch (UnknownHostException ignored) {
-                // IPv4 or IPv6 stack unavailable on this host.
-            }
-        }
-        for (InetAddress address : addresses) {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress(address, port), CONNECT_MILLIS);
-                return true;
-            } catch (IOException ignored) {
-                // Try the remaining loopback family.
-            }
-        }
-        return false;
     }
 
     /**
