@@ -126,27 +126,6 @@ final class ApplicationStart {
     }
 
     /**
-     * How the start of an application ended.
-     *
-     * @param url     the URL it is called at, where it started
-     * @param failure why it did not start, where it did not
-     */
-    record Outcome(String url, String failure) {
-
-        static Outcome started(String url) {
-            return new Outcome(url, null);
-        }
-
-        static Outcome failed(String failure) {
-            return new Outcome(null, failure);
-        }
-
-        boolean hasStarted() {
-            return url != null;
-        }
-    }
-
-    /**
      * @param log   the file an application writes what it logs to
      * @param lines how many of its last lines
      * @return its last lines, read from no more than its last {@value #TAIL_BYTES} bytes and with what is no UTF-8
@@ -245,6 +224,27 @@ final class ApplicationStart {
                 // the file is read again on the next poll
                 return false;
             }
+        }
+    }
+
+    /**
+     * How the start of an application ended.
+     *
+     * @param url     the URL it is called at, where it started
+     * @param failure why it did not start, where it did not
+     */
+    record Outcome(String url, String failure) {
+
+        static Outcome started(String url) {
+            return new Outcome(url, null);
+        }
+
+        static Outcome failed(String failure) {
+            return new Outcome(null, failure);
+        }
+
+        boolean hasStarted() {
+            return url != null;
         }
     }
 }
