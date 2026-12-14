@@ -411,11 +411,11 @@ final class CreateCommand {
         String devDependencies = minimal
             ? """
                 "@micronaut-projects/cli": "%s",
-                "typescript": "7.1.0-beta"
+                "typescript": "7.1.1-rc"
             """.formatted(escapeJson(cliVersion))
             : """
                 "@micronaut-projects/cli": "%s",
-                "typescript": "7.1.0-beta",
+                "typescript": "7.1.1-rc",
                 "vitest": "5.1.0"
             """.formatted(escapeJson(cliVersion));
         String testDependenciesBlock = minimal

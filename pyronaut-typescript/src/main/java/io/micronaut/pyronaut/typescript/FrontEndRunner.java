@@ -16,13 +16,11 @@
 package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Type-checks, bundles, watches, and tests front-end pages configured under {@code "web"}.
@@ -194,15 +192,12 @@ final class FrontEndRunner {
         ManagedProcess application = null;
         String applicationUrl = null;
         if (FrontEnd.needsApplication(web, selected, List.of())) {
-            int port;
-            try (ServerSocket free = new ServerSocket(0)) {
-                port = free.getLocalPort();
-            }
-            application = pageApplication(project, libraries, options, jvm, testResources, mainCompiled, port);
-            if (application == null) {
+            StartedApplication launched = pageApplication(project, libraries, options, jvm, testResources, mainCompiled);
+            if (launched == null) {
                 return PageTests.done(1);
             }
-            applicationUrl = "http://localhost:" + port;
+            application = launched.process();
+            applicationUrl = launched.url();
             jvm.timed("application for the tests of the pages", started);
         }
         try {
@@ -239,8 +234,10 @@ final class FrontEndRunner {
         }
     }
 
-    private static ManagedProcess pageApplication(Project project, Libraries libraries, CliOptions options, JvmCommand jvm,
-                                                  TestResourcesManager testResources, boolean mainCompiled, int port)
+    // The application as a test of a page calls it, started in its test environment on a port it chooses; its URL
+    // is what it reports once it listens. Null where it does not compile or does not start.
+    private static StartedApplication pageApplication(Project project, Libraries libraries, CliOptions options, JvmCommand jvm,
+                                                      TestResourcesManager testResources, boolean mainCompiled)
         throws IOException, InterruptedException {
         int status = mainCompiled ? 0 : TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(),
             DependencySync.classpath(project, libraries, "runtime"), true);
@@ -260,10 +257,11 @@ final class FrontEndRunner {
         command.addAll(JvmCommand.applicationOptions(project, options));
         command.addAll(testResources.properties(project, libraries, jvm));
         command.add("-Dmicronaut.environments=test");
-        command.add("-Dmicronaut.server.port=" + port);
-        command.add(Project.MAIN_CLASS);
         Path log = project.state().resolve("test").resolve("pages-application.log");
         Files.createDirectories(log.getParent());
+        Path address = log.resolveSibling("pages-application.address");
+        command.addAll(ApplicationStart.reportingAddress(address));
+        command.add(Project.MAIN_CLASS);
         if (System.getenv("MICRONAUT_TRACE") != null) {
             System.err.println("[micronaut] " + TestResourcesSession.redactSensitiveArgs(command));
         }
@@ -271,15 +269,24 @@ final class FrontEndRunner {
         JvmCommand.applyDotEnv(builder.environment(), project.directory());
         System.err.println("[micronaut] Starting the application for the tests of the pages, which logs to " + project.directory().relativize(log));
         ManagedProcess managed = ManagedProcess.start(builder, "micronaut-page-application");
-        Optional<String> failed = ApplicationStart.await(managed.process(), port, log, Duration.ofSeconds(120));
-        if (failed.isEmpty()) {
-            return managed;
+        ApplicationStart.Outcome started = ApplicationStart.await(managed.process(), address, log, Duration.ofSeconds(120));
+        if (started.hasStarted()) {
+            return new StartedApplication(managed, started.url());
         }
         managed.stop();
-        System.err.println("[micronaut] The application did not start for the tests of the pages: " + failed.get()
+        System.err.println("[micronaut] The application did not start for the tests of the pages: " + started.failure()
             + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
         ApplicationStart.tail(log, 30).forEach(System.err::println);
         return null;
+    }
+
+    /**
+     * The application the tests of the pages call, and the URL they call it at.
+     *
+     * @param process the process it runs in
+     * @param url     the URL it reported once it listened
+     */
+    private record StartedApplication(ManagedProcess process, String url) {
     }
 
     /**
