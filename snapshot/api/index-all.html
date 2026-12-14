@@ -211,6 +211,14 @@ loadScripts(document, 'script');</script>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/jarbuild/FatJarResult.html#param-applicationEntries"><code>applicationEntries</code></a> record component.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html" class="type-name-link" title="class in io.micronaut.test.pytest">ApplicationGraalPyContextSettings</a> - Class in <a href="io/micronaut/test/pytest/package-summary.html">io.micronaut.test.pytest</a></dt>
+<dd>
+<div class="block">Applies the application's <code>graalpy.context.*</code> settings to the reusable GraalPy context that
+<code>pyronaut test</code> and the dev-mode test runner bootstrap before any application context
+exists.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html#%3Cinit%3E()" class="member-name-link">ApplicationGraalPyContextSettings()</a> - Constructor for class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html" title="class in io.micronaut.test.pytest">ApplicationGraalPyContextSettings</a></dt>
+<dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/test/PyronautTestMain.html#applicationMain(java.nio.file.Path)" class="member-name-link">applicationMain(Path)</a> - Static method in class io.micronaut.pyronaut.test.<a href="io/micronaut/pyronaut/test/PyronautTestMain.html" title="class in io.micronaut.pyronaut.test">PyronautTestMain</a></dt>
 <dd>
 <div class="block">The Python source the reusable GraalPy context evaluates after the generated launcher, as this command chooses it.</div>
@@ -365,6 +373,11 @@ loadScripts(document, 'script');</script>
 <dt><a href="io/micronaut/test/pytest/extension/PytestMicronautExtension.html#bootstrapFixture(java.util.Map,org.graalvm.polyglot.Value,java.lang.String%5B%5D,java.lang.String%5B%5D,java.lang.String%5B%5D,java.util.List,boolean,boolean,boolean,boolean,boolean)" class="member-name-link">bootstrapFixture(Map, Value, String[], String[], String[], List, boolean, boolean, boolean, boolean, boolean)</a> - Static method in class io.micronaut.test.pytest.extension.<a href="io/micronaut/test/pytest/extension/PytestMicronautExtension.html" title="class in io.micronaut.test.pytest.extension">PytestMicronautExtension</a></dt>
 <dd>
 <div class="block">Bootstraps a pytest Micronaut fixture without leaking Java exceptions through GraalPy.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html#bootstrapReusableContext(java.lang.ClassLoader,java.util.Map,java.lang.String)" class="member-name-link">bootstrapReusableContext(ClassLoader, Map, String)</a> - Static method in class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html" title="class in io.micronaut.test.pytest">ApplicationGraalPyContextSettings</a></dt>
+<dd>
+<div class="block">Bootstrap the reusable GraalPy context with the application's <code>graalpy.context.*</code>
+settings.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestEngine.html#BOTH" class="member-name-link">BOTH</a> - Enum constant in enum class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.TestEngine.html" title="enum class in io.micronaut.pyronaut.config.model">PyprojectModel.TestEngine</a></dt>
 <dd>&nbsp;</dd>
@@ -822,6 +835,8 @@ too, each generation's classes defined at runtime.</div>
 <dt><a href="io/micronaut/pyronaut/config/terminal/Glyphs.html#cross()" class="member-name-link">cross()</a> - Method in class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/Glyphs.html" title="class in io.micronaut.pyronaut.config.terminal">Glyphs</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/run/python/PackagedPythonContextCustomizer.html#customize(org.graalvm.polyglot.Context.Builder)" class="member-name-link">customize(Context.Builder)</a> - Method in class io.micronaut.pyronaut.run.python.<a href="io/micronaut/pyronaut/run/python/PackagedPythonContextCustomizer.html" title="class in io.micronaut.pyronaut.run.python">PackagedPythonContextCustomizer</a></dt>
+<dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html#customize(org.graalvm.polyglot.Context.Builder)" class="member-name-link">customize(Context.Builder)</a> - Method in class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html" title="class in io.micronaut.test.pytest">ApplicationGraalPyContextSettings</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/LiveRegion.html#CYAN" class="member-name-link">CYAN</a> - Static variable in class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/LiveRegion.html" title="class in io.micronaut.pyronaut.config.terminal">LiveRegion</a></dt>
 <dd>&nbsp;</dd>
@@ -1918,6 +1933,8 @@ wrapped row breaks the cursor arithmetic used to repaint.</div>
 <dt><a href="io/micronaut/pyronaut/dev/DirectSourceApplicationContextConfigurer.html#getOrder()" class="member-name-link">getOrder()</a> - Method in class io.micronaut.pyronaut.dev.<a href="io/micronaut/pyronaut/dev/DirectSourceApplicationContextConfigurer.html" title="class in io.micronaut.pyronaut.dev">DirectSourceApplicationContextConfigurer</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/imports/PyronautFacades.html#getOrder()" class="member-name-link">getOrder()</a> - Method in class io.micronaut.pyronaut.imports.<a href="io/micronaut/pyronaut/imports/PyronautFacades.html" title="class in io.micronaut.pyronaut.imports">PyronautFacades</a></dt>
+<dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html#getOrder()" class="member-name-link">getOrder()</a> - Method in class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/ApplicationGraalPyContextSettings.html" title="class in io.micronaut.test.pytest">ApplicationGraalPyContextSettings</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/test/pytest/PytestTestDescriptor.html#getPytestNodeId()" class="member-name-link">getPytestNodeId()</a> - Method in class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PytestTestDescriptor.html" title="class in io.micronaut.test.pytest">PytestTestDescriptor</a></dt>
 <dd>&nbsp;</dd>

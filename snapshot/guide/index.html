@@ -5556,6 +5556,48 @@ Because native-extension support remains experimental, test the exact Pydantic, 
 </div>
 </div>
 <div class="sect1">
+<h2 id="packagesWithCExtensions">Packages with C extensions</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Packages such as NumPy, pandas, and <code>pydantic-core</code> ship C extensions: native modules that GraalPy loads through its C API emulation.
+The GraalPy context of a Pyronaut application does not allow native access by default, so importing such a package fails, typically on the first request that reaches the import:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre>ImportError: Cannot run any C extensions because native access is not allowed.</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Before using a package with C extensions, go through this checklist:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Enable native access in <code>config/application.toml</code> (or the configuration file under your resources directory):</p>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[graalpy.context]
+allow-native-access = true</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>allow-all-access = true</code> implies it, and the <code>GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true</code> environment variable sets it without editing the file.</p>
+</div>
+</li>
+<li>
+<p>Run <code>pyronaut doctor</code>. It warns when an installed package ships C extensions and the configuration leaves native access off, and prints the snippet above. <code>pyronaut dev</code>, <code>pyronaut run</code>, and <code>pyronaut test</code> print the same warning before they start the application.</p>
+</li>
+<li>
+<p>Check the context pool. GraalPy loads C extensions in only one context per process, while the context pool creates several, so a C extension imported in a second pooled context fails, often only under concurrent load. Disable the pool or enable native module isolation, as described in <a href="#pooled-c-extensions">C extensions such as NumPy</a>.</p>
+</li>
+<li>
+<p>Run the tests. <code>pyronaut test</code> builds the GraalPy context that collects and runs pytest modules from the same <code>graalpy.context</code> settings, so a test module that imports NumPy needs <code>allow-native-access</code> too. When a route fails in a test, the server error is in <code><em>pyronaut</em>/reports/tests/console.log</code>.</p>
+</li>
+</ol>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_optimise_hot_paths_in_java">Optimise hot paths in Java</h2>
 <div class="sectionbody">
 <div class="paragraph">
@@ -10622,7 +10664,7 @@ Unlike the execution commands it never requires valid setup state, so it can dia
 <p>Threading: the application configuration in <code>config/application.toml</code> (or <code>application.properties</code>) is read the way the runtime reads it. An executor with <code>virtual = true</code> fails the check because GraalPy cannot run Python code on virtual threads, and invalid <code>micronaut.python.pool</code> values fail it. The row reports the effective context pool size, executor overrides, and the deployment mode from <code>[tool.pyronaut.packaging]</code> and <code>[tool.pyronaut.toolchain]</code>. Configuration kept in <code>application.yml</code> is not inspected and produces a warning.</p>
 </li>
 <li>
-<p>Python packages: a smoke test of every package declared in <code>[project].dependencies</code>. A probe runs inside the project <code>.venv</code> (that is, on the GraalPy that the application uses), resolves each distribution, derives its importable modules, and imports them concurrently from as many threads as the configured context pool would use (<code>micronaut.python.pool.size</code>, or twice the CPU count by default, one thread when the pool is disabled). Missing packages fail the check with the exact <code>pip install</code> command; import errors fail it with the first error; the check warns about packages that ship native extensions, using wording for the configured deployment mode (native extensions are experimental on GraalPy and in native images).</p>
+<p>Python packages: a smoke test of every package declared in <code>[project].dependencies</code>. A probe runs inside the project <code>.venv</code> (that is, on the GraalPy that the application uses), resolves each distribution, derives its importable modules, and imports them concurrently from as many threads as the configured context pool would use (<code>micronaut.python.pool.size</code>, or twice the CPU count by default, one thread when the pool is disabled). Missing packages fail the check with the exact <code>pip install</code> command; import errors fail it with the first error; the check warns about packages that ship native extensions, using wording for the configured deployment mode (native extensions are experimental on GraalPy and in native images). When such packages are installed and the application configuration does not set <code>graalpy.context.allow-native-access = true</code> (or <code>allow-all-access</code>), the warning says that importing them fails and prints the configuration snippet that enables native access; see <a href="#packagesWithCExtensions">Packages with C extensions</a>.</p>
 </li>
 <li>
 <p>GraalPy compatibility: each declared package is looked up in the package test results that GraalPy publishes per release at <a href="https://graalpy.org/python-developers/compatibility/" class="bare">https://graalpy.org/python-developers/compatibility/</a>. Packages that fail to install on the project&#8217;s GraalPy release, or pass fewer than 90% of their tests there, produce a warning; the check lists unknown packages as untested. The check reads the release from the <code>.venv</code> interpreter, falling back to the GraalPy bundled with the SDK. Pyronaut caches the CSV below <code>~/.pyronaut/graalpy-compatibility</code> for a week; <code>--offline</code> uses only the cache and never downloads.</p>
