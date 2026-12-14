@@ -80,7 +80,6 @@ class DevAndTestRunnerTest {
 
         // the tests import other npm packages
         assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, () -> DevAndTestRunner.RESTART));
-        assertTrue(err().contains("[micronaut] the tests import other npm packages: reading them and starting again"), this::err);
     }
 
     @Test
@@ -154,6 +153,7 @@ class DevAndTestRunnerTest {
         // a test that is added is one the listener is told of, and the package it imports is read
         Files.writeString(tests.resolve("orders.test.ts"), "import { http } from \"msw\";\n");
         assertEquals(DevAndTestRunner.RESTART, step.run());
+        assertTrue(err().contains("[micronaut] the tests import other npm packages: reading them and starting again"), this::err);
         assertEquals(List.of("books_test=test/books.test.ts", "orders_test=test/orders.test.ts"), Files.readAllLines(sources));
     }
 
