@@ -3,10 +3,15 @@ import org.apache.tools.ant.filters.ReplaceTokens
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
 plugins {
@@ -29,21 +34,42 @@ abstract class GenerateCommandVersionsTask : DefaultTask() {
     @get:Input
     abstract val commandVersion: Property<String>
 
+    // the release of the TypeScript compiler the Micronaut Core above works with, which Core accepts alone
+    @get:Input
+    abstract val typescriptVersion: Property<String>
+
+    // the package.json of a checkout of Core that is built from source, which pins that compiler
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val corePackage: RegularFileProperty
+
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     fun generate() {
+        if (corePackage.isPresent) {
+            val pinnedBy = corePackage.get().asFile
+            @Suppress("UNCHECKED_CAST")
+            val pinned = ((groovy.json.JsonSlurper().parse(pinnedBy) as Map<String, Any?>)["optionalDependencies"] as Map<String, Any?>?)
+                ?.filterKeys { it.startsWith("@typescript/typescript-") }?.values?.toSet().orEmpty()
+            if (pinned != setOf(typescriptVersion.get())) {
+                throw GradleException("pyronaut.typescript.compiler.version is ${typescriptVersion.get()}, and the Micronaut Core at " +
+                    "${pinnedBy.parentFile.parentFile.parentFile} works with the TypeScript compiler $pinned: set it to the release Core pins")
+            }
+        }
         val file = outputDirectory.file("io/micronaut/pyronaut/typescript/CommandVersions.java").get().asFile
         file.parentFile.mkdirs()
         file.writeText(
             "package io.micronaut.pyronaut.typescript;\n\n" +
-                "/** The version of this command, and the versions of Micronaut it was built with. Written by the build. */\n" +
+                "/** The version of this command, the versions of Micronaut it was built with, and the TypeScript compiler that Micronaut works with. Written by the build. */\n" +
                 "final class CommandVersions {\n" +
                 "    static final String COMMAND = \"${commandVersion.get()}\";\n" +
                 "    static final String CORE = \"${coreVersion.get()}\";\n" +
                 "    static final String PLATFORM = \"${platformVersion.get()}\";\n" +
-                "    static final String REACHABILITY_METADATA = \"${metadataVersion.get()}\";\n\n" +
+                "    static final String REACHABILITY_METADATA = \"${metadataVersion.get()}\";\n" +
+                "    static final String TYPESCRIPT = \"${typescriptVersion.get()}\";\n\n" +
                 "    private CommandVersions() {\n    }\n}\n",
             Charsets.UTF_8
         )
@@ -98,6 +124,9 @@ val commandVersions = tasks.register<GenerateCommandVersionsTask>("commandVersio
     platformVersion.set(providers.gradleProperty("pyronaut.micronaut.platform.version"))
     metadataVersion.set(libs.versions.graalvm.reachability.metadata)
     commandVersion.set(npmVersion)
+    typescriptVersion.set(providers.gradleProperty("pyronaut.typescript.compiler.version"))
+    (gradle.extra.properties["pyronaut.micronaut.core.checkout"] as File?)?.resolve(".github/typescript/package.json")
+        ?.takeIf { it.isFile }?.let { corePackage.set(it) }
     outputDirectory.set(layout.buildDirectory.dir("generated/sources/commandVersions"))
 }
 sourceSets.main {

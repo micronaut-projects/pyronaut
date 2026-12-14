@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitResult;
@@ -23,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
@@ -139,7 +142,10 @@ final class FrontEnd {
     /**
      * Puts what esbuild wrote of a bundle in the place of what it wrote of it before: the bundle, and what its entry
      * imports that it writes beside it, as the stylesheet of the CSS it imports. A file that was written before and is
-     * not now, as the stylesheet of an entry that no longer imports CSS, is no part of the application any more.
+     * not now, as the stylesheet of an entry that no longer imports CSS, is no part of the application any more; and
+     * the directory of the bundle is the bundle's own, so a file in it that is not written now goes as well, as one
+     * that esbuild wrote there as it watched the pages, which no record has. Another command that publishes the same
+     * bundle at the same time waits for this one, so that each record is of the files there are.
      *
      * @param root   the directory of the bundles, among the resources of the application
      * @param output the file of the bundle, in the root
@@ -148,7 +154,16 @@ final class FrontEnd {
      * @param record the file the paths that were written are noted in, relative to the root
      * @throws IOException if a file cannot be moved, removed or noted
      */
-    static void replaceOutputs(Path root, Path output, Path staged, Path record) throws IOException {
+    static synchronized void replaceOutputs(Path root, Path output, Path staged, Path record) throws IOException {
+        Files.createDirectories(record.toAbsolutePath().getParent());
+        Path lock = record.resolveSibling(record.getFileName() + ".lock");
+        try (FileChannel channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock _ = channel.lock()) {
+            publish(root, output, staged, record);
+        }
+    }
+
+    private static void publish(Path root, Path output, Path staged, Path record) throws IOException {
         Path normalizedRoot = root.toAbsolutePath().normalize();
         Path directory = normalizedRoot.relativize(output.toAbsolutePath().normalize()).getParent();
         Set<String> written = new TreeSet<>();
@@ -171,6 +186,13 @@ final class FrontEnd {
         }
         // the bundle itself goes where no record of it was kept
         before.add(normalizedRoot.relativize(output.toAbsolutePath().normalize()).toString().replace('\\', '/'));
+        // and what else is in the directory of the bundle, which no other bundle writes into
+        Path own = directory == null ? null : normalizedRoot.resolve(directory);
+        if (own != null && Files.isDirectory(own)) {
+            try (Stream<Path> walk = Files.walk(own)) {
+                walk.filter(Files::isRegularFile).forEach(file -> before.add(normalizedRoot.relativize(file).toString().replace('\\', '/')));
+            }
+        }
         for (String path : before) {
             Path file = normalizedRoot.resolve(path).normalize();
             if (!written.contains(path) && file.startsWith(normalizedRoot) && !file.equals(normalizedRoot)) {

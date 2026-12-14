@@ -77,10 +77,10 @@ class DevAndTestRunnerTest {
     @Test
     void theLauncherRunsOnWhereNothingItIsWatchedForChanged() throws IOException, InterruptedException {
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
-        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, () -> false));
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, () -> null));
 
         // the tests import other npm packages
-        assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, () -> true));
+        assertEquals(Ended.RESTART, DevAndTestRunner.watchOnce(watching, watched, () -> DevAndTestRunner.RESTART));
         assertTrue(err().contains("[micronaut] the tests import other npm packages: reading them and starting again"), this::err);
     }
 
@@ -148,13 +148,13 @@ class DevAndTestRunnerTest {
 
         // the first look reads the tests, and nothing they import is new; a look at tests that are as they were
         // reads nothing
-        assertFalse(step.run());
+        assertNull(step.run());
         assertEquals(List.of("books_test=test/books.test.ts"), Files.readAllLines(sources));
-        assertFalse(step.run());
+        assertNull(step.run());
 
         // a test that is added is one the listener is told of, and the package it imports is read
         Files.writeString(tests.resolve("orders.test.ts"), "import { http } from \"msw\";\n");
-        assertTrue(step.run());
+        assertEquals(DevAndTestRunner.RESTART, step.run());
         assertEquals(List.of("books_test=test/books.test.ts", "orders_test=test/orders.test.ts"), Files.readAllLines(sources));
     }
 

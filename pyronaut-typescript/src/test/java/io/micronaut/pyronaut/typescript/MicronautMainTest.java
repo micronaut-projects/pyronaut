@@ -960,4 +960,52 @@ class MicronautMainTest {
         assertEquals("whole", Files.readString(output.resolve("module.js")));
         assertFalse(Files.exists(output.resolveSibling("npm-modules-main.old.42")));
     }
+
+    @Test
+    void aRunOfTheTestsHasADirectoryOfItsOwnForTheApplicationOfThePages() throws IOException {
+        Path tests = directory.resolve("test");
+        // that of a command that ended goes; that of one that runs, as another run of the tests, stays
+        Path ended = Files.createDirectories(tests.resolve("pages-application-" + Long.MAX_VALUE));
+        long other = ProcessHandle.current().parent().map(ProcessHandle::pid).orElseThrow();
+        Path running = Files.createDirectories(tests.resolve("pages-application-" + other));
+        Files.writeString(running.resolve("application.address"), "http://localhost:1");
+        Path own = FrontEndRunner.pageApplicationDirectory(tests);
+        assertEquals(tests.resolve("pages-application-" + ProcessHandle.current().pid()), own);
+        assertFalse(Files.exists(ended));
+        assertEquals("http://localhost:1", Files.readString(running.resolve("application.address")));
+        // and what this command's own wrote before is gone
+        Files.writeString(own.resolve("application.address"), "http://localhost:2");
+        assertEquals(own, FrontEndRunner.pageApplicationDirectory(tests));
+        assertFalse(Files.exists(own.resolve("application.address")));
+    }
+
+    @Test
+    void vitestThatFailsWhileTheTestsAreWatchedEndsTheRunWithItsStatus() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        int[] polled = {0};
+        DevAndTestRunner.Step tests = () -> {
+            polled[0]++;
+            return null;
+        };
+        // Vitest could not load its configuration, after it started
+        ManagedProcess failed = ManagedProcess.start(new ProcessBuilder(java, "-XX:NoSuchOptionAtAll").redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
+        FrontEndRunner.PageTests run = FrontEndRunner.PageTests.running(failed, null, () -> { });
+        failed.waitFor();
+        assertEquals(1, DevAndTestRunner.whilePagesTested(run, tests).run());
+        assertEquals(0, polled[0]);
+        // stopped by the command, it is no end of the run
+        run.stop();
+        assertNull(DevAndTestRunner.whilePagesTested(run, tests).run());
+        assertEquals(1, polled[0]);
+
+        // nor where it ended without a failure: the tests of the application go on
+        ManagedProcess passed = ManagedProcess.start(new ProcessBuilder(java, "-version").redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
+        FrontEndRunner.PageTests quiet = FrontEndRunner.PageTests.running(passed, null, () -> { });
+        passed.waitFor();
+        assertNull(DevAndTestRunner.whilePagesTested(quiet, tests).run());
+        assertEquals(2, polled[0]);
+        quiet.stop();
+    }
 }

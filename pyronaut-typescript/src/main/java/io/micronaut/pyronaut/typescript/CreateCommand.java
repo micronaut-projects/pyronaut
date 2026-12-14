@@ -83,6 +83,7 @@ final class CreateCommand {
     private static final String LEGACY_CLI_REFERENCE = "$@micronaut/cli";
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final Pattern TYPESCRIPT_VERSION = Pattern.compile("(\"typescript\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern SEMVER = Pattern.compile("(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+([0-9A-Za-z.-]+))?");
     private static final Pattern MILESTONE_OR_RC = Pattern.compile("(M|RC)(\\d*)");
@@ -202,7 +203,7 @@ final class CreateCommand {
             moveContents(generated, directory);
             Path description = directory.resolve(Project.FILE_NAME);
             String written = Files.readString(description, StandardCharsets.UTF_8);
-            String aligned = align(written, ownVersion().orElse(null), CommandVersions.CORE, CommandVersions.PLATFORM);
+            String aligned = align(written, ownVersion().orElse(null), CommandVersions.CORE, CommandVersions.PLATFORM, CommandVersions.TYPESCRIPT);
             if (!aligned.equals(written)) {
                 Files.writeString(description, aligned, StandardCharsets.UTF_8);
             }
@@ -414,13 +415,13 @@ final class CreateCommand {
         String devDependencies = minimal
             ? """
                 "@micronaut-projects/cli": "%s",
-                "typescript": "7.1.1-rc"
-            """.formatted(escapeJson(cliVersion))
+                "typescript": "%s"
+            """.formatted(escapeJson(cliVersion), CommandVersions.TYPESCRIPT)
             : """
                 "@micronaut-projects/cli": "%s",
-                "typescript": "7.1.1-rc",
+                "typescript": "%s",
                 "vitest": "5.1.0"
-            """.formatted(escapeJson(cliVersion));
+            """.formatted(escapeJson(cliVersion), CommandVersions.TYPESCRIPT);
         String testDependenciesBlock = minimal
             ? ""
             : """
@@ -619,7 +620,25 @@ final class CreateCommand {
      * @return the updated {@code package.json}
      */
     static String align(String description, String command, String core, String platform) {
+        return align(description, command, core, platform, null);
+    }
+
+    /**
+     * Aligns as {@link #align(String, String, String, String)} does, and pins the TypeScript compiler of the project
+     * to the release the Micronaut Core of this command works with. Core accepts that release alone, so the one a
+     * release of Launch wrote is replaced whether it is older or newer.
+     *
+     * @param description the {@code package.json}
+     * @param command     the CLI npm version, or null
+     * @param core        the Micronaut Core version, or null
+     * @param platform    the Micronaut Platform version, or null
+     * @param typescript  the release of the TypeScript compiler that Core works with, or null
+     * @return the updated {@code package.json}
+     */
+    static String align(String description, String command, String core, String platform, String typescript) {
         String aligned = command == null ? description : withCommand(description, command);
+        aligned = withCompiler(aligned, "devDependencies", typescript);
+        aligned = withCompiler(aligned, "dependencies", typescript);
         int[] micronaut = objectOfKey(aligned, "micronaut");
         if (micronaut.length == 0) {
             return aligned;
@@ -725,6 +744,24 @@ final class CreateCommand {
         } catch (IllegalArgumentException _) {
             return null;
         }
+    }
+
+    // The package.json with the TypeScript compiler that an object of its dependencies names pinned to the release
+    // given, where it names one: a package of the compiler's own, such as @typescript/typescript-linux-x64, is not it
+    private static String withCompiler(String description, String key, String typescript) {
+        int[] dependencies = typescript == null ? NO_SPAN : objectOfKey(description, key);
+        if (dependencies.length == 0) {
+            return description;
+        }
+        String block = description.substring(dependencies[0], dependencies[1]);
+        String pinned = withVersion(block, TYPESCRIPT_VERSION, typescript);
+        return pinned.equals(block) ? description : description.substring(0, dependencies[0]) + pinned + description.substring(dependencies[1]);
+    }
+
+    // The text with the version the pattern finds first replaced, where the pattern finds one
+    private static String withVersion(String text, Pattern pattern, String version) {
+        Matcher found = pattern.matcher(text);
+        return found.find() ? text.substring(0, found.start(2)) + version + text.substring(found.end(2)) : text;
     }
 
     // The text with the version the pattern finds first replaced, where it is older than the given one
