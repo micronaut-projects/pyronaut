@@ -10832,6 +10832,7 @@ java-version = 25
                     staging / "mn", cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
                 )
 
+    @unittest.skipIf(os.name == "nt", "runs a POSIX shell script as mn")
     def test_create_sdk_runs_the_jvm_distribution_on_the_setup_jdk_without_a_native_mn(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir)
