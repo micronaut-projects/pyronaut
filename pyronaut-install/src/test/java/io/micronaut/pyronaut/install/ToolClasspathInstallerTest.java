@@ -3,12 +3,14 @@ package io.micronaut.pyronaut.install;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class ToolClasspathInstallerTest {
     @Test
@@ -42,7 +45,6 @@ final class ToolClasspathInstallerTest {
 
         Path current = installer.install(null, localRepository, true, false);
 
-        assertTrue(Files.isSymbolicLink(current));
         assertTrue(Files.isRegularFile(current.resolve("tools/pyronaut-run/bin/pyronaut-run")));
         assertArrayEquals(external, Files.readAllBytes(current.resolve("tools/shared/lib/external-1.0.jar")));
         assertArrayEquals(classified, Files.readAllBytes(current.resolve("tools/shared/lib/classified-3.0-tests.jar")));
@@ -92,12 +94,12 @@ final class ToolClasspathInstallerTest {
         );
 
         Path current = installer.install(null, tempDir.resolve("repository"), true, false);
-        Path firstGeneration = Files.readSymbolicLink(current);
+        Path firstGeneration = currentGeneration(current);
         installer.install(null, tempDir.resolve("repository"), true, false);
-        assertEquals(firstGeneration, Files.readSymbolicLink(current));
+        assertEquals(firstGeneration, currentGeneration(current));
         Files.delete(current.resolve("tools/shared/lib/micronaut-pyronaut-run-1.0.jar"));
         installer.install(null, tempDir.resolve("repository"), true, false);
-        Path repairedGeneration = Files.readSymbolicLink(current);
+        Path repairedGeneration = currentGeneration(current);
         assertEquals(firstGeneration, repairedGeneration);
         assertTrue(Files.isRegularFile(current.resolve("tools/shared/lib/micronaut-pyronaut-run-1.0.jar")));
 
@@ -105,18 +107,38 @@ final class ToolClasspathInstallerTest {
         Files.write(corruptTarget, new byte[]{0});
         Path cachedArtifact = current.resolve("tools/shared/lib/micronaut-pyronaut-run-1.0.jar");
         Files.delete(cachedArtifact);
-        Files.createSymbolicLink(cachedArtifact, corruptTarget);
+        Files.copy(corruptTarget, cachedArtifact);
         installer.install(null, tempDir.resolve("repository"), true, false);
-        Path correctedGeneration = Files.readSymbolicLink(current);
+        Path correctedGeneration = currentGeneration(current);
         assertEquals(repairedGeneration, correctedGeneration);
         assertArrayEquals(new byte[]{9, 8, 7}, Files.readAllBytes(cachedArtifact));
 
         installer.install(null, tempDir.resolve("repository"), true, true);
-        assertEquals(correctedGeneration, Files.readSymbolicLink(current));
+        assertEquals(correctedGeneration, currentGeneration(current));
         try (var entries = Files.list(tempDir.resolve("cache/1.2.3"))) {
             assertEquals(java.util.Set.of(".install.lock", "current", firstGeneration.toString()),
                 entries.map(entry -> entry.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
         }
+    }
+
+    @Test
+    void updatesCurrentPointerWithJunctionWhenSymlinkIsDenied(@TempDir Path tempDir) throws Exception {
+        assumeTrue(ToolClasspathInstaller.isWindows(), "Directory junctions are Windows-specific");
+        Path firstLayout = Files.createDirectories(tempDir.resolve("layout-one"));
+        Files.writeString(firstLayout.resolve("probe.txt"), "first layout");
+        Path secondLayout = Files.createDirectories(tempDir.resolve("layout-two"));
+        Files.writeString(secondLayout.resolve("probe.txt"), "second layout");
+        ToolClasspathInstaller.SymbolicLinkCreator deniedSymlink = (link, target) -> {
+            throw new FileSystemException(link.toString(), target.toString(), "symlink privilege unavailable");
+        };
+        Path current = tempDir.resolve("current");
+        ToolClasspathInstaller.updateCurrentLink(tempDir, firstLayout.getFileName(), deniedSymlink);
+        assertEquals("first layout", Files.readString(current.resolve("probe.txt")));
+        ToolClasspathInstaller.updateCurrentLink(tempDir, secondLayout.getFileName(), deniedSymlink);
+
+        assertTrue(Files.isDirectory(current));
+        assertEquals("second layout", Files.readString(current.resolve("probe.txt")));
+        assertEquals(secondLayout.toRealPath(), current.toRealPath());
     }
 
     @Test
@@ -138,9 +160,17 @@ final class ToolClasspathInstallerTest {
 
             Path current = installer.install(null, localRepository, true, false);
 
-            generations.add(Files.readSymbolicLink(current));
-            metadata.add(Files.readString(current.resolve(ToolClasspathInstaller.RUNTIME_PROPERTIES_FILE))
-                .replace(localRepository.toAbsolutePath().normalize().toString(), "<repository>"));
+            generations.add(currentGeneration(current));
+            Properties runtimeProperties = new Properties();
+            try (var input = Files.newInputStream(current.resolve(ToolClasspathInstaller.RUNTIME_PROPERTIES_FILE))) {
+                runtimeProperties.load(input);
+            }
+            runtimeProperties.setProperty("local.repository", "<repository>");
+            Map<String, String> normalizedMetadata = new TreeMap<>();
+            for (String key : runtimeProperties.stringPropertyNames()) {
+                normalizedMetadata.put(key, runtimeProperties.getProperty(key));
+            }
+            metadata.add(normalizedMetadata.toString());
         }
 
         assertEquals(generations.get(0), generations.get(1));
@@ -268,6 +298,7 @@ final class ToolClasspathInstallerTest {
 
         Path localRepository = tempDir.resolve("repository");
         writeArtifact(localRepository, "com.example", "duplicate", "1.0", contents);
+        Path mavenArtifact = localRepository.resolve("com/example/duplicate/1.0/duplicate-1.0.jar");
         writeTool(packagedTools, "pyronaut-run", List.of(
             "maven\tcom.example\tduplicate\t1.0\tjar\t\tduplicate-1.0.jar"
         ));
@@ -280,16 +311,86 @@ final class ToolClasspathInstallerTest {
         );
         Path current = installer.install(null, localRepository, true, false);
         Path cachedArtifact = current.resolve("tools/shared/lib/duplicate-1.0.jar");
-        Path firstGeneration = Files.readSymbolicLink(current);
+        Path firstGeneration = currentGeneration(current);
 
-        assertTrue(Files.isSymbolicLink(cachedArtifact));
-        assertEquals(
-            packagedArtifact.toAbsolutePath().normalize(),
-            cachedArtifact.getParent().resolve(Files.readSymbolicLink(cachedArtifact)).normalize()
-        );
+        assertArrayEquals(contents, Files.readAllBytes(cachedArtifact));
+        if (supportsSymbolicLinks(tempDir)) {
+            assertTrue(Files.isSymbolicLink(cachedArtifact));
+            assertEquals(
+                packagedArtifact.toAbsolutePath().normalize(),
+                cachedArtifact.getParent().resolve(Files.readSymbolicLink(cachedArtifact)).normalize()
+            );
+            assertTrue(Files.isSameFile(packagedArtifact, cachedArtifact));
+            assertFalse(Files.isSameFile(mavenArtifact, cachedArtifact));
+        }
 
         installer.install(null, localRepository, true, false);
-        assertEquals(firstGeneration, Files.readSymbolicLink(current));
+        assertEquals(firstGeneration, currentGeneration(current));
+    }
+
+    @Test
+    void bundledArtifactWinsInCopyFallbackWhenLinksAreDenied(@TempDir Path tempDir) throws Exception {
+        Path packagedTools = packagedTools(tempDir);
+        Path packagedArtifact = packagedTools.resolve("shared/lib/duplicate-1.0.jar");
+        byte[] contents = {1, 2, 3};
+        Files.write(packagedArtifact, contents);
+        java.nio.file.attribute.FileTime bundledTime =
+            java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2020-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(packagedArtifact, bundledTime);
+
+        Path localRepository = tempDir.resolve("repository");
+        writeArtifact(localRepository, "com.example", "duplicate", "1.0", contents);
+        Path mavenArtifact = localRepository.resolve("com/example/duplicate/1.0/duplicate-1.0.jar");
+        Files.setLastModifiedTime(
+            mavenArtifact,
+            java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2022-01-01T00:00:00Z"))
+        );
+        writeTool(packagedTools, "pyronaut-run", List.of(
+            "maven\tcom.example\tduplicate\t1.0\tjar\t\tduplicate-1.0.jar"
+        ));
+        writeTool(packagedTools, "pyronaut-test", List.of(
+            "bundled\tduplicate-1.0.jar"
+        ));
+
+        ToolClasspathInstaller.SymbolicLinkCreator denied = (link, target) -> {
+            throw new FileSystemException(link.toString(), target.toString(), "links unavailable");
+        };
+        Map<Path, Path> copiedSources = new java.util.LinkedHashMap<>();
+        ToolClasspathInstaller.ArtifactLinker copyOnlyLinker = (source, target) -> {
+            copiedSources.put(target.getFileName(), source.toAbsolutePath().normalize());
+            ToolClasspathInstaller.linkOrCopy(source, target, denied, denied);
+        };
+        ToolClasspathInstaller installer = new ToolClasspathInstaller(
+            new MavenClasspathResolver(), packagedTools, tempDir.resolve("cache"), copyOnlyLinker
+        );
+        Path current = installer.install(null, localRepository, true, false);
+        Path cachedArtifact = current.resolve("tools/shared/lib/duplicate-1.0.jar");
+        Path firstGeneration = currentGeneration(current);
+
+        assertFalse(Files.isSymbolicLink(cachedArtifact));
+        assertFalse(Files.isSameFile(packagedArtifact, cachedArtifact));
+        assertFalse(Files.isSameFile(mavenArtifact, cachedArtifact));
+        assertArrayEquals(contents, Files.readAllBytes(cachedArtifact));
+        assertEquals(packagedArtifact.toAbsolutePath().normalize(), copiedSources.get(Path.of("duplicate-1.0.jar")));
+        assertEquals(bundledTime, Files.getLastModifiedTime(cachedArtifact));
+
+        installer.install(null, localRepository, true, false);
+        assertEquals(firstGeneration, currentGeneration(current));
+    }
+
+    private static boolean supportsSymbolicLinks(Path directory) throws Exception {
+        Path target = directory.resolve("symlink-probe-target.txt");
+        Files.writeString(target, "probe");
+        Path link = directory.resolve("symlink-probe.txt");
+        try {
+            Files.createSymbolicLink(link, target);
+            return true;
+        } catch (UnsupportedOperationException | java.io.IOException ignored) {
+            return false;
+        } finally {
+            Files.deleteIfExists(link);
+            Files.deleteIfExists(target);
+        }
     }
 
     @Test
@@ -310,6 +411,10 @@ final class ToolClasspathInstallerTest {
         Files.writeString(tools.resolve(ToolClasspathInstaller.RUNTIME_PROPERTIES_FILE), "sdk.version=1.2.3\n");
         Files.write(tools.resolve("shared/lib/micronaut-pyronaut-run-1.0.jar"), new byte[]{9, 8, 7});
         return tools;
+    }
+
+    private static Path currentGeneration(Path current) throws Exception {
+        return current.toRealPath().getFileName();
     }
 
     private static Path writeTool(Path tools, String command, List<String> descriptorLines) throws Exception {
