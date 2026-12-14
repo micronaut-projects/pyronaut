@@ -558,8 +558,7 @@ class CreateCommandTest {
               "overrides": {
                 "@micronaut/cli": "$@micronaut/cli",
                 "some-tool": { "@micronaut/cli": "$@micronaut/cli", "other": "\\u0024@micronaut/cli" },
-                "kept": "@micronaut/cli",
-                "$@micronaut/cli": "1.0.0"
+                "kept": "@micronaut/cli"
               },
               "devDependencies": { "@micronaut/cli": "0.0.1" }
             }
@@ -570,8 +569,7 @@ class CreateCommandTest {
               "overrides": {
                 "@micronaut/cli": "$@micronaut-projects/cli",
                 "some-tool": { "@micronaut/cli": "$@micronaut-projects/cli", "other": "$@micronaut-projects/cli" },
-                "kept": "@micronaut/cli",
-                "$@micronaut/cli": "1.0.0"
+                "kept": "@micronaut/cli"
               },
               "devDependencies": { "@micronaut-projects/cli": "0.3.0" }
             }
