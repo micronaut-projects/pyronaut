@@ -24,9 +24,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Sequence
 
 # GraalVM logs a module mismatch at error level whenever it opens an AOT cache,
@@ -40,6 +41,8 @@ _WINDOWS = os.name == "nt"
 _MINIMUM_JAVA_MAJOR = 25
 _CLASSPATH_OPTIONS = ("-cp", "-classpath", "--class-path")
 _BATCH_SUFFIXES = (".bat", ".cmd")
+_JAVA_EXECUTABLES = ("java", "java.exe", "javaw", "javaw.exe")
+_WINDOWS_COMMAND_LINE_LIMIT = 32767
 _CREATION_IN_PROGRESS_SECONDS = 600
 _STALE_FILE_SECONDS = 86400
 # Launcher scripts list their class path on one line, relative to APP_HOME:
@@ -135,6 +138,13 @@ class ManagedProcess:
         self._process = process
         self._launch = launch
 
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    def send_signal(self, signal_number: int) -> None:
+        self._process.send_signal(signal_number)
+
     def poll(self) -> int | None:
         code = self._process.poll()
         if code is not None:
@@ -156,6 +166,9 @@ class ManagedProcess:
     def kill(self) -> None:
         self._launch.abandon()
         self._process.kill()
+
+    def abandon(self) -> None:
+        self._launch.abandon()
 
     def __getattr__(self, name: str):
         return getattr(self._process, name)
@@ -410,6 +423,82 @@ def _detached() -> dict[str, object]:
     return {"start_new_session": True}
 
 
+def _windows_command_line_utf16_length(command_line: Sequence[str]) -> int:
+    serialized = subprocess.list2cmdline(command_line)
+    return len(serialized.encode("utf-16-le", errors="surrogatepass")) // 2 + 1
+
+
+def _windows_argfile_encoding() -> str:
+    if os.name == "nt":
+        import ctypes
+        return f"cp{ctypes.windll.kernel32.GetACP()}"
+    return "utf-8"
+
+
+def _can_encode(text: str, encoding: str) -> bool:
+    try:
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _write_java_args_file(entries: Sequence[str], encoding: str) -> Path:
+    lines = [
+        '"' + entry.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
+        for entry in entries
+    ]
+    content = "\n".join(lines) + "\n"
+    actual_encoding = encoding if _can_encode(content, encoding) else "utf-8"
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding=actual_encoding,
+        newline="\n",
+        prefix="pyronaut-aot-",
+        suffix=".args",
+        delete=False,
+    ) as args_file:
+        args_file.write(content)
+    return Path(args_file.name)
+
+
+def _prepare_create_command(command: list[str]) -> tuple[list[str], Path | None]:
+    if sys.platform != "win32" or not command:
+        return command, None
+    executable = PureWindowsPath(command[0]).name.lower()
+    if executable not in _JAVA_EXECUTABLES:
+        return command, None
+    if _windows_command_line_utf16_length(command) <= _WINDOWS_COMMAND_LINE_LIMIT:
+        return command, None
+    encoding = _windows_argfile_encoding()
+    raw_args = command[1:]
+    argfile_entries: list[str] = []
+    preserved_args: list[str] = []
+    index = 0
+    while index < len(raw_args):
+        arg = raw_args[index]
+        if arg in _CLASSPATH_OPTIONS and index + 1 < len(raw_args):
+            cp_value = raw_args[index + 1]
+            if _can_encode(arg, encoding) and _can_encode(cp_value, encoding):
+                argfile_entries.extend((arg, cp_value))
+            else:
+                preserved_args.extend((arg, cp_value))
+            index += 2
+        elif _can_encode(arg, encoding):
+            argfile_entries.append(arg)
+            index += 1
+        else:
+            preserved_args.append(arg)
+            index += 1
+    if argfile_entries and preserved_args:
+        placeholder = [command[0], *preserved_args, f"@{tempfile.gettempdir()}\\pyronaut-aot-00000000.args"]
+        if _windows_command_line_utf16_length(placeholder) <= _WINDOWS_COMMAND_LINE_LIMIT:
+            args_file = _write_java_args_file(argfile_entries, encoding)
+            return [command[0], *preserved_args, f"@{args_file}"], args_file
+    args_file = _write_java_args_file(raw_args, encoding)
+    return [command[0], f"@{args_file}"], args_file
+
+
 def _create(request_file: Path) -> int:
     """Create a cache from a finished training run (the detached helper)."""
     try:
@@ -420,15 +509,17 @@ def _create(request_file: Path) -> int:
     temporary = Path(request["temporary"])
     cache = Path(request["cache"])
     configuration = Path(request["configuration"])
+    args_file: Path | None = None
     try:
+        prepared_command, args_file = _prepare_create_command(command)
         completed = subprocess.run(
-            command,
+            prepared_command,
             check=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             # The CLI runs Windows launcher scripts through the shell as well.
-            shell=Path(command[0]).suffix.lower() in _BATCH_SUFFIXES,
+            shell=Path(prepared_command[0]).suffix.lower() in _BATCH_SUFFIXES,
         )
         created = completed.returncode == 0 and temporary.is_file()
     except OSError:
@@ -447,6 +538,8 @@ def _create(request_file: Path) -> int:
             return 1
         return 0
     finally:
+        if args_file is not None:
+            _remove(args_file)
         _remove(temporary)
         _remove(configuration)
 

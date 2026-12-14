@@ -1043,9 +1043,12 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     }
 
     private static String resolveJavaExecutable() {
-        String javaHome = System.getenv("JAVA_HOME");
+        return resolveJavaExecutable(System.getenv("JAVA_HOME"), isWindows());
+    }
+
+    private static String resolveJavaExecutable(String javaHome, boolean windows) {
         if (javaHome != null && !javaHome.isBlank()) {
-            Path javaBin = Path.of(javaHome).resolve("bin").resolve("java");
+            Path javaBin = Path.of(javaHome).resolve("bin").resolve(windows ? "java.exe" : "java");
             if (Files.isExecutable(javaBin)) {
                 return javaBin.toAbsolutePath().normalize().toString();
             }
@@ -1275,7 +1278,11 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             return;
         }
         var process = managed.process;
-        if (!process.isAlive()) {
+        if (!isWindows() && !process.isAlive()) {
+            return;
+        }
+        if (isWindows()) {
+            shutdownWindowsProcessTree(process);
             return;
         }
         process.destroy();
@@ -1295,9 +1302,36 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             return process.waitFor();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            if (isWindows()) {
+                shutdownWindowsProcessTree(process);
+            } else {
+                process.destroyForcibly();
+            }
             return -1;
         }
+    }
+
+    private static void shutdownWindowsProcessTree(Process process) {
+        List<ProcessHandle> descendants = process.toHandle().descendants().toList();
+        descendants.forEach(ProcessHandle::destroy);
+        process.destroy();
+        try {
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                process.waitFor(3, TimeUnit.SECONDS);
+            } else {
+                descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            }
+        } catch (InterruptedException e) {
+            descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     private void onBackgroundProcessExit(long generation, Process process, String label) {
