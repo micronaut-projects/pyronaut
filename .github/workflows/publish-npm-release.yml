@@ -225,4 +225,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
-        run: gh release upload "${RELEASE_TAG}" dist/*.tgz --clobber --repo "${GITHUB_REPOSITORY}"
+          PUBLISHED: ${{ needs.publish.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${PUBLISHED}" == "success" ]]; then
+            # npm has these bytes, which the publish job checked: they take the place of any the release has
+            gh release upload "${RELEASE_TAG}" dist/*.tgz --clobber --repo "${GITHUB_REPOSITORY}"
+            exit 0
+          fi
+          # nothing was published or checked against npm: an archive the release has stays as it is, which may be the
+          # one npm has, and only one it lacks is attached
+          attached="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+          missing=()
+          for archive in dist/*.tgz; do
+            if ! grep -qxF "$(basename "${archive}")" <<< "${attached}"; then
+              missing+=("${archive}")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "${RELEASE_TAG}" "${missing[@]}" --repo "${GITHUB_REPOSITORY}"
+          else
+            echo "The release has every archive already: none is replaced"
+          fi
