@@ -22,6 +22,8 @@ on:
       - 'buildSrc/**'
       - '.github/workflows/typescript-command*.yml'
   pull_request:
+    # labeled: the cross-platform label, added to an open pull request, builds its commit on every platform
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - master
       - '[0-9]+.[0-9]+.x'
@@ -31,10 +33,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: typescript-command-${{ github.ref }}
+  # another label, for which nothing runs, is in a group of its own: it cancels no build of the pull request
+  group: typescript-command-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'cross-platform' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   packages:
+    # of the labels that are added, only cross-platform asks for a build
+    if: github.event.action != 'labeled' || github.event.label.name == 'cross-platform'
     uses: ./.github/workflows/typescript-command-packages.yml
     secrets:
       GRADLE_ENTERPRISE_ACCESS_KEY: ${{ secrets.GRADLE_ENTERPRISE_ACCESS_KEY }}
