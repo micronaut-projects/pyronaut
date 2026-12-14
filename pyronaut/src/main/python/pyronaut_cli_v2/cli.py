@@ -3613,7 +3613,7 @@ def _run_build(
                 if wheel_exit == SUCCESS:
                     console = _progress_console()
                     console.success(f"Native wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                    console.hint(_wheel_install_hint(python_exec, dist_dir))
+                    console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                     console.hint(f"Native binary staged from: {_display_path(output_binary)}")
                 return wheel_exit
 
@@ -3639,7 +3639,7 @@ def _run_build(
             if exit_code == SUCCESS:
                 console = _progress_console()
                 console.success(f"Wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                console.hint(_wheel_install_hint(python_exec, dist_dir))
+                console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                 console.hint(f"Run the project with: {project_name}")
             return exit_code
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
@@ -3677,11 +3677,17 @@ def _build_wheel(
         exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
         step.failed = exit_code != SUCCESS
         if exit_code == SUCCESS:
-            prefix = _built_wheel_prefix(project_name)
-            built = sorted(dist_dir.glob(f"{prefix}-*.whl"), key=lambda wheel: wheel.stat().st_mtime) if prefix else []
-            if built:
-                step.done_label = f"Built {built[-1].name}"
+            built = _newest_built_wheel(dist_dir, project_name)
+            if built is not None:
+                step.done_label = f"Built {built.name}"
     return exit_code
+
+
+def _newest_built_wheel(dist_dir: Path, project_name: str) -> Path | None:
+    """The wheel the last build wrote for ``project_name`` into ``dist_dir``, or None when there is none."""
+    prefix = _built_wheel_prefix(project_name)
+    built = sorted(dist_dir.glob(f"{prefix}-*.whl"), key=lambda wheel: wheel.stat().st_mtime) if prefix else []
+    return built[-1] if built else None
 
 
 def _python_has_pip(python_exec: str) -> bool:
@@ -3707,15 +3713,29 @@ def _probe_pip(python_exec: str) -> bool:
     return completed.returncode == 0
 
 
-def _wheel_install_hint(python_exec: str, dist_dir: Path) -> str:
-    """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none."""
-    # the directory is quoted for a shell, and the wildcard left outside the quotes so the shell expands it
-    wheels = f"{shlex.quote(_display_path(dist_dir))}/*.whl"
+def _wheel_install_hint(python_exec: str, dist_dir: Path, wheel: Path | None = None) -> str:
+    """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none.
+
+    The wheel the build produced is named, quoted for the platform's shell, so the command copies as it reads
+    on Windows too, where cmd.exe neither strips single quotes nor expands a wildcard. Without one, the
+    directory is quoted and the wildcard left outside the quotes for a POSIX shell to expand.
+    """
+    if wheel is not None:
+        wheels = _shell_quote(_display_path(wheel))
+    else:
+        wheels = f"{_shell_quote(_display_path(dist_dir))}/*.whl"
     if not _python_has_pip(python_exec):
         uv = _find_uv()
         if uv is not None:
-            return f"Install with: uv pip install --python {shlex.quote(python_exec)} {wheels}"
-    return f"Install with: {shlex.quote(python_exec)} -m pip install {wheels}"
+            return f"Install with: uv pip install --python {_shell_quote(python_exec)} {wheels}"
+    return f"Install with: {_shell_quote(python_exec)} -m pip install {wheels}"
+
+
+def _shell_quote(argument: str) -> str:
+    """``argument`` quoted for the shell a user pastes a command into: cmd.exe's double quotes on Windows."""
+    if sys.platform == "win32":
+        return subprocess.list2cmdline([argument])
+    return shlex.quote(argument)
 
 
 def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:

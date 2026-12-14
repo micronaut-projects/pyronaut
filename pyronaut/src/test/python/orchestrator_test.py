@@ -7631,13 +7631,13 @@ additional-test-resources = ["test-fixtures"]
         staging, dist = Path("/tmp/stage"), Path("/tmp/dist")
         with patch.object(cli, "_python_has_pip", return_value=True):
             self.assertEqual(
-                ["python3", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "/tmp/dist", "/tmp/stage"],
+                ["python3", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(dist), str(staging)],
                 cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
             )
         # a uv tool install has no pip in its environment (#519)
         with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
             self.assertEqual(
-                ["/bin/uv", "build", "--wheel", "--python", "python3", "--out-dir", "/tmp/dist", "/tmp/stage"],
+                ["/bin/uv", "build", "--wheel", "--python", "python3", "--out-dir", str(dist), str(staging)],
                 cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
             )
             self.assertIn(
@@ -7696,31 +7696,53 @@ additional-test-resources = ["test-fixtures"]
                 self.assertEqual(1, len(probes))
 
     def test_a_wheel_built_with_uv_is_installed_with_uv(self):
+        quote = cli.shlex.quote
         dist = Path("/tmp/dist")
-        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+        wheel = dist / "demo-1.0-py3-none-any.whl"
+        no_pip = (patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"))
+        with patch.object(cli.sys, "platform", "linux"):
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f"Install with: uv pip install --python /envs/tool/bin/python {quote(str(dist))}/*.whl",
+                    cli._wheel_install_hint("/envs/tool/bin/python", dist),  # noqa: SLF001
+                )
             self.assertEqual(
-                "Install with: uv pip install --python /envs/tool/bin/python /tmp/dist/*.whl",
-                cli._wheel_install_hint("/envs/tool/bin/python", dist),  # noqa: SLF001
+                f"Install with: python3 -m pip install {quote(str(dist))}/*.whl",
+                cli._wheel_install_hint("python3", dist),  # noqa: SLF001
             )
-        self.assertEqual(
-            "Install with: python3 -m pip install /tmp/dist/*.whl",
-            cli._wheel_install_hint("python3", dist),  # noqa: SLF001
-        )
-        # a path with a space is quoted, with the wildcard outside the quotes so the shell still expands it
-        spaced = Path("/tmp/my project/dist")
-        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
-            hint = cli._wheel_install_hint("/envs/my tool/bin/python", spaced)  # noqa: SLF001
-        self.assertEqual(
-            "Install with: uv pip install --python '/envs/my tool/bin/python' '/tmp/my project/dist'/*.whl", hint
-        )
-        self.assertEqual(
-            ["uv", "pip", "install", "--python", "/envs/my tool/bin/python", "/tmp/my project/dist/*.whl"],
-            cli.shlex.split(hint.removeprefix("Install with: ")),
-        )
-        self.assertEqual(
-            "Install with: '/envs/my tool/bin/python' -m pip install '/tmp/my project/dist'/*.whl",
-            cli._wheel_install_hint("/envs/my tool/bin/python", spaced),  # noqa: SLF001
-        )
+            # the wheel the build produced is named, so no shell has to expand a wildcard
+            self.assertEqual(
+                f"Install with: python3 -m pip install {quote(str(wheel))}",
+                cli._wheel_install_hint("python3", dist, wheel),  # noqa: SLF001
+            )
+            # a path with a space is quoted, with the wildcard outside the quotes so the shell still expands it
+            spaced = Path("/tmp/my project/dist")
+            with no_pip[0], no_pip[1]:
+                hint = cli._wheel_install_hint("/envs/my tool/bin/python", spaced)  # noqa: SLF001
+            self.assertEqual(
+                f"Install with: uv pip install --python '/envs/my tool/bin/python' {quote(str(spaced))}/*.whl", hint
+            )
+            self.assertEqual(
+                ["uv", "pip", "install", "--python", "/envs/my tool/bin/python", f"{spaced}/*.whl"],
+                cli.shlex.split(hint.removeprefix("Install with: ")),
+            )
+            self.assertEqual(
+                f"Install with: '/envs/my tool/bin/python' -m pip install {quote(str(spaced))}/*.whl",
+                cli._wheel_install_hint("/envs/my tool/bin/python", spaced),  # noqa: SLF001
+            )
+        # cmd.exe passes single quotes on and expands no wildcard: the wheel is named, in double quotes
+        windows_python = "C:\\Users\\me\\my tools\\python.exe"
+        windows_wheel = Path("/tmp/my project/dist/demo-1.0-py3-none-any.whl")
+        with patch.object(cli.sys, "platform", "win32"):
+            self.assertEqual(
+                f'Install with: "{windows_python}" -m pip install "{windows_wheel}"',
+                cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+            )
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f'Install with: uv pip install --python "{windows_python}" "{windows_wheel}"',
+                    cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+                )
 
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
