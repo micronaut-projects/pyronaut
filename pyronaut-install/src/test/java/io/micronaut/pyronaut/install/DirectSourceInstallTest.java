@@ -209,7 +209,7 @@ final class DirectSourceInstallTest {
         );
         command.projectDir = project;
         command.localRepository = tempDir.resolve("maven-local");
-        command.sources = List.of(Path.of("App.java"), Path.of("AppTest.java"));
+        command.sources = List.of("App.java", "AppTest.java");
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
         assertEquals(List.of(tempDir.resolve("maven-local").toAbsolutePath().normalize()), toolRepositories);
@@ -307,12 +307,12 @@ final class DirectSourceInstallTest {
             }
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain();
-        command.projectDir = project;
-        command.localRepository = localRepository;
-        command.sources = List.of(Path.of("example/*.java"));
-
-        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        int exitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "example/*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), exitCode);
 
         String eclipse = Files.readString(project.resolve(".classpath"));
         assertTrue(eclipse.contains("kind=\"src\" path=\".\""));
@@ -331,12 +331,52 @@ final class DirectSourceInstallTest {
     }
 
     @Test
+    void expandsDotRelativeGlobsThroughCliParser(@TempDir Path tempDir) throws Exception {
+        Path project = tempDir.resolve("dot-glob-project");
+        Path sources = project.resolve("example");
+        Path localRepository = tempDir.resolve("dot-glob-maven-local");
+        Files.createDirectories(sources);
+        writeEmptyPlatformBom(localRepository);
+        Files.writeString(sources.resolve("App.java"), """
+            package example;
+
+            class App {
+            }
+            """);
+        Files.writeString(project.resolve("RootApp.java"), "class RootApp {}\n");
+
+        int subdirExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            java.io.File.separatorChar == '\\' ? ".\\example\\*.java" : "./example/*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), subdirExitCode);
+
+        int dotForwardExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            "./example/*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), dotForwardExitCode);
+
+        int rootDotExitCode = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "--local-repository", localRepository.toString(),
+            "--no-ide-support",
+            java.io.File.separatorChar == '\\' ? ".\\*.java" : "./*.java"
+        );
+        assertEquals(InstallExitCode.SUCCESS.code(), rootDotExitCode);
+    }
+
+    @Test
     void rejectsMixedDirectSourceLanguages(@TempDir Path project) throws Exception {
         Files.writeString(project.resolve("App.java"), "class App {}\n");
         Files.writeString(project.resolve("app.py"), "class App:\n    pass\n");
         PyronautInstallMain command = new PyronautInstallMain();
         command.projectDir = project;
-        command.sources = List.of(Path.of("App.java"), Path.of("app.py"));
+        command.sources = List.of("App.java", "app.py");
 
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), command.call());
         assertFalse(Files.exists(project.resolve(".classpath")));
@@ -347,13 +387,14 @@ final class DirectSourceInstallTest {
     void rejectsMissingSourcesAndDescriptorSourceCombinations(@TempDir Path project) throws Exception {
         PyronautInstallMain missing = new PyronautInstallMain();
         missing.projectDir = project;
-        missing.sources = List.of(Path.of("Missing.java"));
+        missing.sources = List.of("Missing.java");
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), missing.call());
 
-        PyronautInstallMain unmatchedGlob = new PyronautInstallMain();
-        unmatchedGlob.projectDir = project;
-        unmatchedGlob.sources = List.of(Path.of("*.java"));
-        assertEquals(InstallExitCode.CONFIG_ERROR.code(), unmatchedGlob.call());
+        int unmatchedExit = new CommandLine(new PyronautInstallMain()).execute(
+            "--project-dir", project.toString(),
+            "*.java"
+        );
+        assertEquals(InstallExitCode.CONFIG_ERROR.code(), unmatchedExit);
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
@@ -363,7 +404,7 @@ final class DirectSourceInstallTest {
         Files.writeString(project.resolve("App.java"), "class App {}\n");
         PyronautInstallMain combined = new PyronautInstallMain();
         combined.projectDir = project;
-        combined.sources = List.of(Path.of("App.java"));
+        combined.sources = List.of("App.java");
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), combined.call());
         assertFalse(Files.exists(project.resolve(".classpath")));
     }
@@ -385,7 +426,7 @@ final class DirectSourceInstallTest {
         PyronautInstallMain command = new PyronautInstallMain();
         command.projectDir = project;
         command.localRepository = localRepository;
-        command.sources = List.of(Path.of("first"), Path.of("second/Second.java"));
+        command.sources = List.of("first", "second/Second.java");
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -414,7 +455,7 @@ final class DirectSourceInstallTest {
         PyronautInstallMain command = new PyronautInstallMain();
         command.projectDir = project;
         command.localRepository = tempDir.resolve("python-maven-local");
-        command.sources = List.of(Path.of("app.py"));
+        command.sources = List.of("app.py");
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -446,7 +487,7 @@ final class DirectSourceInstallTest {
         command.projectDir = project;
         command.localRepository = localRepository;
         command.offline = true;
-        command.sources = List.of(Path.of("App.java"));
+        command.sources = List.of("App.java");
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
         assertTrue(Files.readString(project.resolve(".classpath")).contains("offline-dependency-1.0.0.jar"));
@@ -469,7 +510,7 @@ final class DirectSourceInstallTest {
             """);
         PyronautInstallMain command = new PyronautInstallMain();
         command.projectDir = project;
-        command.sources = List.of(Path.of("App.java"));
+        command.sources = List.of("App.java");
 
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), command.call());
         assertFalse(Files.exists(project.resolve(".classpath")));

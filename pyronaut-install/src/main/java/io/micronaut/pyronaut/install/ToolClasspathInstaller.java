@@ -71,6 +71,7 @@ final class ToolClasspathInstaller {
     private final MavenClasspathResolver resolver;
     private final Path packagedTools;
     private final Path cacheBase;
+    private final ArtifactLinker artifactLinker;
 
     ToolClasspathInstaller() {
         this(new MavenClasspathResolver(), findPackagedTools(), findCacheBase());
@@ -81,9 +82,17 @@ final class ToolClasspathInstaller {
     }
 
     ToolClasspathInstaller(MavenClasspathResolver resolver, Path packagedTools, Path cacheBase) {
+        this(resolver, packagedTools, cacheBase, ToolClasspathInstaller::linkOrCopy);
+    }
+
+    ToolClasspathInstaller(MavenClasspathResolver resolver,
+                           Path packagedTools,
+                           Path cacheBase,
+                           ArtifactLinker artifactLinker) {
         this.resolver = resolver;
         this.packagedTools = packagedTools;
         this.cacheBase = cacheBase;
+        this.artifactLinker = artifactLinker;
     }
 
     Path install(ProjectModel model,
@@ -207,11 +216,11 @@ final class ToolClasspathInstaller {
             }
         }
         for (Map.Entry<String, Path> entry : sourcesByFileName.entrySet()) {
-            linkOrCopy(entry.getValue(), sharedLib.resolve(entry.getKey()));
+            artifactLinker.link(entry.getValue(), sharedLib.resolve(entry.getKey()));
         }
         Path controlPanelLib = tools.resolve("pyronaut-dev/lib/control-panel");
         for (Map.Entry<String, Path> entry : controlPanelSourcesByFileName.entrySet()) {
-            linkOrCopy(entry.getValue(), controlPanelLib.resolve(entry.getKey()));
+            artifactLinker.link(entry.getValue(), controlPanelLib.resolve(entry.getKey()));
         }
     }
 
@@ -351,11 +360,15 @@ final class ToolClasspathInstaller {
     }
 
     private static void updateCurrentLink(Path versionRoot, Path layoutName) throws IOException {
+        updateCurrentLink(versionRoot, layoutName, Files::createSymbolicLink);
+    }
+
+    static void updateCurrentLink(Path versionRoot, Path layoutName, SymbolicLinkCreator symbolicLinkCreator) throws IOException {
         Path current = versionRoot.resolve("current");
         Path pending = versionRoot.resolve(".current-" + ProcessHandle.current().pid());
         Files.deleteIfExists(pending);
         try {
-            Files.createSymbolicLink(pending, layoutName);
+            symbolicLinkCreator.create(pending, layoutName);
             try {
                 Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException _) {
@@ -389,6 +402,13 @@ final class ToolClasspathInstaller {
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
+        }
+    }
+
+    // A junction at a path to a directory, on Windows, or the reason there is none
+    static void createDirectoryJunction(Path junction, Path target) throws IOException {
+        if (!tryCreateJunction(junction.toAbsolutePath().normalize(), target.toAbsolutePath().normalize())) {
+            throw new IOException("Unable to create directory junction " + junction + " -> " + target);
         }
     }
 
@@ -431,8 +451,8 @@ final class ToolClasspathInstaller {
         deleteDirectory(backup);
     }
 
-    private static boolean isWindows() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     private static List<ToolDescriptor> readDescriptors(Path toolsRoot) throws IOException {
@@ -591,12 +611,19 @@ final class ToolClasspathInstaller {
     }
 
     private static void linkOrCopy(Path source, Path target) throws IOException {
+        linkOrCopy(source, target, Files::createSymbolicLink, Files::createLink);
+    }
+
+    static void linkOrCopy(Path source,
+                           Path target,
+                           SymbolicLinkCreator symbolicLinkCreator,
+                           SymbolicLinkCreator hardLinkCreator) throws IOException {
         Files.createDirectories(target.getParent());
         try {
-            Files.createSymbolicLink(target, source.toAbsolutePath().normalize());
+            symbolicLinkCreator.create(target, source.toAbsolutePath().normalize());
         } catch (UnsupportedOperationException | IOException _) {
             try {
-                Files.createLink(target, source);
+                hardLinkCreator.create(target, source);
             } catch (UnsupportedOperationException | IOException _) {
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
             }
@@ -716,6 +743,16 @@ final class ToolClasspathInstaller {
             }
         }
         return "cmd.exe";
+    }
+
+    @FunctionalInterface
+    interface ArtifactLinker {
+        void link(Path source, Path target) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface SymbolicLinkCreator {
+        Path create(Path link, Path target) throws IOException;
     }
 
     private record ToolDescriptor(String command, Path file, List<ToolEntry> entries) {

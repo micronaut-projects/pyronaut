@@ -3,11 +3,13 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import sys
 import tarfile
 import tempfile
 import types
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -31,24 +33,73 @@ _SPEC = cli._GraalPySpec("graalpy3.13-25.4.4", "25.4.4.1.1", "graal-25.4.4")
 
 
 def _write_fake_graalpy(home: Path, version_line: str = "GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)") -> Path:
-    """A shell script that answers the interpreter probes like GraalPy."""
-    executable = home / "bin" / "graalpy"
+    """A platform-native shim that answers interpreter probes like GraalPy."""
+    executable = home / "bin" / ("graalpy.bat" if os.name == "nt" else "graalpy")
     executable.parent.mkdir(parents=True, exist_ok=True)
+    site_packages = home / ("Lib" if os.name == "nt" else "lib") / "python3.13" / "site-packages"
     details = json.dumps({
         "implementation": "graalpy",
         "basePrefix": str(home),
         "prefix": str(home),
-        "sitePackages": str(home / "lib" / "python3.13" / "site-packages"),
+        "sitePackages": str(site_packages),
     })
-    executable.write_text(
-        "#!/bin/sh\n"
-        f"if [ \"$1\" = \"--version\" ]; then echo '{version_line}'; exit 0; fi\n"
-        f"if [ \"$1\" = \"-c\" ]; then echo '{details}'; exit 0; fi\n"
-        "exit 1\n",
-        encoding="utf-8",
-    )
-    executable.chmod(0o755)
+    if os.name == "nt":
+        executable.write_text(
+            "@echo off\r\n"
+            'if "%~1"=="--version" goto version\r\n'
+            'if "%~1"=="-c" goto details\r\n'
+            "exit /b 1\r\n"
+            ":version\r\n"
+            f"echo {version_line}\r\n"
+            "exit /b 0\r\n"
+            ":details\r\n"
+            f"echo {details}\r\n"
+            "exit /b 0\r\n",
+            encoding="utf-8",
+        )
+    else:
+        executable.write_text(
+            "#!/bin/sh\n"
+            f"if [ \"$1\" = \"--version\" ]; then echo '{version_line}'; exit 0; fi\n"
+            f"if [ \"$1\" = \"-c\" ]; then echo '{details}'; exit 0; fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
     return executable
+
+
+def _write_fake_interpreter(path: Path) -> Path:
+    if os.name == "nt":
+        path = path.with_suffix(".bat")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
+def _venv_bin(venv: Path, windows: bool | None = None) -> Path:
+    if windows is None:
+        windows = os.name == "nt"
+    return venv / ("Scripts" if windows else "bin")
+
+
+def _venv_python(venv: Path, windows: bool | None = None) -> Path:
+    if windows is None:
+        windows = os.name == "nt"
+    name = "python.bat" if windows and os.name == "nt" else "python.exe" if windows else "python"
+    return _venv_bin(venv, windows) / name
+
+
+def _pip_install_command(commands):
+    return next(
+        command
+        for command, _ in commands
+        if len(command) >= 4 and command[1:4] == ["-m", "pip", "install"]
+    )
 
 
 class GraalPyProvisioningTest(unittest.TestCase):
@@ -58,7 +109,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
         self._env = patch.dict(
-            os.environ, {"PYENV_ROOT": str(self.home / ".pyenv"), "PATH": "/usr/bin:/bin", "PYRONAUT_XDG": "false"}
+            os.environ, {"PYENV_ROOT": str(self.home / ".pyenv"), "PATH": os.pathsep.join(("/usr/bin", "/bin")), "PYRONAUT_XDG": "false"}
         )
         self._env.start()
         os.environ.pop("PYENV_VERSION", None)
@@ -104,7 +155,8 @@ class GraalPyProvisioningTest(unittest.TestCase):
         self.assertIsNotNone(installation)
         self.assertEqual(executable, installation.executable)
         self.assertEqual(home, installation.home)
-        self.assertEqual(str(home / "lib" / "python3.13" / "site-packages"), installation.site_packages)
+        site_packages = home / ("Lib" if os.name == "nt" else "lib") / "python3.13" / "site-packages"
+        self.assertEqual(str(site_packages), installation.site_packages)
 
         other = _write_fake_graalpy(self.root / "old", "GraalPy 3.13.14 (Oracle GraalVM Native 25.3.4.1)")
         self.assertIsNone(cli._probe_graalpy(other, _SPEC))
@@ -128,10 +180,11 @@ class GraalPyProvisioningTest(unittest.TestCase):
             self.assertEqual(sdk_graalpy, cli._ensure_graalpy(lambda command, env=None: 1).executable)
 
     def test_pyenv_installs_missing_graalpy(self):
-        pyenv = self.home / ".pyenv" / "bin" / "pyenv"
+        pyenv = self.home / ".pyenv" / "bin" / ("pyenv.bat" if os.name == "nt" else "pyenv")
         pyenv.parent.mkdir(parents=True)
-        pyenv.write_text("#!/bin/sh\n", encoding="utf-8")
-        pyenv.chmod(0o755)
+        pyenv.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+        if os.name != "nt":
+            pyenv.chmod(0o755)
         commands = []
 
         def runner(command, env=None):
@@ -146,7 +199,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
         ):
             installation = cli._ensure_graalpy(runner)
         self.assertEqual([[str(pyenv), "install", "--skip-existing", _SPEC.name]], commands)
-        self.assertEqual(self.home / ".pyenv" / "versions" / _SPEC.name / "bin" / "graalpy", installation.executable)
+        self.assertEqual(_write_fake_graalpy(self.home / ".pyenv" / "versions" / _SPEC.name), installation.executable)
         download.assert_not_called()
 
     def test_offline_does_not_install_or_download(self):
@@ -166,6 +219,53 @@ class GraalPyProvisioningTest(unittest.TestCase):
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(staging / "graalpy3.13-25.4.4.1.1-linux-amd64", arcname="graalpy3.13-25.4.4.1.1-linux-amd64")
         return archive.read_bytes()
+
+    def test_windows_graalpy_archive_uses_zip_and_installs_bin_executable(self):
+        archive_bytes = io.BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w") as archive:
+            archive.writestr(f"{_SPEC.name}-windows-amd64/bin/graalpy.exe", b"fake executable")
+        payload = archive_bytes.getvalue()
+        downloads = []
+
+        def download(url, destination, label, headers=None):
+            downloads.append(url)
+            if url.endswith(".sha256"):
+                destination.write_text(hashlib.sha256(payload).hexdigest() + "\n", encoding="utf-8")
+            else:
+                destination.write_bytes(payload)
+
+        expected_home = self.home / ".pyronaut" / "sdks" / _SPEC.name
+        expected_executable = expected_home / "bin" / "graalpy.exe"
+        installation = cli._GraalPyInstallation(expected_executable, expected_home, None, "GraalPy")
+        with (
+            patch.object(cli, "_native_image_platform", return_value=("windows", "amd64")),
+            patch.object(cli, "_download_url_with_progress", side_effect=download),
+            patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()),
+            patch.object(cli, "_probe_graalpy", return_value=installation),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                f"{_SPEC.name}-windows-amd64.zip",
+                cli._graalpy_archive_name(_SPEC),
+            )
+            result = cli._download_and_install_graalpy(_SPEC)
+
+        archive_name = f"{_SPEC.name}-windows-amd64.zip"
+        base = f"https://github.com/oracle/graalpython/releases/download/{_SPEC.release_tag}/{archive_name}"
+        self.assertEqual([base, base + ".sha256"], downloads)
+        self.assertEqual(installation, result)
+        self.assertEqual(b"fake executable", expected_executable.read_bytes())
+
+    def test_graalpy_zip_rejects_path_traversal(self):
+        for member_name in ("../outside.txt", r"..\outside.txt", r"C:\outside.txt"):
+            with self.subTest(member_name=member_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive_path = root / "graalpy.zip"
+                with zipfile.ZipFile(archive_path, "w") as archive:
+                    archive.writestr(member_name, b"outside")
+                with self.assertRaisesRegex(RuntimeError, "unsafe path"):
+                    cli._extract_graalpy_zip(archive_path, root / "extract")
+                self.assertFalse((root / "outside.txt").exists())
 
     def test_download_installs_verified_release_into_sdks(self):
         payload = self._release_archive()
@@ -187,7 +287,8 @@ class GraalPyProvisioningTest(unittest.TestCase):
         base = "https://github.com/oracle/graalpython/releases/download/graal-25.4.4/graalpy3.13-25.4.4-linux-amd64.tar.gz"
         self.assertEqual([base, base + ".sha256"], downloads)
         expected_home = self.home / ".pyronaut" / "sdks" / _SPEC.name
-        self.assertEqual(expected_home / "bin" / "graalpy", installation.executable)
+        expected_name = "graalpy.bat" if os.name == "nt" else "graalpy"
+        self.assertEqual(expected_home / "bin" / expected_name, installation.executable)
 
     def test_download_rejects_checksum_mismatch(self):
         payload = self._release_archive()
@@ -215,7 +316,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
         env = cli._build_java_home_env("run", lambda: "/tmp/graalvm")
         self.assertEqual(str(graalpy), env["PYRONAUT_PYTHON_EXECUTABLE"])
         self.assertEqual("/sdks/graalpy/site-packages", env["PYRONAUT_PYTHON_SITE_PACKAGES"])
-        self.assertEqual(["/tmp/graalvm/bin", str(graalpy.parent)], env["PATH"].split(os.pathsep)[:2])
+        self.assertEqual([str(Path("/tmp/graalvm/bin")), str(graalpy.parent)], env["PATH"].split(os.pathsep)[:2])
 
         with patch.dict(os.environ, {"PYRONAUT_PYTHON_EXECUTABLE": "/custom/python"}):
             env = cli._build_java_home_env("run", lambda: "/tmp/graalvm")
@@ -238,7 +339,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
     def test_settings_executable_replaces_discovery_and_provisioning(self):
         _write_fake_graalpy(self.home / ".pyronaut" / "sdks" / _SPEC.name)
         custom = _write_fake_graalpy(self.root / "custom")
-        self._write_settings(f'[graalpy]\nexecutable = "{custom}"\n')
+        self._write_settings(f"[graalpy]\nexecutable = {json.dumps(str(custom))}\n")
         with (
             patch.object(cli, "_required_graalpy", return_value=_SPEC),
             patch.object(cli, "_install_graalpy_with_pyenv") as pyenv_install,
@@ -255,7 +356,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
     def test_environment_variable_overrides_settings_executable(self):
         from_settings = _write_fake_graalpy(self.root / "settings")
         from_env = _write_fake_graalpy(self.root / "env")
-        self._write_settings(f'[graalpy]\nexecutable = "{from_settings}"\n')
+        self._write_settings(f"[graalpy]\nexecutable = {json.dumps(str(from_settings))}\n")
         with (
             patch.dict(os.environ, {"PYRONAUT_GRAALPY": str(from_env)}),
             patch.object(cli, "_required_graalpy", return_value=_SPEC),
@@ -265,8 +366,12 @@ class GraalPyProvisioningTest(unittest.TestCase):
 
     def test_settings_executable_expands_home(self):
         custom = _write_fake_graalpy(self.home / "tools" / "graalpy")
-        self._write_settings('[graalpy]\nexecutable = "~/tools/graalpy/bin/graalpy"\n')
-        with patch.dict(os.environ, {"HOME": str(self.home)}), patch.object(cli, "_required_graalpy", return_value=_SPEC):
+        self._write_settings(
+            '[graalpy]\nexecutable = "~/tools/graalpy/bin/graalpy.bat"\n'
+            if os.name == "nt"
+            else '[graalpy]\nexecutable = "~/tools/graalpy/bin/graalpy"\n'
+        )
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}), patch.object(cli, "_required_graalpy", return_value=_SPEC):
             self.assertEqual(custom, cli._ensure_graalpy(lambda command, env=None: 1).executable)
 
     def test_configured_executable_with_wrong_version_fails_without_fallback(self):
@@ -288,7 +393,7 @@ class GraalPyProvisioningTest(unittest.TestCase):
 
     def test_configured_executable_that_does_not_exist_fails(self):
         missing = self.root / "missing" / "bin" / "graalpy"
-        self._write_settings(f'[graalpy]\nexecutable = "{missing}"\n')
+        self._write_settings(f"[graalpy]\nexecutable = {json.dumps(str(missing))}\n")
         with patch.object(cli, "_required_graalpy", return_value=_SPEC):
             with self.assertRaisesRegex(RuntimeError, "is not an executable file"):
                 cli._ensure_graalpy(lambda command, env=None: 1)
@@ -334,10 +439,14 @@ class RunningGraalPyTest(unittest.TestCase):
     def test_running_graalpy_finds_windows_executable_in_base_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            executable = home / "bin" / "graalpy.exe"
+            executable = home / "bin" / ("graalpy.bat" if os.name == "nt" else "graalpy.exe")
             executable.parent.mkdir()
-            executable.write_text("fake GraalPy executable\n", encoding="utf-8")
-            executable.chmod(0o755)
+            executable.write_text(
+                "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "fake GraalPy executable\n",
+                encoding="utf-8",
+            )
+            if os.name != "nt":
+                executable.chmod(0o755)
 
             with (
                 patch.object(cli.sys, "implementation", types.SimpleNamespace(name="graalpy")),
@@ -356,6 +465,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.graalpy = _write_fake_graalpy(self.graalpy_home)
         self.commands = []
         self.windows_venv = False
+        self.pip_probe_exit_code = 0
         cli._validated_setup_manifest = {"graalpy": {"executable": str(self.graalpy)}}
 
     def tearDown(self):
@@ -366,11 +476,18 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.commands.append((command, env))
         if command[1:3] == ["-m", "venv"]:
             venv = Path(command[3])
-            venv_bin = venv / ("Scripts" if self.windows_venv else "bin")
-            python = venv_bin / ("python.exe" if self.windows_venv else "python")
+            windows_venv = self.windows_venv or os.name == "nt"
+            venv_bin = venv / ("Scripts" if windows_venv else "bin")
+            python_name = "python.bat" if os.name == "nt" else "python.exe" if windows_venv else "python"
+            python = venv_bin / python_name
             python.parent.mkdir(parents=True)
-            python.write_text("# fake GraalPy interpreter\n", encoding="utf-8")
+            python.write_text(
+                "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n",
+                encoding="utf-8",
+            )
             (venv / "pyvenv.cfg").write_text(f"home = {self.graalpy.parent}\n", encoding="utf-8")
+        if command[1:4] == ["-m", "pip", "--version"]:
+            return self.pip_probe_exit_code
         return 0
 
     def ensure(self, **kwargs):
@@ -395,10 +512,12 @@ class ProjectVirtualenvTest(unittest.TestCase):
 
         venv = self.project / ".venv"
         self.assertEqual([str(self.graalpy), "-m", "venv", str(venv)], self.commands[0][0])
-        pip_command, pip_env = self.commands[1]
+        pip_install_index = 2 if os.name == "nt" else 1
+        pip_command, pip_env = self.commands[pip_install_index]
+        venv_python = _venv_python(venv)
         self.assertEqual(
             [
-                str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check",
+                str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
                 "-r", str(self.project / "requirements.txt"),
                 "requests>=2", "pydantic", "pytest>=8", "ruff",
             ],
@@ -406,7 +525,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         )
         self.assertNotIn("VIRTUAL_ENV", self.commands[0][1])
         self.assertNotIn("VIRTUAL_ENV", pip_env)
-        self.assertEqual(str(venv / "bin"), pip_env["PATH"].split(os.pathsep)[0])
+        self.assertEqual(str(venv_python.parent), pip_env["PATH"].split(os.pathsep)[0])
 
         # Unchanged declarations do not reinstall.
         self.commands.clear()
@@ -416,12 +535,12 @@ class ProjectVirtualenvTest(unittest.TestCase):
         # Changing requirements.txt does.
         (self.project / "requirements.txt").write_text("attrs==25.1.0\n", encoding="utf-8")
         self.assertEqual(cli.SUCCESS, self.ensure())
-        self.assertEqual(1, len(self.commands))
-        self.assertIn("pip", self.commands[0][0])
+        self.assertEqual(2 if os.name == "nt" else 1, len(self.commands))
+        self.assertIn("pip", self.commands[-1][0])
 
         self.commands.clear()
         self.assertEqual(cli.SUCCESS, self.ensure(refresh=True))
-        self.assertEqual(1, len(self.commands))
+        self.assertEqual(2 if os.name == "nt" else 1, len(self.commands))
 
     def test_windows_venv_uses_scripts_and_python_exe(self):
         self.windows_venv = True
@@ -431,22 +550,33 @@ class ProjectVirtualenvTest(unittest.TestCase):
 
         venv = self.project / ".venv"
         scripts = venv / "Scripts"
-        self.assertEqual(str(scripts / "python.exe"), self.commands[1][0][0])
+        expected_python = _venv_python(venv, windows=True)
+        pip_install_index = 2 if os.name == "nt" else 1
+        self.assertEqual(str(expected_python), self.commands[pip_install_index][0][0])
         self.assertNotIn("VIRTUAL_ENV", self.commands[0][1])
-        self.assertNotIn("VIRTUAL_ENV", self.commands[1][1])
+        self.assertNotIn("VIRTUAL_ENV", self.commands[pip_install_index][1])
         self.assertNotIn("PYTHONHOME", self.commands[0][1])
-        self.assertNotIn("PYTHONHOME", self.commands[1][1])
-        self.assertEqual(str(scripts), self.commands[1][1]["PATH"].split(os.pathsep)[0])
+        self.assertNotIn("PYTHONHOME", self.commands[pip_install_index][1])
+        self.assertEqual(str(scripts), self.commands[pip_install_index][1]["PATH"].split(os.pathsep)[0])
 
         activated = cli._apply_project_virtualenv({}, self.project)
         self.assertEqual(str(venv), activated["VIRTUAL_ENV"])
-        self.assertEqual(str(scripts / "python.exe"), activated["PYRONAUT_PYTHON_EXECUTABLE"])
+        self.assertEqual(str(expected_python), activated["PYRONAUT_PYTHON_EXECUTABLE"])
+
+    def test_windows_venv_bootstraps_pip_when_missing(self):
+        (self.project / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+        self.pip_probe_exit_code = 1
+        with patch.object(cli.sys, "platform", "win32"):
+            self.assertEqual(cli.SUCCESS, self.ensure())
+        self.assertEqual(["-m", "pip", "--version"], self.commands[1][0][1:])
+        self.assertEqual(["-m", "ensurepip", "--upgrade"], self.commands[2][0][1:])
+        self.assertEqual("install", self.commands[3][0][3])
 
     def test_adds_pytest_when_project_has_tests(self):
         (self.project / "pyproject.toml").write_text("[project]\nname = 'app'\n", encoding="utf-8")
         (self.project / "tests").mkdir()
         self.assertEqual(cli.SUCCESS, self.ensure())
-        self.assertEqual("pytest", self.commands[1][0][-1])
+        self.assertEqual("pytest", _pip_install_command(self.commands)[-1])
 
     def test_offline_skips_pip(self):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
@@ -456,12 +586,11 @@ class ProjectVirtualenvTest(unittest.TestCase):
 
     def test_rejects_venv_not_created_by_graalpy(self):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
-        venv_bin = self.project / ".venv" / "bin"
+        venv_dir = self.project / ".venv"
+        venv_bin = _venv_bin(venv_dir)
         venv_bin.mkdir(parents=True)
-        cpython = self.root / "cpython" / "bin" / "python3"
-        cpython.parent.mkdir(parents=True)
-        cpython.write_text("#!/bin/sh\n", encoding="utf-8")
-        (venv_bin / "python").write_text("# fake CPython interpreter\n", encoding="utf-8")
+        cpython = _write_fake_interpreter(_venv_python(self.root / "cpython"))
+        _write_fake_interpreter(_venv_python(venv_dir))
         (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {cpython.parent}\n", encoding="utf-8")
         stderr = io.StringIO()
         with patch.dict(os.environ, {}, clear=False), redirect_stderr(stderr):
@@ -474,12 +603,11 @@ class ProjectVirtualenvTest(unittest.TestCase):
         # uv run recreates a removed .venv with its own interpreter choice, so
         # the fix recreates it with GraalPy instead of asking to remove it.
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
-        venv_bin = self.project / ".venv" / "bin"
+        venv_dir = self.project / ".venv"
+        venv_bin = _venv_bin(venv_dir)
         venv_bin.mkdir(parents=True)
-        cpython = self.root / "cpython" / "bin" / "python3"
-        cpython.parent.mkdir(parents=True)
-        cpython.write_text("#!/bin/sh\n", encoding="utf-8")
-        (venv_bin / "python").write_text("# fake CPython interpreter\n", encoding="utf-8")
+        cpython = _write_fake_interpreter(_venv_python(self.root / "cpython"))
+        _write_fake_interpreter(_venv_python(venv_dir))
         (self.project / ".venv" / "pyvenv.cfg").write_text(
             f"home = {cpython.parent}\nimplementation = CPython\nuv = 0.12.19\nversion_info = 3.13.7\n", encoding="utf-8"
         )
@@ -490,26 +618,34 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.assertEqual([], self.commands)
         message = stderr.getvalue()
         self.assertIn("was not created with GraalPy", message)
-        self.assertIn(f"uv venv --clear --python {self.graalpy} {self.project / '.venv'} && uv run pyronaut install", message)
+        expected_fix = shlex.join(
+            ["uv", "venv", "--clear", "--python", str(self.graalpy), str(self.project / ".venv")]
+        ) + " && uv run pyronaut install"
+        self.assertIn(expected_fix, message)
         self.assertNotIn("Remove", message)
 
     def test_rejects_cpython_venv_under_uv_run_with_a_uv_venv_command(self):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
-        venv_bin = self.project / ".venv" / "bin"
+        venv_dir = self.project / ".venv"
+        venv_bin = _venv_bin(venv_dir)
         venv_bin.mkdir(parents=True)
-        (venv_bin / "python").write_text("# fake CPython interpreter\n", encoding="utf-8")
+        _write_fake_interpreter(_venv_python(venv_dir))
         (self.project / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
         stderr = io.StringIO()
         with patch.dict(os.environ, {"UV": "/usr/local/bin/uv"}), redirect_stderr(stderr):
             self.assertEqual(cli.PRECONDITION_FAILED, cli._ensure_project_virtualenv(self.project, self.runner))
-        self.assertIn(f"uv venv --clear --python {self.graalpy} {self.project / '.venv'} && uv run pyronaut install", stderr.getvalue())
+        expected_fix = shlex.join(
+            ["uv", "venv", "--clear", "--python", str(self.graalpy), str(self.project / ".venv")]
+        ) + " && uv run pyronaut install"
+        self.assertIn(expected_fix, stderr.getvalue())
 
     def test_install_command_prepares_venv_before_resolving_java_dependencies(self):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
         (self.project / "pyproject.toml").write_text("[project]\nname = 'app'\n", encoding="utf-8")
         with (
             patch.object(cli, "_delegate", side_effect=lambda *args, **kwargs: self.commands.append(("delegate", args[0])) or 0),
-            redirect_stderr(io.StringIO()),
+            patch.object(cli, "_graalpy_for_project_environment", return_value=self.graalpy),
+            redirect_stderr(io.StringIO()) as stderr,
         ):
             exit_code = cli.run(
                 ["install", "--project-dir", str(self.project)],
@@ -518,10 +654,10 @@ class ProjectVirtualenvTest(unittest.TestCase):
                 platform_name="linux",
                 java_home_provider=lambda: "/tmp/graalvm",
             )
-        self.assertEqual(cli.SUCCESS, exit_code)
+        self.assertEqual(cli.SUCCESS, exit_code, stderr.getvalue())
         self.assertEqual(["-m", "venv"], self.commands[0][0][1:3])
-        self.assertEqual("pip", self.commands[1][0][2])
-        self.assertEqual(("delegate", "install"), self.commands[2])
+        self.assertEqual("install", _pip_install_command(self.commands)[3])
+        self.assertIn(("delegate", "install"), self.commands)
 
     def create_graalpy_venv(self):
         self.runner([str(self.graalpy), "-m", "venv", str(self.project / ".venv")])
@@ -545,7 +681,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
             self.assertEqual(["-m", "venv"], self.commands[0][0][1:3])
             uv_command, uv_env = self.commands[1]
             self.assertEqual(
-                ["/usr/bin/uv", "sync", "--project", str(self.project), "--python", str(venv / "bin" / "python")],
+                ["/usr/bin/uv", "sync", "--project", str(self.project), "--python", str(_venv_python(venv))],
                 uv_command,
             )
             self.assertEqual(str(venv), uv_env["UV_PROJECT_ENVIRONMENT"])
@@ -584,7 +720,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.assertTrue(cli._is_uv_project(self.project))
         with patch.object(cli, "_find_uv", return_value=None):
             self.assertEqual(cli.SUCCESS, self.ensure())
-        self.assertEqual("pip", self.commands[1][0][2])
+        self.assertEqual("install", _pip_install_command(self.commands)[3])
 
     def test_switching_to_uv_resyncs_a_venv_installed_with_pip(self):
         (self.project / "pyproject.toml").write_text(
@@ -601,7 +737,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         (self.project / "pyproject.toml").write_text(
             "[project]\nname = 'app'\ndependencies = ['attrs']\n\n[tool.uv]\n", encoding="utf-8"
         )
-        cpython = self.root / "cpython" / "bin"
+        cpython = _venv_bin(self.root / "cpython")
 
         def runner(command, env=None):
             if command[:2] == ["uv", "sync"]:
@@ -628,10 +764,11 @@ class ProjectVirtualenvTest(unittest.TestCase):
 
     def test_no_python_deps_still_rejects_a_venv_not_created_by_graalpy(self):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
-        venv_bin = self.project / ".venv" / "bin"
+        venv_dir = self.project / ".venv"
+        venv_bin = _venv_bin(venv_dir)
         venv_bin.mkdir(parents=True)
-        (venv_bin / "python").write_text("# fake CPython interpreter\n", encoding="utf-8")
-        (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {self.root / 'cpython' / 'bin'}\n", encoding="utf-8")
+        _write_fake_interpreter(_venv_python(venv_dir))
+        (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {_venv_bin(self.root / 'cpython')}\n", encoding="utf-8")
         self.assertEqual(cli.PRECONDITION_FAILED, self.ensure(manage_dependencies=False))
         self.assertEqual([], self.commands)
 
@@ -701,13 +838,14 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.assertEqual(cli.SUCCESS, self.ensure())
 
         venv = self.project / ".venv"
+        pip_install_index = 2 if os.name == "nt" else 1
         self.assertEqual(
             [
-                str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check",
+                str(_venv_python(venv)), "-m", "pip", "install", "--disable-pip-version-check",
                 "-r", str(self.project / "requirements.txt"),
                 "-r", str(self.project / "requirements-test.txt"),
             ],
-            self.commands[1][0],
+            self.commands[pip_install_index][0],
         )
 
         # Unchanged files do not reinstall; a changed test file does.
@@ -718,8 +856,8 @@ class ProjectVirtualenvTest(unittest.TestCase):
         (self.project / "requirements-test.txt").write_text("pypdf==5.2.0\n", encoding="utf-8")
         self.assertTrue(cli._python_requirements_stale(self.project))
         self.assertEqual(cli.SUCCESS, self.ensure())
-        self.assertEqual(1, len(self.commands))
-        self.assertIn(str(self.project / "requirements-test.txt"), self.commands[0][0])
+        self.assertEqual(2 if os.name == "nt" else 1, len(self.commands))
+        self.assertIn(str(self.project / "requirements-test.txt"), _pip_install_command(self.commands))
 
     def test_requirements_test_file_alone_is_installed(self):
         (self.project / "pyproject.toml").write_text("[project]\nname = 'app'\n", encoding="utf-8")
@@ -728,7 +866,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.assertEqual(cli.SUCCESS, self.ensure())
 
         self.assertEqual(
-            ["-r", str(self.project / "requirements-test.txt")], self.commands[1][0][5:]
+            ["-r", str(self.project / "requirements-test.txt")], _pip_install_command(self.commands)[5:]
         )
 
     def test_requirements_test_file_that_declares_pytest_replaces_the_implicit_one(self):
@@ -739,7 +877,7 @@ class ProjectVirtualenvTest(unittest.TestCase):
         self.assertEqual(cli.SUCCESS, self.ensure())
 
         self.assertEqual(
-            ["-r", str(self.project / "requirements-test.txt")], self.commands[1][0][5:]
+            ["-r", str(self.project / "requirements-test.txt")], _pip_install_command(self.commands)[5:]
         )
 
     def test_absent_requirements_test_file_installs_nothing_extra(self):
@@ -751,9 +889,9 @@ class ProjectVirtualenvTest(unittest.TestCase):
         (self.project / "requirements.txt").write_text("attrs\n", encoding="utf-8")
         self.assertEqual(cli.SUCCESS, self.ensure())
         self.assertEqual(
-            ["-r", str(self.project / "requirements.txt")], self.commands[1][0][5:]
+            ["-r", str(self.project / "requirements.txt")], _pip_install_command(self.commands)[5:]
         )
-        self.assertFalse(any("requirements-test.txt" in argument for argument in self.commands[1][0]))
+        self.assertFalse(any("requirements-test.txt" in argument for argument in _pip_install_command(self.commands)))
 
     def test_requirements_test_file_is_not_pip_installed_into_a_uv_project(self):
         (self.project / "pyproject.toml").write_text(
