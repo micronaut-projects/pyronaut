@@ -142,7 +142,7 @@ _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
 DEBUG_PYTHON_FLAG = "--debug-python"
 # The port of GraalPy's Debug Adapter Protocol server, as in the GraalVM documentation.
 DEFAULT_DEBUG_PYTHON_PORT = 4711
-# Names Python modules after their files on disk (micronaut-projects/micronaut-core#14721).
+# Names the project's Python modules after their files on disk.
 DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY = "graalpy.context.source-roots"
 _TEST_RESOURCES_ENV_TO_PROPERTY = {
     "MICRONAUT_TEST_RESOURCES_SERVER_URI": "micronaut.test.resources.server.uri",

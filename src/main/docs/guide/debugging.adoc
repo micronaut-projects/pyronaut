@@ -49,9 +49,9 @@ NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` sys
 [[debugPythonPaths]]
 == Source paths and `breakpoint()`
 
-The debugger reports each Python file at its path in GraalPy's virtual file system, under `/graalpy_vfs/src/`, rather than at its path on disk. A controller in `hello.py` is `/graalpy_vfs/src/hello.py`. A breakpoint that an editor sets on the file on disk therefore stays unverified and is never hit, and the editor cannot open the source of a paused frame. Reporting the files at their real paths is https://github.com/micronaut-projects/micronaut-core/issues/14721[micronaut-core#14721]: `pyronaut dev --debug-python` already passes the project's Python source and test directories (for direct sources, the working directory and the directories of the sources) as `graalpy.context.source-roots`, which a Micronaut runtime with that change uses to name each module after its file on disk. Runtimes without it ignore the setting.
+The debugger reports each of the project's Python files at its path on disk, so a breakpoint that an editor sets on the file is hit, and the editor opens the source of a paused frame. `pyronaut dev --debug-python` passes the project's Python source and test directories (for direct sources, the working directory and the directories of the sources) as `graalpy.context.source-roots`, and each module of those directories is named after its file. A module that is not there, such as a generated module, or whose file has changed since it was compiled, keeps its path in GraalPy's virtual file system, under `/graalpy_vfs/src/`.
 
-Until then, pause the code with a `breakpoint()` call:
+A `breakpoint()` call also pauses the code:
 
 [source,python]
 ----
@@ -62,9 +62,9 @@ def index(self) -> str:
     return greeting
 ----
 
-While a debugger is attached, `breakpoint()` pauses the request in the debugger, which shows the stack and the local variables and lets the request continue. A DAP client that sets breakpoints by path can also use the `/graalpy_vfs/src/` path.
+While a debugger is attached, `breakpoint()` pauses the request in the debugger, which shows the stack and the local variables and lets the request continue.
 
-WARNING: Without a debugger attached, `breakpoint()` starts `pdb`, which reads commands from the standard input of the application. When there is no terminal to read from, `pdb` quits and the request fails with `BdbQuit`. With a Micronaut runtime that does not have https://github.com/micronaut-projects/micronaut-core/issues/14723[micronaut-core#14723] yet, continuing from `pdb` (`c`) also fails the request, with `PermissionError`. Remove `breakpoint()` calls when you are done debugging.
+WARNING: Without a debugger attached, `breakpoint()` starts `pdb`, which reads commands from the standard input of the application. When there is no terminal to read from, `pdb` quits and the request fails with `BdbQuit`. Remove `breakpoint()` calls when you are done debugging.
 
 [[debugJava]]
 == Debug Java code
