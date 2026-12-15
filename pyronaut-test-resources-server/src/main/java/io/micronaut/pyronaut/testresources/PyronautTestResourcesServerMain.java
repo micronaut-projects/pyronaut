@@ -65,6 +65,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     @CommandLine.Option(names = "--owner-token", hidden = true, description = "Internal orchestration ownership token")
     String ownerToken;
 
+    @CommandLine.Option(names = "--owner-pid", hidden = true, description = "Internal: the server exits when this process does")
+    Long ownerPid;
+
     private final ProjectModelReader modelReader;
     private final ServerManager serverManager;
     private final Function<String, String> envReader;
@@ -133,6 +136,18 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             false, null, null, null, java.util.Map.of(), java.util.Map.of(), false, null, "none", List.of());
     }
 
+    private java.util.Map<String, String> serverSystemProperties(ProjectModel.TestResources config) {
+        if (ownerPid == null) {
+            return config.serverSystemProperties();
+        }
+        java.util.Map<String, String> properties = new java.util.LinkedHashMap<>();
+        if (config.serverSystemProperties() != null) {
+            properties.putAll(config.serverSystemProperties());
+        }
+        properties.put(OwnerProcessWatchdog.OWNER_PID_PROPERTY, Long.toString(ownerPid));
+        return properties;
+    }
+
     private Integer start(Path root, Path settingsDir, Path logsDir, Path portFile, ProjectModel.TestResources config) throws IOException {
         if (isTestResourcesDisabledViaEnvironment()) {
             System.out.println("Test resources server startup skipped (PYRONAUT_TEST_RESOURCES_DISABLED=true).");
@@ -155,7 +170,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             optimization.cdsDirectory().orElse(null),
             config.clientTimeout(),
             config.serverIdleTimeoutMinutes(),
-            config.serverSystemProperties(),
+            serverSystemProperties(config),
             config.serverEnvironment(),
             config.debugServer() != null && config.debugServer(),
             config.javaExecutable()
