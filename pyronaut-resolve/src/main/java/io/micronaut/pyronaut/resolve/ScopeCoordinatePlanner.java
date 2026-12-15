@@ -105,14 +105,15 @@ final class ScopeCoordinatePlanner {
                                                   TestResourcesScopePlanner testResourcesPlanner) {
         LinkedHashSet<String> runtime = new LinkedHashSet<>();
         if (dependencies.runtime() != null) {
-            runtime.addAll(dependencies.runtime());
+            // The Test Resources client only works against a server that pyronaut dev or test owns, so it belongs
+            // to their scopes, not to the runtime of pyronaut run or a packaged application. Projects generated
+            // with test resources declare it as a runtime dependency; it moves to those scopes.
+            dependencies.runtime().stream()
+                .filter(coordinate -> !TestResourcesClientModule.isClient(coordinate))
+                .forEach(runtime::add);
         }
         for (String module : language.runtimeModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-        }
-        String testResourcesClient = testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions);
-        if (testResourcesClient != null) {
-            runtime.add(testResourcesClient);
         }
         if (ControlPanelFeatureResolver.controlPanelProductionEnabled(model)) {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
@@ -135,6 +136,7 @@ final class ScopeCoordinatePlanner {
         if (dependencies.developmentRuntime() != null) {
             runtime.addAll(dependencies.developmentRuntime());
         }
+        TestResourcesClientModule.addTo(runtime, model, testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions));
         for (String module : language.developmentModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
         }
@@ -160,6 +162,7 @@ final class ScopeCoordinatePlanner {
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
         }
+        TestResourcesClientModule.addTo(merged, model, testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions));
         for (String module : language.testModules()) {
             addDefaultCoordinate(merged, dependencies, module, managedVersions);
         }
