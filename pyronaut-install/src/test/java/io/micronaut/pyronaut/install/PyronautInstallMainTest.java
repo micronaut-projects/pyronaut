@@ -4720,6 +4720,31 @@ class PyronautInstallMainTest {
                         stop();
                     }
                 }
+                """,
+            "io.micronaut.context.Names", """
+                package io.micronaut.context;
+
+                import java.io.Closeable;
+                import java.util.Iterator;
+
+                public class Names implements Iterable<String>, Closeable, AutoCloseable {
+                    public io.micronaut.$events.Signal signal;
+
+                    @Override
+                    public Iterator<String> iterator() {
+                        return java.util.List.<String>of().iterator();
+                    }
+
+                    @Override
+                    public void close() {
+                    }
+                }
+                """,
+            "io.micronaut.$events.Signal", """
+                package io.micronaut.$events;
+
+                public class Signal {
+                }
                 """
         ));
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
@@ -4746,6 +4771,13 @@ class PyronautInstallMainTest {
         assertTrue(contextStub.contains("_LifeCycle_T = TypeVar(\"_LifeCycle_T\""));
         // Closeable and AutoCloseable are not stubbed, so neither is a base, rather than each an Any
         assertTrue(contextStub.contains("class LifeCycle(Protocol[_LifeCycle_T]):\n"), contextStub);
+        // a base Python maps is kept, so iterating Names yields str, while the unstubbed ones are still left out
+        assertTrue(contextStub.contains("class Names(list[str]):\n"), contextStub);
+        // io.micronaut.$events names no Python module, so its type is neither stubbed nor imported
+        assertTrue(contextStub.contains("    signal: Any\n"), contextStub);
+        assertFalse(contextStub.contains("$events"), contextStub);
+        assertFalse(Files.exists(project.resolve("__pyronaut__/ide-stubs/micronaut/$events")));
+        assertStubsParseWherePythonIsAvailable(project.resolve("__pyronaut__/ide-stubs"));
         assertTrue(contextStub.contains("def start(self) -> _LifeCycle_T:"));
         assertTrue(contextStub.contains("def stop(self) -> _LifeCycle_T:"));
     }

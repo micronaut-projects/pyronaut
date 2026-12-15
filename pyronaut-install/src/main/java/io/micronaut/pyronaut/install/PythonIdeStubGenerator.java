@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "19";
+    private static final String GENERATOR_VERSION = "20";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -140,6 +140,13 @@ final class PythonIdeStubGenerator {
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
 
     private static final String MICRONAUT_JAVA_PACKAGE = "io.micronaut";
+    /**
+     * The Java bases a signature renders as a Python builtin (see {@code renderSignature}).
+     */
+    private static final Set<String> BUILTIN_BASES = Set.of(
+        "java/util/List", "java/util/Collection", "java/util/Set", "java/lang/Iterable", "java/util/Map",
+        "java/lang/String", "java/lang/CharSequence"
+    );
     private static final String JAKARTA_JAVA_PACKAGE = "jakarta";
     private static final List<PackageMapping> SUPPORTED_PACKAGE_MAPPINGS = List.of(
         new PackageMapping(MICRONAUT_JAVA_PACKAGE, "micronaut"),
@@ -1208,11 +1215,11 @@ final class PythonIdeStubGenerator {
             // a base the stubs do not define (java.io.Closeable), or Python cannot name, is left out: as Any it would
             // say nothing, and could repeat
             Signature.ClassTypeSig superclass = signature.superclassSignature();
-            if (superclass != null && mappedReferenceName(superclass.className().replace('/', '.')) != null) {
+            if (superclass != null && isStubbedBase(superclass.className())) {
                 bases.add(renderSignature(superclass, typeVariables));
             }
             signature.superinterfaceSignatures().stream()
-                .filter(value -> mappedReferenceName(value.className().replace('/', '.')) != null)
+                .filter(value -> isStubbedBase(value.className()))
                 .map(value -> renderSignature(value, typeVariables))
                 .forEach(bases::add);
         } else {
@@ -1224,6 +1231,16 @@ final class PythonIdeStubGenerator {
                 .forEach(bases::add);
         }
         return List.copyOf(new LinkedHashSet<>(bases));
+    }
+
+    /**
+     * Whether a stub names a Java base: one Python maps to a builtin ({@code Iterable<String>} is {@code list[str]}),
+     * or a type the stubs define.
+     *
+     * @param internalName The base's internal name, such as {@code java/lang/Iterable}
+     */
+    private static boolean isStubbedBase(String internalName) {
+        return BUILTIN_BASES.contains(internalName) || mappedReferenceName(internalName.replace('/', '.')) != null;
     }
 
     /**
@@ -1603,6 +1620,12 @@ final class PythonIdeStubGenerator {
      */
     static boolean hasPythonTypeName(String binaryName) {
         if (!Arrays.stream(typeDisplayName(binaryName).split("\\$", -1)).allMatch(PythonIdeStubGenerator::isPythonIdentifier)) {
+            return false;
+        }
+        // the module is named after the package, so each segment must be one too (io.micronaut.$events is not)
+        String packageName = packageName(binaryName);
+        if (!packageName.isEmpty()
+            && !Arrays.stream(packageName.split("\\.", -1)).allMatch(PythonIdeStubGenerator::isPythonIdentifier)) {
             return false;
         }
         Set<String> withoutAlias = TYPES_WITHOUT_ALIAS.get();
