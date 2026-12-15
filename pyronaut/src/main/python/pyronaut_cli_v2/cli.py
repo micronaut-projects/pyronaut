@@ -10276,6 +10276,12 @@ def _debug_python_args(port: int, source_roots: Sequence[Path] = ()) -> list[str
     engine would then start a second server on the same port. The application
     does not wait for a debugger to attach.
 
+    The engine keeps the bytecode of the modules it loads in memory. When a
+    debugger attaches, GraalPy re-reads the bytecode of the modules loaded so
+    far, and from a .pyc in the virtual file system that read fails, which
+    drops the debugger's connection. python.KeepBytecodeInMemory is an
+    experimental option, so experimental options are allowed as well.
+
     The source roots let a Micronaut runtime that supports
     graalpy.context.source-roots name each module after its file on disk
     rather than its path in GraalPy's virtual file system, so a breakpoint an
@@ -10285,6 +10291,8 @@ def _debug_python_args(port: int, source_roots: Sequence[Path] = ()) -> list[str
         "--jvm",
         f"-Dgraalpy.engine.options.dap=127.0.0.1:{port}",
         "-Dgraalpy.engine.options.dap.Suspend=false",
+        "-Dgraalpy.engine.allow-experimental-options=true",
+        "-Dgraalpy.engine.options.python.KeepBytecodeInMemory=true",
     ]
     if source_roots:
         args.append(f"-D{DEBUG_PYTHON_SOURCE_ROOTS_PROPERTY}={','.join(str(root) for root in source_roots)}")

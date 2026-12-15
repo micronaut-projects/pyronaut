@@ -18,14 +18,20 @@ The application starts on the JVM, whatever toolchain the project selects, becau
 
 The application does not wait for a debugger: it serves requests at once, and a debugger can attach at any time. To listen on another port, give it with the flag, for example `--debug-python=5678`. `pyronaut dev` stops with an error when the port is in use.
 
-The flag sets two options of the application's GraalPy engine, so the same server can be started with configuration, for example in `application-dev.toml`:
+The flag sets options of the application's GraalPy engine, so the same server can be started with configuration, for example in `application-dev.toml`:
 
 [source,toml]
 ----
+[graalpy.engine]
+allow-experimental-options = true
+
 [graalpy.engine.options]
 dap = "127.0.0.1:4711"
 "dap.Suspend" = "false"
+"python.KeepBytecodeInMemory" = "true"
 ----
+
+`python.KeepBytecodeInMemory`, an experimental option, keeps the bytecode of the loaded modules in memory. Without it, a debugger that attaches is disconnected at once, because GraalPy fails to read the bytecode of the modules loaded so far again from GraalPy's virtual file system.
 
 NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` system property. Every GraalPy engine in the process reads `polyglot.*` system properties, including the one that compiles sources in development mode, and a second server cannot listen on the same port.
 

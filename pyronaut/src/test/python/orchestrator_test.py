@@ -6794,7 +6794,13 @@ additional-test-resources = ["test-fixtures"]
         delegated, jvm_args = cli._split_dev_delegate_options(args)  # noqa: SLF001
         self.assertEqual(["--jvm"], delegated)
         self.assertEqual(
-            ["-Dgraalpy.engine.options.dap=127.0.0.1:5678", "-Dgraalpy.engine.options.dap.Suspend=false"],
+            [
+                "-Dgraalpy.engine.options.dap=127.0.0.1:5678",
+                "-Dgraalpy.engine.options.dap.Suspend=false",
+                # without it, attaching a debugger fails re-reading bytecode from the virtual file system
+                "-Dgraalpy.engine.allow-experimental-options=true",
+                "-Dgraalpy.engine.options.python.KeepBytecodeInMemory=true",
+            ],
             jvm_args,
         )
         # a polyglot.* system property would reach the compiler's engine too
@@ -7114,6 +7120,7 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(str(self._fake_dev_delegate_root / "bin" / "pyronaut-dev"), executable_path)
         self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
         self.assertIn("-Dgraalpy.engine.options.dap.Suspend=false", args)
+        self.assertIn("-Dgraalpy.engine.options.python.KeepBytecodeInMemory=true", args)
         # the working directory, then the directory of the source
         self.assertIn(f"-Dgraalpy.context.source-roots={Path.cwd().resolve()},{Path(temp_dir).resolve()}", args)
         self.assertNotIn("--debug-python", args)
