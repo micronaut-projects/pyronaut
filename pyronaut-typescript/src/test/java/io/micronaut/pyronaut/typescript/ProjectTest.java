@@ -257,6 +257,8 @@ class ProjectTest {
         assertEquals(root.resolve("web/generated"), withFrontEnd.clientDirectory());
         assertTrue(withFrontEnd.compilerOptions(true).contains("-Amicronaut.http.browser.client.directory=" + root.resolve("web/generated")));
         assertEquals(root.resolve(".micronaut/web"), withFrontEnd.webOutput());
+        // development mode writes its bundles apart, where a build never packages them
+        assertEquals(root.resolve(".micronaut/web-dev"), withFrontEnd.webOutput(true));
         IllegalStateException missing = assertThrows(IllegalStateException.class, withFrontEnd::esbuild);
         assertTrue(missing.getMessage().contains("npm install --save-dev esbuild"), missing.getMessage());
 

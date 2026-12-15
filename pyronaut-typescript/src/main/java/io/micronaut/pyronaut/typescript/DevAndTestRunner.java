@@ -554,9 +554,9 @@ final class DevAndTestRunner {
         reloadable.add(project.classes("dev"));
         List<Path> resources = new ArrayList<>(project.resourceRoots());
         if (project.web() != null) {
-            // the bundles of the front end, which the command wrote and writes again as the pages change: made where
-            // the first bundle failed, so that the application has the bundle once the page is fixed
-            resources.add(Files.createDirectories(project.webOutput()));
+            // the bundles of the front end in development mode, which the command wrote and writes again as the pages
+            // change: made where the first bundle failed, so that the application has the bundle once the page is fixed
+            resources.add(Files.createDirectories(project.webOutput(true)));
         }
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)

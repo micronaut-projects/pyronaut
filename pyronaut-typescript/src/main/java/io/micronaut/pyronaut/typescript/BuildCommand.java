@@ -255,24 +255,36 @@ final class BuildCommand {
         return status;
     }
 
-    static List<Path> applicationRoots(Project project) throws IOException {
-        return applicationRoots(project, List.of());
+    // The directories of the application on its class path, with the bundles of the front end of development mode
+    // and the tests, or of a build
+    static List<Path> applicationRoots(Project project, boolean development) throws IOException {
+        return applicationRoots(project, List.of(), development);
     }
 
     static List<Path> applicationRoots(Project project, List<Path> runtimeClasspath) throws IOException {
+        return applicationRoots(project, runtimeClasspath, false);
+    }
+
+    private static List<Path> applicationRoots(Project project, List<Path> runtimeClasspath, boolean development) throws IOException {
         List<Path> roots = new ArrayList<>();
         roots.add(project.classes("main"));
         if (Files.isDirectory(project.npmModules("main"))) {
             roots.add(project.npmModules("main"));
         }
-        roots.addAll(resourceRoots(project, runtimeClasspath));
+        roots.addAll(resourceRoots(project, runtimeClasspath, development));
         return roots;
     }
 
     static List<Path> resourceRoots(Project project, List<Path> runtimeClasspath) throws IOException {
+        return resourceRoots(project, runtimeClasspath, false);
+    }
+
+    private static List<Path> resourceRoots(Project project, List<Path> runtimeClasspath, boolean development) throws IOException {
         List<Path> roots = new ArrayList<>(project.resourceRoots());
-        if (project.web() != null && Files.isDirectory(project.webOutput())) {
-            roots.add(project.webOutput());
+        Path bundles = project.webOutput(development);
+        if (project.web() != null && Files.isDirectory(bundles)) {
+            // the bundles of the front end, which the command wrote: those of a build, or those of the tests
+            roots.add(bundles);
         }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile(RUNTIME));
