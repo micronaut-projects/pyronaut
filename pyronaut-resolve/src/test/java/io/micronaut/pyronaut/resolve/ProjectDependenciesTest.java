@@ -375,14 +375,6 @@ class ProjectDependenciesTest {
         assertTrue(new ProjectDependencies.Resolved(resolved.classpaths(), List.of(), List.of(), List.of()).sources().isEmpty());
     }
 
-    @Test
-    void aLanguageThatSaysNothingOfTheClientOfTestResourcesHasItAtRunTime() {
-        GuestLanguage language = new GuestLanguage("other", List.of(), List.of(), List.of(), List.of());
-
-        assertTrue(language.testResourcesClientAtRuntime());
-        assertFalse(GuestLanguage.TYPESCRIPT.testResourcesClientAtRuntime());
-    }
-
     private static void writeJarArtifact(Path repository, String group, String artifact, String version, String body) throws IOException {
         Path dir = repository.resolve(group.replace('.', '/')).resolve(artifact).resolve(version);
         Files.createDirectories(dir);

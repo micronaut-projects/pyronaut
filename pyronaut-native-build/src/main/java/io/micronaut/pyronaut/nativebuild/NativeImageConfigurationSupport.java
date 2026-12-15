@@ -33,22 +33,22 @@ final class NativeImageConfigurationSupport {
 
     static void addBundledConfigurationExclusions(List<String> command,
                                                   List<Path> runtimeClasspath,
-                                                  Set<String> selectedModules,
+                                                  Set<String> overridingArtifacts,
                                                   Function<Path, String> gavResolver,
                                                   boolean verbose) {
-        // the configuration of every library that has metadata is left out: the builder restates what Micronaut needs
-        List<String> exclusions = ReachabilityMetadata.exclusions(selectedModules, runtimeClasspath, entry -> {
+        // only the jar whose own version selected overriding metadata, group:artifact:version, loses its configuration
+        List<String> exclusions = ReachabilityMetadata.exclusions(overridingArtifacts, runtimeClasspath, entry -> {
             String gav = gavResolver.apply(entry);
             if (gav == null) {
                 return null;
             }
             String module = gav.substring(0, gav.lastIndexOf(':'));
             // Keep Micronaut's feature registration and build-time initialization options.
-            return MICRONAUT_NATIVE_IMAGE_MODULES.contains(module) ? null : module;
+            return MICRONAUT_NATIVE_IMAGE_MODULES.contains(module) ? null : gav;
         });
         command.addAll(exclusions);
         if (verbose) {
-            System.err.println("Bundled native-image configurations excluded: " + exclusions.size() / 3 + ", metadata modules: " + selectedModules);
+            System.err.println("Bundled native-image configurations excluded: " + exclusions.size() / 3 + ", overriding metadata artifacts: " + overridingArtifacts);
         }
     }
 }
