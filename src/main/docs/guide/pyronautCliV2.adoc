@@ -602,6 +602,7 @@ Behavior:
 - Propagates active test-resources client settings to the delegated JVM via `JAVA_TOOL_OPTIONS`.
 - Uses the development runtime classpath manifest plus processed classes.
 - Includes the configured resources directory, any `additional-resources` directories, the configured test resources directory, and any `additional-test-resources` directories on the classpath when present.
+- Logs an exception raised in Python with its Python frames first and the framework frames collapsed; `-Dpyronaut.logging.full-stack=true` prints every frame (see <<developmentStackTraces,Exceptions in development mode>>).
 
 [[devReload]]
 ==== Applying a change
@@ -789,7 +790,7 @@ Common options:
 On a terminal every stage of a build is shown as a live row that collapses into a stamped summary line:
 configuration validation and the install/process preflight, `Packaging FAT JAR · n/m dependencies`,
 `Downloading reachability metadata`, `Building native image · [3/8] Performing analysis` (native-image's
-own output flows above the row), `Building wheel` (pip's output is shown only when it fails) and
+own output flows above the row), `Building wheel` (the output of pip or uv is shown only when it fails) and
 `Building Docker image <tag>` (Docker keeps the terminal while it builds). The final
 The `✓ … build complete` line names the artifact, and the CLI follows it with an `Install with:` or `Run it with:` hint.
 Without a terminal the CLI prints the same information as plain lines. See <<progressOutput,Progress output>>.
@@ -797,7 +798,10 @@ Without a terminal the CLI prints the same information as plain lines. See <<pro
 JVM mode:
 
 - Runs `pyronaut-validate-config --scenario production` by default.
-- Builds a wheel using `pip wheel`.
+- Builds a wheel with `pip wheel` from the Python interpreter that runs the build. When that interpreter has no
+  pip, as in an installation made with `uv tool install pyronaut`, it uses `uv build --wheel` instead, which needs
+  `uv` on the `PATH`; with neither, the build stops and says how to add one. The `Install with:` hint that follows
+  uses the same tool.
 - Outputs artifacts to `dist/`.
 
 FAT JAR (`pyronaut build --jar`):
@@ -1116,7 +1120,7 @@ Example `pyproject.toml` test resources settings:
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds

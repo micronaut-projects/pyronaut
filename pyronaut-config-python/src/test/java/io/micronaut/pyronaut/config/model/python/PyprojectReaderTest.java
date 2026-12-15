@@ -91,7 +91,7 @@ class PyprojectReaderTest {
         assertEquals(false, model.settings().testResources().configured());
         assertEquals(Boolean.TRUE, model.settings().testResources().enabled());
         assertEquals(Boolean.TRUE, model.settings().testResources().inferClasspath());
-        assertEquals(Integer.valueOf(60), model.settings().testResources().clientTimeout());
+        assertEquals(Integer.valueOf(600), model.settings().testResources().clientTimeout());
         assertEquals(Boolean.FALSE, model.settings().testResources().sharedServer());
         assertEquals("none", model.settings().testResources().startupOptimization());
     }

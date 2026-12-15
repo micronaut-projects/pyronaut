@@ -18,9 +18,10 @@ package io.micronaut.pyronaut.logback;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
-import ch.qos.logback.classic.encoder.PatternLayoutEncoder;
+import ch.qos.logback.classic.PatternLayout;
 import ch.qos.logback.classic.spi.Configurator;
 import ch.qos.logback.core.ConsoleAppender;
+import ch.qos.logback.core.encoder.LayoutWrappingEncoder;
 import ch.qos.logback.core.status.NopStatusListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -79,8 +80,7 @@ class PyronautLogbackConfiguratorTest {
         assertTrue(context.getStatusManager().getCopyOfStatusListenerList().stream()
             .anyMatch(NopStatusListener.class::isInstance));
         ConsoleAppender<?> appender = (ConsoleAppender<?>) rootLogger.iteratorForAppenders().next();
-        PatternLayoutEncoder encoder = (PatternLayoutEncoder) appender.getEncoder();
-        assertEquals("%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n", encoder.getPattern());
+        assertEquals("%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n", pattern(appender));
     }
 
     @Test
@@ -93,10 +93,9 @@ class PyronautLogbackConfiguratorTest {
         assertEquals(Level.TRACE, context.getLogger("regex").getLevel());
         assertEquals(Level.INFO, context.getLogger("com.oracle.graal.python.runtime").getLevel());
         ConsoleAppender<?> appender = (ConsoleAppender<?>) rootLogger.iteratorForAppenders().next();
-        PatternLayoutEncoder encoder = (PatternLayoutEncoder) appender.getEncoder();
         assertEquals(
             "%cyan(%d{yyyy-MM-dd HH:mm:ss.SSS}) %gray([%level]) %magenta(%logger{36}): %msg%n",
-            encoder.getPattern()
+            pattern(appender)
         );
     }
 
@@ -204,5 +203,13 @@ class PyronautLogbackConfiguratorTest {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * The console's pattern, which in development mode is a LayoutWrappingEncoder's layout rather than a
+     * PatternLayoutEncoder's.
+     */
+    private static String pattern(ConsoleAppender<?> appender) {
+        return ((PatternLayout) ((LayoutWrappingEncoder<?>) appender.getEncoder()).getLayout()).getPattern();
     }
 }

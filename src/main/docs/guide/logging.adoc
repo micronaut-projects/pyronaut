@@ -191,6 +191,29 @@ The returned list is populated with Python `logging.LogRecord` values only when 
 
 Complete requests and await or join asynchronous producers before leaving the scope. Do not reconfigure logging while capture is active or overlap level-changing scopes on the same logger across threads. Capturing requires the Java Logback backend; it raises `RuntimeError` when that backend is unavailable.
 
+[[developmentStackTraces]]
+== Exceptions in development mode
+
+When Python code raises while it handles a request, the framework logs the exception with its stack trace: the Python frames, then the dozens of Micronaut, Netty and GraalVM frames that called into them. In development mode the console prints such an exception in a shorter form, with the Python frames first:
+
+[source]
+----
+2026-12-11 10:15:42.108 [ERROR] i.m.http.server.RouteExecutor: Unexpected error occurred: ValueError: no owner 42
+ValueError: ValueError: no owner 42
+	at <python>.find_owner(src/petclinic/owners.py:42)
+	at <python>.show_owner(src/petclinic/routes.py:18)
+	... 37 framework frames
+----
+
+Each run of Micronaut, Netty, GraalVM and JDK frames becomes one `... N framework frames` line. This applies to console output while the `dev` environment is active, whether `pyronaut dev` selects it or `MICRONAUT_ENVIRONMENTS=dev` does, a deployed application included. File handlers and a `logback.xml` configuration keep full stack traces, and so do `pyronaut run`, `pyronaut test` and applications without the `dev` environment.
+
+To see every frame in development mode, set `pyronaut.logging.full-stack` to `true` (or the `PYRONAUT_LOGGING_FULL_STACK` environment variable):
+
+[source,bash]
+----
+pyronaut dev -Dpyronaut.logging.full-stack=true
+----
+
 == Combining with logback.xml
 
 Micronaut applications can also ship a `logback.xml` in the `config` directory. The shared Logback context applies loggers and appenders declared there to Python loggers too because the adapter delivers Python records to that context. Use `logback.xml` for appenders that need nested configuration and `dictConfig` for settings you want to keep in Python.

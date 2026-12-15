@@ -705,8 +705,8 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_TEST_RESOURCES_CLIENT_TIMEOUT = integer(
         "tool.pyronaut.test-resources.client-timeout",
-        "Test resources client timeout in seconds.",
-        Integer.valueOf(60),
+        "How long the test resources client waits for the server, in seconds; long enough by default for a first run to pull a database image.",
+        Integer.valueOf(600),
         List.of(),
         List.of("tool.pyronaut.testResources.clientTimeout")
     );
