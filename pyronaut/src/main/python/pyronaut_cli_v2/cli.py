@@ -5295,8 +5295,9 @@ _NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAG
 _DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
 # the instructions that take here-documents (<<EOF, <<-EOF, <<"EOF"), whose bodies are file content or a script
 _DOCKERFILE_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
-# a here-document word, quotes removed: the operator, then the whole delimiter (BuildKit's ^<<(-?)\s*([^<]*)$)
-_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)([^<\s]+)")
+# a here-document word, quotes removed: the operator, then the whole delimiter, spaces quoting kept included
+# (BuildKit's ^<<(-?)\s*([^<]*)$)
+_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)\s*([^<]+)")
 
 
 def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:

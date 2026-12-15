@@ -130,6 +130,9 @@ class DockerPythonTest(unittest.TestCase):
         # the delimiter is the whole word, so the body ends at END-FILE, not at a line reading END
         self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<END-FILE /notes\nnotes\nEND-FILE\nFROM {image} AS builder\n", missing))
         self.assertIsNone(notice(f"FROM scratch AS notes\nCOPY <<\"END-FILE\" /notes\nEND\nFROM {image}\nEND-FILE\n", missing))
+        # a space the quotes keep is part of the delimiter
+        self.assertIsNone(notice(f"FROM scratch AS notes\nCOPY <<\"END FILE\" /notes\nEND\nFROM {image}\nEND FILE\n", missing))
+        self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<'END FILE' /notes\nnotes\nEND FILE\nFROM {image} AS builder\n", missing))
         # instructions after a here-document are read again
         self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<EOF /notes.txt\nnotes\nEOF\nFROM {image} AS builder\n", missing))
 
