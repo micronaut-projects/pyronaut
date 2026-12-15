@@ -154,8 +154,37 @@ final class DevAndTestRunner {
         Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(project, sources, needed)) : null;
         int ended = withCoverage(project, options, properties,
             () -> develop(project, libraries, options, jvm, directory, launcher(project, options, jvm, classpath, properties, manifest), watching, configured));
-        // the tests of the pages failed and those of the application did not: the command failed
-        return ended == 0 ? pageTests : ended;
+        return withPageTests(ended, pageTests, pageRun);
+    }
+
+    /**
+     * The status of the command once the tests of the application ended. Where they passed, the tests of the pages
+     * decide: those that ran before them, or under --watch those that ran beside them, where Vitest failed since the
+     * launcher was last waited for, as in the same poll the launcher ended in.
+     *
+     * @param ended     the status of the tests of the application
+     * @param pageTests the status of the tests of the pages that ran before them
+     * @param pageRun   the tests of the pages that run beside them
+     * @return the status of the command
+     */
+    static int withPageTests(int ended, int pageTests, FrontEndRunner.PageTests pageRun) {
+        if (ended != 0) {
+            return ended;
+        }
+        Integer pages = pagesFailed(pageRun);
+        return pages != null ? pages : pageTests;
+    }
+
+    // The status the command ends with where the tests of the pages ended by themselves with a failure, which under
+    // --watch they do only where Vitest fails; null while they run, or where they passed
+    private static Integer pagesFailed(FrontEndRunner.PageTests pageRun) {
+        Integer pages = pageRun.endedByItself();
+        if (pages == null || pages == 0) {
+            return null;
+        }
+        System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
+        // a status of Vitest is none of those the launcher is started again for
+        return pages == RESTART || pages == RELAUNCH ? 1 : pages;
     }
 
     // Takes the files and the directories of the front end out of what was asked for, and returns them
@@ -251,13 +280,8 @@ final class DevAndTestRunner {
     // ends, and whose end with a failure ends the run with their status
     static Step whilePagesTested(FrontEndRunner.PageTests pageRun, Step tests) {
         return () -> {
-            Integer pages = pageRun.endedByItself();
-            if (pages != null && pages != 0) {
-                System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
-                // a status of Vitest is none of those the launcher is started again for
-                return pages == RESTART || pages == RELAUNCH ? 1 : pages;
-            }
-            return tests.run();
+            Integer pages = pagesFailed(pageRun);
+            return pages != null ? pages : tests.run();
         };
     }
 

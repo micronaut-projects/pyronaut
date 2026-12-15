@@ -1044,6 +1044,57 @@ class MicronautMainTest {
     }
 
     @Test
+    void twoRunsThatStartTogetherBothRemoveTheDirectoryOfAnEndedCommand() throws Exception {
+        Path tests = directory.resolve("test");
+        for (int round = 0; round < 20; round++) {
+            // a command that ended left a directory with what it logged: both runs find it and remove it
+            Path ended = Files.createDirectories(tests.resolve("pages-application-" + Long.MAX_VALUE));
+            for (int file = 0; file < 50; file++) {
+                Files.writeString(Files.createDirectories(ended.resolve("logs-" + file % 5)).resolve(file + ".log"), "logged");
+            }
+            java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<Path> run = () -> {
+                together.await();
+                return FrontEndRunner.pageApplicationDirectory(tests);
+            };
+            java.util.concurrent.ExecutorService runs = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                List<java.util.concurrent.Future<Path>> started = runs.invokeAll(List.of(run, run));
+                for (java.util.concurrent.Future<Path> one : started) {
+                    assertTrue(Files.isDirectory(one.get()), "round " + round);
+                }
+            } finally {
+                runs.shutdownNow();
+            }
+            assertFalse(Files.exists(ended), "round " + round);
+        }
+    }
+
+    @Test
+    void vitestThatFailsAsTheApplicationsTestsPassFailsTheRun() throws Exception {
+        // Vitest failed, and the launcher ended well, both within one wait for the launcher: the step never saw it
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ManagedProcess failed = ManagedProcess.start(new ProcessBuilder(java, "-XX:NoSuchOptionAtAll").redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
+        FrontEndRunner.PageTests run = FrontEndRunner.PageTests.running(failed, null, () -> { });
+        failed.waitFor();
+        assertEquals(1, DevAndTestRunner.withPageTests(0, 0, run));
+        // the status of the tests of the application stands where they failed
+        assertEquals(3, DevAndTestRunner.withPageTests(3, 0, run));
+        run.stop();
+        // and with Vitest stopped by the command, or passed, the run passed
+        assertEquals(0, DevAndTestRunner.withPageTests(0, 0, run));
+        ManagedProcess passed = ManagedProcess.start(new ProcessBuilder(java, "-version").redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
+        FrontEndRunner.PageTests quiet = FrontEndRunner.PageTests.running(passed, null, () -> { });
+        passed.waitFor();
+        assertEquals(0, DevAndTestRunner.withPageTests(0, 0, quiet));
+        // the tests of the pages that ran before the application's failed
+        assertEquals(2, DevAndTestRunner.withPageTests(0, 2, FrontEndRunner.PageTests.done(2)));
+        quiet.stop();
+    }
+
+    @Test
     void vitestThatFailsWhileTheTestsAreWatchedEndsTheRunWithItsStatus() throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         int[] polled = {0};
