@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.run;
 
+import io.micronaut.context.ApplicationContextBuilder;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.core.beans.BeanIntrospectionProviders;
 import io.micronaut.core.beans.BeanIntrospectionsProvider;
 import io.micronaut.pyronaut.config.model.JvmOptionsFile;
@@ -62,10 +64,20 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String MICRONAUT_PYTHON_ENABLED = "micronaut.python.enabled";
     private static final String PYTHON_ENABLED_MARKER = "META-INF/pyronaut/python-enabled";
     private static final String PACKAGED_JAR_PROPERTY = "pyronaut.packaged.jar";
+    private static final String PACKAGED_JAR_CONFIG_LOCATION = "classpath:/";
     private static final String APPLICATION_CLASSES_INDEX = "META-INF/pyronaut/application-classes.idx";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
     private static final String CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT = "micronaut.jsonschema.configuration.validator.fail-on-not-present";
     private static final String CONFIGURATION_VALIDATOR_SUPPRESSIONS = "micronaut.jsonschema.configuration.validator.suppressions";
+    private static final String OPENAPI_SWAGGER_PATHS = "micronaut.router.static-resources.swagger.paths";
+    private static final String OPENAPI_SWAGGER_MAPPING = "micronaut.router.static-resources.swagger.mapping";
+    private static final String OPENAPI_SWAGGER_UI_PATHS = "micronaut.router.static-resources.swagger-ui.paths";
+    private static final String OPENAPI_SWAGGER_UI_MAPPING = "micronaut.router.static-resources.swagger-ui.mapping";
+    private static final String OPENAPI_REDOC_PATHS = "micronaut.router.static-resources.redoc.paths";
+    private static final String OPENAPI_REDOC_MAPPING = "micronaut.router.static-resources.redoc.mapping";
+    private static final String DEFAULT_PROPERTIES_SOURCE_NAME = "pyronaut-run-defaults";
+    // Below application files (-200 and up) and the pyronaut-defaults source (-500).
+    private static final int DEFAULT_PROPERTIES_SOURCE_ORDER = -600;
     @CommandLine.Option(names = "--project-dir", defaultValue = ".", description = "Project directory")
     Path projectDir = Path.of(".");
 
@@ -156,31 +168,9 @@ public class PyronautRunMain implements Callable<Integer> {
         PyprojectModel model;
         try {
             configureEnv(System.getenv());
-            if (isPackagedJar()) {
-                // A runnable JAR is self-contained. Do not let files in the
-                // current working directory replace or augment its indexed
-                // application, even when it is launched from a Maven,
-                // Gradle, or another Pyronaut project.
-                model = null;
-                layout = new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of());
-            } else if (ExternalProjectLayout.isExternal(root)) {
-                ExternalProjectLayout external = ExternalProjectLayout.read(root);
-                layout = resolveExternalProjectLayout(root, external);
-                Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
-            } else {
-                Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
-                if (Files.isRegularFile(projectFile)) {
-                    model = modelReader.readFile(projectFile);
-                    Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-                    layout = resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()));
-                } else {
-                    // Packaged wheels and Docker images contain compiled output
-                    // and runtime metadata, not the source project's TOML.
-                    model = null;
-                    layout = resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of());
-                }
-            }
+            ResolvedProject project = resolveProject(root);
+            layout = project.layout();
+            model = project.model();
             resolveDefaultConfiguration(root, configDir);
             applyConfigurationValidationDefaults();
         } catch (IllegalStateException e) {
@@ -216,7 +206,10 @@ public class PyronautRunMain implements Callable<Integer> {
                 PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
-                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(), appArgs, verboseLogger != null
+                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
+                    appArgs,
+                    verboseLogger != null,
+                    developmentOpenApiDefaults(System.getProperty(MICRONAUT_ENVIRONMENTS, ""))
             );
             if (startApplication(layout, applicationArgs)) {
                 blockUntilInterrupted();
@@ -234,6 +227,55 @@ public class PyronautRunMain implements Callable<Integer> {
             restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
             restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
         }
+    }
+
+    /**
+     * The model and class path layout of the project to run: none for a packaged JAR, which never reads the
+     * working directory, the external build's layout, a Pyronaut project's resolved layout, or the compiled
+     * output of a packaged wheel or image.
+     *
+     * @param root The project directory
+     * @return The resolved project
+     * @throws IOException If the project cannot be read
+     */
+    private ResolvedProject resolveProject(Path root) throws IOException {
+        PyprojectModel model;
+        ResolvedProjectLayout layout;
+        if (isPackagedJar()) {
+            // A runnable JAR is self-contained. Do not let files in the
+            // current working directory replace or augment its indexed
+            // application, even when it is launched from a Maven,
+            // Gradle, or another Pyronaut project.
+            model = null;
+            layout = new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of());
+        } else if (ExternalProjectLayout.isExternal(root)) {
+            ExternalProjectLayout external = ExternalProjectLayout.read(root);
+            layout = resolveExternalProjectLayout(root, external);
+            Path projectToml = root.resolve("project.toml");
+            model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
+        } else {
+            Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
+            if (Files.isRegularFile(projectFile)) {
+                model = modelReader.readFile(projectFile);
+                Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
+                layout = resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()));
+            } else {
+                // Packaged wheels and Docker images contain compiled output
+                // and runtime metadata, not the source project's TOML.
+                model = null;
+                layout = resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of());
+            }
+        }
+        return new ResolvedProject(model, layout);
+    }
+
+    /**
+     * The model of a project and its class path layout.
+     *
+     * @param model The project model, {@code null} without one
+     * @param layout The class path layout
+     */
+    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout) {
     }
 
     /**
@@ -289,6 +331,54 @@ public class PyronautRunMain implements Callable<Integer> {
     protected void resolveDefaultConfiguration(Path root, Path configDir) {
     }
 
+    /**
+     * The routes that expose the generated OpenAPI YAML, Swagger UI and ReDoc
+     * views in the {@code dev} environment, as they are for direct sources.
+     * {@code pyronaut dev} launches this runner for projects that use the JVM
+     * toolchain, so the defaults cannot live in the dev launcher alone.
+     *
+     * <p>The routes are applied as the lowest-priority property source of the
+     * application context rather than as system properties, so any
+     * configuration the application supplies, in any file, format or
+     * environment-specific variant, overrides them key by key.
+     *
+     * @param environments the value of {@code micronaut.environments}
+     * @return the default properties, empty outside the {@code dev} environment
+     */
+    static Map<String, Object> developmentOpenApiDefaults(String environments) {
+        boolean development = Arrays.stream(environments.split(","))
+                .map(String::trim)
+                .anyMatch("dev"::equalsIgnoreCase);
+        if (!development) {
+            return Map.of();
+        }
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put(OPENAPI_SWAGGER_PATHS, List.of("classpath:META-INF/swagger"));
+        defaults.put(OPENAPI_SWAGGER_MAPPING, "/swagger/**");
+        defaults.put(OPENAPI_SWAGGER_UI_PATHS, List.of("classpath:META-INF/swagger/views/swagger-ui"));
+        defaults.put(OPENAPI_SWAGGER_UI_MAPPING, "/swagger-ui/**");
+        defaults.put(OPENAPI_REDOC_PATHS, List.of("classpath:META-INF/swagger/views/redoc"));
+        defaults.put(OPENAPI_REDOC_MAPPING, "/redoc/**");
+        return Collections.unmodifiableMap(defaults);
+    }
+
+    /**
+     * Add the launcher's default properties to an application context as its
+     * lowest-priority property source.
+     *
+     * @param builder the application context builder
+     * @param defaultProperties the default properties
+     */
+    static void applyDefaultProperties(ApplicationContextBuilder builder, Map<String, Object> defaultProperties) {
+        if (!defaultProperties.isEmpty()) {
+            builder.propertySources(PropertySource.of(
+                DEFAULT_PROPERTIES_SOURCE_NAME,
+                defaultProperties,
+                DEFAULT_PROPERTIES_SOURCE_ORDER
+            ));
+        }
+    }
+
     static void enableContextClassLoaderIntrospections() {
         if (System.getProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER) == null) {
             System.setProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, "true");
@@ -324,10 +414,34 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    private static boolean startMicronautApplication(Path resolvedClassesDir,
-                                                     ApplicationArgs applicationArgs) {
+    /**
+     * Create the application builder from the launcher's arguments, banner
+     * setting, and default properties.
+     *
+     * <p>A packaged JAR searches only its classpath for application
+     * configuration. Micronaut otherwise also reads {@code ./config} relative
+     * to the process working directory, so launching the JAR from inside a
+     * project would let that project's files replace the JAR's own
+     * configuration. Files named by {@code micronaut.config.files} or
+     * {@code MICRONAUT_CONFIG_FILES}, environment variables and system
+     * properties are separate property sources and still apply.
+     *
+     * @param applicationArgs the application arguments
+     * @return the application builder
+     */
+    static Micronaut buildMicronaut(ApplicationArgs applicationArgs) {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
+        applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
+        if (isPackagedJar()) {
+            micronaut.overrideConfigLocations(PACKAGED_JAR_CONFIG_LOCATION);
+        }
+        return micronaut;
+    }
+
+    private static boolean startMicronautApplication(Path resolvedClassesDir,
+                                                     ApplicationArgs applicationArgs) {
+        Micronaut micronaut = buildMicronaut(applicationArgs);
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         if (contextClassLoader != null) {
             micronaut.classLoader(contextClassLoader);
@@ -488,7 +602,7 @@ public class PyronautRunMain implements Callable<Integer> {
         boolean start(Path resolvedClassesDir, ApplicationArgs args) throws Exception;
     }
 
-    record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+    record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose, Map<String, Object> defaultProperties) {
     }
 
     @FunctionalInterface
