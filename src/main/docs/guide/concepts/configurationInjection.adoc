@@ -37,7 +37,7 @@ This replaces the common Python pattern of `if os.environ.get("ENV") == "product
 
 == Injecting single values
 
-`@context.Value` injects one property into an attribute or a constructor parameter. The `${name:default}` syntax provides a fallback:
+`@context.value` injects one property into an attribute or a constructor parameter. The `${name:default}` syntax provides a fallback:
 
 [source,python]
 ----
@@ -46,7 +46,7 @@ from typing import Annotated
 from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
     url: Annotated[str, context.Value("${bookstore.catalog.url}")]
     page_size: Annotated[int, context.Value("${bookstore.catalog.page-size:20}")]
@@ -61,14 +61,14 @@ The configuration binder converts the raw string to the declared type, so `page_
 from pyronaut import context
 
 
-@context.Singleton
+@context.singleton
 class CatalogClient:
     url: Annotated[str, context.Property(name="bookstore.catalog.url")]
 ----
 
 == Configuration classes
 
-Injecting values one at a time does not scale. `@context.ConfigurationProperties` binds an entire prefix to a class, the way a `pydantic-settings` model binds environment variables. Each attribute maps to a property under the prefix, type hints drive conversion and the configuration binder enforces `jakarta.validation` constraints when it creates the bean:
+Injecting values one at a time does not scale. `@context.configuration_properties` binds an entire prefix to a class, the way a `pydantic-settings` model binds environment variables. Each attribute maps to a property under the prefix, type hints drive conversion and the configuration binder enforces `jakarta.validation` constraints when it creates the bean:
 
 [source,python]
 ----
@@ -77,7 +77,7 @@ from typing import Annotated
 from pyronaut import context, validation
 
 
-@context.ConfigurationProperties("bookstore.catalog")
+@context.configuration_properties("bookstore.catalog")
 class CatalogConfig:
     url: Annotated[str, validation.NotBlank]
     timeout: str = "5s"
@@ -88,7 +88,7 @@ Configuration classes are beans, so any other bean can receive one through its c
 
 [source,python]
 ----
-@context.Singleton
+@context.singleton
 class CatalogClient:
     def __init__(self, config: CatalogConfig):
         self.config = config
@@ -98,9 +98,9 @@ Nested classes map to nested tables:
 
 [source,python]
 ----
-@context.ConfigurationProperties("bookstore")
+@context.configuration_properties("bookstore")
 class BookstoreConfig:
-    @context.ConfigurationProperties("catalog")
+    @context.configuration_properties("catalog")
     class Catalog:
         url: str | None = None
 
@@ -129,7 +129,7 @@ from typing import Annotated
 from pyronaut import context, validation
 
 
-@context.ConfigurationProperties("vat")
+@context.configuration_properties("vat")
 @dataclass(frozen=True)
 class ValueAddedTaxConfiguration:
     percentage: Annotated[float, validation.NotNull]
@@ -137,11 +137,11 @@ class ValueAddedTaxConfiguration:
 
 === Validating at startup
 
-The application context checks constraints on a configuration class when it first creates the bean. Add `@context.Context` (`micronaut.context.annotation.Context`) to a configuration class to create it eagerly, so an invalid deployment fails immediately at startup rather than on the first request that touches it.
+The application context checks constraints on a configuration class when it first creates the bean. Add `@context.context` (`micronaut.context.annotation.Context`) to a configuration class to create it eagerly, so an invalid deployment fails immediately at startup rather than on the first request that touches it.
 
 === Repeated configuration
 
-`@context.EachProperty` creates one bean per entry under a prefix. It is the Micronaut equivalent of a dictionary of settings, for example several named data sources:
+`@context.each_property` creates one bean per entry under a prefix. It is the Micronaut equivalent of a dictionary of settings, for example several named data sources:
 
 [source,toml]
 ----
@@ -159,7 +159,7 @@ from typing import Annotated
 from pyronaut import context
 
 
-@context.EachProperty("datasources")
+@context.each_property("datasources")
 class DataSourceConfig:
     url: str | None = None
 
@@ -171,12 +171,12 @@ Injecting `list[DataSourceConfig]` returns every entry, and `Annotated[DataSourc
 
 == Conditional beans and configuration
 
-`@context.Requires` from <<dependencyInjection,Dependency Injection>> reads configuration too. Use it to enable optional features:
+`@context.requires` from <<dependencyInjection,Dependency Injection>> reads configuration too. Use it to enable optional features:
 
 [source,python]
 ----
-@context.Singleton
-@context.Requires(property="bookstore.cache.enabled", value="true")
+@context.singleton
+@context.requires(property="bookstore.cache.enabled", value="true")
 class CachingCatalogClient(CatalogClient):
     ...
 ----

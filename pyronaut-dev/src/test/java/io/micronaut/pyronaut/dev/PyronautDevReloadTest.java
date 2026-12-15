@@ -292,7 +292,7 @@ class PyronautDevReloadTest {
     }
 
     @Test
-    void startRunsTheFirstGenerationOverTheJarsAndForgetsTheProcessorState() throws Exception {
+    void startRunsTheFirstGenerationOverTheJarsAndKeepsTheProcessorState() throws Exception {
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
             name = "app"
@@ -307,9 +307,10 @@ class PyronautDevReloadTest {
         Path processor = project.resolve("lib/micronaut-inject-python.jar");
         Files.writeString(pyronautDir.resolve("resolved-build-dependencies"), processor + "\n\n");
         Files.writeString(pyronautDir.resolve("resolved-processor-options"), "-Amicronaut.openapi.enabled=true\n \n");
-        Path hash = Files.writeString(pyronautDir.resolve("processor-main.sha256"), "stale");
+        // what pyronaut process recorded of the processed classes, which a launch that compiles nothing leaves as they are
+        Path hash = Files.writeString(pyronautDir.resolve("processor-main.sha256"), "current");
         Path incremental = Files.createDirectories(pyronautDir.resolve("incremental/main/state"));
-        Files.writeString(incremental.resolve("sources"), "stale");
+        Files.writeString(incremental.resolve("sources"), "current");
         PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
         PyronautRunMain.ResolvedProjectLayout layout = new PyronautRunMain.ResolvedProjectLayout(
             classes, List.of(jar.toUri().toURL(), classes.toUri().toURL(), config.toUri().toURL()));
@@ -340,8 +341,9 @@ class PyronautDevReloadTest {
             restoreCompilerClasspath(previousCompilerClasspath);
         }
 
-        assertFalse(Files.exists(hash));
-        assertFalse(Files.exists(pyronautDir.resolve("incremental/main")));
+        // the next pyronaut process is a cache hit: only a compilation of the runtime forgets the processor's state
+        assertTrue(Files.exists(hash));
+        assertTrue(Files.exists(incremental.resolve("sources")));
         Path devDir = pyronautDir.resolve("micronaut-dev");
         assertEquals(List.of(processor.toString()), Files.readAllLines(devDir.resolve("processor.argfile")));
         // the options of the main pass, with the settings the development runtime adds to them

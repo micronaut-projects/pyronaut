@@ -20,11 +20,11 @@ Pyronaut selects where Python code runs from the function signature and any exec
 |The Netty event loop
 |The coroutine runs on a Micronaut-managed asyncio loop; `await` suspends it and frees the thread. Await non-blocking operations or move blocking work to `run_in_executor` (see <<blockingWork,Running Blocking Code>>).
 
-|Method decorated with `@scheduling.ExecuteOn(scheduling.BLOCKING)`
+|Method decorated with `@scheduling.execute_on(scheduling.BLOCKING)`
 |The `blocking` executor
 |Runs explicitly selected work on a separate platform-thread pool. Pyronaut uses platform threads because GraalPy cannot run Python code on virtual threads.
 
-|Method decorated with `@scheduling.ExecuteOn("my-pool")`
+|Method decorated with `@scheduling.execute_on("my-pool")`
 |The custom executor `my-pool`
 |Uses the executor configured under `micronaut.executors`.
 
@@ -74,12 +74,12 @@ This counter does not count the application's requests:
 
 [source,python]
 ----
-from micronaut.http.annotation import Get
+from pyronaut import http
 
 counter = 0  # one copy per context, not one per application
 
 
-@Get("/hits")
+@http.get("/hits")
 def hits() -> dict:
     global counter
     counter += 1
@@ -89,7 +89,7 @@ def hits() -> dict:
 Under concurrent load each context keeps its own `counter`, so successive responses can return values such as `39`,
 `11`, `98`, and `2`. The same applies to module-level caches, lists, and connections.
 
-Keep state that requests share in a `@Singleton` bean. Pyronaut creates one instance for the whole application,
+Keep state that requests share in a `@context.singleton` bean. Pyronaut creates one instance for the whole application,
 whichever context handles the request, and passes it to any controller that asks for it in `__init__` (see
 <<dependencyInjection,Dependency Injection>>):
 
@@ -97,11 +97,10 @@ whichever context handles the request, and passes it to any controller that asks
 ----
 import threading
 
-from jakarta.inject import Singleton
-from micronaut.http.annotation import Controller, Get
+from pyronaut import context, http
 
 
-@Singleton
+@context.singleton
 class HitCounter:
     def __init__(self):
         self._lock = threading.Lock()
@@ -113,12 +112,12 @@ class HitCounter:
             return self._count
 
 
-@Controller("/hits")
+@http.controller("/hits")
 class HitController:
     def __init__(self, counter: HitCounter):
         self.counter = counter
 
-    @Get("/")
+    @http.get("/")
     def hits(self) -> dict:
         return {"count": self.counter.increment()}
 ----

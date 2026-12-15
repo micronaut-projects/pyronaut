@@ -33,13 +33,28 @@ public enum InstallScope {
             "io.micronaut:micronaut-http-server",
             "io.micronaut.testresources:micronaut-test-resources-core",
             "io.micronaut.testresources:micronaut-test-resources-control-panel",
-            "io.micronaut.testresources:micronaut-test-resources-server",
+            InstallScope.TEST_RESOURCES_SERVER_MODULE,
             "io.micronaut.serde:micronaut-serde-jackson",
             "ch.qos.logback:logback-classic",
             "org.slf4j:jul-to-slf4j",
             "io.micronaut:micronaut-http-server-netty"
         )
     );
+
+    /**
+     * The test-resources server put on the server classpath: the thin jar, whose Micronaut modules are ordinary
+     * dependencies, so that they line up with the rest of the classpath. Test Resources publishes it from 4.2.0.
+     */
+    public static final String TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server-thin";
+
+    /**
+     * The fat test-resources server jar. It bundles a Micronaut core of its own, which shadows the core the rest of
+     * the server classpath was compiled against, so it is used only for a Test Resources version without a thin jar.
+     */
+    public static final String BUNDLED_TEST_RESOURCES_SERVER_MODULE = "io.micronaut.testresources:micronaut-test-resources-server";
+
+    private static final int THIN_SERVER_MAJOR = 4;
+    private static final int THIN_SERVER_MINOR = 2;
 
     private final String cliValue;
     private final String manifestFile;
@@ -70,6 +85,54 @@ public enum InstallScope {
      */
     public List<String> defaultDependencies() {
         return defaultDependencies;
+    }
+
+    /**
+     * The test-resources server module of a Test Resources version.
+     *
+     * @param testResourcesVersion the Test Resources version, or {@code null} where a BOM gives it
+     * @return the thin server, or the fat one for a version from before the thin server was published
+     */
+    public static String testResourcesServerModule(String testResourcesVersion) {
+        return hasThinServer(testResourcesVersion) ? TEST_RESOURCES_SERVER_MODULE : BUNDLED_TEST_RESOURCES_SERVER_MODULE;
+    }
+
+    /**
+     * Whether a module is a test-resources server, thin or fat.
+     *
+     * @param module the module as {@code group:artifact}
+     * @return whether it is a test-resources server
+     */
+    public static boolean isTestResourcesServerModule(String module) {
+        return TEST_RESOURCES_SERVER_MODULE.equals(module) || BUNDLED_TEST_RESOURCES_SERVER_MODULE.equals(module);
+    }
+
+    /**
+     * The default dependencies of the test-resources server for a Test Resources version.
+     *
+     * @param testResourcesVersion the Test Resources version, or {@code null} where a BOM gives it
+     * @return the default Maven coordinates, with the server module of that version
+     */
+    public static List<String> testResourcesServerDefaults(String testResourcesVersion) {
+        String server = testResourcesServerModule(testResourcesVersion);
+        return TEST_RESOURCES_SERVER.defaultDependencies.stream()
+            .map(dependency -> isTestResourcesServerModule(dependency) ? server : dependency)
+            .toList();
+    }
+
+    // A version that cannot be read is taken to be a current one.
+    static boolean hasThinServer(String testResourcesVersion) {
+        if (testResourcesVersion == null || testResourcesVersion.isBlank()) {
+            return true;
+        }
+        String[] parts = testResourcesVersion.trim().split("[.-]", 3);
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return major > THIN_SERVER_MAJOR || (major == THIN_SERVER_MAJOR && minor >= THIN_SERVER_MINOR);
+        } catch (NumberFormatException _) {
+            return true;
+        }
     }
 
     static InstallScope fromCliValue(String value) {

@@ -17,7 +17,7 @@ Pyronaut uses Micronaut's reactive model. Its APIs and many Java libraries used 
 |A single response.
 
 |`reactor.core.publisher.Flux`
-|The first item only; use `collectList()` to await all items.
+|The first item only; use `collect_list()` to await all items.
 |Streams its values to the client.
 |===
 
@@ -30,7 +30,7 @@ Use the await behavior shown in the table. For example, an async client returnin
 from pyronaut import http
 
 
-@http.Get("/first-headline")
+@http.get("/first-headline")
 async def first_headline() -> str:
     headline = await headline_client.latest()   # client method returns Mono[Headline]
     return headline.title
@@ -40,9 +40,9 @@ To await every item from a `Flux`, collect the stream first:
 
 [source,python]
 ----
-@http.Get("/all-headlines")
+@http.get("/all-headlines")
 async def all_headlines() -> list[str]:
-    headlines = await headline_client.stream().collectList()
+    headlines = await headline_client.stream().collect_list()
     return [h.title for h in headlines]
 ----
 
@@ -61,9 +61,9 @@ Mono = java.type("reactor.core.publisher.Mono")
 Publisher = java.type("org.reactivestreams.Publisher")
 
 
-@http.Controller("/reactive")
+@http.controller("/reactive")
 class ReactiveController:
-    @http.Get("/message")
+    @http.get("/message")
     @SingleResult
     def message(self) -> Publisher[str]:
         return Mono.just("hello")
@@ -77,27 +77,24 @@ Return a `Publisher` to stream items. Use `http.APPLICATION_JSON_STREAM` for JSO
 
 [source,python]
 ----
-import java
-
+from java.time import Duration
+from org.reactivestreams import Publisher
 from pyronaut import http
-
-Duration = java.type("java.time.Duration")
-Flux = java.type("reactor.core.publisher.Flux")
-Publisher = java.type("org.reactivestreams.Publisher")
+from reactor.core.publisher import Flux
 
 
-@http.Controller("/headlines")
+@http.controller("/headlines")
 class HeadlineController:
-    @http.Get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
+    @http.get(value="/stream", processes=http.APPLICATION_JSON_STREAM)
     def stream(self) -> Publisher[Headline]:
-        return Flux.fromIterable([Headline("one"), Headline("two")]).delayElements(Duration.ofSeconds(1))
+        return Flux.fromIterable([Headline("one"), Headline("two")]).delay_elements(Duration.ofSeconds(1))
 
-    @http.Get(value="/events", produces=http.TEXT_EVENT_STREAM)
+    @http.get(value="/events", produces=http.TEXT_EVENT_STREAM)
     def events(self) -> Publisher:
         return Flux.fromIterable([http.Event.of(Headline("one")), http.Event.of(Headline("two"))])
 ----
 
-Reactive operators run on Reactor schedulers or the event loop, not Python threads. For blocking Python producers, wrap the call with `Flux.fromCallable(...)` and schedule it on the injected `io` executor with `subscribeOn(...)`; see the https://docs.micronaut.io/latest/guide/#reactiveServer[Reactive HTTP Request Processing] section.
+Reactive operators run on Reactor schedulers or the event loop, not Python threads. For blocking Python producers, wrap the call with `Flux.fromCallable(...)` and schedule it on the injected `io` executor with `subscribe_on(...)`; see the https://docs.micronaut.io/latest/guide/#reactiveServer[Reactive HTTP Request Processing] section.
 
 == Python coroutines seen from Java
 

@@ -76,6 +76,23 @@ class PackagedPythonTest(unittest.TestCase):
             self.assertTrue((classes / VFS / "src/main.py").is_file())
             self.assertNotIn("/venv/", (classes / VFS / "fileslist.txt").read_text())
 
+    def test_package_resolves_windows_graalpy_and_copies_windows_site_packages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            venv, classes = root / "venv", root / "classes"
+            (venv / "Lib/site-packages/idna").mkdir(parents=True)
+            (venv / "Lib/site-packages/idna/__init__.py").write_text("PACKAGE = True\n")
+            (venv / "pyvenv.cfg").write_text("home = C:/graalpy\n")
+            executable = venv / "Scripts/graalpy.exe"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            (classes / VFS / "src").mkdir(parents=True)
+            with patch.object(python_packages.subprocess, "check_output", return_value="idna==3.10\n") as metadata:
+                python_packages.package(venv, classes)
+            self.assertEqual(str(executable), metadata.call_args.args[0][0])
+            self.assertTrue((classes / VFS / "venv/Lib/site-packages/idna/__init__.py").is_file())
+            self.assertFalse((classes / VFS / "venv/Scripts/graalpy.exe").exists())
+
     def test_docker_does_not_copy_a_previous_host_package_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

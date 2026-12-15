@@ -4,7 +4,7 @@ from typing import Annotated
 from pyronaut import http, serde, validation
 
 
-@serde.Serdeable
+@serde.serdeable
 @dataclass
 class Item:
     name: Annotated[str, validation.NotBlank]
@@ -12,17 +12,17 @@ class Item:
     is_offer: bool | None = None
 
 
-@http.Get("/")
+@http.get("/")
 def read_root() -> dict:
     return {"Hello": "World"}
 
 
-@http.Get("/items/{item_id}")
+@http.get("/items/{item_id}")
 def read_item(item_id: int, q: str | None = None) -> dict:
     return {"item_id": item_id, "q": q}
 
 
-@http.Put("/items/{item_id}")
+@http.put("/items/{item_id}")
 def update_item(
     item_id: int,
     item: Annotated[Item, http.Body, validation.Valid],
