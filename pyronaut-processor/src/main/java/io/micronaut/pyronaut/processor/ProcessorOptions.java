@@ -184,7 +184,7 @@ final class ProcessorOptions {
         if (Files.isDirectory(lib)) {
             try (Stream<Path> versions = Files.list(lib)) {
                 versions.sorted().forEach(version -> candidates.add(version.resolve("site-packages")));
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // An unreadable environment has no pytest to rewrite the assertions with.
             }
         }
@@ -224,7 +224,7 @@ final class ProcessorOptions {
         if (Files.isRegularFile(cacheFile)) {
             try (var reader = Files.newBufferedReader(cacheFile, StandardCharsets.UTF_8)) {
                 properties.load(reader);
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // A missing or unreadable cache simply means no discovered options.
             }
         }
