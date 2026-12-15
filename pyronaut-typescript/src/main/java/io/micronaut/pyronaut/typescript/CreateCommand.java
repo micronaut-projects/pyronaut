@@ -84,6 +84,9 @@ final class CreateCommand {
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern TYPESCRIPT_VERSION = Pattern.compile("(\"typescript\"\\s*:\\s*\")([^\"]*)(\")");
+    // a package of the compiler's own executable, as @typescript/typescript-linux-x64, whose lib/tsc a project runs
+    private static final Pattern PLATFORM_COMPILER_VERSION = Pattern.compile("(\"@typescript/typescript-[a-z0-9]+-[a-z0-9]+\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final List<String> DEPENDENCY_KEYS = List.of("dependencies", "devDependencies", "optionalDependencies");
     private static final Pattern PACKAGE_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern SEMVER = Pattern.compile("(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+([0-9A-Za-z.-]+))?");
     private static final Pattern MILESTONE_OR_RC = Pattern.compile("(M|RC)(\\d*)");
@@ -626,7 +629,9 @@ final class CreateCommand {
     /**
      * Aligns as {@link #align(String, String, String, String)} does, and pins the TypeScript compiler of the project
      * to the release the Micronaut Core of this command works with. Core accepts that release alone, so the one a
-     * release of Launch wrote is replaced whether it is older or newer.
+     * release of Launch wrote is replaced whether it is older or newer, the packages of the compiler's executable
+     * that the manifest names as well. Core is decided first: a manifest whose Core is newer than this command's keeps
+     * that Core, and with it the compiler it names, which is the one that Core works with.
      *
      * @param description the {@code package.json}
      * @param command     the CLI npm version, or null
@@ -637,8 +642,10 @@ final class CreateCommand {
      */
     static String align(String description, String command, String core, String platform, String typescript) {
         String aligned = command == null ? description : withCommand(description, command);
-        aligned = withCompiler(aligned, "devDependencies", typescript);
-        aligned = withCompiler(aligned, "dependencies", typescript);
+        String compiler = keepsItsCore(aligned, core) ? null : typescript;
+        for (String key : DEPENDENCY_KEYS) {
+            aligned = withCompiler(aligned, key, compiler);
+        }
         int[] micronaut = objectOfKey(aligned, "micronaut");
         if (micronaut.length == 0) {
             return aligned;
@@ -746,15 +753,26 @@ final class CreateCommand {
         }
     }
 
+    // Whether a package.json names a Micronaut Core newer than the one given, which it keeps
+    private static boolean keepsItsCore(String description, String core) {
+        int[] micronaut = core == null ? NO_SPAN : objectOfKey(description, "micronaut");
+        if (micronaut.length == 0) {
+            return false;
+        }
+        Matcher written = CORE_VERSION.matcher(description.substring(micronaut[0], micronaut[1]));
+        return written.find() && older(core, written.group(2));
+    }
+
     // The package.json with the TypeScript compiler that an object of its dependencies names pinned to the release
-    // given, where it names one: a package of the compiler's own, such as @typescript/typescript-linux-x64, is not it
+    // given, where it names one, and each package of the compiler's executable it names too, which is what runs
     private static String withCompiler(String description, String key, String typescript) {
         int[] dependencies = typescript == null ? NO_SPAN : objectOfKey(description, key);
         if (dependencies.length == 0) {
             return description;
         }
         String block = description.substring(dependencies[0], dependencies[1]);
-        String pinned = withVersion(block, TYPESCRIPT_VERSION, typescript);
+        String pinned = PLATFORM_COMPILER_VERSION.matcher(withVersion(block, TYPESCRIPT_VERSION, typescript))
+            .replaceAll(found -> Matcher.quoteReplacement(found.group(1) + typescript + found.group(3)));
         return pinned.equals(block) ? description : description.substring(0, dependencies[0]) + pinned + description.substring(dependencies[1]);
     }
 
