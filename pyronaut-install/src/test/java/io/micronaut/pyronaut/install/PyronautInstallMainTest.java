@@ -3093,6 +3093,45 @@ class PyronautInstallMainTest {
                     public java.util.List<None> nones;
                 }
                 """,
+            "io.micronaut.http.flag.True", """
+                package io.micronaut.http.flag;
+
+                public class True {
+                    public void fromKeyword() {
+                    }
+                }
+                """,
+            "io.micronaut.http.flag.True_", """
+                package io.micronaut.http.flag;
+
+                public class True_ {
+                    public void literal() {
+                    }
+                }
+                """,
+            "io.micronaut.http.flag.Switch", """
+                package io.micronaut.http.flag;
+
+                public class Switch {
+                    public True keyword;
+                    public True_ literal;
+                }
+                """,
+            "io.micronaut.http.base.Any", """
+                package io.micronaut.http.base;
+
+                public class Any<T> {
+                    public T inherited() {
+                        return null;
+                    }
+                }
+                """,
+            "io.micronaut.http.base.Child", """
+                package io.micronaut.http.base;
+
+                public class Child extends Any<String> {
+                }
+                """,
             "io.micronaut.http.client.Remote", """
                 package io.micronaut.http.client;
 
@@ -3128,6 +3167,15 @@ class PyronautInstallMainTest {
         assertTrue(clientStub.contains("from micronaut.http import None_"), clientStub);
         assertTrue(clientStub.contains("    none: None_"), clientStub);
         assertFalse(httpStub.contains("__debug__"), httpStub);
+        // None_ is the literal class's name, so the class named True beside True_ has none, and is typed Any
+        String flagStub = Files.readString(stubs.resolve("micronaut/http/flag/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(flagStub.contains("def literal(self) -> None"), flagStub);
+        assertFalse(flagStub.contains("fromKeyword"), flagStub);
+        assertTrue(flagStub.contains("    keyword: Any"), flagStub);
+        assertTrue(flagStub.contains("    literal: True_"), flagStub);
+        // a Java class named Any is a base like any other, with its type argument
+        String baseStub = Files.readString(stubs.resolve("micronaut/http/base/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(baseStub.contains("class Child(Any[str]):"), baseStub);
         assertStubsParseWherePythonIsAvailable(stubs);
     }
 
