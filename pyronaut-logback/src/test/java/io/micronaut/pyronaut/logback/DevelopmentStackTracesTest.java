@@ -49,7 +49,7 @@ class DevelopmentStackTracesTest {
     void cleanUp() {
         context.stop();
         System.clearProperty(ENVIRONMENTS);
-        System.clearProperty(DevelopmentStackTraces.COLLAPSE_PROPERTY);
+        System.clearProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY);
         System.clearProperty(PyronautLauncherLogging.APPLICATION_DEFAULTS_MARKER);
     }
 
@@ -68,15 +68,17 @@ class DevelopmentStackTracesTest {
     }
 
     @Test
-    void theSettingOverridesTheDefault() {
-        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev", DevelopmentStackTraces.COLLAPSE_PROPERTY, "false"), Map.of()));
-        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev"), Map.of(DevelopmentStackTraces.COLLAPSE_ENVIRONMENT, "false")));
-        assertTrue(enabled(Map.of(DevelopmentStackTraces.COLLAPSE_PROPERTY, "true"), Map.of()));
+    void fullStackShowsEveryFrameInDevelopmentMode() {
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev", DevelopmentStackTraces.FULL_STACK_PROPERTY, "true"), Map.of()));
+        assertFalse(enabled(Map.of(ENVIRONMENTS, "dev"), Map.of(DevelopmentStackTraces.FULL_STACK_ENVIRONMENT, "true")));
+        assertTrue(enabled(Map.of(ENVIRONMENTS, "dev", DevelopmentStackTraces.FULL_STACK_PROPERTY, "false"), Map.of()));
         // The system property wins over the environment variable.
         assertTrue(enabled(
-            Map.of(DevelopmentStackTraces.COLLAPSE_PROPERTY, "true"),
-            Map.of(DevelopmentStackTraces.COLLAPSE_ENVIRONMENT, "false")
+            Map.of(ENVIRONMENTS, "dev", DevelopmentStackTraces.FULL_STACK_PROPERTY, "false"),
+            Map.of(DevelopmentStackTraces.FULL_STACK_ENVIRONMENT, "true")
         ));
+        // Outside development mode stack traces are always printed in full.
+        assertFalse(enabled(Map.of(DevelopmentStackTraces.FULL_STACK_PROPERTY, "false"), Map.of()));
     }
 
     @Test
@@ -96,7 +98,7 @@ class DevelopmentStackTracesTest {
     @Test
     void theSettingShowsEveryFrameInDevelopmentMode() {
         System.setProperty(ENVIRONMENTS, "dev");
-        System.setProperty(DevelopmentStackTraces.COLLAPSE_PROPERTY, "false");
+        System.setProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY, "true");
         Throwable failure = PythonFirstThrowableConverterTest.requestFailure(projectDir);
 
         String logged = logRequestFailure();

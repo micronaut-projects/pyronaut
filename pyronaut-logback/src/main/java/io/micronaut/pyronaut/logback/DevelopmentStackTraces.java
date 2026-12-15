@@ -34,14 +34,13 @@ import java.util.stream.Stream;
  * Decides whether console logging prints exceptions raised in Python with
  * {@link PythonFirstThrowableConverter}, and builds the console encoders.
  *
- * <p>It does by default in development mode, when the {@code dev} environment is active, and
- * nowhere else. {@value #COLLAPSE_PROPERTY} (or the {@value #COLLAPSE_ENVIRONMENT} environment
- * variable) set to {@code false} prints every frame in development mode too; set to {@code true}
- * it applies outside development mode.</p>
+ * <p>It does in development mode, when the {@code dev} environment is active, and nowhere else.
+ * {@value #FULL_STACK_PROPERTY} (or the {@value #FULL_STACK_ENVIRONMENT} environment variable) set
+ * to {@code true} prints every frame in development mode too.</p>
  */
 final class DevelopmentStackTraces {
-    static final String COLLAPSE_PROPERTY = "pyronaut.logging.collapse-framework-frames";
-    static final String COLLAPSE_ENVIRONMENT = "PYRONAUT_LOGGING_COLLAPSE_FRAMEWORK_FRAMES";
+    static final String FULL_STACK_PROPERTY = "pyronaut.logging.full-stack";
+    static final String FULL_STACK_ENVIRONMENT = "PYRONAUT_LOGGING_FULL_STACK";
     private static final String ENVIRONMENTS_PROPERTY = "micronaut.environments";
     private static final String ENVIRONMENTS_ENVIRONMENT = "MICRONAUT_ENVIRONMENTS";
     private static final String DEVELOPMENT_ENVIRONMENT = "dev";
@@ -87,10 +86,11 @@ final class DevelopmentStackTraces {
     }
 
     static boolean isEnabled(UnaryOperator<@Nullable String> properties, UnaryOperator<@Nullable String> environment) {
-        String configured = firstNonBlank(properties.apply(COLLAPSE_PROPERTY), environment.apply(COLLAPSE_ENVIRONMENT));
-        if (configured != null) {
-            return Boolean.parseBoolean(configured.trim());
-        }
+        String fullStack = firstNonBlank(properties.apply(FULL_STACK_PROPERTY), environment.apply(FULL_STACK_ENVIRONMENT));
+        return (fullStack == null || !Boolean.parseBoolean(fullStack.trim())) && isDevelopment(properties, environment);
+    }
+
+    private static boolean isDevelopment(UnaryOperator<@Nullable String> properties, UnaryOperator<@Nullable String> environment) {
         // Micronaut activates the environments of both the property and the variable
         return Stream.of(properties.apply(ENVIRONMENTS_PROPERTY), environment.apply(ENVIRONMENTS_ENVIRONMENT))
             .filter(environments -> environments != null && !environments.isBlank())
