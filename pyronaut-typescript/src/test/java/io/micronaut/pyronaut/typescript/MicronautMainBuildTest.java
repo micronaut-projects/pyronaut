@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.context.typescript.TypeScriptApplication;
+import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -127,6 +128,34 @@ class MicronautMainBuildTest {
         if (originalOut != null) {
             System.setOut(originalOut);
             System.setErr(originalErr);
+        }
+    }
+
+    @Test
+    void aSyncAfterAVersionOverrideChangedResolvesAgain() throws IOException {
+        String previous = System.getProperty(PyronautHome.PROPERTY);
+        Path home = Files.createDirectories(directory.resolve("home"));
+        Path settings = home.resolve("settings.toml");
+        System.setProperty(PyronautHome.PROPERTY, home.toString());
+        try {
+            Files.writeString(settings, "[maven.version-overrides]\n\"io.micronaut:micronaut-core\" = \"5.3.0\"\n");
+            Path stamp = project.resolve(".micronaut/resolved/sync.sha256");
+            List<Path> lists = Stream.of("build", "runtime", "development-runtime", "test").map(scope -> project.resolve(".micronaut/resolved").resolve(scope + ".classpath")).toList();
+            Files.writeString(stamp, MicronautMain.syncStamp(Project.load(project), MicronautMain.Options.parse(new String[] {"sync", "--offline"}),
+                project.resolve("micronaut.lock"), localRepository, lists));
+            command("sync", "--timings");
+            assertTrue(err().contains("[micronaut] dependencies (as resolved before) in "), this::err);
+
+            // the override changes what is resolved: the class paths of before are not used again
+            Files.writeString(settings, "[maven.version-overrides]\n\"io.micronaut:micronaut-core\" = \"5.3.1\"\n");
+            command("sync", "--timings");
+            assertFalse(err().contains("(as resolved before)"), this::err);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PyronautHome.PROPERTY);
+            } else {
+                System.setProperty(PyronautHome.PROPERTY, previous);
+            }
         }
     }
 
