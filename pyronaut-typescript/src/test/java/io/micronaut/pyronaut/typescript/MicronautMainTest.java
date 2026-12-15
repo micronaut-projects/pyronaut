@@ -598,6 +598,65 @@ class MicronautMainTest {
     }
 
     @Test
+    void twoLinkedCopiesAreOnePackageOnlyWhereWhatTheyDependOnIsTheSameCode() throws IOException {
+        // a linked directory requires what it depends on from the node_modules above it, here its workspace's: two
+        // that hold the same files load other code where their workspaces hold another flavor
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        Path theirs = library.resolve("node_modules/codec");
+        Map<String, Path> flavors = new LinkedHashMap<>();
+        for (String workspace : List.of("application", "library")) {
+            Path helper = Files.createDirectories(directory.resolve(workspace + "-workspace/packages/helper"));
+            Files.writeString(helper.resolve("package.json"), "{ \"name\": \"helper\", \"dependencies\": { \"flavor\": \"^1.0.0\" } }");
+            Files.writeString(helper.resolve("index.js"), "module.exports = require('flavor');");
+            Path flavor = Files.createDirectories(directory.resolve(workspace + "-workspace/node_modules/flavor"));
+            Files.writeString(flavor.resolve("package.json"), "{ \"name\": \"flavor\", \"version\": \"1.0.0\" }");
+            Files.writeString(flavor.resolve("index.js"), "module.exports = '" + workspace + "';");
+            flavors.put(workspace, flavor);
+        }
+        for (Path copy : List.of(own.resolve("codec"), theirs)) {
+            Files.createDirectories(copy.resolve("node_modules"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\" }");
+            Files.writeString(copy.resolve("index.js"), "module.exports = require('helper');");
+        }
+        Files.createSymbolicLink(own.resolve("codec/node_modules/helper"), directory.resolve("application-workspace/packages/helper"));
+        Files.createSymbolicLink(theirs.resolve("node_modules/helper"), directory.resolve("library-workspace/packages/helper"));
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+            () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+        assertTrue(refused.getMessage().contains("hold other files"), refused.getMessage());
+
+        // the same flavor in both workspaces is the same package
+        Files.writeString(flavors.get("library").resolve("index.js"), "module.exports = 'application';");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+
+        // and a flavor only one workspace has is other code
+        Files.delete(flavors.get("library").resolve("index.js"));
+        Files.delete(flavors.get("library").resolve("package.json"));
+        Files.delete(flavors.get("library"));
+        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+    }
+
+    @Test
+    void twoCopiesAreOnePackageOnlyWhereWhatNpmHoistedBesideThemIsTheSameCode() throws IOException {
+        // npm hoists what a copy depends on into the node_modules it is in: two copies that hold the same files load
+        // other code where what is beside them differs
+        Path own = directory.resolve("app/node_modules");
+        Path library = directory.resolve("library");
+        for (Path nodeModules : List.of(own, library.resolve("node_modules"))) {
+            Path copy = Files.createDirectories(nodeModules.resolve("codec"));
+            Files.writeString(copy.resolve("package.json"), "{ \"name\": \"codec-core\", \"version\": \"1.0.0\", \"dependencies\": { \"helper\": \"^1.0.0\" } }");
+            Files.writeString(copy.resolve("index.js"), "module.exports = require('helper');");
+            Path helper = Files.createDirectories(nodeModules.resolve("helper"));
+            Files.writeString(helper.resolve("package.json"), "{ \"name\": \"helper\", \"version\": \"1.0.0\" }");
+            Files.writeString(helper.resolve("index.js"), "module.exports = '" + nodeModules + "';");
+        }
+        assertThrows(IllegalStateException.class, () -> NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))));
+
+        Files.writeString(library.resolve("node_modules/helper/index.js"), "module.exports = '" + own + "';");
+        assertEquals(List.of(own), NpmModuleBuilder.npmRoots(own, Map.of(library, ranges("codec", "codec-core-1.0.0.tgz"))).roots());
+    }
+
+    @Test
     void aNameNoPackageIsInstalledUnderIsLeftOut() throws IOException {
         Path own = Files.createDirectories(directory.resolve("app/node_modules"));
         Path library = directory.resolve("library");
