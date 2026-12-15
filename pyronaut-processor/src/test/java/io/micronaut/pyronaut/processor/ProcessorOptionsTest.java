@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -136,5 +138,43 @@ class ProcessorOptionsTest {
             "-Araw", "plain", "=novalue", "name=first", "-Aname=last", "micronaut.openapi.target.file=dropped", "micronaut.openapi.views.spec=kept"), false);
 
         assertEquals(List.of("-Araw", "plain", "=novalue", "-Amicronaut.openapi.views.spec=kept", "-Aname=last"), options);
+    }
+
+    @Test
+    void theTestPassRewritesAssertionsWithThePytestOfTheProjectVenv() throws Exception {
+        Path root = Files.createTempDirectory("processor-pytest");
+        Path sitePackages = Files.createDirectories(root.resolve(".venv/lib/python3.13/site-packages/_pytest")).getParent();
+        Path other = Files.createDirectories(root.resolve("other/lib/python3.13/site-packages/_pytest")).getParent();
+        Map<String, String> environment = Map.of("VIRTUAL_ENV", other.getParent().getParent().getParent().toString());
+
+        List<String> test = ProcessorOptions.resolve(root, null, List.of(), true, ProcessorOptions.ProcessorSettings.DEFAULT, environment);
+        List<String> main = ProcessorOptions.resolve(root, null, List.of(), false, ProcessorOptions.ProcessorSettings.DEFAULT, environment);
+
+        assertTrue(test.contains("-Amicronaut.python.pytest.path=" + sitePackages.toAbsolutePath()), test.toString());
+        assertTrue(main.stream().noneMatch(option -> option.startsWith("-Amicronaut.python.pytest.path=")), main.toString());
+    }
+
+    @Test
+    void withoutAProjectVenvThePytestOfTheActiveVenvIsUsed() throws Exception {
+        Path root = Files.createTempDirectory("processor-pytest");
+        Path venv = Files.createTempDirectory("active-venv");
+        Path sitePackages = Files.createDirectories(venv.resolve("Lib/site-packages/_pytest")).getParent();
+
+        assertEquals(Optional.of(sitePackages.toAbsolutePath()), ProcessorOptions.pytestSitePackages(root, Map.of("VIRTUAL_ENV", venv.toString())));
+        assertEquals(Optional.empty(), ProcessorOptions.pytestSitePackages(root, Map.of()));
+    }
+
+    @Test
+    void aVenvWithoutPytestOrAnExplicitPathLeavesTheOptionAlone() throws Exception {
+        Path root = Files.createTempDirectory("processor-pytest");
+        Files.createDirectories(root.resolve(".venv/lib/python3.13/site-packages"));
+        Path active = Files.createDirectories(Files.createTempDirectory("active-venv").resolve("lib/python3.13/site-packages/_pytest"));
+        Map<String, String> environment = Map.of("VIRTUAL_ENV", active.getParent().getParent().getParent().getParent().toString());
+
+        // The project's venv, which the tests run with, decides even when another venv is active
+        assertEquals(Optional.empty(), ProcessorOptions.pytestSitePackages(root, environment));
+        List<String> explicit = ProcessorOptions.resolve(root, null, List.of("-Amicronaut.python.pytest.path=/opt/pytest"), true,
+            ProcessorOptions.ProcessorSettings.DEFAULT, environment);
+        assertTrue(explicit.contains("-Amicronaut.python.pytest.path=/opt/pytest"), explicit.toString());
     }
 }
