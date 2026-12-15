@@ -5293,6 +5293,9 @@ _DOCKER_IMAGE_MISSING = re.compile(r"no such image|image not known", re.IGNORECA
 _NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAGE", "${PYRONAUT_NATIVE_BUILDER_IMAGE}"})
 # the parser directives Docker reads (https://docs.docker.com/reference/dockerfile/#parser-directives)
 _DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
+# the instructions that take here-documents (<<EOF, <<-EOF, <<"EOF"), whose bodies are file content or a script
+_DOCKERFILE_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
+_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 
 
 def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
@@ -5301,7 +5304,8 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
     The probe only decides whether to print a note, so it never stops the build: bytes that are not UTF-8, in a
     comment say, are read as replacement characters, and Docker reports a Dockerfile it cannot read itself. An
     instruction continued with ``\\``, or the character an ``# escape=`` directive names, is read as one, and comment
-    and directive lines are skipped, as Docker reads them.
+    and directive lines are skipped, as Docker reads them. So are the bodies of here-documents (``COPY <<EOF
+    /example.Dockerfile``), which are file content or a script, not instructions, whatever they hold.
     """
     try:
         text = dockerfile.read_bytes().decode("utf-8", errors="replace")
@@ -5319,7 +5323,14 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
             escape = directive.group(2)
     instructions: list[str] = []
     continued = ""
+    # the delimiters, with whether leading tabs are stripped (<<-), of the here-documents whose bodies follow
+    heredocs: list[tuple[str, bool]] = []
     for physical in lines:
+        if heredocs:
+            delimiter, strip_tabs = heredocs[0]
+            if (physical.lstrip("\t") if strip_tabs else physical) == delimiter:
+                heredocs.pop(0)
+            continue
         stripped = physical.strip()
         # comment and directive lines are never instructions, nor continued by a trailing escape character
         if stripped.startswith("#"):
@@ -5327,8 +5338,12 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
         if stripped.endswith(escape):
             continued += stripped[:-1] + " "
             continue
-        instructions.append(continued + stripped)
+        instruction = continued + stripped
+        instructions.append(instruction)
         continued = ""
+        words = instruction.split(maxsplit=1)
+        if words and words[0].upper() in _DOCKERFILE_HEREDOC_INSTRUCTIONS:
+            heredocs = [(match.group(3), match.group(1) == "-") for match in _DOCKERFILE_HEREDOC.finditer(instruction)]
     if continued:
         instructions.append(continued)
     for line in instructions:

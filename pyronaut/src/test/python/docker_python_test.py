@@ -113,6 +113,16 @@ class DockerPythonTest(unittest.TestCase):
         probes.clear()
         self.assertIsNone(notice("FROM example.com/own-builder:1 AS builder\nRUN true\n", missing))
         self.assertEqual([], probes)
+        # a FROM in a here-document is the content of the copied file, or a script, not a build stage
+        self.assertIsNone(notice(
+            f"FROM example.com/own-builder:1 AS builder\nCOPY <<EOF /example.Dockerfile\nFROM {image} AS builder\nEOF\n"
+            f"RUN <<-'SCRIPT' cat > /notes.txt\n\tFROM {image}\n\tSCRIPT\n"
+            f"COPY <<ONE <<\"TWO\" /stages/\nFROM {image}\nONE\n# FROM {image}\nFROM {image}\nTWO\n",
+            missing,
+        ))
+        self.assertEqual([], probes)
+        # instructions after a here-document are read again
+        self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<EOF /notes.txt\nnotes\nEOF\nFROM {image} AS builder\n", missing))
 
         # Docker failing for another reason says nothing about the image
         uses_builder = f"FROM {image} AS builder\n"
