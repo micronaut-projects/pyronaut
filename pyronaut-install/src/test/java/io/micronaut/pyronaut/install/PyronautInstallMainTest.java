@@ -2969,6 +2969,9 @@ class PyronautInstallMainTest {
 
                     @SuppressWarnings("rawtypes")
                     java.util.Optional raw();
+
+                    @SuppressWarnings("rawtypes")
+                    java.util.List<java.util.Optional> rawNested();
                 }
                 """,
             // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures,
@@ -3015,13 +3018,15 @@ class PyronautInstallMainTest {
         assertTrue(dataStub.contains("def java(self) -> _JavaOptional[str]: ..."), dataStub);
         // a raw Optional has no generic signature, and is still java.util's
         assertTrue(dataStub.contains("def raw(self) -> _JavaOptional[Any]: ..."), dataStub);
+        // and so is one that is a type argument
+        assertTrue(dataStub.contains("def rawNested(self) -> list[_JavaOptional[Any]]: ..."), dataStub);
         // the bound of a type parameter and an annotation member get the import too
         String lookupStub = Files.readString(stubs.resolve("micronaut/lookup/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(lookupStub.contains("from java.util import Optional as _JavaOptional\n"), lookupStub);
         assertTrue(lookupStub.contains("_Lookup_T = TypeVar(\"_Lookup_T\", bound=_JavaOptional[str])"), lookupStub);
         String markerStub = Files.readString(stubs.resolve("micronaut/marker/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(markerStub.contains("from java.util import Optional as _JavaOptional\n"), markerStub);
-        assertTrue(markerStub.contains("type[_JavaOptional]"), markerStub);
+        assertTrue(markerStub.contains("type[_JavaOptional[Any]]"), markerStub);
         String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
         // GraalPy passes arguments to Java methods by position only

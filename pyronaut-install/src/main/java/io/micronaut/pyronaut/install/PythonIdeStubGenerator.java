@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "22";
+    private static final String GENERATOR_VERSION = "23";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -1542,7 +1542,8 @@ final class PythonIdeStubGenerator {
                 return typingAny();
             }
             if (type.typeArgs().isEmpty()) {
-                return raw;
+                // a raw java.util.Optional, such as List<Optional>'s argument, is generic in the stubs
+                return "java/util/Optional".equals(type.className()) ? raw + "[" + typingAny() + "]" : raw;
             }
             return raw + "[" + type.typeArgs().stream().map(argument -> renderTypeArgument(argument, typeVariables)).collect(java.util.stream.Collectors.joining(", ")) + "]";
         }
