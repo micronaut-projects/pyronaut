@@ -192,7 +192,10 @@ public final class MicronautMain {
         checkRepositories(localRepository);
         List<InstallScope> scopes = List.of(InstallScope.BUILD, InstallScope.RUNTIME, InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST);
         Path stamp = project.state().resolve("resolved").resolve("sync.sha256");
-        String inputs = syncInputs(project, options, lock, localRepository);
+        // the settings are read once, as the resolution reads them: a change made while it downloads is a change the
+        // next run resolves again for
+        String settings = ProjectDependencies.mavenSettingsFingerprint();
+        String inputs = syncInputs(project, options, lock, localRepository, settings);
         // --locked checks every artifact against the lock each time, and so takes nothing resolved before: an
         // artifact of the local repository may have changed since. A class path whose artifacts are not all there
         // any more, as after the local repository was pruned, is resolved again, which downloads them.
@@ -206,7 +209,7 @@ public final class MicronautMain {
                 Files.write(project.classpathFile(scope.getKey().cliValue()), scope.getValue().stream().map(Path::toString).toList());
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            Files.writeString(stamp, syncInputs(project, options, lock, localRepository));
+            Files.writeString(stamp, syncInputs(project, options, lock, localRepository, settings));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (declarations) {
@@ -238,9 +241,14 @@ public final class MicronautMain {
      * @throws IOException if the project file or the lock cannot be read
      */
     static String syncInputs(Project project, Options options, Path lock, Path localRepository) throws IOException {
+        return syncInputs(project, options, lock, localRepository, ProjectDependencies.mavenSettingsFingerprint());
+    }
+
+    // with the fingerprint of the Maven settings the resolution read
+    private static String syncInputs(Project project, Options options, Path lock, Path localRepository, String settings) throws IOException {
         return digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
-            + "\n" + ProjectDependencies.mavenSettingsFingerprint());
+            + "\n" + settings);
     }
 
     // --locked checks against the lock, --update and a project without one record it, and otherwise it is verified
