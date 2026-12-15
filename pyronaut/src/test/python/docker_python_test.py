@@ -44,8 +44,11 @@ class DockerPythonTest(unittest.TestCase):
         # the builder image is checked later, against the Dockerfile the build uses
         self.assertEqual([["info", "--format"]], probes)
         self.assertEqual(1, len(notices))
-        self.assertIn("at least 16 GB of memory, and the Docker VM has 8.0 GB", notices[0])
+        self.assertIn("at least 16 GB of memory, and the Docker daemon has 8.0 GB", notices[0])
         self.assertIn("Docker Desktop (Settings > Resources)", notices[0])
+        # Docker Engine on a Linux host reports the host's memory, which no VM setting raises
+        self.assertIn("Where Docker runs directly on this machine", notices[0])
+        self.assertIn("build on a machine with more memory", notices[0])
 
         with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
                 patch.object(cli, "_doctor_capture", side_effect=docker_info(32 * gib)):

@@ -5272,9 +5272,13 @@ def _native_build_notices(*, docker_build: bool) -> list[str]:
             code, out, _ = _doctor_capture([docker, "info", "--format", "{{.MemTotal}}"])
             if code == 0 and out.strip().isdigit():
                 memory = int(out.strip())
-        where = "the Docker VM has"
+        # MemTotal is what the daemon can use: a Docker Desktop or Podman machine VM's memory, or, with Docker
+        # Engine running directly on a Linux host, the host's own
+        where = "the Docker daemon has"
         fix = ("Raise the memory limit of Docker Desktop (Settings > Resources) or of the Podman machine "
-               "(podman machine set --memory) to at least 16 GB.")
+               "(podman machine set --memory) to at least 16 GB. Where Docker runs directly on this machine, as "
+               "Docker Engine on Linux does, that is this machine's memory: close other applications, or build on "
+               "a machine with more memory.")
     else:
         memory = _host_memory_bytes()
         where = "this machine has"

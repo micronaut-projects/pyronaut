@@ -262,12 +262,13 @@ native-image analyses the whole application, so plan for these resources when a 
 * *The first container build* also pulls the native builder image, which is several gigabytes. Pass `--verbose` to see
   Docker's plain progress output while it downloads.
 
-A container build runs inside the Docker or Podman VM, which often has less memory than the machine. Raise it to at
-least 16 GB: in Docker Desktop under *Settings > Resources > Memory limit*, and for Podman with
-`podman machine set --memory 16384` while the machine is stopped.
+A container build runs with the memory the Docker daemon has. With Docker Desktop or a Podman machine, that is the
+VM's, which often has less memory than the machine. Raise it to at least 16 GB: in Docker Desktop under
+*Settings > Resources > Memory limit*, and for Podman with `podman machine set --memory 16384` while the machine is
+stopped. With Docker Engine running directly on Linux, it is the machine's own memory.
 
-Before a build that runs native-image, Pyronaut warns when the machine, or the Docker VM for a container build, has
-less than 16 GB. For a container build whose Dockerfile builds from the native builder image, either the one Pyronaut
+Before a build that runs native-image, Pyronaut warns when the machine, or the Docker daemon for a container build,
+has less than 16 GB. For a container build whose Dockerfile builds from the native builder image, either the one Pyronaut
 writes or one of your own that uses `PYRONAUT_NATIVE_BUILDER_IMAGE`, it also notes when Docker's local image store
 lacks that image, so the build may download it first. A BuildKit builder with a cache of its own, such as one using the
 `docker-container` driver, may already hold the image, in which case nothing is downloaded. The notes never stop the
