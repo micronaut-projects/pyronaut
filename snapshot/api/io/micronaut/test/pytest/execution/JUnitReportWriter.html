@@ -60,6 +60,8 @@ loadScripts(document, 'script');</script>
 <ol class="toc-list">
 <li><a href="#write(java.nio.file.Path,org.junit.platform.launcher.listeners.TestExecutionSummary)" tabindex="0">write(Path, TestExecutionSummary)</a></li>
 <li><a href="#write(java.nio.file.Path,org.junit.platform.launcher.listeners.TestExecutionSummary,java.util.List)" tabindex="0">write(Path, TestExecutionSummary, List)</a></li>
+<li><a href="#details(java.lang.Throwable)" tabindex="0">details(Throwable)</a></li>
+<li><a href="#details(org.junit.platform.engine.TestExecutionResult)" tabindex="0">details(TestExecutionResult)</a></li>
 </ol>
 </li>
 </ol>
@@ -115,6 +117,18 @@ loadScripts(document, 'script');</script>
 <div class="table-header col-first">Modifier and Type</div>
 <div class="table-header col-second">Method</div>
 <div class="table-header col-last">Description</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#details(java.lang.Throwable)" class="member-name-link">details</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Throwable.html" title="class or interface in java.lang" class="external-link">Throwable</a>&nbsp;failure)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">The details of a failure for the report: what was thrown, then its stack trace without the frames of
+the runtime, so a Python failure shows the Python file and line it failed at.</div>
+</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#details(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">details</a><wbr>(org.junit.platform.engine.TestExecutionResult&nbsp;result)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4">
+<div class="block">The details of a test result for the report: a failure's stack trace, or the short reason a test
+was skipped or aborted.</div>
+</div>
 <div class="col-first even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code>static void</code></div>
 <div class="col-second even-row-color method-summary-table method-summary-table-tab1 method-summary-table-tab4"><code><a href="#write(java.nio.file.Path,org.junit.platform.launcher.listeners.TestExecutionSummary)" class="member-name-link">write</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/file/Path.html" title="class or interface in java.nio.file" class="external-link">Path</a>&nbsp;directory,
  org.junit.platform.launcher.listeners.TestExecutionSummary&nbsp;summary)</code></div>
@@ -172,6 +186,42 @@ loadScripts(document, 'script');</script>
 <dl class="notes">
 <dt>Throws:</dt>
 <dd><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/IOException.html" title="class or interface in java.io" class="external-link">IOException</a></code></dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="details(java.lang.Throwable)">
+<h3>details</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">details</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Throwable.html" title="class or interface in java.lang" class="external-link">Throwable</a>&nbsp;failure)</span></div>
+<div class="block">The details of a failure for the report: what was thrown, then its stack trace without the frames of
+the runtime, so a Python failure shows the Python file and line it failed at.</div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>failure</code> - The failure</dd>
+<dt>Returns:</dt>
+<dd>The details</dd>
+<dt>Since:</dt>
+<dd>0.2.0</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="details(org.junit.platform.engine.TestExecutionResult)">
+<h3>details</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">details</span><wbr><span class="parameters">(org.junit.platform.engine.TestExecutionResult&nbsp;result)</span></div>
+<div class="block">The details of a test result for the report: a failure's stack trace, or the short reason a test
+was skipped or aborted.</div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>result</code> - The result</dd>
+<dt>Returns:</dt>
+<dd>The details, empty when the result carries no throwable</dd>
+<dt>Since:</dt>
+<dd>0.2.0</dd>
 </dl>
 </div>
 </section>

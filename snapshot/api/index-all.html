@@ -967,6 +967,16 @@ too, each generation's classes defined at runtime.</div>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/test/pytest/execution/JUnitReportWriter.TestResult.html#param-details"><code>details</code></a> record component.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/execution/JUnitReportWriter.html#details(java.lang.Throwable)" class="member-name-link">details(Throwable)</a> - Static method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/JUnitReportWriter.html" title="class in io.micronaut.test.pytest.execution">JUnitReportWriter</a></dt>
+<dd>
+<div class="block">The details of a failure for the report: what was thrown, then its stack trace without the frames of
+the runtime, so a Python failure shows the Python file and line it failed at.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/execution/JUnitReportWriter.html#details(org.junit.platform.engine.TestExecutionResult)" class="member-name-link">details(TestExecutionResult)</a> - Static method in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/JUnitReportWriter.html" title="class in io.micronaut.test.pytest.execution">JUnitReportWriter</a></dt>
+<dd>
+<div class="block">The details of a test result for the report: a failure's stack trace, or the short reason a test
+was skipped or aborted.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/TerminalInfo.html#detect(java.lang.String)" class="member-name-link">detect(String)</a> - Static method in record class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/TerminalInfo.html" title="class in io.micronaut.pyronaut.config.terminal">TerminalInfo</a></dt>
 <dd>
 <div class="block">Detect the capabilities of the current process's terminal.</div>
@@ -1559,6 +1569,10 @@ when it passed one through the environment, else now.</div>
 <dd>
 <div class="block">Indicates whether some other object is "equal to" this one.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#equals(java.lang.Object)" class="member-name-link">equals(Object)</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Indicates whether some other object is "equal to" this one.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/testresources/TestResourcesLogMirror.Entry.html#error()" class="member-name-link">error()</a> - Method in record class io.micronaut.pyronaut.config.testresources.<a href="io/micronaut/pyronaut/config/testresources/TestResourcesLogMirror.Entry.html" title="class in io.micronaut.pyronaut.config.testresources">TestResourcesLogMirror.Entry</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/config/testresources/TestResourcesLogMirror.Entry.html#param-error"><code>error</code></a> record component.</div>
@@ -1716,6 +1730,11 @@ when it passed one through the environment, else now.</div>
 <dd>
 <div class="block">Build a failed test execution result backed by a PythonAssertionError.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/listener/PytestTestListener.html#failedPythonResult(java.lang.String,org.graalvm.polyglot.Value)" class="member-name-link">failedPythonResult(String, Value)</a> - Method in interface io.micronaut.test.pytest.listener.<a href="io/micronaut/test/pytest/listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></dt>
+<dd>
+<div class="block">Build a failed test execution result for an exception Python code raised, backed by a
+PythonAssertionError whose stack trace holds the frames of the Python traceback.</div>
+</dd>
 <dt><a href="io/micronaut/test/pytest/listener/PytestTestListener.html#failedResult(java.lang.String)" class="member-name-link">failedResult(String)</a> - Method in interface io.micronaut.test.pytest.listener.<a href="io/micronaut/test/pytest/listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></dt>
 <dd>
 <div class="block">Build a failed test execution result backed by a runtime exception.</div>
@@ -1831,9 +1850,17 @@ wrapped row breaks the cursor arithmetic used to repaint.</div>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/test/pytest/PytestTestFilters.html#from(java.lang.String)" class="member-name-link">from(String)</a> - Static method in class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PytestTestFilters.html" title="class in io.micronaut.test.pytest">PytestTestFilters</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.html#fromPython(java.lang.String,java.util.List)" class="member-name-link">fromPython(String, List)</a> - Static method in exception class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.html" title="class in io.micronaut.test.pytest">PythonAssertionError</a></dt>
+<dd>
+<div class="block">A failure raised by Python code, with the frames of its traceback as its stack trace.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.PackagingFormat.html#fromValue(java.lang.String)" class="member-name-link">fromValue(String)</a> - Static method in enum class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.PackagingFormat.html" title="enum class in io.micronaut.pyronaut.config.model">PyprojectModel.PackagingFormat</a></dt>
 <dd>
 <div class="block">Resolves a configuration value.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#function()" class="member-name-link">function()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#param-function"><code>function</code></a> record component.</div>
 </dd>
 </dl>
 <h2 class="title" id="I:G">G</h2>
@@ -2324,6 +2351,10 @@ terminals that cannot render Unicode.</div>
 <dd>
 <div class="block">Returns a hash code value for this object.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#hashCode()" class="member-name-link">hashCode()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns a hash code value for this object.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/requests/HttpClientInvoker.Result.html#headerNames" class="member-name-link">headerNames</a> - Variable in class io.micronaut.pyronaut.requests.<a href="io/micronaut/pyronaut/requests/HttpClientInvoker.Result.html" title="class in io.micronaut.pyronaut.requests">HttpClientInvoker.Result</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/LiveRegion.html#headerRow(int,java.lang.String,java.lang.String,long,int)" class="member-name-link">headerRow(int, String, String, long, int)</a> - Method in class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/LiveRegion.html" title="class in io.micronaut.pyronaut.config.terminal">LiveRegion</a></dt>
@@ -2790,6 +2821,10 @@ that this tool has started.</div>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/python/cli/ui/UiAction.AddCompileOutput.html#param-line"><code>line</code></a> record component.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#line()" class="member-name-link">line()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#param-line"><code>line</code></a> record component.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/LiveRegion.Frame.html#lines(io.micronaut.pyronaut.config.terminal.LiveRegion,int,int)" class="member-name-link">lines(LiveRegion, int, int)</a> - Method in interface io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/LiveRegion.Frame.html" title="interface in io.micronaut.pyronaut.config.terminal">LiveRegion.Frame</a></dt>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/pyronaut/config/terminal/Terminal.html#link(java.lang.String,java.lang.String)" class="member-name-link">link(String, String)</a> - Static method in class io.micronaut.pyronaut.config.terminal.<a href="io/micronaut/pyronaut/config/terminal/Terminal.html" title="class in io.micronaut.pyronaut.config.terminal">Terminal</a></dt>
@@ -2831,6 +2866,10 @@ that this tool has started.</div>
 <dt><a href="io/micronaut/pyronaut/processor/report/StaticCompilationDecisions.Reason.html#location()" class="member-name-link">location()</a> - Method in record class io.micronaut.pyronaut.processor.report.<a href="io/micronaut/pyronaut/processor/report/StaticCompilationDecisions.Reason.html" title="class in io.micronaut.pyronaut.processor.report">StaticCompilationDecisions.Reason</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/processor/report/StaticCompilationDecisions.Reason.html#param-location"><code>location</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#location()" class="member-name-link">location()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">The location as Python tools print it: the path and the line, then the function.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/output/ProcessedOutputLock.html#lock(java.nio.file.Path,java.lang.Runnable)" class="member-name-link">lock(Path, Runnable)</a> - Static method in class io.micronaut.pyronaut.config.output.<a href="io/micronaut/pyronaut/config/output/ProcessedOutputLock.html" title="class in io.micronaut.pyronaut.config.output">ProcessedOutputLock</a></dt>
 <dd>
@@ -3159,6 +3198,10 @@ same outputs never each hold one while waiting for the other's; the hold release
 <dt><a href="io/micronaut/python/cli/util/MavenArtifact.html#module()" class="member-name-link">module()</a> - Method in record class io.micronaut.python.cli.util.<a href="io/micronaut/python/cli/util/MavenArtifact.html" title="class in io.micronaut.python.cli.util">MavenArtifact</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/python/cli/util/MavenArtifact.html#param-module"><code>module</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#module()" class="member-name-link">module()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#param-module"><code>module</code></a> record component.</div>
 </dd>
 <dt><a href="pyronaut/build/Dependency.html#module()" class="member-name-link">module()</a> - Element in annotation interface pyronaut.build.<a href="pyronaut/build/Dependency.html" title="annotation interface in pyronaut.build">Dependency</a></dt>
 <dd>&nbsp;</dd>
@@ -3494,6 +3537,10 @@ is written to the terminal.</div>
 <dt><a href="io/micronaut/python/cli/ui/UiModel.FileUpdate.html#path()" class="member-name-link">path()</a> - Method in record class io.micronaut.python.cli.ui.<a href="io/micronaut/python/cli/ui/UiModel.FileUpdate.html" title="class in io.micronaut.python.cli.ui">UiModel.FileUpdate</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/python/cli/ui/UiModel.FileUpdate.html#param-path"><code>path</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#path()" class="member-name-link">path()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns the value of the <a href="./io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#param-path"><code>path</code></a> record component.</div>
 </dd>
 <dt><a href="io/micronaut/python/cli/ui/UiController.TestSummary.html#pending()" class="member-name-link">pending()</a> - Method in record class io.micronaut.python.cli.ui.<a href="io/micronaut/python/cli/ui/UiController.TestSummary.html" title="class in io.micronaut.python.cli.ui">UiController.TestSummary</a></dt>
 <dd>
@@ -4383,9 +4430,26 @@ Micronaut Test loads property sources and service-backed test resources.</div>
 <dd>&nbsp;</dd>
 <dt><a href="io/micronaut/test/pytest/PythonAssertionError.html#%3Cinit%3E(java.lang.String,java.lang.Throwable)" class="member-name-link">PythonAssertionError(String, Throwable)</a> - Constructor for exception class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.html" title="class in io.micronaut.test.pytest">PythonAssertionError</a></dt>
 <dd>&nbsp;</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" class="type-name-link" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a> - Record Class in <a href="io/micronaut/test/pytest/package-summary.html">io.micronaut.test.pytest</a></dt>
+<dd>
+<div class="block">A frame of a Python traceback.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.Build.html#pythonBytecodeEnabled()" class="member-name-link">pythonBytecodeEnabled()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.Build.html" title="class in io.micronaut.pyronaut.config.model">PyprojectModel.Build</a></dt>
 <dd>
 <div class="block">Returns the value of the <a href="./io/micronaut/pyronaut/config/model/PyprojectModel.Build.html#param-pythonBytecodeEnabled"><code>pythonBytecodeEnabled</code></a> record component.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/execution/PytestFunctionInvoker.Result.html#pythonError" class="member-name-link">pythonError</a> - Variable in class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/PytestFunctionInvoker.Result.html" title="class in io.micronaut.test.pytest.execution">PytestFunctionInvoker.Result</a></dt>
+<dd>
+<div class="block">The exception Python code raised, when the failure is one: the plugin raises it again so pytest reports
+the original exception with its traceback, rather than a message rendered on the Java side.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#%3Cinit%3E(java.lang.String,java.lang.String,java.lang.String,int)" class="member-name-link">PythonFrame(String, String, String, int)</a> - Constructor for record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Creates an instance of a <code>PythonFrame</code> record class.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.html#pythonFrames()" class="member-name-link">pythonFrames()</a> - Method in exception class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.html" title="class in io.micronaut.test.pytest">PythonAssertionError</a></dt>
+<dd>
+<div class="block">The frames of the Python traceback of the failure, outermost first as Python prints them.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/model/PyprojectModel.Processor.html#pythonIncrementalMode()" class="member-name-link">pythonIncrementalMode()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/PyprojectModel.Processor.html" title="class in io.micronaut.pyronaut.config.model">PyprojectModel.Processor</a></dt>
 <dd>
@@ -5542,6 +5606,11 @@ a wait: image pulls, container creation, container startup and errors.</div>
 <dd>
 <div class="block">Creates an instance of a <code>Toolchain</code> record class.</div>
 </dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#toStackTraceElement()" class="member-name-link">toStackTraceElement()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">The frame as a Java stack trace element: the module stands for the class and the file name for the source
+file, so IDEs link the frame to the Python file.</div>
+</dd>
 <dt><a href="io/micronaut/pyronaut/config/model/ExternalProjectLayout.html#toString()" class="member-name-link">toString()</a> - Method in record class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/ExternalProjectLayout.html" title="class in io.micronaut.pyronaut.config.model">ExternalProjectLayout</a></dt>
 <dd>
 <div class="block">Returns a string representation of this record class.</div>
@@ -5841,6 +5910,14 @@ a wait: image pulls, container creation, container startup and errors.</div>
 <dt><a href="io/micronaut/test/pytest/execution/JUnitReportWriter.TestResult.html#toString()" class="member-name-link">toString()</a> - Method in record class io.micronaut.test.pytest.execution.<a href="io/micronaut/test/pytest/execution/JUnitReportWriter.TestResult.html" title="class in io.micronaut.test.pytest.execution">JUnitReportWriter.TestResult</a></dt>
 <dd>
 <div class="block">Returns a string representation of this record class.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html#toString()" class="member-name-link">toString()</a> - Method in record class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.PythonFrame.html" title="class in io.micronaut.test.pytest">PythonAssertionError.PythonFrame</a></dt>
+<dd>
+<div class="block">Returns a string representation of this record class.</div>
+</dd>
+<dt><a href="io/micronaut/test/pytest/PythonAssertionError.html#toString()" class="member-name-link">toString()</a> - Method in exception class io.micronaut.test.pytest.<a href="io/micronaut/test/pytest/PythonAssertionError.html" title="class in io.micronaut.test.pytest">PythonAssertionError</a></dt>
+<dd>
+<div class="block">A failure raised by Python code reads as pytest reports it, without the Java type in front.</div>
 </dd>
 <dt><a href="io/micronaut/pyronaut/config/model/ControlPanelFeature.html#triggers()" class="member-name-link">triggers()</a> - Method in enum class io.micronaut.pyronaut.config.model.<a href="io/micronaut/pyronaut/config/model/ControlPanelFeature.html" title="enum class in io.micronaut.pyronaut.config.model">ControlPanelFeature</a></dt>
 <dd>&nbsp;</dd>
