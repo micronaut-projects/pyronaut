@@ -48,11 +48,10 @@ import java.util.function.Function;
  * Computes Micronaut Test Resources client and server classpath coordinates.
  */
 final class TestResourcesScopePlanner {
-    private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        TEST_RESOURCES_CLIENT_MODULE
+        TestResourcesClientModule.MODULE
     );
 
     private final RepositorySystem repositorySystem;
@@ -99,7 +98,7 @@ final class TestResourcesScopePlanner {
         if (!testResources.configured() && !supportsDefaultTestResourcesResolution(model, testResources)) {
             return null;
         }
-        return TEST_RESOURCES_CLIENT_MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
+        return TestResourcesClientModule.MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
     }
 
     List<String> testResourcesServerCoordinates(ProjectModel model,
@@ -343,7 +342,7 @@ final class TestResourcesScopePlanner {
                 return managedServer;
             }
         }
-        String managedClient = ScopeCoordinatePlanner.normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
+        String managedClient = ScopeCoordinatePlanner.normalizedVersion(managedVersions.get(TestResourcesClientModule.MODULE));
         if (managedClient != null) {
             return managedClient;
         }

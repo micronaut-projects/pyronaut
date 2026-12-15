@@ -305,7 +305,23 @@ public final class MavenClasspathResolver {
                                                     boolean forceUpdates,
                                                     DependencyProgressListener progressListener,
                                                     Path projectDirectory) {
-        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true);
+        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true, false);
+    }
+
+    /**
+     * Resolves the runtime scope together with the Test Resources client, for a launch that uses Test Resources
+     * but has no development runtime of its own: a direct-source {@code dev} or {@code test}. The runtime scope
+     * itself never carries the client, which belongs to the development and test scopes only.
+     *
+     * @param model the launch model, with Test Resources enabled
+     * @param localRepositoryPath the local Maven repository
+     * @param progressListener the resolution progress listener, or {@code null}
+     * @return the runtime classpath with the client
+     */
+    public ResolvedScopeDetails resolveRuntimeWithTestResourcesClientDetails(ProjectModel model,
+                                                                            Path localRepositoryPath,
+                                                                            DependencyProgressListener progressListener) {
+        return resolveScopeDetails(model, InstallScope.RUNTIME, localRepositoryPath, false, false, progressListener, null, true, true);
     }
 
     public ResolvedScopeDetails resolveTestResourcesProviderDetails(ProjectModel model,
@@ -328,6 +344,7 @@ public final class MavenClasspathResolver {
             forceUpdates,
             progressListener,
             null,
+            false,
             false
         );
     }
@@ -425,7 +442,8 @@ public final class MavenClasspathResolver {
                                                      boolean forceUpdates,
                                                      DependencyProgressListener progressListener,
                                                      Path projectDirectory,
-                                                     boolean includeDefaultDependencies) {
+                                                     boolean includeDefaultDependencies,
+                                                     boolean withTestResourcesClient) {
         DependencyLock activeLock = this.lock;
         MavenRepositoryConfiguration configuration = loadConfiguration();
         List<RemoteRepository> requestedRepositories = sessionFactory.repositoriesForResolution(
@@ -444,8 +462,9 @@ public final class MavenClasspathResolver {
                 ? testResourcesPlanner.resolveTestResourcesServerCoordinates(
                     model, repositories, managedDependencies, managedVersions,
                     configuration.versionOverrides(), includeDefaultDependencies, session)
-                : ScopeCoordinatePlanner.coordinatesForScope(
-                    model, scope, managedVersions, includeDefaultDependencies, language, everyPlatform, testResourcesPlanner);
+                : TestResourcesClientModule.withClientIf(withTestResourcesClient, ScopeCoordinatePlanner.coordinatesForScope(
+                    model, scope, managedVersions, includeDefaultDependencies, language, everyPlatform, testResourcesPlanner),
+                    model, testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions));
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
                 activeLock.check();
@@ -454,10 +473,10 @@ public final class MavenClasspathResolver {
             }
 
             ScopeRequest request = new ScopeRequest(model, scope, session, new CollectRequest(), managedVersions,
-                configuration.versionOverrides(), progressListener);
+                configuration.versionOverrides(), progressListener, withTestResourcesClient);
             request.collect().setRepositories(repositories);
             managedDependencies.forEach(request.collect()::addManagedDependency);
-            request.addDependencies(coordinates);
+            request.addScopeDependencies(coordinates);
 
             CollectResult collected = collectPlanned(request);
             DependencyRequest dependencyRequest = new DependencyRequest(
@@ -703,6 +722,7 @@ public final class MavenClasspathResolver {
      * @param managedVersions  the managed version of each module
      * @param versionOverrides the versions the settings of the user override
      * @param progressListener what shows the progress, or null
+     * @param withTestResourcesClient whether a resolution of the runtime asks for the Test Resources client
      */
     private record ScopeRequest(ProjectModel model,
                                 InstallScope scope,
@@ -710,12 +730,22 @@ public final class MavenClasspathResolver {
                                 CollectRequest collect,
                                 Map<String, String> managedVersions,
                                 Map<String, String> versionOverrides,
-                                DependencyProgressListener progressListener) {
+                                DependencyProgressListener progressListener,
+                                boolean withTestResourcesClient) {
 
         void addDependencies(Collection<String> coordinates) {
             for (String coordinate : coordinates) {
                 collect.addDependency(
                     ScopeCoordinatePlanner.toDependency(model, scope, coordinate, managedVersions, versionOverrides));
+            }
+        }
+
+        // the dependencies of the scope itself: a production runtime's exclude the Test Resources client
+        void addScopeDependencies(Collection<String> coordinates) {
+            for (String coordinate : coordinates) {
+                collect.addDependency(TestResourcesClientModule.forScope(
+                    ScopeCoordinatePlanner.toDependency(model, scope, coordinate, managedVersions, versionOverrides),
+                    scope, withTestResourcesClient));
             }
         }
     }

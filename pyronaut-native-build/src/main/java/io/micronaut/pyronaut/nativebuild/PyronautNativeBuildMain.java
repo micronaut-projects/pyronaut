@@ -236,7 +236,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
 
             ProjectModel model = modelReader.readProjectDirectory(root);
             MetadataOptions metadataOptions = metadataOptions(model);
-            MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, metadataOptions);
+            MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, nativeClasspath, metadataOptions);
             List<Path> configurationDirs = new ArrayList<>();
             Path projectResourceConfigDir = generateProjectResourceConfig(root, classesDir, configDir, runtimeClasspath);
             if (projectResourceConfigDir != null) {
@@ -268,7 +268,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             }
             List<String> configurationArguments = new ArrayList<>();
             NativeImageConfigurationSupport.addBundledConfigurationExclusions(
-                configurationArguments, nativeClasspath, metadataSelection.modules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
+                configurationArguments, nativeClasspath, metadataSelection.overridingArtifacts(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
             );
             builder.addNativeImageArguments(configurationArguments);
             if (!configurationDirs.isEmpty()) {
@@ -421,9 +421,9 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             MetadataOptions metadataOptions = model == null
                 ? new MetadataOptions(true, null, null, List.of())
                 : metadataOptions(model);
-            MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, metadataOptions);
+            MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, baseClasspath, metadataOptions);
             NativeImageConfigurationSupport.addBundledConfigurationExclusions(
-                configurationArguments, baseClasspath, metadataSelection.modules(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
+                configurationArguments, baseClasspath, metadataSelection.overridingArtifacts(), PyronautNativeBuildMain::gavFromClasspathEntry, verbose
             );
             configurationDirs.addAll(metadataSelection.directories());
             configurationDirs.addAll(projectNativeImageConfigurationDirs(root.resolve(DEFAULT_CONFIG_DIR).normalize()));
@@ -580,9 +580,14 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         return resources;
     }
 
+    /**
+     * @param runtimeClasspath The application's runtime classpath, whose artifacts select the metadata
+     * @param imageClasspath The classpath of the image, whose jars the bundled configuration exclusions apply to
+     */
     private MetadataSelection resolveMetadataDirectories(Path root,
                                                          ProjectModel model,
                                                          List<Path> runtimeClasspath,
+                                                         List<Path> imageClasspath,
                                                          MetadataOptions metadataOptions) throws IOException {
         if (!metadataOptions.enabled) {
             progress.note("Reachability metadata repository: disabled");
@@ -613,7 +618,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                     }
                 }
             }
-            MetadataSelection selection = selectMetadata(model, runtimeClasspath, metadataOptions, extractedRoot);
+            MetadataSelection selection = selectMetadata(model, runtimeClasspath, imageClasspath, metadataOptions, extractedRoot);
             String source = downloaded ? "downloaded" : "cached";
             metadata.done("Applied " + selection.directories().size() + " reachability metadata "
                 + (selection.directories().size() == 1 ? "directory" : "directories") + " (" + source + ")");
@@ -630,11 +635,13 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
 
     private static MetadataSelection selectMetadata(ProjectModel model,
                                                     List<Path> runtimeClasspath,
+                                                    List<Path> imageClasspath,
                                                     MetadataOptions metadataOptions,
                                                     Path extractedRoot) throws IOException {
         Set<String> excluded = Set.copyOf(metadataOptions.excludedModules);
         ReachabilityMetadata.Selection selection = ReachabilityMetadata.select(extractedRoot, runtimeArtifacts(model, runtimeClasspath, excluded));
-        return new MetadataSelection(selection.directories(), selection.modules());
+        return new MetadataSelection(selection.directories(), ReachabilityMetadata.overridingArtifacts(
+            extractedRoot, selection, imageClasspath, PyronautNativeBuildMain::gavFromClasspathEntry));
     }
 
     private static Path generateProjectResourceConfig(Path root,
@@ -1233,6 +1240,11 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     record MetadataOptions(boolean enabled, String version, String repositoryUrl, List<String> excludedModules) {
     }
 
-    record MetadataSelection(List<Path> directories, Set<String> modules) {
+    /**
+     * @param directories The metadata directories to apply
+     * @param overridingArtifacts The artifacts, group:artifact:version, whose selected metadata replaces the
+     *                            native-image configuration their jar bundles
+     */
+    record MetadataSelection(List<Path> directories, Set<String> overridingArtifacts) {
     }
 }
