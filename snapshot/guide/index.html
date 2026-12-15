@@ -9650,7 +9650,7 @@ def test_context():
 </div>
 </div>
 <div class="sect1">
-<h2 id="_direct_junit_5_tests">Direct JUnit 5 tests</h2>
+<h2 id="directJUnit5Tests">Direct JUnit 5 tests</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>For a small application, you can test Java or Python sources without a project manifest. By default, Pyronaut recursively discovers <code><strong>*Test.java</code> files for Java and <code>*Test.py</code> or <code>test_</strong>.py</code> modules for Python from the current working directory:</p>
@@ -9714,6 +9714,26 @@ python-test = "tests"</code></pre>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pyronaut test --tests tests/test_controller.py::test_index</code></pre>
+</div>
+</div>
+<div class="sect2">
+<h3 id="pytestArguments">Passing arguments to pytest</h3>
+<div class="paragraph">
+<p>Arguments after <code>--</code> go to pytest, so its own options work, such as <code>-k</code> to select tests by keyword, <code>-x</code> to stop at
+the first failure, <code>--lf</code> to run only the tests that failed last time, or <code>-vv</code> for more detail:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pyronaut test -- -k create_book -x -vv</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Start them with an option: an argument after <code>--</code> that is a file or directory, as in <code>pyronaut test&#8201;&#8212;&#8201;tests/</code>,
+runs a <a href="#directJUnit5Tests">direct JUnit 5 test</a> instead. A test the arguments deselect, or that pytest does not reach
+after <code>-x</code> stops it, is reported as skipped. When the arguments deselect every test, <code>pyronaut test</code> exits with
+status 5, as pytest does when no tests ran. Pyronaut&#8217;s own options go before <code>--</code>: after it, an option such as <code>--mode</code>
+or <code>--native</code> is pytest&#8217;s. With <code>pyronaut test -t</code>, pytest arguments start a test process for every
+run. Options that read from the terminal, such as <code>--pdb</code>, are not supported yet.</p>
 </div>
 </div>
 </div>

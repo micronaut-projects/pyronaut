@@ -54,11 +54,18 @@ loadScripts(document, 'script');</script>
 <div class="toc-header">Contents&nbsp;<input type="text" class="filter-input" disabled placeholder="Filter contents (type .)" aria-label="Filter table of contents" autocomplete="off" spellcheck="false"><input type="reset" class="reset-filter" disabled tabindex="-1" value="Reset"></div>
 <ol class="toc-list" tabindex="-1">
 <li><a href="#" tabindex="0">Description</a></li>
+<li><a href="#field-summary" tabindex="0">Field Summary</a></li>
 <li><a href="#constructor-summary" tabindex="0">Constructor Summary</a></li>
 <li><a href="#method-summary" tabindex="0">Method Summary</a></li>
+<li><a href="#field-detail" tabindex="0">Field Details</a>
+<ol class="toc-list">
+<li><a href="#EXIT_STATUS_REPORT_KEY" tabindex="0">EXIT_STATUS_REPORT_KEY</a></li>
+</ol>
+</li>
 <li><a href="#constructor-detail" tabindex="0">Constructor Details</a>
 <ol class="toc-list">
 <li><a href="#%3Cinit%3E(org.graalvm.polyglot.Context,org.junit.platform.engine.EngineExecutionListener,java.lang.String,java.lang.String,java.lang.String,java.lang.String)" tabindex="0">PytestTestExecutor(Context, EngineExecutionListener, String, String, String, String)</a></li>
+<li><a href="#%3Cinit%3E(org.graalvm.polyglot.Context,org.junit.platform.engine.EngineExecutionListener,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.List)" tabindex="0">PytestTestExecutor(Context, EngineExecutionListener, String, String, String, String, List)</a></li>
 </ol>
 </li>
 <li><a href="#method-detail" tabindex="0">Method Details</a>
@@ -86,6 +93,24 @@ loadScripts(document, 'script');</script>
 </section>
 <section class="summary">
 <ul class="summary-list">
+<!-- =========== FIELD SUMMARY =========== -->
+<li>
+<section class="field-summary" id="field-summary">
+<h2>Field Summary</h2>
+<div class="caption"><span>Fields</span></div>
+<div class="summary-table three-column-summary">
+<div class="table-header col-first">Modifier and Type</div>
+<div class="table-header col-second">Field</div>
+<div class="table-header col-last">Description</div>
+<div class="col-first even-row-color"><code>static final <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
+<div class="col-second even-row-color"><code><a href="#EXIT_STATUS_REPORT_KEY" class="member-name-link">EXIT_STATUS_REPORT_KEY</a></code></div>
+<div class="col-last even-row-color">
+<div class="block">The key of the report entry, published on the descriptor pytest ran for, with pytest's exit status: 5 when no
+test ran, as when the pytest arguments deselect every test, and 0 when, say, <code>--collect-only</code> collected.</div>
+</div>
+</div>
+</section>
+</li>
 <!-- ======== CONSTRUCTOR SUMMARY ======== -->
 <li>
 <section class="constructor-summary" id="constructor-summary">
@@ -101,6 +126,14 @@ loadScripts(document, 'script');</script>
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;lastNodeIdReportPath,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;eventsReportPath)</code></div>
 <div class="col-last even-row-color">&nbsp;</div>
+<div class="col-constructor-name odd-row-color"><code><a href="#%3Cinit%3E(org.graalvm.polyglot.Context,org.junit.platform.engine.EngineExecutionListener,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.List)" class="member-name-link">PytestTestExecutor</a><wbr>(org.graalvm.polyglot.Context&nbsp;context,
+ org.junit.platform.engine.EngineExecutionListener&nbsp;listener,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;junitXmlReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;htmlReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;lastNodeIdReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;eventsReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;&nbsp;pytestArguments)</code></div>
+<div class="col-last odd-row-color">&nbsp;</div>
 </div>
 </section>
 </li>
@@ -132,6 +165,32 @@ loadScripts(document, 'script');</script>
 </section>
 <section class="details">
 <ul class="details-list">
+<!-- ============ FIELD DETAIL =========== -->
+<li>
+<section class="field-details" id="field-detail">
+<h2>Field Details</h2>
+<ul class="member-list">
+<li>
+<section class="detail" id="EXIT_STATUS_REPORT_KEY">
+<h3>EXIT_STATUS_REPORT_KEY</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public static final</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></span>&nbsp;<span class="element-name">EXIT_STATUS_REPORT_KEY</span></div>
+<div class="block">The key of the report entry, published on the descriptor pytest ran for, with pytest's exit status: 5 when no
+test ran, as when the pytest arguments deselect every test, and 0 when, say, <code>--collect-only</code> collected.</div>
+<dl class="notes">
+<dt>See Also:</dt>
+<dd>
+<ul class="tag-list">
+<li><a href="../../../../../constant-values.html#io.micronaut.test.pytest.execution.PytestTestExecutor.EXIT_STATUS_REPORT_KEY">Constant Field Values</a></li>
+</ul>
+</dd>
+</dl>
+</div>
+</section>
+</li>
+</ul>
+</section>
+</li>
 <!-- ========= CONSTRUCTOR DETAIL ======== -->
 <li>
 <section class="constructor-details" id="constructor-detail">
@@ -147,6 +206,30 @@ loadScripts(document, 'script');</script>
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;htmlReportPath,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;lastNodeIdReportPath,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;eventsReportPath)</span></div>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="&lt;init&gt;(org.graalvm.polyglot.Context,org.junit.platform.engine.EngineExecutionListener,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.List)">
+<h3>PytestTestExecutor</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="element-name">PytestTestExecutor</span><wbr><span class="parameters">(org.graalvm.polyglot.Context&nbsp;context,
+ org.junit.platform.engine.EngineExecutionListener&nbsp;listener,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;junitXmlReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;htmlReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;lastNodeIdReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;eventsReportPath,
+ <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;&nbsp;pytestArguments)</span></div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>context</code> - The GraalPy context that runs pytest</dd>
+<dd><code>listener</code> - The JUnit listener told of each test</dd>
+<dd><code>junitXmlReportPath</code> - The JUnit XML report, or null for the default</dd>
+<dd><code>htmlReportPath</code> - The HTML report, or null for the default</dd>
+<dd><code>lastNodeIdReportPath</code> - The report of the last pytest node id, or null for the default</dd>
+<dd><code>eventsReportPath</code> - The events report, or null for the default</dd>
+<dd><code>pytestArguments</code> - Arguments added to every pytest run, such as <code>-k</code> or <code>-x</code></dd>
+</dl>
 </div>
 </section>
 </li>

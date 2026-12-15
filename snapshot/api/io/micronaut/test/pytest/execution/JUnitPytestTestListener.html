@@ -71,6 +71,11 @@ loadScripts(document, 'script');</script>
 <li><a href="#beforeTeardown(java.lang.String,org.graalvm.polyglot.Value)" tabindex="0">beforeTeardown(String, Value)</a></li>
 <li><a href="#afterTest(java.lang.String,org.graalvm.polyglot.Value,org.junit.platform.engine.TestExecutionResult)" tabindex="0">afterTest(String, Value, TestExecutionResult)</a></li>
 <li><a href="#onResult(org.junit.platform.engine.TestExecutionResult)" tabindex="0">onResult(TestExecutionResult)</a></li>
+<li><a href="#collected(java.lang.String)" tabindex="0">collected(String)</a></li>
+<li><a href="#deselected(java.lang.String)" tabindex="0">deselected(String)</a></li>
+<li><a href="#skippedUnrunTests()" tabindex="0">skippedUnrunTests()</a></li>
+<li><a href="#stoppedEarly()" tabindex="0">stoppedEarly()</a></li>
+<li><a href="#reportUnrunTestsAsSkipped(boolean)" tabindex="0">reportUnrunTestsAsSkipped(boolean)</a></li>
 <li><a href="#finishSources(org.junit.platform.engine.TestExecutionResult)" tabindex="0">finishSources(TestExecutionResult)</a></li>
 <li><a href="#drainConsoleOutput(java.lang.String,java.lang.String)" tabindex="0">drainConsoleOutput(String, String)</a></li>
 <li><a href="#stashSessionConsoleOutput()" tabindex="0">stashSessionConsoleOutput()</a></li>
@@ -168,6 +173,16 @@ implements <a href="../listener/PytestTestListener.html" title="interface in io.
 <div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Called before an individual test starts execution.</div>
 </div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#collected(java.lang.String)" class="member-name-link">collected</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="block">Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.</div>
+</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#deselected(java.lang.String)" class="member-name-link">deselected</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId)</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="block">Called for each test the pytest arguments, such as <code>-k</code>, deselect.</div>
+</div>
 <div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a></code></div>
 <div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#drainConsoleOutput(java.lang.String,java.lang.String)" class="member-name-link">drainConsoleOutput</a><wbr>(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId,
  <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;stream)</code></div>
@@ -194,11 +209,26 @@ plugin can attach it to the current test phase as a report section.</div>
 <div class="block">Called when test execution is complete.</div>
 </div>
 <div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#reportUnrunTestsAsSkipped(boolean)" class="member-name-link">reportUnrunTestsAsSkipped</a><wbr>(boolean&nbsp;skipped)</code></div>
+<div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">&nbsp;</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a><wbr>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#skippedUnrunTests()" class="member-name-link">skippedUnrunTests</a>()</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="block">The tests pytest collected but did not run that <a href="../listener/PytestTestListener.html#onResult(org.junit.platform.engine.TestExecutionResult)"><code>PytestTestListener.onResult(TestExecutionResult)</code></a> reported as skipped, so pytest's own JUnit XML
+report can skip the same ones.</div>
+</div>
+<div class="col-first odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
 <div class="col-second odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#stashSessionConsoleOutput()" class="member-name-link">stashSessionConsoleOutput</a>()</code></div>
 <div class="col-last odd-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
 <div class="block">Mark the end of the session bootstrap: console output written so far
 (test session banner, application startup logging) belongs to the
 session rather than to the first test that runs.</div>
+</div>
+<div class="col-first even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code>void</code></div>
+<div class="col-second even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4"><code><a href="#stoppedEarly()" class="member-name-link">stoppedEarly</a>()</code></div>
+<div class="col-last even-row-color method-summary-table method-summary-table-tab2 method-summary-table-tab4">
+<div class="block">Called when pytest stopped after a failure, as <code>-x</code> or <code>--maxfail</code> make it, before running every
+test it collected, whether the option was given on the command line or in the pytest configuration.</div>
 </div>
 </div>
 </div>
@@ -364,6 +394,83 @@ once the teardown outcome is known.</div>
 <dd><code><a href="../listener/PytestTestListener.html#onResult(org.junit.platform.engine.TestExecutionResult)">onResult</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
 <dt>Parameters:</dt>
 <dd><code>result</code> - The overall test execution result</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="collected(java.lang.String)">
+<h3>collected</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">collected</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId)</span></div>
+<div class="block"><span class="description-from-type-label">Description copied from interface:&nbsp;<code><a href="../listener/PytestTestListener.html#collected(java.lang.String)">PytestTestListener</a></code></span></div>
+<div class="block">Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.</div>
+<dl class="notes">
+<dt>Specified by:</dt>
+<dd><code><a href="../listener/PytestTestListener.html#collected(java.lang.String)">collected</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
+<dt>Parameters:</dt>
+<dd><code>testId</code> - the pytest node id of the test</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="deselected(java.lang.String)">
+<h3>deselected</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">deselected</span><wbr><span class="parameters">(<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&nbsp;testId)</span></div>
+<div class="block"><span class="description-from-type-label">Description copied from interface:&nbsp;<code><a href="../listener/PytestTestListener.html#deselected(java.lang.String)">PytestTestListener</a></code></span></div>
+<div class="block">Called for each test the pytest arguments, such as <code>-k</code>, deselect.</div>
+<dl class="notes">
+<dt>Specified by:</dt>
+<dd><code><a href="../listener/PytestTestListener.html#deselected(java.lang.String)">deselected</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
+<dt>Parameters:</dt>
+<dd><code>testId</code> - the pytest node id of the deselected test</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="skippedUnrunTests()">
+<h3>skippedUnrunTests</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type"><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html" title="class or interface in java.util" class="external-link">List</a>&lt;<a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html" title="class or interface in java.lang" class="external-link">String</a>&gt;</span>&nbsp;<span class="element-name">skippedUnrunTests</span>()</div>
+<div class="block"><span class="description-from-type-label">Description copied from interface:&nbsp;<code><a href="../listener/PytestTestListener.html#skippedUnrunTests()">PytestTestListener</a></code></span></div>
+<div class="block">The tests pytest collected but did not run that <a href="../listener/PytestTestListener.html#onResult(org.junit.platform.engine.TestExecutionResult)"><code>PytestTestListener.onResult(TestExecutionResult)</code></a> reported as skipped, so pytest's own JUnit XML
+report can skip the same ones.</div>
+<dl class="notes">
+<dt>Specified by:</dt>
+<dd><code><a href="../listener/PytestTestListener.html#skippedUnrunTests()">skippedUnrunTests</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
+<dt>Returns:</dt>
+<dd>the pytest node ids of those tests</dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="stoppedEarly()">
+<h3>stoppedEarly</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">stoppedEarly</span>()</div>
+<div class="block"><span class="description-from-type-label">Description copied from interface:&nbsp;<code><a href="../listener/PytestTestListener.html#stoppedEarly()">PytestTestListener</a></code></span></div>
+<div class="block">Called when pytest stopped after a failure, as <code>-x</code> or <code>--maxfail</code> make it, before running every
+test it collected, whether the option was given on the command line or in the pytest configuration.</div>
+<dl class="notes">
+<dt>Specified by:</dt>
+<dd><code><a href="../listener/PytestTestListener.html#stoppedEarly()">stoppedEarly</a></code>&nbsp;in interface&nbsp;<code><a href="../listener/PytestTestListener.html" title="interface in io.micronaut.test.pytest.listener">PytestTestListener</a></code></dd>
+</dl>
+</div>
+</section>
+</li>
+<li>
+<section class="detail" id="reportUnrunTestsAsSkipped(boolean)">
+<h3>reportUnrunTestsAsSkipped</h3>
+<div class="horizontal-scroll">
+<div class="member-signature"><span class="modifiers">public</span>&nbsp;<span class="return-type">void</span>&nbsp;<span class="element-name">reportUnrunTestsAsSkipped</span><wbr><span class="parameters">(boolean&nbsp;skipped)</span></div>
+<dl class="notes">
+<dt>Parameters:</dt>
+<dd><code>skipped</code> - Whether a test pytest did not run finishes as skipped, rather than with the result of the run:
+               true when pytest arguments, such as <code>-k</code> or <code>-x</code>, deselect tests or stop early.</dd>
 </dl>
 </div>
 </section>
