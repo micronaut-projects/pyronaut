@@ -168,6 +168,8 @@ _DEFAULT_TEST_RESOURCES_DIR = "tests-config"
 _ANSI_YELLOW = "\033[33m"
 _ANSI_RESET = "\033[0m"
 _MICRONAUT_STARTER_RELEASES_URL = "https://github.com/micronaut-projects/micronaut-starter/releases/download"
+# The os segment of a platform without a published native mn, which runs the JVM distribution instead.
+_MICRONAUT_LAUNCH_JVM = "jvm"
 _MICRONAUT_CREATE_MIN_VERSION = (5, 2, 0)
 _MICRONAUT_CREATE_FIXED_ARGS = ("--lang", "python", "--build", "pyronaut", "--test", "pytest")
 # Keep this list aligned with PythonFeatureValidator in micronaut-starter. It
@@ -10731,7 +10733,8 @@ def _run_create(args: Sequence[str], runner: RunnerWithEnv, platform_name: str) 
         return PRECONDITION_FAILED
 
     try:
-        mn = _ensure_micronaut_launch(version, platform_name=platform_name)
+        launch_env = _micronaut_launch_env(platform_name)
+        mn = _ensure_micronaut_launch(version, platform_name=platform_name, env=launch_env)
     except _CreatePreconditionError as exc:
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
@@ -10741,14 +10744,14 @@ def _run_create(args: Sequence[str], runner: RunnerWithEnv, platform_name: str) 
 
     command_line = [str(mn), "create-app", *create_args, *_MICRONAUT_CREATE_FIXED_ARGS]
     if list_features:
-        exit_code, stdout, stderr = _capture_subprocess(command_line)
+        exit_code, stdout, stderr = _capture_subprocess(command_line, launch_env)
         if stderr:
             sys.stderr.write(stderr)
         if exit_code != SUCCESS:
             return exit_code
         sys.stdout.write(_filter_create_features(stdout, version))
         return SUCCESS
-    exit_code = runner(command_line, None)
+    exit_code = runner(command_line, launch_env)
     if exit_code == SUCCESS:
         _align_created_core_version(_created_project_dir(create_args))
     return exit_code
@@ -10904,16 +10907,40 @@ def _create_sdk_platform(platform_name: str, machine_name: str | None = None) ->
             return "darwin", "aarch64", "mn"
     elif current.startswith("linux") and machine in {"x86_64", "amd64"}:
         return "linux", "amd64", "mn"
-    elif current in {"win32", "windows", "cygwin", "msys"} and machine in {"x86_64", "amd64"}:
-        return "win", "amd64", "mn.exe"
-    raise _CreatePreconditionError(
-        f"Micronaut Launch SDK is not available for platform '{platform_name}' and architecture '{machine}'. "
-        "Supported combinations are macOS x64/arm64, Linux x64, and Windows x64."
-    )
+    elif current in {"win32", "windows", "cygwin", "msys"}:
+        # Windows on ARM64 runs the x64 mn.exe through its x64 emulation. The JVM distribution starts
+        # through mn.bat, and a batch file would pass the create arguments through cmd.exe.
+        if machine in {"x86_64", "amd64", "arm64", "aarch64"}:
+            return "win", "amd64", "mn.exe"
+        raise _CreatePreconditionError(
+            f"Micronaut Launch SDK is not available for Windows on architecture '{machine}'. "
+            "Supported Windows architectures are x64 and ARM64."
+        )
+    # No native mn is published for this platform, Linux arm64 among them (#520): use the JVM
+    # distribution, micronaut-cli-<version>.zip, on the JDK that pyronaut setup installs.
+    return _MICRONAUT_LAUNCH_JVM, "any", "mn"
 
 
-def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
+def _micronaut_launch_env(platform_name: str) -> dict[str, str] | None:
+    """The environment ``mn`` runs in: the JVM distribution needs a JDK, a native ``mn`` nothing."""
+    if _create_sdk_platform(platform_name)[0] != _MICRONAUT_LAUNCH_JVM:
+        return None
+    java_home = _ensure_graalvm_java_home()
+    if not java_home:
+        raise _CreatePreconditionError(
+            "No native Micronaut Launch is published for this platform, and its JVM distribution needs the JDK "
+            "that pyronaut setup installs. Run pyronaut setup first."
+        )
+    env = dict(os.environ)
+    env["JAVA_HOME"] = java_home
+    return env
+
+
+def _ensure_micronaut_launch(version: str, *, platform_name: str, env: dict[str, str] | None = None) -> Path:
     os_segment, arch, executable_name = _create_sdk_platform(platform_name)
+    jvm = os_segment == _MICRONAUT_LAUNCH_JVM
+    # the JVM distribution is cached apart, so a native one is never taken for it or the other way round
+    cache_version = f"{version}-jvm" if jvm else version
     safe_version = re.sub(r"[^A-Za-z0-9._-]", "_", version)
     if safe_version != version or not version:
         raise _CreatePreconditionError(f"Invalid Micronaut Platform version: {version}")
@@ -10927,25 +10954,25 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
     except OSError:
         pass
     cache_root = _data_home() / "sdks" / "micronaut"
-    candidates.append(cache_root / version / "bin" / executable_name)
+    candidates.append(cache_root / cache_version / "bin" / executable_name)
     for candidate in candidates:
-        if _valid_micronaut_launch(candidate, version):
+        if _valid_micronaut_launch(candidate, version, env):
             return candidate
 
     if "-" in version or "+" in version:
         raise _CreatePreconditionError(
             f"Micronaut Launch SDK {version} is not a published release. Stage an exact 'mn' installation in "
-            f"{sdkman_root / version / 'bin'} or {cache_root / version / 'bin'}."
+            f"{sdkman_root / version / 'bin'} or {cache_root / cache_version / 'bin'}."
         )
 
     cache_root.mkdir(parents=True, exist_ok=True)
-    destination = cache_root / version
+    destination = cache_root / cache_version
     lock = cache_root / f".{safe_version}.lock"
     with _native_image_cache_lock(lock):
-        if _valid_micronaut_launch(destination / "bin" / executable_name, version):
+        if _valid_micronaut_launch(destination / "bin" / executable_name, version, env):
             return destination / "bin" / executable_name
         print("Project Creation Tooling is being installed", file=sys.stderr, flush=True)
-        archive_name = f"mn-{os_segment}-{arch}-v{version}.zip"
+        archive_name = f"micronaut-cli-{version}.zip" if jvm else f"mn-{os_segment}-{arch}-v{version}.zip"
         url = f"{_MICRONAUT_STARTER_RELEASES_URL}/v{version}/{archive_name}"
         with tempfile.TemporaryDirectory(prefix=f".{safe_version}-", dir=cache_root) as temp_dir:
             temp_root = Path(temp_dir)
@@ -10954,7 +10981,7 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
             staged = temp_root / "sdk"
             _extract_micronaut_launch_archive(archive, staged, executable_name)
             executable = staged / "bin" / executable_name
-            if not _valid_micronaut_launch(executable, version):
+            if not _valid_micronaut_launch(executable, version, env):
                 raise RuntimeError(f"Downloaded Micronaut Launch SDK does not report version {version}")
             if destination.exists():
                 old_destination = temp_root / "old-sdk"
@@ -10971,19 +10998,19 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
     return destination / "bin" / executable_name
 
 
-def _capture_subprocess(command_line: list[str]) -> tuple[int, str, str]:
+def _capture_subprocess(command_line: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
     try:
-        launch_command, options = _windows_launch(command_line)
-        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, **options)
+        launch_command, options = _windows_launch(command_line, env)
+        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, env=env, **options)
         return int(completed.returncode), completed.stdout or "", completed.stderr or ""
     except OSError as exc:
         return INTERNAL_ERROR, "", str(exc)
 
 
-def _valid_micronaut_launch(executable: Path, version: str) -> bool:
+def _valid_micronaut_launch(executable: Path, version: str, env: dict[str, str] | None = None) -> bool:
     if not _is_executable_file(executable):
         return False
-    exit_code, stdout, _ = _capture_subprocess([str(executable), "--version"])
+    exit_code, stdout, _ = _capture_subprocess([str(executable), "--version"], env)
     if exit_code != SUCCESS:
         return False
     match = re.search(r"Micronaut Version:\s*([^\s]+)", stdout)

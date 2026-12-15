@@ -10850,8 +10850,66 @@ java-version = 25
         self.assertEqual(("darwin", "aarch64", "mn"), cli._create_sdk_platform("darwin", "arm64"))
         self.assertEqual(("linux", "amd64", "mn"), cli._create_sdk_platform("linux", "amd64"))
         self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "AMD64"))
+        # no native mn is published for Linux arm64: the JVM distribution runs there (#520)
+        self.assertEqual(("jvm", "any", "mn"), cli._create_sdk_platform("linux", "aarch64"))
+        # Windows on ARM64 runs the x64 mn.exe under emulation, never mn.bat through cmd.exe
+        self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "ARM64"))
         with self.assertRaises(cli._CreatePreconditionError):
-            cli._create_sdk_platform("linux", "aarch64")
+            cli._create_sdk_platform("win32", "x86")
+
+    @unittest.skipIf(os.name == "nt", "stages a POSIX shell script as mn")
+    def test_a_snapshot_staged_where_the_error_says_is_found_on_a_jvm_platform(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": str(home / "no-sdkman")}, clear=False):
+                with self.assertRaises(cli._CreatePreconditionError) as raised:
+                    cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                staging = Path(str(raised.exception).rsplit(" or ", 1)[1].rstrip("."))
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.3.0-SNAPSHOT-jvm" / "bin", staging)
+                staging.mkdir(parents=True)
+                (staging / "mn").write_text('#!/bin/sh\necho "Micronaut Version: 5.3.0-SNAPSHOT"\n', encoding="utf-8")
+                (staging / "mn").chmod(0o755)
+                self.assertEqual(
+                    staging / "mn", cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                )
+
+    @unittest.skipIf(os.name == "nt", "runs a POSIX shell script as mn")
+    def test_create_sdk_runs_the_jvm_distribution_on_the_setup_jdk_without_a_native_mn(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            downloaded = []
+
+            def download(url, destination, label, headers=None):
+                downloaded.append(url)
+                with zipfile.ZipFile(destination, "w") as archive:
+                    archive.writestr(
+                        "micronaut-cli-5.2.0/bin/mn",
+                        '#!/bin/sh\n[ -n "$JAVA_HOME" ] || exit 3\necho "Micronaut Version: 5.2.0"\n',
+                    )
+                    archive.writestr("micronaut-cli-5.2.0/lib/micronaut-cli-5.2.0.jar", "jar")
+
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value="/opt/graalvm"), \
+                    patch.object(cli, "_download_url_with_progress", side_effect=download), redirect_stderr(io.StringIO()):
+                env = cli._micronaut_launch_env("linux")
+                self.assertEqual("/opt/graalvm", env["JAVA_HOME"])
+                executable = cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env)
+                # cached apart from a native mn, and found again without a download
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.2.0-jvm" / "bin" / "mn", executable)
+                self.assertEqual(executable, cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env))
+
+            self.assertEqual(
+                ["https://github.com/micronaut-projects/micronaut-starter/releases/download/v5.2.0/micronaut-cli-5.2.0.zip"],
+                downloaded,
+            )
+            with patch.object(cli.platform, "machine", return_value="x86_64"):
+                self.assertIsNone(cli._micronaut_launch_env("linux"))
+            with patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value=None):
+                with self.assertRaisesRegex(cli._CreatePreconditionError, "pyronaut setup"):
+                    cli._micronaut_launch_env("linux")
 
     def test_create_sdk_prefers_exact_sdkman_candidate_and_ignores_mismatched_current(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10872,7 +10930,7 @@ java-version = 25
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
                     patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
                     patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
-                    patch.object(cli, "_capture_subprocess", side_effect=lambda command: (
+                    patch.object(cli, "_capture_subprocess", side_effect=lambda command, env=None: (
                         0,
                         "Micronaut Version: 5.2.0\n" if "5.2.0" in command[0] else "Micronaut Version: 5.1.3\n",
                         "",
@@ -12318,6 +12376,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
         ):
             exit_code = cli.run(
                 ["create", "demo", "--features", "data-jdbc,mysql"],
@@ -12356,6 +12415,7 @@ java-version = 25
                     with (
                         patch.object(cli, "_micronaut_platform_version", return_value="5.2.1"),
                         patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+                        patch.object(cli, "_micronaut_launch_env", return_value=None),
                         patch.object(cli, "_read_version_properties", return_value={"micronaut.core": "5.2.13"}),
                     ):
                         exit_code = cli.run(
@@ -12453,6 +12513,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
             patch.object(cli, "_capture_subprocess", return_value=(0, output, "")) as capture,
             redirect_stdout(io.StringIO()) as stdout,
         ):
@@ -12466,7 +12527,7 @@ java-version = 25
         capture.assert_called_once_with([
             "/tmp/mn", "create-app", "--list-features",
             "--lang", "python", "--build", "pyronaut", "--test", "pytest",
-        ])
+        ], None)
         self.assertIn("data-jdbc", stdout.getvalue())
         self.assertIn("micrometer-new-relic", stdout.getvalue())
         self.assertNotIn("jackson-databind", stdout.getvalue())
