@@ -36,12 +36,14 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -1621,8 +1623,37 @@ public final class MicronautMain {
         properties.addAll(testResources());
         Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(sources, needed)) : null;
         int ended = runTests(directory, classpath, properties, manifest, watching, configured);
-        // the tests of the pages failed and those of the application did not: the command failed
-        return ended == 0 ? pageTests : ended;
+        return withPageTests(ended, pageTests, pageRun);
+    }
+
+    /**
+     * The status of the command once the tests of the application ended. Where they passed, the tests of the pages
+     * decide: those that ran before them, or under --watch those that ran beside them, where Vitest failed since the
+     * launcher was last waited for, as in the same poll the launcher ended in.
+     *
+     * @param ended     the status of the tests of the application
+     * @param pageTests the status of the tests of the pages that ran before them
+     * @param pageRun   the tests of the pages that run beside them
+     * @return the status of the command
+     */
+    static int withPageTests(int ended, int pageTests, PageTestRun pageRun) {
+        if (ended != 0) {
+            return ended;
+        }
+        Integer pages = pagesFailed(pageRun);
+        return pages != null ? pages : pageTests;
+    }
+
+    // The status the command ends with where the tests of the pages ended by themselves with a failure, which under
+    // --watch they do only where Vitest fails; null while they run, or where they passed
+    private static Integer pagesFailed(PageTestRun pageRun) {
+        Integer pages = pageRun.endedByItself();
+        if (pages == null || pages == 0) {
+            return null;
+        }
+        System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
+        // a status of Vitest is none of those the launcher is started again for
+        return pages == RESTART || pages == RELAUNCH ? 1 : pages;
     }
 
     // Takes the files and the directories of the front end out of what was asked for, and returns them
@@ -1698,13 +1729,8 @@ public final class MicronautMain {
     // ends, and whose end with a failure ends the run with their status
     static Step whilePagesTested(PageTestRun pageRun, Step tests) {
         return () -> {
-            Integer pages = pageRun.endedByItself();
-            if (pages != null && pages != 0) {
-                System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
-                // a status of Vitest is none of those the launcher is started again for
-                return pages == RESTART || pages == RELAUNCH ? 1 : pages;
-            }
-            return tests.run();
+            Integer pages = pagesFailed(pageRun);
+            return pages != null ? pages : tests.run();
         };
     }
 
@@ -1860,13 +1886,35 @@ public final class MicronautMain {
                 boolean running = pid.chars().allMatch(Character::isDigit) && !pid.isEmpty()
                     && ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false);
                 if (!running) {
-                    deleteRecursively(other);
+                    // another command that starts at the same time may remove it too
+                    deleteRacing(other);
                 }
             }
         }
         Path own = tests.resolve(prefix + ProcessHandle.current().pid());
-        deleteRecursively(own);
+        deleteRacing(own);
         return Files.createDirectories(own);
+    }
+
+    // Removes a directory that another command may be removing at the same time: what it removed first is gone
+    // already, and is no failure
+    private static void deleteRacing(Path directory) throws IOException {
+        List<Path> files;
+        try (Stream<Path> walked = Files.walk(directory)) {
+            files = walked.sorted(Comparator.reverseOrder()).toList();
+        } catch (NoSuchFileException _) {
+            return;
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                // a directory below it was removed as it was walked: what is left is walked again
+                deleteRacing(directory);
+                return;
+            }
+            throw e.getCause();
+        }
+        for (Path file : files) {
+            Files.deleteIfExists(file);
+        }
     }
 
     /**
