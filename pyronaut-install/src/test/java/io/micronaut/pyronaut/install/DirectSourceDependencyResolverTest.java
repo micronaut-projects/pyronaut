@@ -30,6 +30,21 @@ final class DirectSourceDependencyResolverTest {
     }
 
     @Test
+    void reResolvesAManifestWrittenBeforeTheCacheVersion(@TempDir Path cacheDirectory) throws Exception {
+        Path localRepository = cacheDirectory.resolve("repository");
+        writeEmptyPlatformBom(localRepository);
+        DirectSourceDependencyResolver resolver = new DirectSourceDependencyResolver();
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+
+        // the manifest of an earlier Pyronaut, keyed by the same declarations without the cache version
+        String previousKey = DirectSourceDependencyResolver.fingerprint(List.of(), List.of(), List.of(), localRepository, List.of(), null);
+        Files.writeString(cacheDirectory.resolve("direct-source-declarations.sha256"), previousKey);
+
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+        assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+    }
+
+    @Test
     void reportsLaunchResolutionScopesAndCacheHits(@TempDir Path cacheDirectory) throws Exception {
         DirectSourceDependencyResolver resolver = new DirectSourceDependencyResolver();
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
