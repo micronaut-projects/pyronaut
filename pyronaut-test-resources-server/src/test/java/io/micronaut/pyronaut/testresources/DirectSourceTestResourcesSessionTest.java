@@ -262,7 +262,8 @@ final class DirectSourceTestResourcesSessionTest {
 
         try (DirectSourceTestResourcesSession session =
                  DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { })) {
-            assertEquals("60", session.clientProperties().get("micronaut.test.resources.server.client.read.timeout"));
+            assertEquals(String.valueOf(DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS),
+                session.clientProperties().get("micronaut.test.resources.server.client.read.timeout"));
             assertEquals(Integer.valueOf(60), manager.lastIdleTimeoutMinutes);
         }
     }

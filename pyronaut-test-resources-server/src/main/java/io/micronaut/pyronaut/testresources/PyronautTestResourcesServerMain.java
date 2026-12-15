@@ -147,7 +147,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     }
 
     private static ProjectModel.TestResources defaultTestResourcesConfig() {
-        return new ProjectModel.TestResources(true, true, null, null, true, List.of(), 60,
+        return new ProjectModel.TestResources(true, true, null, null, true, List.of(),
+            DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             false, null, null, null, java.util.Map.of(), java.util.Map.of(), false, null, "none", List.of());
     }
 
@@ -184,7 +185,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             // a server has a token of its own, a shared one too: what answers its port is then known to be it
             UUID.randomUUID().toString(),
             optimization.cdsDirectory().orElse(null),
-            config.clientTimeout(),
+            config.clientTimeout() != null ? config.clientTimeout() : DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             config.serverIdleTimeoutMinutes(),
             serverSystemProperties(config),
             config.serverEnvironment(),
