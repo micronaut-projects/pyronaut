@@ -334,13 +334,16 @@ public final class MicronautMain {
         // in the order of the scopes, which the stamp is written in: an unchanged project keeps its stamp from run to run
         Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
         documented.forEach(scope -> lists.add(project.sourcesFile(scope.cliValue())));
+        // the settings are read once, as the resolution reads them: a change made while it downloads is a change the
+        // next run resolves again for
+        String environment = ProjectDependencies.environment();
         // With --locked nothing is taken as resolved before: every artifact is checked against the lock each time,
         // which is what the option promises. Otherwise what was resolved stands while the class paths list the
         // files they listed: an artifact that was deleted from the local repository, or replaced there, is
         // resolved again, and checked against the lock where there is one. Nor is anything taken as resolved
         // where the settings of the user have every artifact verified: that is done by a resolution.
         boolean resolved = !options.update() && !options.locked() && !ProjectDependencies.verifies() && Files.isRegularFile(stamp) && lists.stream().allMatch(Files::isRegularFile)
-            && Files.readString(stamp).equals(syncStamp(project, libraries(), options, lock, localRepository, lists));
+            && Files.readString(stamp).equals(syncStamp(project, libraries(), options, lock, localRepository, lists, environment));
         if (!resolved) {
             // The lock is of what the project resolves: an edit of the dependencies adds to it and takes out of
             // it, so that the next run checks what this one resolved. With --locked nothing is written, and an
@@ -361,7 +364,7 @@ public final class MicronautMain {
                 write(project.sourcesFile(scope.cliValue()), String.join("\n", sources.stream().map(Path::toString).toList()) + "\n");
             }
             // the lock may have been written just now: the stamp is of what the next run will read
-            write(stamp, syncStamp(project, libraries(), options, lock, localRepository, lists));
+            write(stamp, syncStamp(project, libraries(), options, lock, localRepository, lists, environment));
         }
         timed(resolved ? "dependencies (as resolved before)" : "dependencies resolved", started);
         if (!forAnother) {
@@ -446,9 +449,15 @@ public final class MicronautMain {
      * @throws IOException if the lock or a list cannot be read
      */
     static String syncStamp(Project project, Libraries libraries, Options options, Path lock, Path localRepository, List<Path> lists) throws IOException {
+        return syncStamp(project, libraries, options, lock, localRepository, lists, ProjectDependencies.environment());
+    }
+
+    // with the settings the resolution read
+    private static String syncStamp(Project project, Libraries libraries, Options options, Path lock, Path localRepository, List<Path> lists,
+        String environment) throws IOException {
         return digest(project.described() + "\n" + libraries.described() + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
-            + "\n" + ProjectDependencies.environment() + "\n" + installed() + "\n" + artifacts(lists));
+            + "\n" + environment + "\n" + installed() + "\n" + artifacts(lists));
     }
 
     private ProjectDependencies.Lock lockMode() {
