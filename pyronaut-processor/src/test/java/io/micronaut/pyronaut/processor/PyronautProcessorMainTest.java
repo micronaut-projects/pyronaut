@@ -464,7 +464,10 @@ class PyronautProcessorMainTest {
         assertEquals(Path.of("/tmp/processor-override.jar"), testRequest.annotationProcessorPath().getFirst());
         assertEquals(Path.of("/tmp/test-override.jar"), testRequest.classpath().getFirst());
         assertFalse(testRequest.classpath().contains(project.resolve("__pyronaut__/classes").toAbsolutePath().normalize()));
-        assertEquals(List.of("-parameters"), testRequest.options());
+        // The test pass also names the pytest of the active virtual environment, when it has one
+        assertEquals(List.of("-parameters"), testRequest.options().stream()
+            .filter(option -> !option.startsWith("-A" + ProcessorOptions.PYTEST_PATH + "="))
+            .toList());
     }
 
     @Test
