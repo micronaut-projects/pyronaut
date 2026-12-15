@@ -47,7 +47,7 @@ class NativeImageConfigurationSupportTest {
             NativeImageConfigurationSupport.addBundledConfigurationExclusions(
                 arguments,
                 List.of(frameworkJar),
-                Set.of(module),
+                Set.of(module + ":" + coreVersion),
                 ignored -> module + ":" + coreVersion,
                 false
             );

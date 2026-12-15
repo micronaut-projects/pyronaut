@@ -1240,6 +1240,7 @@ Notes:
 - By default, Pyronaut enables metadata.
 - Pyronaut resolves versioned repository zips from Maven Central when you set only `version`.
 - Pyronaut applies repository-based selection to runtime artifacts and feeds the result to `-H:ConfigurationFileDirectories=...`.
+- The configuration a library jar bundles under `META-INF/native-image` still applies, as with GraalVM Native Build Tools, unless the repository marks its entry for that library `override`, as it does for Netty. A JDBC driver's own settings, such as the native-image feature the Oracle driver registers, therefore apply in addition to the repository's metadata.
 
 === `pyronaut --tui`
 
