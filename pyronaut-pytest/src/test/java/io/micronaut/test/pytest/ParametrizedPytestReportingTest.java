@@ -436,6 +436,11 @@ class ParametrizedPytestReportingTest {
 
                 assertEquals(Map.of("test_stop.py::test_case[first]", TestExecutionResult.Status.FAILED), finished);
                 assertEquals(Set.of("test_stop.py::test_case[second]"), skipped.keySet(), skipped.toString());
+                // pytest's JUnit XML names the case it never ran as skipped too
+                String junitXml = Files.readString(tempDir.resolve("stop.xml"));
+                assertTrue(junitXml.matches("(?s).*<testcase [^>]*name=\"test_case\\[second\\]\"[^>]*>\\s*<skipped [^>]*"
+                    + "message=\"not run by pytest with the given arguments\".*"), junitXml);
+                assertTrue(junitXml.matches("(?s).*<testsuite [^>]*skipped=\"1\"[^>]*tests=\"2\".*"), junitXml);
             } finally {
                 PythonContextRuntime.resetContext();
             }

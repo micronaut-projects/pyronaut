@@ -521,12 +521,13 @@ def _skip_reason(report) -> str:
     return f"{longrepr}"
 
 
-def _report_deselected_in_junit_xml(items):
-    """Adds the tests the pytest arguments deselect to pytest's JUnit XML report as skipped.
+def _report_skipped_in_junit_xml(items, reason):
+    """Adds tests that never ran to pytest's JUnit XML report as skipped, for the given reason.
 
-    pytest leaves deselected tests out of the report it writes for ``--junitxml``, while the console and the HTML
-    report count them as skipped. Each one is given to the report as a test skipped in its setup, as pytest
-    reports a ``pytest.skip`` there, and its entry is then closed, as a teardown report would.
+    pytest leaves the tests the pytest arguments deselect, and those an early stop such as ``-x`` never reaches, out
+    of the report it writes for ``--junitxml``, while the console and the HTML report count them as skipped. Each one
+    is given to the report as a test skipped in its setup, as pytest reports a ``pytest.skip`` there, and its entry is
+    then closed, as a teardown report would.
     """
     if not items:
         return
@@ -542,10 +543,15 @@ def _report_deselected_in_junit_xml(items):
         path, lineno, _ = item.location
         report = TestReport(
             nodeid=item.nodeid, location=item.location, keywords={}, outcome="skipped",
-            longrepr=(str(path), (lineno or 0) + 1, "deselected by the pytest arguments"), when="setup"
+            longrepr=(str(path), (lineno or 0) + 1, reason), when="setup"
         )
         xml.pytest_runtest_logreport(report)
         xml.finalize(report)
+
+
+# the reasons the Java listener gives the tests the pytest arguments leave unrun
+_DESELECTED_REASON = "deselected by the pytest arguments"
+_NOT_RUN_REASON = "not run by pytest with the given arguments"
 
 
 class MicronautPytestPlugin:
@@ -567,6 +573,7 @@ class MicronautPytestPlugin:
         self._failure_reported = set()  # Track tests for which failure block was forwarded
         self._finishing_items = {}  # Items whose result is published once the teardown report exists
         self._deselected = False  # Whether the pytest arguments, such as -k, deselected any test
+        self._reported_tests = set()  # The tests pytest reported a phase of
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -594,7 +601,7 @@ class MicronautPytestPlugin:
     def pytest_deselected(self, items):
         """Called for the tests the pytest arguments, such as ``-k``, deselect."""
         self._deselected = True
-        _report_deselected_in_junit_xml(items)
+        _report_skipped_in_junit_xml(items, _DESELECTED_REASON)
         deselected = getattr(self.listener, "deselected", None)
         if deselected is None:
             return
@@ -733,6 +740,9 @@ class MicronautPytestPlugin:
         except Exception:
             pass
         yield
+        # an early stop, such as -x after a failure, leaves the remaining tests unrun
+        unrun = [item for item in session.items if item.nodeid not in self._reported_tests]
+        _report_skipped_in_junit_xml(unrun, _NOT_RUN_REASON)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
@@ -843,6 +853,7 @@ class MicronautPytestPlugin:
         test_id = getattr(report, "nodeid", None)
         if not test_id:
             return
+        self._reported_tests.add(test_id)
         try:
             self._log_phase_report(test_id, report)
         finally:
