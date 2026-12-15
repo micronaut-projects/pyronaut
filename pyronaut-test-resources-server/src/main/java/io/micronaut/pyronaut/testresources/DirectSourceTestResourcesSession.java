@@ -295,6 +295,10 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     // whether the server of the settings is gone for certain, within the time a server is given to end: one that does
     // not answer as it should, or in time, may run on, and keeps the port and token a later stop needs
     private boolean hasEnded() {
+        return hasEnded(serverManager, settingsDirectory);
+    }
+
+    private static boolean hasEnded(PyronautTestResourcesServerMain.ServerManager serverManager, Path settingsDirectory) {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(STOP_EXIT_WAIT_MILLIS);
         while (!serverManager.hasStopped(settingsDirectory)) {
             if (System.nanoTime() - deadline >= 0) {
@@ -335,17 +339,20 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static void cleanupFailedStart(PyronautTestResourcesServerMain.ServerManager serverManager,
                                            Path settingsDirectory,
                                            String requestedToken) {
+        boolean mayRun = false;
         try {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
             if (settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent()) {
                 serverManager.stop(settingsDirectory);
             }
-        } catch (IOException | RuntimeException _) {
-            // the server the start left behind may be gone already: its settings are deleted below all the same
+        } catch (IOException | RuntimeException e) {
+            // a server that refuses the connection is gone; one whose stop failed otherwise may run on, and keeps the
+            // port and token a later stop needs, unless it is seen to end
+            mayRun = !isRefused(e) && !hasEnded(serverManager, settingsDirectory);
         } finally {
             Optional<ServerSettings> settings = ServerUtils.readServerSettings(settingsDirectory);
-            if (settings.isEmpty()
-                || settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent()) {
+            if (!mayRun && (settings.isEmpty()
+                || settings.flatMap(ServerSettings::getAccessToken).filter(requestedToken::equals).isPresent())) {
                 deleteServerSettings(settingsDirectory);
             }
         }

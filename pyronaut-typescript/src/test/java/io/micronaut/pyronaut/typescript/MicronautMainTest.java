@@ -193,13 +193,18 @@ class MicronautMainTest {
               "include": [".", "../src", "../.micronaut/work/test/.micronaut/types"]
             }
             """, MicronautMain.testConfiguration(project.resolve("test"), project.resolve("src"), project.resolve(".micronaut/work/test/tsconfig.editor.json")));
-        // a directory may be named with what JSON escapes: the configuration is JSON still, and names it as it is
-        String sources = "src \"quoted\" \\ tab\t";
+        // a directory named as every file system allows is named as it is, in JSON
+        String sources = "src of the shop's 'café'";
         Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), project.resolve(sources),
             project.resolve(".micronaut/work/test/tsconfig.editor.json")));
         assertEquals(List.of(".", "../" + sources), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
         assertEquals(List.of(".", "../" + sources, "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
         assertEquals("../.micronaut/work/test/tsconfig.editor.json", ((Map<?, ?>) read).get("extends"));
+        // and what JSON escapes, which a directory on Linux or macOS may be named with but one on Windows may not, is
+        // escaped: the configuration is JSON still
+        for (String named : List.of("src \"quoted\"", "back\\slash", "tab\t", "line\nbreak", "bell\u0007")) {
+            assertEquals(named, Json.parse(MicronautMain.jsonString(named)), named);
+        }
     }
 
     @Test
