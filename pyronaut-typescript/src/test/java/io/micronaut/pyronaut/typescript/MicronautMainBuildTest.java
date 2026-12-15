@@ -158,10 +158,13 @@ class MicronautMainBuildTest {
             command("sync", "--timings");
             assertTrue(err().contains("[micronaut] dependencies (as resolved before) in "), this::err);
 
-            // the override changes what is resolved: the class paths of before are not used again
+            // the override changes what is resolved: the class paths of before are not used again, and the resolver,
+            // offline in an empty repository, says what it could not download
             Files.writeString(settings, "[maven.version-overrides]\n\"io.micronaut:micronaut-core\" = \"5.3.1\"\n");
-            command("sync", "--timings");
+            assertNotEquals(0, command("sync", "--timings"));
             assertFalse(err().contains("(as resolved before)"), this::err);
+            assertTrue(err().contains("Dependency resolution failed for scope"), this::err);
+            assertTrue(err().contains("in offline mode"), this::err);
         } finally {
             if (previous == null) {
                 System.clearProperty(PyronautHome.PROPERTY);
