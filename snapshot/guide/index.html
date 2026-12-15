@@ -9912,6 +9912,12 @@ enabled = true</code></pre>
 The CLI propagates test resources client settings to delegated JVM processes.</p>
 </div>
 <div class="paragraph">
+<p>The Test Resources client is only on the classpaths of <code>pyronaut dev</code> and <code>pyronaut test</code>, the commands that own a server.
+<code>pyronaut install</code> adds it to the development runtime and test classpaths, never to the runtime classpath that <code>pyronaut run</code> and packaged applications use.
+A client the project declares as a runtime dependency, as projects generated with test resources do, is moved to those classpaths too.
+This applies to the dependencies <code>pyronaut install</code> resolves from <code>pyproject.toml</code>. A Gradle or Maven project runs on the classpath its build resolves, so a client the build puts on its runtime classpath, for example with Gradle <code>runtimeOnly</code>, is on the classpath of <code>pyronaut run</code> too.</p>
+</div>
+<div class="paragraph">
 <p>For direct-source execution without a <code>pyproject.toml</code>, Pyronaut resolves the server and client only when runtime dependencies and inline runtime <code>@AppConfig</code> declarations identify a missing property supported by an inferred provider. This applies to direct <code>dev</code> and <code>test</code> only.</p>
 </div>
 </div>
@@ -10415,8 +10421,8 @@ def test_typed_json(client):
 <div class="sectionbody">
 <div class="paragraph">
 <p>The Pyronaut runtime commands support macOS, Linux, and Windows x86_64.
-<code>pyronaut create</code> also supports the published Micronaut Launch SDK for Windows
-x64.</p>
+<code>pyronaut create</code> also supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
+published Micronaut Launch SDK.</p>
 </div>
 </div>
 </div>
@@ -10749,7 +10755,7 @@ Unlike the execution commands it never requires valid setup state, so it can dia
 <div class="sect2">
 <h3 id="_pyronaut_create"><code>pyronaut create</code></h3>
 <div class="paragraph">
-<p>Creates a Python application by delegating to the Micronaut Launch native CLI:</p>
+<p>Creates a Python application by delegating to the Micronaut Launch CLI (<code>mn</code>):</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -10786,12 +10792,23 @@ the command removes known reflection-dependent and JVM-only features before it
 shows the catalog, while Micronaut Starter performs final validation.</p>
 </div>
 <div class="paragraph">
-<p>The command does not require <code>pyronaut setup</code>. It first looks for an exact
-matching Micronaut candidate in <code>SDKMAN_DIR/candidates/micronaut/&lt;version&gt;</code>
-(default <code>~/.sdkman</code>), then in
-<code>~/.pyronaut/sdks/micronaut/&lt;version&gt;</code>. If neither contains a matching
-executable, the command downloads the platform-specific archive from Micronaut
-Starter releases and installs it in the latter location.</p>
+<p>On a platform with a published native <code>mn</code> the command does not require
+<code>pyronaut setup</code>. It first looks for an exact matching Micronaut candidate in
+<code>SDKMAN_DIR/candidates/micronaut/&lt;version&gt;</code> (default <code>~/.sdkman</code>), then in
+<code>sdks/micronaut/&lt;version&gt;</code> in the Pyronaut data directory: <code>~/.pyronaut</code>, or
+<code>~/.local/share/pyronaut</code> with the <a href="#pyronautHome">XDG layout</a> that new
+installations on Linux use. If neither contains a matching executable, the
+command downloads the platform-specific archive from Micronaut Starter releases
+and installs it in the latter location.</p>
+</div>
+<div class="paragraph">
+<p>On a platform without a published native <code>mn</code>, such as Linux arm64, the command
+runs the JVM distribution of Micronaut Launch (<code>micronaut-cli-&lt;version&gt;.zip</code>)
+instead. It runs on the JDK that <code>pyronaut setup</code> installs, as <code>JAVA_HOME</code>, so run
+<code>pyronaut setup</code> first. The JVM distribution is kept apart from a native one, in
+<code>sdks/micronaut/&lt;version&gt;-jvm</code> in the Pyronaut data directory, after the same SDKMAN lookup.
+Windows on ARM64 runs the Windows x64 native <code>mn.exe</code> under x64 emulation, which needs Windows 11 on Arm or later:
+Windows 10 on Arm emulates only x86 applications.</p>
 </div>
 <div class="paragraph">
 <p>Downloads use the same proxy settings, retry behavior, and progress indicator
@@ -10799,7 +10816,10 @@ as the rest of the CLI. The first download prints <code>Project Creation Tooling
 being installed</code>. Python creation requires Micronaut Platform 5.2.0 or newer.
 Published native archives are available for macOS x64/arm64, Linux x64, and
 Windows x64. Stage a locally built snapshot at the exact versioned SDK path
-before using it.</p>
+before using it: <code>sdks/micronaut/&lt;version&gt;/bin</code> in the Pyronaut data directory, or
+<code>sdks/micronaut/&lt;version&gt;-jvm/bin</code> on a platform that runs the JVM
+distribution. Run the command once first: the error for a missing snapshot
+prints the resolved path to stage it at.</p>
 </div>
 </div>
 <div class="sect2">
@@ -11516,7 +11536,7 @@ separate from <code>pyronaut dev</code>, which always uses the development image
 <p>Does not start test resources by default.</p>
 </li>
 <li>
-<p>Propagates active test-resources client settings to the delegated JVM via <code>JAVA_TOOL_OPTIONS</code> when project configuration defines an external project-local server.</p>
+<p>Does not load the Test Resources client for a project whose dependencies <code>pyronaut install</code> resolves: its runtime classpath does not carry it, and a native launch gets no client classpath. A Gradle or Maven project runs on the runtime classpath its build resolves, so a client the build declares there, for example with Gradle <code>runtimeOnly</code>, is loaded.</p>
 </li>
 <li>
 <p>Direct-source <code>pyronaut run</code> never infers, starts, or consumes Test Resources.</p>
@@ -12567,6 +12587,9 @@ excluded-modules = ["ch.qos.logback:logback-classic"]</code></pre>
 </li>
 <li>
 <p>Pyronaut applies repository-based selection to runtime artifacts and feeds the result to <code>-H:ConfigurationFileDirectories=&#8230;&#8203;</code>.</p>
+</li>
+<li>
+<p>The configuration a library jar bundles under <code>META-INF/native-image</code> still applies, as with GraalVM Native Build Tools, unless the repository marks its entry for that library <code>override</code>, as it does for Netty. A JDBC driver&#8217;s own settings, such as the native-image feature the Oracle driver registers, therefore apply in addition to the repository&#8217;s metadata.</p>
 </li>
 </ul>
 </div>
