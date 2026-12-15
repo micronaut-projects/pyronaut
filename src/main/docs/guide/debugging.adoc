@@ -31,7 +31,7 @@ dap = "127.0.0.1:4711"
 "python.KeepBytecodeInMemory" = "true"
 ----
 
-`python.KeepBytecodeInMemory`, an experimental option, keeps the bytecode of the loaded modules in memory. Without it, a debugger that attaches is disconnected at once, because GraalPy fails to read the bytecode of the modules loaded so far again from GraalPy's virtual file system.
+`python.KeepBytecodeInMemory`, an experimental option, keeps the bytecode of the loaded modules in memory. When a debugger attaches, GraalPy reads the bytecode of the modules loaded so far again. Without the option it reads it from their precompiled `.pyc` files in GraalPy's virtual file system, and that read can fail, which disconnects the debugger at once. Whether it fails depends on the modules the application has loaded, so an attach can also succeed without the option.
 
 NOTE: Set the adapter through `graalpy.engine.options`, not a `polyglot.dap` system property. Every GraalPy engine in the process reads `polyglot.*` system properties, including the one that compiles sources in development mode, and a second server cannot listen on the same port.
 
