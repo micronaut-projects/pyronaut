@@ -4937,7 +4937,19 @@ enabled = false</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The <code>micronaut-context-python-netty</code> module provides the Netty-backed event loop. The launchers used by <code>pyronaut dev</code>, <code>pyronaut run</code> and <code>pyronaut test</code>, and the artifacts <code>pyronaut build</code> produces, include it, so you do not need to declare a dependency.</p>
+<p>The <code>io.micronaut:micronaut-context-python-netty</code> module provides the Netty-backed event loop. Streaming from an <code>async def</code> generator, asyncio subprocesses and TLS connections need it. <code>pyronaut install</code> adds it to the <code>runtime</code> dependencies of every project, at the version the Micronaut core BOM manages, so it is on the classpath whichever launcher <code>pyronaut dev</code>, <code>pyronaut run</code> or <code>pyronaut test</code> selects, including the one for projects with Java sources, and in the artifacts <code>pyronaut build</code> produces. You do not need to declare it; if you do, your declaration and its version are used instead of the default, in the scope where you declare it. To leave it out of the project&#8217;s dependencies, list it under <code>exclusions</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[tool.pyronaut.dependencies]
+exclusions = ["io.micronaut:micronaut-context-python-netty"]</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The declaration and the exclusion control only the dependencies <code>pyronaut install</code> resolves for the project. The
+launchers that <code>pyronaut run</code> and <code>pyronaut test</code> use for Python-only projects bundle the module themselves, and
+<code>pyronaut test</code> loads its own copy rather than the project&#8217;s, so an excluded or pinned module can still be present
+there at the launcher&#8217;s version.</p>
 </div>
 </div>
 </div>
@@ -11363,7 +11375,7 @@ Build-wheel and Docker packaging copy those artifacts into the packaged applicat
 <p>When the Micronaut platform manages dependency versions, <code>pyronaut install</code> adds <code>io.micronaut.toml:micronaut-toml</code> to the runtime classpath by default, so <code>application.toml</code> in the configured resources directory works without an explicit dependency declaration.</p>
 </li>
 <li>
-<p><code>pyronaut install</code> also adds <code>io.micronaut:micronaut-context-python</code> to <code>runtime</code> by default.</p>
+<p><code>pyronaut install</code> also adds <code>io.micronaut:micronaut-context-python</code> and <code>io.micronaut:micronaut-context-python-netty</code>, the Netty-backed asyncio event loop, to <code>runtime</code> by default.</p>
 </li>
 <li>
 <p><code>pyronaut install</code> also adds <code>io.micronaut:micronaut-inject-python</code> and <code>io.micronaut:micronaut-context-python</code> to <code>build</code> by default.</p>
@@ -11373,6 +11385,9 @@ Build-wheel and Docker packaging copy those artifacts into the packaged applicat
 </li>
 <li>
 <p><code>pyronaut install</code> also adds <code>org.junit.platform:junit-platform-launcher</code> and <code>org.junit.jupiter:junit-jupiter-engine</code> to <code>test</code> by default.</p>
+</li>
+<li>
+<p>A default that the project already declares in the same scope, as <code>group:artifact</code> or with a version, is not added a second time: the project&#8217;s declaration is used. A module listed under <code>exclusions</code> is not added.</p>
 </li>
 <li>
 <p>Commands that need a GraalVM JDK resolve one through the shared toolchain flow described in <a href="#graalvm-toolchains">GraalVM toolchains</a>.</p>
