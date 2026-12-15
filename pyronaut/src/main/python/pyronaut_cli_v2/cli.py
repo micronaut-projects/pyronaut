@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import filecmp
 import fnmatch
 from functools import lru_cache
@@ -681,6 +682,7 @@ def run(
                 java_home_provider=effective_java_home_provider,
                 platform_name=current_platform,
                 processor_args=processor_args,
+                check_build_resources=enforce_setup,
             )
         return _run_build(
             args=forwarded_args,
@@ -691,6 +693,7 @@ def run(
             java_home_provider=effective_java_home_provider,
             platform_name=current_platform,
             processor_args=processor_args,
+            check_build_resources=enforce_setup,
         )
 
     if command == "test-resources-server" and _is_test_resources_start(forwarded_args):
@@ -3189,6 +3192,7 @@ def _run_direct_source_build(
     java_home_provider: JavaHomeProvider | None,
     platform_name: str | None,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     root = Path(_extract_project_dir(args)).resolve()
     selectors = _direct_build_source_selectors(args)
@@ -3343,6 +3347,7 @@ def _run_direct_source_build(
             # The staged pyproject.toml is regenerated for every direct build.
             record_native_base=False,
             processor_args=processor_args,
+            check_build_resources=check_build_resources,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -3362,6 +3367,7 @@ def _run_build(
     dist_dir: Path | None = None,
     record_native_base: bool = True,
     processor_args: Sequence[str] = (),
+    check_build_resources: bool = False,
 ) -> int:
     if _extract_flag(args, "--help") or _extract_flag(args, "-h"):
         _print_build_usage()
@@ -3490,6 +3496,10 @@ def _run_build(
         print(str(exc), file=sys.stderr)
         return PRECONDITION_FAILED
 
+    if check_build_resources and (packaging_format in {"wheel-native", "docker-native"} or custom_native_base_build):
+        for notice in _native_build_notices(docker_build=docker_build):
+            print(notice, file=sys.stderr)
+
     if custom_native_base_build and not docker_build:
         native_base_exit = _run_native_base_build(
             args=args,
@@ -3524,6 +3534,7 @@ def _run_build(
             default_native_base=default_native_base,
             selected_native_base=selected_native_base,
             additional_native_binaries=additional_native_binaries,
+            announce_builder_pull=check_build_resources,
         )
 
     try:
@@ -3662,7 +3673,7 @@ def _run_build(
                 if wheel_exit == SUCCESS:
                     console = _progress_console()
                     console.success(f"Native wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                    console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                    console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                     console.hint(f"Native binary staged from: {_display_path(output_binary)}")
                 return wheel_exit
 
@@ -3688,7 +3699,7 @@ def _run_build(
             if exit_code == SUCCESS:
                 console = _progress_console()
                 console.success(f"Wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                 console.hint(f"Run the project with: {project_name}")
             return exit_code
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
@@ -3706,14 +3717,105 @@ def _build_wheel(
     offline: bool,
     stage: Callable[[], None],
 ) -> int:
-    """Stage the launcher package and run ``pip wheel`` as one step.
+    """Stage the launcher package and build its wheel as one step.
 
-    pip's own output only matters when it fails, so it is shown then.
+    The builder's own output only matters when it fails, so it is shown then.
     """
+    wheel_command = _wheel_build_command(python_exec, staging_dir=staging_dir, dist_dir=dist_dir, offline=offline)
+    if wheel_command is None:
+        print(
+            f"Building a wheel needs pip in {python_exec} or uv on the PATH, and neither is available. "
+            "Install uv, or reinstall Pyronaut with pip: uv tool install --with pip pyronaut",
+            file=sys.stderr,
+        )
+        return PRECONDITION_FAILED
     console = _progress_console()
     with console.step("Building wheel", done="Built wheel") as step:
         stage()
-        wheel_command = [
+        if _delegation_trace_enabled():
+            print(shlex.join(wheel_command), file=sys.stderr)
+        exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
+        step.failed = exit_code != SUCCESS
+        if exit_code == SUCCESS:
+            built = _newest_built_wheel(dist_dir, project_name)
+            if built is not None:
+                step.done_label = f"Built {built.name}"
+    return exit_code
+
+
+def _newest_built_wheel(dist_dir: Path, project_name: str) -> Path | None:
+    """The wheel the last build wrote for ``project_name`` into ``dist_dir``, or None when there is none."""
+    built = sorted(_built_wheels(dist_dir, project_name), key=lambda wheel: wheel.stat().st_mtime)
+    return built[-1] if built else None
+
+
+def _python_has_pip(python_exec: str) -> bool:
+    """Whether ``python_exec`` can run ``-m pip``.
+
+    Only the very executable path the CLI runs from is answered in process. Two virtual environments can
+    link to the same Python binary and still hold different packages, so any other path, even one that
+    resolves to the same binary, is asked.
+    """
+    if os.path.abspath(python_exec) == os.path.abspath(sys.executable):
+        return importlib.util.find_spec("pip") is not None
+    return _probe_pip(python_exec)
+
+
+@functools.lru_cache(maxsize=8)
+def _probe_pip(python_exec: str) -> bool:
+    try:
+        completed = subprocess.run(
+            [python_exec, "-c", "import pip"], check=False, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def _wheel_install_hint(python_exec: str, dist_dir: Path, wheel: Path | None = None) -> str:
+    """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none.
+
+    The wheel the build produced is named, quoted for the platform's shell, so the command copies as it reads
+    on Windows too, where cmd.exe neither strips single quotes nor expands a wildcard. Without one, the
+    directory is quoted and the wildcard left outside the quotes for a POSIX shell to expand.
+    """
+    if wheel is not None:
+        wheels = _shell_quote(_display_path(wheel))
+    else:
+        wheels = f"{_shell_quote(_display_path(dist_dir))}/*.whl"
+    if not _python_has_pip(python_exec):
+        uv = _find_uv()
+        if uv is not None:
+            return f"Install with: uv pip install --python {_shell_quote(python_exec)} {wheels}"
+    return f"Install with: {_shell_quote(python_exec)} -m pip install {wheels}"
+
+
+# What cmd.exe splits an unquoted argument at, or reads as an operator: whitespace, its separators and & | < > ^ ( ).
+_CMD_SPECIAL_CHARACTERS = frozenset(" \t,;=&|<>^()")
+
+
+def _shell_quote(argument: str) -> str:
+    """``argument`` quoted for the shell a user pastes a command into: cmd.exe's double quotes on Windows.
+
+    cmd.exe reads ``&`` and its other operators outside double quotes even in an argument without a space, which
+    ``subprocess.list2cmdline`` leaves bare, so an argument holding any of them is quoted. A Windows path cannot
+    contain a double quote, and the arguments quoted here end in a file name, never a backslash.
+    """
+    if sys.platform == "win32":
+        if not argument or any(character in _CMD_SPECIAL_CHARACTERS for character in argument):
+            return f'"{argument}"'
+        return argument
+    return shlex.quote(argument)
+
+
+def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:
+    """The command that builds the launcher wheel: ``pip wheel``, or ``uv build`` where pip is missing.
+
+    An installation made with ``uv tool install pyronaut`` has no pip in its environment (#519); uv is on the
+    PATH there, and builds the same wheel in an isolated environment.
+    """
+    if _python_has_pip(python_exec):
+        return [
             python_exec,
             "-m",
             "pip",
@@ -3724,16 +3826,20 @@ def _build_wheel(
             str(dist_dir),
             str(staging_dir),
         ]
-        if _delegation_trace_enabled():
-            print(shlex.join(wheel_command), file=sys.stderr)
-        exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
-        step.failed = exit_code != SUCCESS
-        if exit_code == SUCCESS:
-            prefix = _built_wheel_prefix(project_name)
-            built = sorted(dist_dir.glob(f"{prefix}-*.whl"), key=lambda wheel: wheel.stat().st_mtime) if prefix else []
-            if built:
-                step.done_label = f"Built {built[-1].name}"
-    return exit_code
+    uv = _find_uv()
+    if uv is None:
+        return None
+    return [
+        uv,
+        "build",
+        "--wheel",
+        *(["--offline"] if offline else []),
+        "--python",
+        python_exec,
+        "--out-dir",
+        str(dist_dir),
+        str(staging_dir),
+    ]
 
 
 def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str], env: dict[str, str] | None) -> int:
@@ -5477,6 +5583,214 @@ def _copy_dockerfile_into_context(source: Path, context_dir: Path) -> Path:
     return target
 
 
+def _docker_native_builder_image(docker_config: dict[str, str], static_native: bool) -> str:
+    return docker_config.get(
+        "static_native_builder_image" if static_native else "native_builder_image"
+    ) or (
+        _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
+    )
+
+
+# native-image used 15 to 18 GB for small applications in an external review (#523).
+_NATIVE_BUILD_RECOMMENDED_MEMORY = 16 * 1024 ** 3
+
+
+def _host_memory_bytes() -> int | None:
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _native_build_notices(*, docker_build: bool) -> list[str]:
+    """What to tell the user before a build that runs native-image: too little memory.
+
+    The check only informs. It never stops the build, and a probe that fails says nothing. Whether the
+    builder image has to be downloaded is told later, by :func:`_native_builder_pull_notice`, once the
+    Dockerfile the build uses is known.
+    """
+    notices: list[str] = []
+    docker = shutil.which("docker") if docker_build else None
+    if docker_build:
+        memory = None
+        if docker is not None:
+            code, out, _ = _doctor_capture([docker, "info", "--format", "{{.MemTotal}}"])
+            if code == 0 and out.strip().isdigit():
+                memory = int(out.strip())
+        # MemTotal is what the daemon can use: a Docker Desktop or Podman machine VM's memory, or, with Docker
+        # Engine running directly on a Linux host, the host's own
+        where = "the Docker daemon has"
+        fix = ("Raise the memory limit of Docker Desktop (Settings > Resources) or of the Podman machine "
+               "(podman machine set --memory) to at least 16 GB. Where Docker runs directly on this machine, as "
+               "Docker Engine on Linux does, that is this machine's memory: close other applications, or build on "
+               "a machine with more memory.")
+    else:
+        memory = _host_memory_bytes()
+        where = "this machine has"
+        fix = "Close other applications, or build on a machine with more memory."
+    if memory is not None and memory < _NATIVE_BUILD_RECOMMENDED_MEMORY:
+        notices.append(
+            f"Warning: a native build usually needs at least 16 GB of memory, and {where} "
+            f"{memory / 1024 ** 3:.1f} GB. native-image may fail with an out-of-memory error or run very slowly. {fix}"
+        )
+    return notices
+
+
+# What `docker image inspect` (Docker, then Podman) prints for an image the local store does not have. Any other
+# failure, such as a daemon that is not running, a permission error or a timeout, says nothing about the image.
+_DOCKER_IMAGE_MISSING = re.compile(r"no such image|image not known", re.IGNORECASE)
+_NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAGE", "${PYRONAUT_NATIVE_BUILDER_IMAGE}"})
+# the parser directives Docker reads (https://docs.docker.com/reference/dockerfile/#parser-directives)
+_DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
+# the instructions that take here-documents (<<EOF, <<-EOF, <<"EOF"), whose bodies are file content or a script
+_DOCKERFILE_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
+# a here-document word, quotes removed: the operator, then the whole delimiter, spaces quoting kept included
+# (BuildKit's ^<<(-?)\s*([^<]*)$)
+_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)\s*([^<]+)")
+
+
+def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
+    """Whether a ``FROM`` instruction of ``dockerfile`` names ``image``, or the build argument Pyronaut passes it in.
+
+    The probe only decides whether to print a note, so it never stops the build: bytes that are not UTF-8, in a
+    comment say, are read as replacement characters, and Docker reports a Dockerfile it cannot read itself. An
+    instruction continued with ``\\``, or the character an ``# escape=`` directive names, is read as one, and comment
+    and directive lines are skipped, as Docker reads them. So are the bodies of here-documents (``COPY <<EOF
+    /example.Dockerfile``), which are file content or a script, not instructions, whatever they hold.
+    """
+    try:
+        # utf-8-sig skips a leading byte order mark, as BuildKit does, so a FROM on the first line is still read
+        text = dockerfile.read_bytes().decode("utf-8-sig", errors="replace")
+    except OSError:
+        return False
+    lines = text.splitlines()
+    # parser directives (# escape=`) come first, before any comment, blank line or instruction; a directive Docker
+    # does not know is a comment, so none after it is read
+    escape = "\\"
+    for line in lines:
+        directive = re.match(r"\s*#\s*([A-Za-z]+)\s*=\s*(\S*)\s*$", line)
+        if directive is None or directive.group(1).lower() not in _DOCKERFILE_PARSER_DIRECTIVES:
+            break
+        if directive.group(1).lower() == "escape" and directive.group(2) in {"\\", "`"}:
+            escape = directive.group(2)
+    instructions: list[str] = []
+    continued = ""
+    # the delimiters, with whether leading tabs are stripped (<<-), of the here-documents whose bodies follow
+    heredocs: list[tuple[str, bool]] = []
+    for physical in lines:
+        if heredocs:
+            delimiter, strip_tabs = heredocs[0]
+            if (physical.lstrip("\t") if strip_tabs else physical) == delimiter:
+                heredocs.pop(0)
+            continue
+        stripped = physical.strip()
+        # comment and directive lines are never instructions, nor continued by a trailing escape character
+        if stripped.startswith("#"):
+            continue
+        if stripped.endswith(escape):
+            continued += stripped[:-1] + " "
+            continue
+        instruction = continued + stripped
+        instructions.append(instruction)
+        continued = ""
+        words = instruction.split(maxsplit=1)
+        if words and words[0].upper() in _DOCKERFILE_HEREDOC_INSTRUCTIONS:
+            heredocs = _dockerfile_heredocs(words[1] if len(words) > 1 else "")
+    if continued:
+        instructions.append(continued)
+    for line in instructions:
+        words = line.split()
+        if not words or words[0].upper() != "FROM":
+            continue
+        references = [word for word in words[1:] if not word.startswith("--")]
+        if references and (references[0] == image or references[0] in _NATIVE_BUILDER_IMAGE_ARG_REFERENCES):
+            return True
+    return False
+
+
+def _dockerfile_heredocs(arguments: str) -> list[tuple[str, bool]]:
+    """The here-documents an instruction's arguments open: each delimiter, with whether its leading tabs are stripped.
+
+    Only a word whose ``<<`` stands outside quotes opens one, so ``'<<EOF'`` and ``'marker=<<EOF'`` are text, and the
+    delimiter is the rest of the word with its quotes removed (``<<"END-FILE"`` ends at ``END-FILE``). Arguments a
+    shell could not split, with a quote left open, open none.
+    """
+    heredocs = []
+    for word, unquoted_prefix in _dockerfile_shell_words(arguments) or []:
+        match = _DOCKERFILE_HEREDOC.fullmatch(word)
+        if match is not None and unquoted_prefix.startswith("<<"):
+            heredocs.append((match.group(2), match.group(1) == "-"))
+    return heredocs
+
+
+def _dockerfile_shell_words(arguments: str) -> list[tuple[str, str]] | None:
+    """The words of ``arguments`` split as a shell does, quotes removed, each with the characters it starts with
+    before any quote or escape: ``<<"EOF"`` is ``("<<EOF", "<<")``, ``'<<EOF'`` is ``("<<EOF", "")``. ``None`` when
+    a quote is left open.
+    """
+    words: list[tuple[str, str]] = []
+    word: list[str] | None = None
+    prefix = ""
+    quoted = False
+    quote = None
+    index = 0
+    while index < len(arguments):
+        character = arguments[index]
+        if quote is not None:
+            if character == quote:
+                quote = None
+            elif character == "\\" and quote == '"' and index + 1 < len(arguments) and arguments[index + 1] in '"\\$`':
+                index += 1
+                word.append(arguments[index])
+            else:
+                word.append(character)
+        elif character.isspace():
+            if word is not None:
+                words.append(("".join(word), prefix))
+                word, prefix, quoted = None, "", False
+        else:
+            if word is None:
+                word = []
+            if character in "'\"":
+                quote, quoted = character, True
+            elif character == "\\" and index + 1 < len(arguments):
+                quoted = True
+                index += 1
+                word.append(arguments[index])
+            else:
+                word.append(character)
+                if not quoted:
+                    prefix += character
+        index += 1
+    if quote is not None:
+        return None
+    if word is not None:
+        words.append(("".join(word), prefix))
+    return words
+
+
+def _native_builder_pull_notice(dockerfile: Path, image: str) -> str | None:
+    """A note that the build may download the native builder image first, or ``None``.
+
+    Only for a Dockerfile that builds from that image, and only when Docker confirms the image is not in its
+    local store. That store is not the whole story: a BuildKit builder with a cache of its own, such as one
+    using the ``docker-container`` driver, may hold the layers already, so the note says the download may
+    happen rather than that it will.
+    """
+    if not _dockerfile_uses_builder_image(dockerfile, image):
+        return None
+    docker = shutil.which("docker")
+    if docker is None:
+        return None
+    code, out, err = _doctor_capture([docker, "image", "inspect", image])
+    if code == 0 or not _DOCKER_IMAGE_MISSING.search(f"{err}\n{out}"):
+        return None
+    return (
+        f"The native builder image {image} is not among Docker's local images, so this build may first download it. "
+        "It is several gigabytes, and native-image starts once the download completes."
+    )
+
+
 def _build_docker_command(
     *,
     dockerfile: Path,
@@ -5516,8 +5830,20 @@ def _run_docker_build(
     default_native_base: bool = False,
     selected_native_base: str | None = None,
     additional_native_binaries: Sequence[str] = (),
+    announce_builder_pull: bool = False,
 ) -> int:
     docker_config = _read_pyproject_build_docker_config(project_dir)
+    builder_pull_checked = not announce_builder_pull
+
+    def announce_builder_image(dockerfile: Path, image: str) -> None:
+        nonlocal builder_pull_checked
+        if builder_pull_checked:
+            return
+        builder_pull_checked = True
+        notice = _native_builder_pull_notice(dockerfile, image)
+        if notice is not None:
+            print(notice, file=sys.stderr)
+
     image_name = docker_config.get("image_name") or _default_docker_image_name(project_name)
     image_tag = f"{image_name}:{project_version}"
     if mode == "native":
@@ -5536,11 +5862,7 @@ def _run_docker_build(
             if value := os.environ.get(name):
                 build_args[name] = value
         if mode == "native":
-            builder_image = docker_config.get(
-                "static_native_builder_image" if static_native else "native_builder_image"
-            ) or (
-                _DEFAULT_DOCKER_STATIC_NATIVE_BUILDER_IMAGE if static_native else _DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE
-            )
+            builder_image = _docker_native_builder_image(docker_config, static_native)
             runtime_image = docker_config.get(
                 "static_native_base_image" if static_native else "native_base_image"
             ) or (
@@ -5576,6 +5898,7 @@ def _run_docker_build(
                     resource_copies=_additional_resource_docker_copy_lines(context_dir),
                     bundled_only=False,
                 )
+                announce_builder_image(dockerfile, builder_image)
                 base_command = _build_docker_command(
                     dockerfile=dockerfile,
                     image_tag=base_image,
@@ -5735,6 +6058,8 @@ def _run_docker_build(
                 print(str(exc), file=sys.stderr)
                 return PRECONDITION_FAILED
 
+        if mode == "native":
+            announce_builder_image(dockerfile, build_args["PYRONAUT_NATIVE_BUILDER_IMAGE"])
         command = _build_docker_command(
             dockerfile=dockerfile,
             image_tag=image_tag,
@@ -5794,11 +6119,24 @@ def _built_wheel_prefix(project_name: str) -> str:
     return re.sub(r"[-_.]+", "_", project_name.strip()).strip("_")
 
 
-def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
-    prefix = _built_wheel_prefix(project_name)
+def _built_wheels(dist_dir: Path, project_name: str) -> list[Path]:
+    """The wheels in ``dist_dir`` built for ``project_name``.
+
+    A wheel's file name starts with the normalized distribution name, which a build tool may also lower-case
+    (``my_app-1.0-py3-none-any.whl`` for ``My-App``), so names are compared normalized and case-insensitively,
+    on a case-sensitive file system too.
+    """
+    prefix = _built_wheel_prefix(project_name).lower()
     if not prefix:
-        return
-    for wheel in dist_dir.glob(f"{prefix}-*.whl"):
+        return []
+    return [
+        wheel for wheel in dist_dir.glob("*.whl")
+        if _built_wheel_prefix(wheel.name.split("-", 1)[0]).lower() == prefix
+    ]
+
+
+def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
+    for wheel in _built_wheels(dist_dir, project_name):
         with contextlib.suppress(OSError):
             wheel.unlink()
 

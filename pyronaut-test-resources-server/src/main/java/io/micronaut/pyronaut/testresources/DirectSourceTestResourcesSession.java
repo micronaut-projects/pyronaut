@@ -37,7 +37,13 @@ import java.util.function.Consumer;
  */
 @Internal
 public final class DirectSourceTestResourcesSession implements AutoCloseable {
-    private static final int DEFAULT_CLIENT_TIMEOUT_SECONDS = 60;
+    /**
+     * How long the test resources client waits for the server, in seconds. The first request for a container
+     * waits while its image is pulled, several gigabytes for some databases, so a timeout of a minute failed every
+     * test of a first run (#513). The server's own container start-up timeouts still report a container that never
+     * starts.
+     */
+    static final int DEFAULT_CLIENT_TIMEOUT_SECONDS = 600;
     private static final String SETTINGS_DIRECTORY = ".micronaut/test-resources";
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
