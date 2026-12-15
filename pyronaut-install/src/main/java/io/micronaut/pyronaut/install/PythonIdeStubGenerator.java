@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "17";
+    private static final String GENERATOR_VERSION = "18";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -667,6 +667,10 @@ final class PythonIdeStubGenerator {
             );
     }
 
+    /**
+     * The stub of {@code pyronaut.test}, in which every {@code Any} is the typing fallback, spelled as the other stubs
+     * spell it.
+     */
     private static String renderPyronautTestStub() {
         return """
             class MicronautTest:
@@ -709,7 +713,7 @@ final class PythonIdeStubGenerator {
             def create_plugin(*args: Any, **kwargs: Any) -> Any: ...
             def run_pytest(*args: Any, **kwargs: Any) -> Any: ...
             __all__: list[str]
-            """;
+            """.replaceAll("\\bAny\\b", typingAny());
     }
 
     private static Map<String, SymbolRef> buildSymbolRegistry(List<LoadedType> loadedTypes) {
@@ -1188,28 +1192,25 @@ final class PythonIdeStubGenerator {
                                            Map<String, String> typeVariables) {
         List<String> bases = new ArrayList<>();
         if (signature != null) {
-            // a base Python cannot name is left out: as Any it would say nothing, and could repeat
+            // a base the stubs do not define (java.io.Closeable), or Python cannot name, is left out: as Any it would
+            // say nothing, and could repeat
             Signature.ClassTypeSig superclass = signature.superclassSignature();
-            if (superclass != null && !"java/lang/Object".equals(superclass.className())
-                && hasPythonTypeName(superclass.className().replace('/', '.'))) {
+            if (superclass != null && mappedReferenceName(superclass.className().replace('/', '.')) != null) {
                 bases.add(renderSignature(superclass, typeVariables));
             }
             signature.superinterfaceSignatures().stream()
-                .filter(value -> hasPythonTypeName(value.className().replace('/', '.')))
+                .filter(value -> mappedReferenceName(value.className().replace('/', '.')) != null)
                 .map(value -> renderSignature(value, typeVariables))
                 .forEach(bases::add);
         } else {
-            model.superclass().map(entry -> entry.asInternalName())
-                .filter(name -> !"java/lang/Object".equals(name))
-                .map(name -> referenceName(name.replace('/', '.')))
-                .filter(Objects::nonNull)
+            model.superclass().map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .ifPresent(bases::add);
             model.interfaces().stream()
-                .map(entry -> referenceName(entry.asInternalName().replace('/', '.')))
+                .map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .filter(Objects::nonNull)
                 .forEach(bases::add);
         }
-        return List.copyOf(bases);
+        return List.copyOf(new LinkedHashSet<>(bases));
     }
 
     /**
@@ -2836,13 +2837,26 @@ final class PythonIdeStubGenerator {
         Path javaInit = outputDir.resolve("java/__init__.pyi");
         if (!Files.exists(javaInit) || Files.readString(javaInit, StandardCharsets.UTF_8).equals(PACKAGE_PLACEHOLDER)) {
             Files.createDirectories(javaInit.getParent());
-            Files.writeString(javaInit, JAVA_MODULE_STUB, StandardCharsets.UTF_8);
+            Files.writeString(javaInit, withTypingAny(JAVA_MODULE_STUB), StandardCharsets.UTF_8);
         }
         Path javaUtilInit = outputDir.resolve("java/util/__init__.pyi");
         if (!Files.exists(javaUtilInit)) {
             Files.createDirectories(javaUtilInit.getParent());
-            Files.writeString(javaUtilInit, JAVA_UTIL_MODULE_STUB, StandardCharsets.UTF_8);
+            Files.writeString(javaUtilInit, withTypingAny(JAVA_UTIL_MODULE_STUB), StandardCharsets.UTF_8);
         }
+    }
+
+    /**
+     * A fixed module stub, with typing's {@code Any} spelled as the other stubs spell it.
+     */
+    private static String withTypingAny(String stub) {
+        if ("Any".equals(typingAny())) {
+            return stub;
+        }
+        return stub
+            .replace("from typing import Any\n", "import typing as _typing\n")
+            .replace("from typing import Any, ", "import typing as _typing\nfrom typing import ")
+            .replaceAll("(?<![.\\w])Any\\b", typingAny());
     }
 
     private static void ensureParentPackages(Path outputDir, Set<Path> packageFiles) throws IOException {
