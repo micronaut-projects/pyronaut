@@ -1150,6 +1150,10 @@ final class PythonIdeStubGenerator {
                 .map(value -> protocol ? protocolBase(value, typeVariables) : renderSignature(value, typeVariables))
                 .filter(Objects::nonNull)
                 .forEach(bases::add);
+            // Collection is an Iterable, so an Iterable base beside it would come before its own subtype
+            if (bases.stream().anyMatch(base -> base.startsWith("_abc.Collection"))) {
+                bases.removeIf(base -> base.startsWith("_abc.Iterable"));
+            }
         } else {
             model.superclass().map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .ifPresent(bases::add);
