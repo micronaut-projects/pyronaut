@@ -167,6 +167,32 @@ final class DirectSourceTestResourcesSessionTest {
     }
 
     @Test
+    void aStartupFailureWhoseStopFailsKeepsTheSettingsOfAServerThatMayRun(@TempDir Path projectRoot) {
+        // the server answers the stop with an error and runs on: its port and token are what a later stop needs
+        RecordingServerManager manager = new RecordingServerManager();
+        manager.failStart = true;
+        manager.stopFailure = new IOException("Internal Server Error");
+
+        assertThrows(IOException.class, () -> DirectSourceTestResourcesSession.open(projectRoot, manager));
+
+        assertEquals(1, manager.stopCalls);
+        assertTrue(Files.exists(projectRoot.resolve(".micronaut/test-resources/test-resources.properties")));
+    }
+
+    @Test
+    void aStartupFailureWhoseServerRefusesTheStopRemovesItsSettings(@TempDir Path projectRoot) {
+        // nothing listens where the server did: it is gone, and so are its settings
+        RecordingServerManager manager = new RecordingServerManager();
+        manager.failStart = true;
+        manager.stopFailure = new java.net.ConnectException("Connection refused");
+
+        assertThrows(IOException.class, () -> DirectSourceTestResourcesSession.open(projectRoot, manager));
+
+        assertEquals(1, manager.stopCalls);
+        assertFalse(Files.exists(projectRoot.resolve(".micronaut/test-resources/test-resources.properties")));
+    }
+
+    @Test
     void startupFailureDoesNotStopAConcurrentExternalServer(@TempDir Path projectRoot) {
         RecordingServerManager manager = new RecordingServerManager();
         manager.failStart = true;
