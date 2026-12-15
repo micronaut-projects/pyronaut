@@ -612,7 +612,7 @@ public final class DirectSourceDependencyResolver {
      * resolution path, not only a launch, stops reusing a manifest written before that changed.
      *
      * @param cacheVersion the version of what a manifest holds, or {@code null} for the key of a manifest written
-     *                     before the version was part of it
+     *                     before the version, and the Problem JSON version, were part of it
      */
     static String fingerprint(List<String> build,
                               List<String> runtime,
@@ -632,6 +632,10 @@ public final class DirectSourceDependencyResolver {
             update(digest, "additional", additionalInputs);
             if (cacheVersion != null) {
                 update(digest, "cache-version", List.of(cacheVersion));
+                // the runtime raises Problem JSON to this version over the platform's (MavenClasspathResolver); like
+                // the cache version, a key written before either was part of it has neither
+                update(digest, "problem-json-version",
+                    List.of(Objects.toString(PyronautManagedVersions.micronautProblemJsonVersion(), "")));
             }
             // Direct sources inherit the tool's managed versions; a change must
             // not reuse manifests resolved against a different Micronaut Core.
@@ -639,8 +643,6 @@ public final class DirectSourceDependencyResolver {
                 PyronautManagedVersions.micronautCoreVersion(),
                 PyronautManagedVersions.micronautPlatformVersion()
             ));
-            // the runtime raises Problem JSON to this version over the platform's (MavenClasspathResolver)
-            update(digest, "problem-json-version", List.of(Objects.toString(PyronautManagedVersions.micronautProblemJsonVersion(), "")));
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);

@@ -294,14 +294,19 @@ class PyronautInstallMainTest {
             """);
         Path localRepository = tempDir.resolve("local-repository");
         String previousControlPanelVersion = System.getProperty("pyronaut.micronaut.control-panel.version");
+        String previousProblemJsonVersion = System.getProperty("pyronaut.micronaut.problem-json.version");
         try {
             System.setProperty("pyronaut.micronaut.control-panel.version", "1.0.0");
             String firstHash = ResolutionCache.installHash(pyproject, localRepository);
             System.setProperty("pyronaut.micronaut.control-panel.version", "1.0.1");
             String secondHash = ResolutionCache.installHash(pyproject, localRepository);
             assertNotEquals(firstHash, secondHash);
+            // the Problem JSON version the runtime is raised to can change what is resolved too
+            System.setProperty("pyronaut.micronaut.problem-json.version", "5.3.0");
+            assertNotEquals(secondHash, ResolutionCache.installHash(pyproject, localRepository));
         } finally {
             restoreSystemProperty("pyronaut.micronaut.control-panel.version", previousControlPanelVersion);
+            restoreSystemProperty("pyronaut.micronaut.problem-json.version", previousProblemJsonVersion);
         }
     }
 
