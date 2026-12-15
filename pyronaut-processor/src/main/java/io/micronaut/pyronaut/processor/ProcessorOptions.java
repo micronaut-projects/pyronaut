@@ -28,9 +28,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /** Resolves annotation processor arguments from discovered visitors and application.toml. */
 final class ProcessorOptions {
@@ -42,6 +44,11 @@ final class ProcessorOptions {
      * The option naming the directory the static compilation report is written to.
      */
     static final String STATIC_COMPILATION_REPORT = "micronaut.python.compile.static.report";
+    /**
+     * The option naming the directories pytest is installed in, with which the compiler applies
+     * pytest's assertion rewriting to the bytecode of the test modules.
+     */
+    static final String PYTEST_PATH = "micronaut.python.pytest.path";
     private static final String CACHE_FILE = "annotation-processor-options.properties";
     private static final String OPENAPI_ENABLED = "micronaut.openapi.enabled";
     private static final String REPORTS_DIR = "reports";
@@ -59,6 +66,11 @@ final class ProcessorOptions {
     }
 
     static List<String> resolve(Path root, PyprojectModel model, List<String> explicit, boolean testPass, ProcessorSettings settings) {
+        return resolve(root, model, explicit, testPass, settings, System.getenv());
+    }
+
+    static List<String> resolve(Path root, PyprojectModel model, List<String> explicit, boolean testPass, ProcessorSettings settings,
+                                Map<String, String> environment) {
         Set<String> supported = readSupported(outputDirectory(root).resolve(CACHE_FILE));
         Map<String, String> values = new TreeMap<>();
         DEFAULTS.forEach((key, value) -> {
@@ -73,6 +85,9 @@ final class ProcessorOptions {
             values.put(OPENAPI_ENABLED, "false");
         }
         addStaticCompilationReport(root, testPass, values);
+        if (testPass && !values.containsKey(PYTEST_PATH)) {
+            pytestSitePackages(root, environment).ifPresent(sitePackages -> values.put(PYTEST_PATH, sitePackages.toString()));
+        }
         values.forEach((key, value) -> result.add("-A" + key + "=" + value));
         return List.copyOf(result);
     }
@@ -140,6 +155,45 @@ final class ProcessorOptions {
         }
     }
 
+    /**
+     * The {@code site-packages} directory pytest is installed in, of the virtual environment the tests
+     * run with: the project's {@code .venv}, or the one {@code VIRTUAL_ENV} names when the project has
+     * none. The compiler rewrites the assertions of the test modules with that pytest, so that a
+     * failing {@code assert} explains its operands. Nothing when pytest is not installed there.
+     *
+     * @param root        The project root
+     * @param environment The environment variables
+     * @return The directory
+     */
+    static Optional<Path> pytestSitePackages(Path root, Map<String, String> environment) {
+        Path projectVenv = root.resolve(".venv");
+        Path venv;
+        if (Files.isDirectory(projectVenv)) {
+            venv = projectVenv;
+        } else {
+            String virtualEnv = environment.get("VIRTUAL_ENV");
+            if (virtualEnv == null || virtualEnv.isBlank()) {
+                return Optional.empty();
+            }
+            venv = Path.of(virtualEnv);
+        }
+        List<Path> candidates = new ArrayList<>();
+        // Windows virtual environments keep their packages in Lib/site-packages, POSIX ones in lib/<python>/site-packages
+        candidates.add(venv.resolve("Lib").resolve("site-packages"));
+        Path lib = venv.resolve("lib");
+        if (Files.isDirectory(lib)) {
+            try (Stream<Path> versions = Files.list(lib)) {
+                versions.sorted().forEach(version -> candidates.add(version.resolve("site-packages")));
+            } catch (IOException _) {
+                // An unreadable environment has no pytest to rewrite the assertions with.
+            }
+        }
+        return candidates.stream()
+            .filter(sitePackages -> Files.isDirectory(sitePackages.resolve("_pytest")))
+            .findFirst()
+            .map(Path::toAbsolutePath);
+    }
+
     private static Path outputDirectory(Path root) {
         return ExternalProjectLayout.isExternal(root) ? ExternalProjectLayout.outputDirectory(root) : root.resolve("__pyronaut__");
     }
@@ -170,7 +224,7 @@ final class ProcessorOptions {
         if (Files.isRegularFile(cacheFile)) {
             try (var reader = Files.newBufferedReader(cacheFile, StandardCharsets.UTF_8)) {
                 properties.load(reader);
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // A missing or unreadable cache simply means no discovered options.
             }
         }

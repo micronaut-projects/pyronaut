@@ -835,7 +835,7 @@ class PyronautInstallMainTest {
     }
 
     @Test
-    void injectsTestResourcesClientOnlyForRunAndTestWhenConfiguredAndEnabled() throws Exception {
+    void injectsTestResourcesClientOnlyForDevelopmentAndTestWhenConfiguredAndEnabled() throws Exception {
         Path repository = tempDir.resolve("repo-test-resources-enabled");
         writeArtifact(repository, "com.example", "runtime-dep", "1.0.0");
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
@@ -859,12 +859,16 @@ class PyronautInstallMainTest {
         Path cacheDir = project.resolve("__pyronaut__");
         List<String> buildEntries = Files.readAllLines(cacheDir.resolve("resolved-build-dependencies"), StandardCharsets.UTF_8);
         List<String> runtimeEntries = Files.readAllLines(cacheDir.resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        List<String> developmentEntries = Files.readAllLines(cacheDir.resolve("resolved-development-runtime-dependencies"), StandardCharsets.UTF_8);
         List<String> testEntries = Files.readAllLines(cacheDir.resolve("resolved-test-dependencies"), StandardCharsets.UTF_8);
         List<String> serverEntries = Files.readAllLines(cacheDir.resolve("resolved-test-resources-server-dependencies"), StandardCharsets.UTF_8);
 
         assertTrue(buildEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")));
         assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")));
-        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client")));
+        // the client serves the server pyronaut dev or test owns: never on the runtime of run or a packaged application
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")), runtimeEntries::toString);
+        assertTrue(developmentEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")));
+        assertTrue(developmentEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client-2.9.0")), developmentEntries::toString);
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("test-dep")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client")));
@@ -872,6 +876,71 @@ class PyronautInstallMainTest {
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-core")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-control-panel")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-testcontainers")));
+    }
+
+    @Test
+    void movesADeclaredTestResourcesClientFromTheRuntimeToTheDevelopmentAndTestClasspaths() throws Exception {
+        Path repository = tempDir.resolve("repo-test-resources-declared-client");
+        writeArtifact(repository, "com.example", "runtime-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.8.0");
+
+        // projects generated with test resources declare the client as a runtime dependency
+        Path project = tempDir.resolve("project-test-resources-declared-client");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, false).replace(
+            "runtime = [\"com.example:runtime-dep:1.0.0\"]",
+            "runtime = [\"com.example:runtime-dep:1.0.0\", \"io.micronaut.testresources:micronaut-test-resources-client:2.8.0\"]"
+        ));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        Path cacheDir = project.resolve("__pyronaut__");
+        List<String> runtimeEntries = Files.readAllLines(cacheDir.resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        List<String> developmentEntries = Files.readAllLines(cacheDir.resolve("resolved-development-runtime-dependencies"), StandardCharsets.UTF_8);
+        List<String> testEntries = Files.readAllLines(cacheDir.resolve("resolved-test-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")));
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")), runtimeEntries::toString);
+        // the declared version moves with it, and is the only client on those classpaths
+        for (List<String> entries : List.of(developmentEntries, testEntries)) {
+            assertTrue(entries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client-2.8.0")), entries::toString);
+            assertEquals(1, entries.stream().filter(entry -> entry.contains("micronaut-test-resources-client")).count(), entries::toString);
+        }
+    }
+
+    @Test
+    void keepsATransitiveTestResourcesClientOffTheRuntimeClasspath() throws Exception {
+        Path repository = tempDir.resolve("repo-test-resources-transitive-client");
+        // a runtime dependency whose POM pulls the client in
+        writeArtifactWithDependencies(repository, "com.example", "runtime-dep", "1.0.0",
+            List.of(new DependencyCoordinate("io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0")));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+        writeArtifact(repository, "io.micronaut.testresources", "micronaut-test-resources-client", "2.9.0");
+
+        Path project = tempDir.resolve("project-test-resources-transitive-client");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, false));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+
+        Path cacheDir = project.resolve("__pyronaut__");
+        List<String> runtimeEntries = Files.readAllLines(cacheDir.resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("runtime-dep")), runtimeEntries::toString);
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")), runtimeEntries::toString);
+        // dev and test still load it
+        for (String file : List.of("resolved-development-runtime-dependencies", "resolved-test-dependencies")) {
+            List<String> entries = Files.readAllLines(cacheDir.resolve(file), StandardCharsets.UTF_8);
+            assertEquals(1, entries.stream().filter(entry -> entry.contains("micronaut-test-resources-client-2.9.0")).count(), entries::toString);
+        }
     }
 
     @Test
@@ -1884,10 +1953,10 @@ class PyronautInstallMainTest {
         assertTrue(buildEntries.stream().anyMatch(entry -> entry.contains("micronaut-inject-python")));
         assertTrue(buildEntries.stream().anyMatch(entry -> entry.contains("micronaut-context-python")));
 
-        assertEquals(3, runtimeEntries.size());
+        assertEquals(2, runtimeEntries.size());
         assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-context-python")));
         assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-inject-python")));
-        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client")));
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")));
 
         assertEquals(6, testEntries.size());
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-junit5")));
@@ -2437,8 +2506,10 @@ class PyronautInstallMainTest {
         assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-context-python") && entry.contains("5.1.0-SNAPSHOT")));
         assertFalse(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-context-python") && entry.contains("5.0.0-RC2")));
         assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-toml") && entry.contains("3.0.0-RC1")));
-        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-RC1")));
-        assertFalse(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("2.9.0")));
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")));
+        List<String> developmentEntries = Files.readAllLines(cacheDir.resolve("resolved-development-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(developmentEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-RC1")));
+        assertFalse(developmentEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("2.9.0")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-junit5") && entry.contains("5.0.0-RC1")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-RC1")));
         assertTrue(serverEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-server")));
@@ -2505,8 +2576,10 @@ class PyronautInstallMainTest {
         List<String> runtimeEntries = Files.readAllLines(cacheDir.resolve("resolved-runtime-dependencies"), StandardCharsets.UTF_8);
         List<String> testEntries = Files.readAllLines(cacheDir.resolve("resolved-test-dependencies"), StandardCharsets.UTF_8);
 
-        assertTrue(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-M1")));
-        assertFalse(runtimeEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("2.9.0")));
+        assertTrue(runtimeEntries.stream().noneMatch(entry -> entry.contains("micronaut-test-resources-client")));
+        List<String> developmentEntries = Files.readAllLines(cacheDir.resolve("resolved-development-runtime-dependencies"), StandardCharsets.UTF_8);
+        assertTrue(developmentEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-M1")));
+        assertFalse(developmentEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("2.9.0")));
         assertTrue(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("4.0.0-M1")));
         assertFalse(testEntries.stream().anyMatch(entry -> entry.contains("micronaut-test-resources-client") && entry.contains("2.9.0")));
     }
@@ -2571,7 +2644,7 @@ class PyronautInstallMainTest {
         PyprojectModel model = new PyprojectModelReader().readProjectDirectory(project);
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model,
-            InstallScope.RUNTIME,
+            InstallScope.DEVELOPMENT_RUNTIME,
             tempDir.resolve("m2-configured-test-resources-version"),
             false
         );

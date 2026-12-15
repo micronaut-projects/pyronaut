@@ -101,7 +101,7 @@ final class PyronautGraalVmDevBuilds {
 
         File javaHome = findJavaHome(installRoot)
         if (javaHome == null) {
-            throw new GradleException("Downloaded GraalVM dev build '${tag}' did not contain a bin/java launcher")
+            throw new GradleException("Downloaded GraalVM dev build '${tag}' did not contain a bin/${javaExecutableName()} launcher")
         }
         ensureNativeImageLauncherIsUsable(javaHome)
         ensureMacOsGatekeeperDoesNotBlock(javaHome)
@@ -201,20 +201,29 @@ final class PyronautGraalVmDevBuilds {
         Files.move(temporaryFile.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private static File findJavaHome(File root) {
+    static File findJavaHome(File root) {
         if (!root.isDirectory()) {
             return null
         }
-        File directJava = new File(root, "bin/java")
+        String javaExecutable = javaExecutableName()
+        File directJava = new File(root, "bin/${javaExecutable}")
         if (directJava.isFile()) {
             return root
         }
         try (def paths = Files.find(root.toPath(), 6, { Path path, attributes ->
-            attributes.isRegularFile() && path.fileName.toString() == "java" && path.parent?.fileName?.toString() == "bin"
+            attributes.isRegularFile() && path.fileName.toString() == javaExecutable && path.parent?.fileName?.toString() == "bin"
         })) {
             Path java = paths.findFirst().orElse(null)
             java == null ? null : java.parent.parent.toFile()
         }
+    }
+
+    private static String javaExecutableName() {
+        isWindows() ? "java.exe" : "java"
+    }
+
+    private static boolean isWindows() {
+        System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")
     }
 
     static void ensureNativeImageLauncherIsUsable(File javaHome) {
@@ -222,8 +231,9 @@ final class PyronautGraalVmDevBuilds {
             return
         }
 
-        File launcher = new File(javaHome, "bin/native-image")
-        File realLauncher = new File(javaHome, "lib/svm/bin/native-image")
+        String nativeImageExecutable = isWindows() ? "native-image.exe" : "native-image"
+        File launcher = new File(javaHome, "bin/${nativeImageExecutable}")
+        File realLauncher = new File(javaHome, "lib/svm/bin/${nativeImageExecutable}")
         if (!realLauncher.isFile() || !realLauncher.canExecute()) {
             return
         }
@@ -268,8 +278,10 @@ If permissions prevent that, rerun the same command with sudo."""
         }
     }
 
-    private static JavaLauncher javaLauncher(Project project, File javaHome, int javaVersion, String tag, String vendor) {
-        RegularFile executablePath = project.layout.file(project.providers.provider { new File(javaHome, "bin/java") }).get()
+    static JavaLauncher javaLauncher(Project project, File javaHome, int javaVersion, String tag, String vendor) {
+        RegularFile executablePath = project.layout.file(project.providers.provider {
+            new File(javaHome, "bin/${javaExecutableName()}")
+        }).get()
         Directory installationPath = project.layout.dir(project.providers.provider { javaHome }).get()
         JavaInstallationMetadata metadata = [
             getLanguageVersion: { JavaLanguageVersion.of(javaVersion) },
