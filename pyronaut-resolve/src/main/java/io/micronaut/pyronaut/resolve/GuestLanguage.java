@@ -27,17 +27,12 @@ import java.util.List;
  * @param runtimeModules     the modules added to the runtime scope
  * @param developmentModules the modules added to the development runtime scope beside the runtime ones
  * @param testModules        the modules added to the test scope beside the runtime ones
- * @param testResourcesClientAtRuntime whether the client of test resources, where a project has them, is a module of
- *                           the runtime scope, as Pyronaut has it, which leaves it out of what it packages by its
- *                           name. A language whose tool packages the runtime scope as it is has the client in
- *                           the development and the test scope alone
  */
 public record GuestLanguage(String name,
                             List<String> buildModules,
                             List<String> runtimeModules,
                             List<String> developmentModules,
-                            List<String> testModules,
-                            boolean testResourcesClientAtRuntime) {
+                            List<String> testModules) {
 
     /**
      * Python, as Pyronaut resolves it.
@@ -55,8 +50,7 @@ public record GuestLanguage(String name,
             "io.micronaut.openapi:micronaut-openapi-annotations"
         ),
         List.of(),
-        List.of(),
-        true
+        List.of()
     );
 
     /**
@@ -73,24 +67,6 @@ public record GuestLanguage(String name,
         runtimeModules = List.copyOf(runtimeModules);
         developmentModules = List.copyOf(developmentModules);
         testModules = List.copyOf(testModules);
-    }
-
-    /**
-     * A language whose client of test resources is a module of the runtime scope, as it was before the language
-     * could say otherwise.
-     *
-     * @param name               the name of the language
-     * @param buildModules       the modules added to the build scope
-     * @param runtimeModules     the modules added to the runtime scope
-     * @param developmentModules the modules added to the development runtime scope beside the runtime ones
-     * @param testModules        the modules added to the test scope beside the runtime ones
-     */
-    public GuestLanguage(String name,
-                         List<String> buildModules,
-                         List<String> runtimeModules,
-                         List<String> developmentModules,
-                         List<String> testModules) {
-        this(name, buildModules, runtimeModules, developmentModules, testModules, true);
     }
 
     private static GuestLanguage typescript() {
@@ -121,8 +97,7 @@ public record GuestLanguage(String name,
                 "io.micronaut:micronaut-dev-livereload",
                 INJECT_TYPESCRIPT,
                 SERDE_JACKSON
-            ),
-            false
+            )
         );
     }
 }
