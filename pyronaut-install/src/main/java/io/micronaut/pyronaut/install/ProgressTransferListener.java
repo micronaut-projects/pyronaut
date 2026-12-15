@@ -30,6 +30,7 @@ final class ProgressTransferListener implements TransferListener {
 
     @Override
     public void transferInitiated(TransferEvent event) {
+        // a transfer is reported once it starts, with its size
     }
 
     @Override
@@ -51,6 +52,7 @@ final class ProgressTransferListener implements TransferListener {
 
     @Override
     public void transferCorrupted(TransferEvent event) {
+        // a corrupted transfer is retried or fails the resolution, which reports it
     }
 
     @Override
