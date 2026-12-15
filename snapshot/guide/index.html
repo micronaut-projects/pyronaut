@@ -74,13 +74,15 @@
                                 
                                 <div class="toc-item" style="margin-left:0"><a href="#logging"><strong>14</strong><span>Python Logging with Logback</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#testing"><strong>15</strong><span>Testing</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#debugging"><strong>15</strong><span>Debugging Python Code</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#pyronautRequests"><strong>16</strong><span>Pyronaut Requests</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#testing"><strong>16</strong><span>Testing</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#pyronautCliV2"><strong>17</strong><span>Pyronaut CLI Reference</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#pyronautRequests"><strong>17</strong><span>Pyronaut Requests</span></a></div>
                                 
-                                <div class="toc-item" style="margin-left:0"><a href="#repository"><strong>18</strong><span>Repository</span></a></div>
+                                <div class="toc-item" style="margin-left:0"><a href="#pyronautCliV2"><strong>18</strong><span>Pyronaut CLI Reference</span></a></div>
+                                
+                                <div class="toc-item" style="margin-left:0"><a href="#repository"><strong>19</strong><span>Repository</span></a></div>
                                 
                             </div>
                         </div>
@@ -187,21 +189,23 @@
         
         <div class="toc-item" style="margin-left:0px" id="toc-item-logging"><a href="#logging"><strong>14</strong><span>Python Logging with Logback</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-testing"><a href="#testing"><strong>15</strong><span>Testing</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-debugging"><a href="#debugging"><strong>15</strong><span>Debugging Python Code</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-micronautTest"><a href="#micronautTest"><strong>15.1</strong><span>Using MicronautTest</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-testing"><a href="#testing"><strong>16</strong><span>Testing</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-testResources"><a href="#testResources"><strong>15.2</strong><span>Test Resources and Docker</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-micronautTest"><a href="#micronautTest"><strong>16.1</strong><span>Using MicronautTest</span></a></div>
         
-        <div class="toc-item" style="margin-left:20px" id="toc-item-dockerSetup"><a href="#dockerSetup"><strong>15.2.1</strong><span>Docker Requirements</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-testResources"><a href="#testResources"><strong>16.2</strong><span>Test Resources and Docker</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-pyronautRequests"><a href="#pyronautRequests"><strong>16</strong><span>Pyronaut Requests</span></a></div>
+        <div class="toc-item" style="margin-left:20px" id="toc-item-dockerSetup"><a href="#dockerSetup"><strong>16.2.1</strong><span>Docker Requirements</span></a></div>
         
-        <div class="toc-item" style="margin-left:10px" id="toc-item-requestsTesting"><a href="#requestsTesting"><strong>16.1</strong><span>Using Requests for Testing</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-pyronautRequests"><a href="#pyronautRequests"><strong>17</strong><span>Pyronaut Requests</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-pyronautCliV2"><a href="#pyronautCliV2"><strong>17</strong><span>Pyronaut CLI Reference</span></a></div>
+        <div class="toc-item" style="margin-left:10px" id="toc-item-requestsTesting"><a href="#requestsTesting"><strong>17.1</strong><span>Using Requests for Testing</span></a></div>
         
-        <div class="toc-item" style="margin-left:0px" id="toc-item-repository"><a href="#repository"><strong>18</strong><span>Repository</span></a></div>
+        <div class="toc-item" style="margin-left:0px" id="toc-item-pyronautCliV2"><a href="#pyronautCliV2"><strong>18</strong><span>Pyronaut CLI Reference</span></a></div>
+        
+        <div class="toc-item" style="margin-left:0px" id="toc-item-repository"><a href="#repository"><strong>19</strong><span>Repository</span></a></div>
         
         </div>
     </div>
@@ -9295,7 +9299,137 @@ assert records[0].levelno == logging.WARNING</code></pre>
 </div>
 </div>
 
-<h1 id="testing"><a class="anchor" href="#testing"></a>15 Testing</h1>
+<h1 id="debugging"><a class="anchor" href="#debugging"></a>15 Debugging Python Code</h1>
+
+<div class='contribute-btn'>
+    <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/debugging.adoc"'>
+        <i class='fa fa-pencil-square-o'></i> Improve this doc
+    </button>
+</div>
+
+
+<div class="paragraph">
+<p>Python code in a Pyronaut application runs on GraalPy, inside a JVM. It is debugged through GraalPy&#8217;s <a href="https://www.graalvm.org/latest/tools/dap/">Debug Adapter Protocol (DAP) server</a>, which editors and other DAP clients attach to. Java code is debugged through the JVM, with <code>--debug-vm</code>.</p>
+</div>
+<div class="sect1">
+<h2 id="debugPython">Start the application with the debug adapter</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Run the application in development mode with <code>--debug-python</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">pyronaut dev --debug-python</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The application starts on the JVM, whatever toolchain the project selects, because the JVM launcher holds GraalPy&#8217;s debug adapter and the native one does not. The adapter listens on <code>127.0.0.1:4711</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre>[Graal DAP] Starting server and listening on /127.0.0.1:4711</pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The application does not wait for a debugger: it serves requests at once, and a debugger can attach at any time. To listen on another port, give it with the flag, for example <code>--debug-python=5678</code>. <code>pyronaut dev</code> stops with an error when the port is in use.</p>
+</div>
+<div class="paragraph">
+<p>The flag sets options of the application&#8217;s GraalPy engine, so the same server can be started with configuration, for example in <code>application-dev.toml</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[graalpy.engine]
+allow-experimental-options = true
+
+[graalpy.engine.options]
+dap = "127.0.0.1:4711"
+"dap.Suspend" = "false"
+"python.KeepBytecodeInMemory" = "true"</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>python.KeepBytecodeInMemory</code>, an experimental option, keeps the bytecode of the loaded modules in memory. When a debugger attaches, GraalPy reads the bytecode of the modules loaded so far again. Without the option it reads it from their precompiled <code>.pyc</code> files in GraalPy&#8217;s virtual file system, and that read can fail, which disconnects the debugger at once. Whether it fails depends on the modules the application has loaded, so an attach can also succeed without the option.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+Set the adapter through <code>graalpy.engine.options</code>, not a <code>polyglot.dap</code> system property. Every GraalPy engine in the process reads <code>polyglot.*</code> system properties, including the one that compiles sources in development mode, and a second server cannot listen on the same port.
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="debugPythonVsCode">Attach from VS Code</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p><code>pyronaut install</code> adds an attach configuration to <code>.vscode/launch.json</code> when it configures VS Code for a project. Other configurations in the file are kept:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-json hljs" data-lang="json">{
+  "name": "Pyronaut: Attach to Python",
+  "type": "node",
+  "request": "attach",
+  "debugServer": 4711
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>debugServer</code> tells VS Code to connect to a debug adapter that is already running rather than start one, as the <a href="https://www.graalvm.org/latest/tools/dap/">GraalVM documentation of the debug adapter</a> shows. Start the application with <code>pyronaut dev --debug-python</code>, then run the configuration. If you chose another port, change <code>debugServer</code> to match: a later <code>pyronaut install</code> keeps the port you set.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="debugPythonPaths">Source paths and <code>breakpoint()</code></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The debugger reports each of the project&#8217;s Python files at its path on disk, so a breakpoint that an editor sets on the file is hit, and the editor opens the source of a paused frame. <code>pyronaut dev --debug-python</code> passes the project&#8217;s Python source and test directories (for direct sources, the working directory and the directories of the sources) as <code>graalpy.context.source-roots</code>, and each module of those directories is named after its file. A module that is not there, such as a generated module, or whose file has changed since it was compiled, keeps its path in GraalPy&#8217;s virtual file system, under <code>/graalpy_vfs/src/</code>.</p>
+</div>
+<div class="paragraph">
+<p>A <code>breakpoint()</code> call also pauses the code:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-python hljs" data-lang="python">@http.get
+def index(self) -&gt; str:
+    greeting = "hi"
+    breakpoint()  # pauses here while a debugger is attached
+    return greeting</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>While a debugger is attached, <code>breakpoint()</code> pauses the request in the debugger, which shows the stack and the local variables and lets the request continue.</p>
+</div>
+<div class="admonitionblock warning">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-warning" title="Warning"></i>
+</td>
+<td class="content">
+Without a debugger attached, <code>breakpoint()</code> starts <code>pdb</code>, which reads commands from the standard input of the application. When there is no terminal to read from, <code>pdb</code> quits and the request fails with <code>BdbQuit</code>. Remove <code>breakpoint()</code> calls when you are done debugging.
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="debugJava">Debug Java code</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p><code>--debug-vm</code> starts the JVM with a JDWP agent on port 5005, which suspends the application until a Java debugger attaches. It is supported by <code>pyronaut dev</code>, <code>pyronaut run</code> and <code>pyronaut test</code>, and also selects the JVM toolchain.</p>
+</div>
+</div>
+</div>
+
+<h1 id="testing"><a class="anchor" href="#testing"></a>16 Testing</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/testing.adoc"'>
@@ -9679,7 +9813,7 @@ Use <code>pyronaut.requests</code> or the <code>requests</code> shim for HTTP te
 </div>
 </div>
 
-<h2 id="micronautTest"><a class="anchor" href="#micronautTest"></a>15.1 Using MicronautTest</h2>
+<h2 id="micronautTest"><a class="anchor" href="#micronautTest"></a>16.1 Using MicronautTest</h2>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/testing/micronautTest.adoc"'>
@@ -9882,7 +10016,7 @@ The pytest integration executes <code>Sql.Phase.BEFORE_ALL</code>, <code>BEFORE_
 </div>
 </div>
 
-<h2 id="testResources"><a class="anchor" href="#testResources"></a>15.2 Test Resources and Docker</h2>
+<h2 id="testResources"><a class="anchor" href="#testResources"></a>16.2 Test Resources and Docker</h2>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/testing/testResources.adoc"'>
@@ -10023,7 +10157,7 @@ For direct-source execution, <code>--disable-test-resources</code> is also autho
 </div>
 </div>
 
-<h2 id="dockerSetup"><a class="anchor" href="#dockerSetup"></a>15.2.1 Docker Requirements</h2>
+<h2 id="dockerSetup"><a class="anchor" href="#dockerSetup"></a>16.2.1 Docker Requirements</h2>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/testing/testResources/dockerSetup.adoc"'>
@@ -10104,7 +10238,7 @@ Cache image layers when possible, but do not cache <code>.micronaut/test-resourc
 </div>
 </div>
 
-<h1 id="pyronautRequests"><a class="anchor" href="#pyronautRequests"></a>16 Pyronaut Requests</h1>
+<h1 id="pyronautRequests"><a class="anchor" href="#pyronautRequests"></a>17 Pyronaut Requests</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/pyronautRequests.adoc"'>
@@ -10260,7 +10394,7 @@ The shutdown listener closes every registered client when any application contex
 </div>
 </div>
 
-<h2 id="requestsTesting"><a class="anchor" href="#requestsTesting"></a>16.1 Using Requests for Testing</h2>
+<h2 id="requestsTesting"><a class="anchor" href="#requestsTesting"></a>17.1 Using Requests for Testing</h2>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/pyronautRequests/requestsTesting.adoc"'>
@@ -10366,7 +10500,7 @@ def test_typed_json(client):
 </div>
 </div>
 
-<h1 id="pyronautCliV2"><a class="anchor" href="#pyronautCliV2"></a>17 Pyronaut CLI Reference</h1>
+<h1 id="pyronautCliV2"><a class="anchor" href="#pyronautCliV2"></a>18 Pyronaut CLI Reference</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/pyronautCliV2.adoc"'>
@@ -11375,6 +11509,9 @@ auto = false</code></pre>
 <ul>
 <li>
 <p><code>--project-dir &lt;dir&gt;</code></p>
+</li>
+<li>
+<p><code>--debug-python[=&lt;port&gt;]</code>: runs the application on the JVM with GraalPy&#8217;s Debug Adapter Protocol server on <code>127.0.0.1:&lt;port&gt;</code> (default 4711), without waiting for a debugger (see <a href="#debugPython">Debugging Python Code</a>)</p>
 </li>
 <li>
 <p><code>--debug-vm</code>: enables JDWP JVM debug flags (port 5005)</p>
@@ -12769,7 +12906,7 @@ You can also configure the property explicitly as an application property or sys
 </div>
 </div>
 
-<h1 id="repository"><a class="anchor" href="#repository"></a>18 Repository</h1>
+<h1 id="repository"><a class="anchor" href="#repository"></a>19 Repository</h1>
 
 <div class='contribute-btn'>
     <button type='button' class='btn btn-default' onclick='window.location.href="https://github.com/micronaut-projects/pyronaut/edit/0.2.x/src/main/docs/guide/repository.adoc"'>
