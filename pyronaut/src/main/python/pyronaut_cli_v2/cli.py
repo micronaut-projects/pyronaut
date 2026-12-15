@@ -5295,7 +5295,8 @@ _NATIVE_BUILDER_IMAGE_ARG_REFERENCES = frozenset({"$PYRONAUT_NATIVE_BUILDER_IMAG
 _DOCKERFILE_PARSER_DIRECTIVES = frozenset({"syntax", "escape", "check"})
 # the instructions that take here-documents (<<EOF, <<-EOF, <<"EOF"), whose bodies are file content or a script
 _DOCKERFILE_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
-_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# a here-document operator is a word of its own, outside quotes; shell quoting is already removed from the word
+_DOCKERFILE_HEREDOC = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
@@ -5343,7 +5344,7 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
         continued = ""
         words = instruction.split(maxsplit=1)
         if words and words[0].upper() in _DOCKERFILE_HEREDOC_INSTRUCTIONS:
-            heredocs = [(match.group(3), match.group(1) == "-") for match in _DOCKERFILE_HEREDOC.finditer(instruction)]
+            heredocs = _dockerfile_heredocs(words[1] if len(words) > 1 else "")
     if continued:
         instructions.append(continued)
     for line in instructions:
@@ -5354,6 +5355,27 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
         if references and (references[0] == image or references[0] in _NATIVE_BUILDER_IMAGE_ARG_REFERENCES):
             return True
     return False
+
+
+def _dockerfile_heredocs(arguments: str) -> list[tuple[str, bool]]:
+    """The here-documents an instruction's arguments open: each delimiter, with whether its leading tabs are stripped.
+
+    Only a word that starts with ``<<``, outside quotes, opens one: ``'marker=<<EOF'`` is text. Arguments a shell
+    could not split, with a quote left open, open none.
+    """
+    lexer = shlex.shlex(arguments, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return []
+    heredocs = []
+    for word in words:
+        match = _DOCKERFILE_HEREDOC.match(word)
+        if match is not None:
+            heredocs.append((match.group(2), match.group(1) == "-"))
+    return heredocs
 
 
 def _native_builder_pull_notice(dockerfile: Path, image: str) -> str | None:

@@ -121,6 +121,9 @@ class DockerPythonTest(unittest.TestCase):
             missing,
         ))
         self.assertEqual([], probes)
+        # text that only looks like a here-document opens none, so a later builder stage still counts
+        self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo 'marker=<<EOF' > /marker\nFROM {image} AS builder\n", missing))
+        self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo \"a<<EOF\" x<<EOF > /marker\nFROM {image} AS builder\n", missing))
         # instructions after a here-document are read again
         self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<EOF /notes.txt\nnotes\nEOF\nFROM {image} AS builder\n", missing))
 
