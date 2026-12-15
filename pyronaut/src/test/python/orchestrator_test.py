@@ -40,6 +40,10 @@ cli = importlib.util.module_from_spec(_CLI_SPEC)
 _CLI_SPEC.loader.exec_module(cli)
 
 
+# setUp stubs cli._python_has_pip; the tests of the function itself call it through this.
+_PYTHON_HAS_PIP = cli._python_has_pip  # noqa: SLF001
+
+
 def _fake_project_venv(project_dir: Path) -> tuple[Path, Path]:
     windows = os.name == "nt"
     venv_bin = project_dir / ".venv" / ("Scripts" if windows else "bin")
@@ -90,6 +94,11 @@ class OrchestratorTest(unittest.TestCase):
         xdg = patch.dict(os.environ, {"PYRONAUT_XDG": "false"})
         xdg.start()
         self.addCleanup(xdg.stop)
+        # Wheel builds run pip wheel when the interpreter has pip; the tests that expect it must not depend on
+        # whether the machine running them has pip or uv. Tests of the fallback patch this themselves.
+        pip = patch.object(cli, "_python_has_pip", return_value=True)
+        pip.start()
+        self.addCleanup(pip.stop)
         # starting a test-resources server checks the machine's Docker daemon; doctor_test covers that check
         docker = patch.object(cli, "_test_resources_docker_problem", return_value=None)
         docker.start()
@@ -8046,6 +8055,129 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("Wheel build complete", stderr.getvalue())
         self.assertIn("Install with:", stderr.getvalue())
 
+    def test_wheel_build_falls_back_to_uv_without_pip(self):
+        staging, dist = Path("/tmp/stage"), Path("/tmp/dist")
+        with patch.object(cli, "_python_has_pip", return_value=True):
+            self.assertEqual(
+                ["python3", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(dist), str(staging)],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+        # a uv tool install has no pip in its environment (#519)
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+            self.assertEqual(
+                ["/bin/uv", "build", "--wheel", "--python", "python3", "--out-dir", str(dist), str(staging)],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+            self.assertIn(
+                "--offline",
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=True),  # noqa: SLF001
+            )
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value=None):
+            self.assertIsNone(cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False))  # noqa: SLF001
+
+    def test_wheel_build_without_pip_or_uv_says_how_to_fix_it(self):
+        stderr = io.StringIO()
+        staged = []
+        with redirect_stderr(stderr), patch.object(cli, "_wheel_build_command", return_value=None):
+            exit_code = cli._build_wheel(  # noqa: SLF001
+                lambda command_line, env: self.fail("nothing runs"),
+                "python3",
+                staging_dir=Path("/tmp/stage"),
+                dist_dir=Path("/tmp/dist"),
+                project_name="demo",
+                offline=False,
+                stage=lambda: staged.append(True),
+            )
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        self.assertEqual([], staged)
+        self.assertIn("uv tool install --with pip pyronaut", stderr.getvalue())
+
+    def test_python_has_pip_checks_the_interpreter_that_builds(self):
+        self.assertEqual(
+            importlib.util.find_spec("pip") is not None, _PYTHON_HAS_PIP(cli.sys.executable)
+        )
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        self.assertFalse(_PYTHON_HAS_PIP("/nonexistent/python"))
+
+    def test_python_has_pip_asks_another_environment_that_links_to_the_same_binary(self):
+        # Two virtual environments link to one Python binary and hold different packages: only the CLI's own
+        # path is answered in process, and the other environment is asked.
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            without_pip = Path(temp_dir) / "without-pip" / "bin" / "python"
+            without_pip.parent.mkdir(parents=True)
+            without_pip.symlink_to(os.path.realpath(cli.sys.executable))
+            probes = []
+
+            def run(command_line, **kwargs):
+                probes.append(command_line)
+                return subprocess.CompletedProcess(command_line, 1, b"", b"ModuleNotFoundError: No module named 'pip'")
+
+            with patch.object(cli.subprocess, "run", side_effect=run), \
+                    patch.object(cli.importlib.util, "find_spec", return_value=object()):
+                self.assertFalse(_PYTHON_HAS_PIP(str(without_pip)))
+                self.assertEqual([[str(without_pip), "-c", "import pip"]], probes)
+                # the CLI's own interpreter has pip, and is not asked
+                self.assertTrue(_PYTHON_HAS_PIP(cli.sys.executable))
+                self.assertEqual(1, len(probes))
+
+    def test_a_wheel_built_with_uv_is_installed_with_uv(self):
+        quote = cli.shlex.quote
+        dist = Path("/tmp/dist")
+        wheel = dist / "demo-1.0-py3-none-any.whl"
+        no_pip = (patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"))
+        with patch.object(cli.sys, "platform", "linux"):
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f"Install with: uv pip install --python /envs/tool/bin/python {quote(str(dist))}/*.whl",
+                    cli._wheel_install_hint("/envs/tool/bin/python", dist),  # noqa: SLF001
+                )
+            self.assertEqual(
+                f"Install with: python3 -m pip install {quote(str(dist))}/*.whl",
+                cli._wheel_install_hint("python3", dist),  # noqa: SLF001
+            )
+            # the wheel the build produced is named, so no shell has to expand a wildcard
+            self.assertEqual(
+                f"Install with: python3 -m pip install {quote(str(wheel))}",
+                cli._wheel_install_hint("python3", dist, wheel),  # noqa: SLF001
+            )
+            # a path with a space is quoted, with the wildcard outside the quotes so the shell still expands it
+            spaced = Path("/tmp/my project/dist")
+            with no_pip[0], no_pip[1]:
+                hint = cli._wheel_install_hint("/envs/my tool/bin/python", spaced)  # noqa: SLF001
+            self.assertEqual(
+                f"Install with: uv pip install --python '/envs/my tool/bin/python' {quote(str(spaced))}/*.whl", hint
+            )
+            self.assertEqual(
+                ["uv", "pip", "install", "--python", "/envs/my tool/bin/python", f"{spaced}/*.whl"],
+                cli.shlex.split(hint.removeprefix("Install with: ")),
+            )
+            self.assertEqual(
+                f"Install with: '/envs/my tool/bin/python' -m pip install {quote(str(spaced))}/*.whl",
+                cli._wheel_install_hint("/envs/my tool/bin/python", spaced),  # noqa: SLF001
+            )
+        # cmd.exe passes single quotes on and expands no wildcard: the wheel is named, in double quotes
+        windows_python = "C:\\Users\\me\\my tools\\python.exe"
+        windows_wheel = Path("/tmp/my project/dist/demo-1.0-py3-none-any.whl")
+        with patch.object(cli.sys, "platform", "win32"):
+            self.assertEqual(
+                f'Install with: "{windows_python}" -m pip install "{windows_wheel}"',
+                cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+            )
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f'Install with: uv pip install --python "{windows_python}" "{windows_wheel}"',
+                    cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+                )
+            # cmd.exe reads & as an operator even in an argument without a space, so that is quoted too
+            ampersand_wheel = Path("C:\\work\\R&D\\dist\\demo-1.0-py3-none-any.whl")
+            self.assertEqual(
+                f'Install with: python.exe -m pip install "{ampersand_wheel}"',
+                cli._wheel_install_hint("python.exe", ampersand_wheel.parent, ampersand_wheel),  # noqa: SLF001
+            )
+
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
         captured_classpath = []
@@ -8996,6 +9128,26 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual("__pyronaut__/m2-repository/example/runtime.jar\n", manifest)
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar").exists())
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "tools" / "pyronaut-native-build" / "bin" / "pyronaut-native-build").exists())
+
+    def test_the_built_wheel_of_a_mixed_case_project_is_found_beside_another_projects_wheel(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dist_dir = Path(temp_dir)
+            other = dist_dir / "another_app-1.0.0-py3-none-any.whl"
+            built = dist_dir / "my_app-1.0.0-py3-none-any.whl"
+            other.write_text("", encoding="utf-8")
+            built.write_text("", encoding="utf-8")
+            os.utime(other, (built.stat().st_mtime + 10, built.stat().st_mtime + 10))
+
+            # build tools lower-case the distribution name of My-App, and the file system may be case-sensitive
+            self.assertEqual(built, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            with patch.object(cli.sys, "platform", "linux"), patch.object(cli, "_python_has_pip", return_value=True):
+                hint = cli._wheel_install_hint("python3", dist_dir, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            self.assertIn(built.name, hint)
+            self.assertNotIn(other.name, hint)
+
+            cli._remove_existing_built_wheels(dist_dir, "My-App")  # noqa: SLF001
+            self.assertFalse(built.exists())
+            self.assertTrue(other.exists())
 
     def test_remove_existing_built_wheels_cleans_matching_distribution_prefix(self):
         with tempfile.TemporaryDirectory() as temp_dir:

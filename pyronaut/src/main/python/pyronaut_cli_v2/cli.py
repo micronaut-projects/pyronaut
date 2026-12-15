@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import filecmp
 import fnmatch
 from functools import lru_cache
@@ -3662,7 +3663,7 @@ def _run_build(
                 if wheel_exit == SUCCESS:
                     console = _progress_console()
                     console.success(f"Native wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                    console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                    console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                     console.hint(f"Native binary staged from: {_display_path(output_binary)}")
                 return wheel_exit
 
@@ -3688,7 +3689,7 @@ def _run_build(
             if exit_code == SUCCESS:
                 console = _progress_console()
                 console.success(f"Wheel build complete. Artifacts are in: {_display_path(dist_dir)}")
-                console.hint(f"Install with: {python_exec} -m pip install {_display_path(dist_dir)}/*.whl")
+                console.hint(_wheel_install_hint(python_exec, dist_dir, _newest_built_wheel(dist_dir, project_name)))
                 console.hint(f"Run the project with: {project_name}")
             return exit_code
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
@@ -3706,14 +3707,105 @@ def _build_wheel(
     offline: bool,
     stage: Callable[[], None],
 ) -> int:
-    """Stage the launcher package and run ``pip wheel`` as one step.
+    """Stage the launcher package and build its wheel as one step.
 
-    pip's own output only matters when it fails, so it is shown then.
+    The builder's own output only matters when it fails, so it is shown then.
     """
+    wheel_command = _wheel_build_command(python_exec, staging_dir=staging_dir, dist_dir=dist_dir, offline=offline)
+    if wheel_command is None:
+        print(
+            f"Building a wheel needs pip in {python_exec} or uv on the PATH, and neither is available. "
+            "Install uv, or reinstall Pyronaut with pip: uv tool install --with pip pyronaut",
+            file=sys.stderr,
+        )
+        return PRECONDITION_FAILED
     console = _progress_console()
     with console.step("Building wheel", done="Built wheel") as step:
         stage()
-        wheel_command = [
+        if _delegation_trace_enabled():
+            print(shlex.join(wheel_command), file=sys.stderr)
+        exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
+        step.failed = exit_code != SUCCESS
+        if exit_code == SUCCESS:
+            built = _newest_built_wheel(dist_dir, project_name)
+            if built is not None:
+                step.done_label = f"Built {built.name}"
+    return exit_code
+
+
+def _newest_built_wheel(dist_dir: Path, project_name: str) -> Path | None:
+    """The wheel the last build wrote for ``project_name`` into ``dist_dir``, or None when there is none."""
+    built = sorted(_built_wheels(dist_dir, project_name), key=lambda wheel: wheel.stat().st_mtime)
+    return built[-1] if built else None
+
+
+def _python_has_pip(python_exec: str) -> bool:
+    """Whether ``python_exec`` can run ``-m pip``.
+
+    Only the very executable path the CLI runs from is answered in process. Two virtual environments can
+    link to the same Python binary and still hold different packages, so any other path, even one that
+    resolves to the same binary, is asked.
+    """
+    if os.path.abspath(python_exec) == os.path.abspath(sys.executable):
+        return importlib.util.find_spec("pip") is not None
+    return _probe_pip(python_exec)
+
+
+@functools.lru_cache(maxsize=8)
+def _probe_pip(python_exec: str) -> bool:
+    try:
+        completed = subprocess.run(
+            [python_exec, "-c", "import pip"], check=False, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def _wheel_install_hint(python_exec: str, dist_dir: Path, wheel: Path | None = None) -> str:
+    """How to install the built wheel into ``python_exec``: with its pip, or with uv where it has none.
+
+    The wheel the build produced is named, quoted for the platform's shell, so the command copies as it reads
+    on Windows too, where cmd.exe neither strips single quotes nor expands a wildcard. Without one, the
+    directory is quoted and the wildcard left outside the quotes for a POSIX shell to expand.
+    """
+    if wheel is not None:
+        wheels = _shell_quote(_display_path(wheel))
+    else:
+        wheels = f"{_shell_quote(_display_path(dist_dir))}/*.whl"
+    if not _python_has_pip(python_exec):
+        uv = _find_uv()
+        if uv is not None:
+            return f"Install with: uv pip install --python {_shell_quote(python_exec)} {wheels}"
+    return f"Install with: {_shell_quote(python_exec)} -m pip install {wheels}"
+
+
+# What cmd.exe splits an unquoted argument at, or reads as an operator: whitespace, its separators and & | < > ^ ( ).
+_CMD_SPECIAL_CHARACTERS = frozenset(" \t,;=&|<>^()")
+
+
+def _shell_quote(argument: str) -> str:
+    """``argument`` quoted for the shell a user pastes a command into: cmd.exe's double quotes on Windows.
+
+    cmd.exe reads ``&`` and its other operators outside double quotes even in an argument without a space, which
+    ``subprocess.list2cmdline`` leaves bare, so an argument holding any of them is quoted. A Windows path cannot
+    contain a double quote, and the arguments quoted here end in a file name, never a backslash.
+    """
+    if sys.platform == "win32":
+        if not argument or any(character in _CMD_SPECIAL_CHARACTERS for character in argument):
+            return f'"{argument}"'
+        return argument
+    return shlex.quote(argument)
+
+
+def _wheel_build_command(python_exec: str, *, staging_dir: Path, dist_dir: Path, offline: bool) -> list[str] | None:
+    """The command that builds the launcher wheel: ``pip wheel``, or ``uv build`` where pip is missing.
+
+    An installation made with ``uv tool install pyronaut`` has no pip in its environment (#519); uv is on the
+    PATH there, and builds the same wheel in an isolated environment.
+    """
+    if _python_has_pip(python_exec):
+        return [
             python_exec,
             "-m",
             "pip",
@@ -3724,16 +3816,20 @@ def _build_wheel(
             str(dist_dir),
             str(staging_dir),
         ]
-        if _delegation_trace_enabled():
-            print(shlex.join(wheel_command), file=sys.stderr)
-        exit_code = _run_showing_output_on_failure(runner, wheel_command, None)
-        step.failed = exit_code != SUCCESS
-        if exit_code == SUCCESS:
-            prefix = _built_wheel_prefix(project_name)
-            built = sorted(dist_dir.glob(f"{prefix}-*.whl"), key=lambda wheel: wheel.stat().st_mtime) if prefix else []
-            if built:
-                step.done_label = f"Built {built[-1].name}"
-    return exit_code
+    uv = _find_uv()
+    if uv is None:
+        return None
+    return [
+        uv,
+        "build",
+        "--wheel",
+        *(["--offline"] if offline else []),
+        "--python",
+        python_exec,
+        "--out-dir",
+        str(dist_dir),
+        str(staging_dir),
+    ]
 
 
 def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str], env: dict[str, str] | None) -> int:
@@ -5794,11 +5890,24 @@ def _built_wheel_prefix(project_name: str) -> str:
     return re.sub(r"[-_.]+", "_", project_name.strip()).strip("_")
 
 
-def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
-    prefix = _built_wheel_prefix(project_name)
+def _built_wheels(dist_dir: Path, project_name: str) -> list[Path]:
+    """The wheels in ``dist_dir`` built for ``project_name``.
+
+    A wheel's file name starts with the normalized distribution name, which a build tool may also lower-case
+    (``my_app-1.0-py3-none-any.whl`` for ``My-App``), so names are compared normalized and case-insensitively,
+    on a case-sensitive file system too.
+    """
+    prefix = _built_wheel_prefix(project_name).lower()
     if not prefix:
-        return
-    for wheel in dist_dir.glob(f"{prefix}-*.whl"):
+        return []
+    return [
+        wheel for wheel in dist_dir.glob("*.whl")
+        if _built_wheel_prefix(wheel.name.split("-", 1)[0]).lower() == prefix
+    ]
+
+
+def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
+    for wheel in _built_wheels(dist_dir, project_name):
         with contextlib.suppress(OSError):
             wheel.unlink()
 
