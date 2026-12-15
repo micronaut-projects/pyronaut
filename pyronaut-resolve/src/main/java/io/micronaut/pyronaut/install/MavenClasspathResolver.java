@@ -93,7 +93,6 @@ import java.util.stream.Stream;
  */
 @SuppressWarnings({"checkstyle:InnerTypeLast", "checkstyle:NeedBraces"})
 final class MavenClasspathResolver {
-    private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
     private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
@@ -118,7 +117,7 @@ final class MavenClasspathResolver {
     private static final String SONATYPE_SNAPSHOTS_REPOSITORY = "https://central.sonatype.com/repository/maven-snapshots/";
     private static final Set<String> EXTRA_FORBIDDEN_SERVER_MODULES = Set.of(
         "io.micronaut.testresources:micronaut-test-resources-build-tools",
-        TEST_RESOURCES_CLIENT_MODULE
+        TestResourcesClientModule.MODULE
     );
     private static final Set<String> MICRONAUT_CACHE_IMPLEMENTATION_MODULES = Set.of(
         MICRONAUT_CACHE_CAFFEINE_MODULE,
@@ -285,7 +284,23 @@ final class MavenClasspathResolver {
                                              boolean forceUpdates,
                                              DependencyProgressListener progressListener,
                                              Path projectDirectory) {
-        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true);
+        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true, false);
+    }
+
+    /**
+     * Resolves the runtime scope together with the Test Resources client, for a launch that uses Test Resources
+     * but has no development runtime of its own: a direct-source {@code dev} or {@code test}. The runtime scope
+     * itself never carries the client, which belongs to the development and test scopes only.
+     *
+     * @param model the launch model, with Test Resources enabled
+     * @param localRepositoryPath the local Maven repository
+     * @param progressListener the resolution progress listener, or {@code null}
+     * @return the runtime classpath with the client
+     */
+    ResolvedScopeDetails resolveRuntimeWithTestResourcesClientDetails(PyprojectModel model,
+                                                                     Path localRepositoryPath,
+                                                                     DependencyProgressListener progressListener) {
+        return resolveScopeDetails(model, InstallScope.RUNTIME, localRepositoryPath, false, false, progressListener, null, true, true);
     }
 
     ResolvedScopeDetails resolveTestResourcesProviderDetails(PyprojectModel model,
@@ -308,6 +323,7 @@ final class MavenClasspathResolver {
             forceUpdates,
             progressListener,
             null,
+            false,
             false
         );
     }
@@ -406,7 +422,8 @@ final class MavenClasspathResolver {
                                                      boolean forceUpdates,
                                                      DependencyProgressListener progressListener,
                                                      Path projectDirectory,
-                                                     boolean includeDefaultDependencies) {
+                                                     boolean includeDefaultDependencies,
+                                                     boolean withTestResourcesClient) {
         // Pass the configured repositories unchanged, also in offline mode. Maven
         // Resolver's enhanced local repository manager only serves artifacts whose
         // recorded origin repository (_remote.repositories) is part of the request,
@@ -424,7 +441,8 @@ final class MavenClasspathResolver {
             List<String> scopeCoordinates = scope == InstallScope.TEST_RESOURCES_SERVER
                 ? testResourcesServerScopeCoordinates(model, repositories, managedDependencies,
                     managedVersions, configuration, session, includeDefaultDependencies)
-                : coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
+                : TestResourcesClientModule.withClientIf(withTestResourcesClient, coordinatesForScope(model, scope, managedVersions,
+                    includeDefaultDependencies), model, managedVersions, isTestResourcesDisabledViaEnvironment());
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
                 lock.check();
@@ -438,7 +456,8 @@ final class MavenClasspathResolver {
 
             Function<String, Dependency> dependencyOf = coordinate ->
                 toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides());
-            coordinates.forEach(coordinate -> collectRequest.addDependency(dependencyOf.apply(coordinate)));
+            coordinates.forEach(coordinate -> collectRequest.addDependency(
+                TestResourcesClientModule.forScope(dependencyOf.apply(coordinate), scope, withTestResourcesClient)));
 
             // Build the complete dependency graph before resolving artifacts. The
             // combined resolver otherwise interleaves graph discovery and downloads,
@@ -733,14 +752,11 @@ final class MavenClasspathResolver {
                                             Map<String, String> managedVersions) {
         LinkedHashSet<String> runtime = new LinkedHashSet<>();
         if (dependencies.runtime() != null) {
-            runtime.addAll(dependencies.runtime());
+            // the Test Resources client belongs to the development and test scopes, where pyronaut dev or test owns a server
+            dependencies.runtime().stream().filter(coordinate -> !TestResourcesClientModule.isClient(coordinate)).forEach(runtime::add);
         }
         for (String module : language.runtimeModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
-        }
-        String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
-        if (testResourcesClient != null) {
-            runtime.add(testResourcesClient);
         }
         if (controlPanelProductionEnabled(model)) {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
@@ -758,6 +774,7 @@ final class MavenClasspathResolver {
         if (dependencies.developmentRuntime() != null) {
             runtime.addAll(dependencies.developmentRuntime());
         }
+        TestResourcesClientModule.addTo(runtime, model, managedVersions, isTestResourcesDisabledViaEnvironment());
         for (String module : language.developmentModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
         }
@@ -782,6 +799,7 @@ final class MavenClasspathResolver {
         if (dependencies.test() != null) {
             merged.addAll(dependencies.test());
         }
+        TestResourcesClientModule.addTo(merged, model, managedVersions, isTestResourcesDisabledViaEnvironment());
         for (String module : language.testModules()) {
             addDefaultCoordinate(merged, dependencies, module, managedVersions);
         }
@@ -1176,26 +1194,8 @@ final class MavenClasspathResolver {
         return false;
     }
 
-    private String testResourcesClientCoordinate(PyprojectModel model,
-                                                 Map<String, String> managedVersions) {
-        if (isTestResourcesDisabledViaEnvironment()) {
-            return null;
-        }
-        if (model.pyronaut() == null || model.pyronaut().testResources() == null) {
-            return null;
-        }
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
-        if (!Boolean.TRUE.equals(testResources.enabled())) {
-            return null;
-        }
-        if (!testResources.configured() && !supportsDefaultTestResourcesResolution(model, testResources)) {
-            return null;
-        }
-        return TEST_RESOURCES_CLIENT_MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
-    }
-
-    private boolean supportsDefaultTestResourcesResolution(PyprojectModel model,
-                                                           PyprojectModel.TestResources testResources) {
+    static boolean supportsDefaultTestResourcesResolution(PyprojectModel model,
+                                                          PyprojectModel.TestResources testResources) {
         if (testResources.version() != null && !testResources.version().isBlank()) {
             return true;
         }
@@ -1207,8 +1207,8 @@ final class MavenClasspathResolver {
             || normalizedVersion(model.pyronaut().platformVersion()) != null;
     }
 
-    private static String defaultTestResourcesVersion(PyprojectModel.TestResources testResources,
-                                                      Map<String, String> managedVersions) {
+    static String defaultTestResourcesVersion(PyprojectModel.TestResources testResources,
+                                              Map<String, String> managedVersions) {
         String configured = normalizedVersion(testResources.version());
         if (configured != null) {
             return configured;
@@ -1219,7 +1219,7 @@ final class MavenClasspathResolver {
                 return managedServer;
             }
         }
-        String managedClient = normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
+        String managedClient = normalizedVersion(managedVersions.get(TestResourcesClientModule.MODULE));
         if (managedClient != null) {
             return managedClient;
         }
