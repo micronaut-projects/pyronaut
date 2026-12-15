@@ -477,6 +477,13 @@ public final class PyprojectConfigSpec {
         List.of(),
         List.of("tool.pyronaut.build.docker.jvmBaseImage")
     );
+    public static final FieldSpec PYRONAUT_BUILD_DOCKER_AOT_CACHE = bool(
+        "tool.pyronaut.build.docker.aot-cache",
+        "Whether docker-jvm images are built with a JVM AOT cache, trained by starting the application once during the image build, so containers start faster. Needs JDK 25 or later in the base image.",
+        true,
+        List.of(),
+        List.of("tool.pyronaut.build.docker.aotCache")
+    );
     public static final FieldSpec PYRONAUT_BUILD_DOCKER_NATIVE_BUILDER_IMAGE = string(
         "tool.pyronaut.build.docker.native-builder-image",
         "Builder image for native container builds.",
@@ -938,6 +945,7 @@ public final class PyprojectConfigSpec {
         PYRONAUT_BUILD_DOCKER_DOCKERFILE,
         PYRONAUT_BUILD_DOCKER_DOCKERFILE_NATIVE,
         PYRONAUT_BUILD_DOCKER_JVM_BASE_IMAGE,
+        PYRONAUT_BUILD_DOCKER_AOT_CACHE,
         PYRONAUT_BUILD_DOCKER_NATIVE_BUILDER_IMAGE,
         PYRONAUT_BUILD_DOCKER_NATIVE_BASE_IMAGE,
         PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BUILDER_IMAGE,
