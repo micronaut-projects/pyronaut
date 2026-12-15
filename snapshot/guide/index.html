@@ -8726,6 +8726,46 @@ GraalPy environment. The final container launches the native executable directly
 and requires no JDK or Python package installation at startup.</p>
 </div>
 <div class="sect2">
+<h3 id="native-build-resources">Build time and memory</h3>
+<div class="paragraph">
+<p>native-image analyses the whole application, so plan for these resources when a build compiles one: <code>wheel-native</code>,
+<code>docker-native</code>, and a custom native base built with <code>--native-base</code>.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Memory:</strong> about 15 to 18 GB for a small application. Give the build at least 16 GB.</p>
+</li>
+<li>
+<p><strong>Time:</strong> about 5 minutes for a small application on a recent laptop, and longer as the application grows.</p>
+</li>
+<li>
+<p><strong>The first container build</strong> also pulls the native builder image, which is several gigabytes. Pass <code>--verbose</code> to see
+Docker&#8217;s plain progress output while it downloads.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>A container build runs with the memory the Docker daemon has. With Docker Desktop or a Podman machine, that is the
+VM&#8217;s, which often has less memory than the machine. Raise it to at least 16 GB: in Docker Desktop under
+<strong>Settings &gt; Resources &gt; Memory limit</strong>, and for Podman with <code>podman machine set --memory 16384</code> while the machine is
+stopped. With Docker Engine running directly on Linux, it is the machine&#8217;s own memory.</p>
+</div>
+<div class="paragraph">
+<p>Before a build that runs native-image, Pyronaut warns when the machine, or the Docker daemon for a container build,
+has less than 16 GB. For a container build whose Dockerfile builds from the native builder image, either the one Pyronaut
+writes or one of your own that uses <code>PYRONAUT_NATIVE_BUILDER_IMAGE</code>, it also notes when Docker&#8217;s local image store
+lacks that image, so the build may download it first. A BuildKit builder with a cache of its own, such as one using the
+<code>docker-container</code> driver, may already hold the image, in which case nothing is downloaded. The notes never stop the
+build.</p>
+</div>
+<div class="paragraph">
+<p><code>wheel-crema</code> and <code>docker-crema</code> with the bundled default native base do not run native-image analysis of the
+application, so they need neither the memory nor the time; see <a href="#crema-runtimes">Crema production runtimes and base
+images</a>.</p>
+</div>
+</div>
+<div class="sect2">
 <h3 id="docker-python-dependencies">Python dependencies in Docker images</h3>
 <div class="paragraph">
 <p>Generated <code>docker-jvm</code>, <code>docker-native</code>, and <code>docker-crema</code> images all use the
@@ -10159,12 +10199,17 @@ Configuring <code>logs-dir</code> moves the log the launchers follow along with 
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds
 additional-modules = ["jdbc-mysql"]</code></pre>
 </div>
+</div>
+<div class="paragraph">
+<p><code>client-timeout</code> is how long the application waits for the server to answer, in seconds. The first request for a
+container waits while the server pulls its image, so the default of 600 seconds leaves time for a large database
+image on a first run; see <a href="#testResourcesImagePulls">Image pulls on the first run</a>.</p>
 </div>
 <div class="paragraph">
 <p><code>startup-optimization</code> controls JVM start-up optimisation for the server process. <code>auto</code> and <code>cds</code> use class-data sharing when the JDK supports it; Pyronaut accepts <code>leyden</code> but currently falls back to <code>cds</code> with a warning.
@@ -10256,8 +10301,32 @@ pyronaut test</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Make sure the runtime has enough memory and disk space for the images used by your test resources modules.
-The first run may pull images and take longer than later runs.</p>
+<p>Make sure the runtime has enough memory and disk space for the images used by your test resources modules.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="testResourcesImagePulls">Image pulls on the first run</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The first test or request that needs a container waits while the server pulls its image, and the launchers report
+<code>Pulling docker image:</code> while it does. Database images range from a few hundred megabytes to several gigabytes:
+Oracle Database Free is about 6 GB, against a few hundred megabytes for PostgreSQL, MySQL or MariaDB. The application
+waits up to <code>client-timeout</code> seconds for the server, 600 by default; raise it under <code>[tool.pyronaut.test-resources]</code>
+on a slow connection.</p>
+</div>
+<div class="paragraph">
+<p>To keep a CI job or a first test run from waiting, pull the images ahead of time. Run the tests once with the server
+log at debug level, or look for the <code>Pulling docker image:</code> lines, to find the images your modules use, then pull them
+in an earlier step or bake them into the CI image:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">docker pull postgres:17-alpine</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A CI cache of the Docker image store, where the CI service supports one, saves the download on later runs.</p>
 </div>
 </div>
 </div>
@@ -11983,7 +12052,7 @@ but no longer changes build output.</p>
 <p>On a terminal every stage of a build is shown as a live row that collapses into a stamped summary line:
 configuration validation and the install/process preflight, <code>Packaging FAT JAR · n/m dependencies</code>,
 <code>Downloading reachability metadata</code>, <code>Building native image · [3/8] Performing analysis</code> (native-image&#8217;s
-own output flows above the row), <code>Building wheel</code> (pip&#8217;s output is shown only when it fails) and
+own output flows above the row), <code>Building wheel</code> (the output of pip or uv is shown only when it fails) and
 <code>Building Docker image &lt;tag&gt;</code> (Docker keeps the terminal while it builds). The final
 The <code>✓ … build complete</code> line names the artifact, and the CLI follows it with an <code>Install with:</code> or <code>Run it with:</code> hint.
 Without a terminal the CLI prints the same information as plain lines. See <a href="#progressOutput">Progress output</a>.</p>
@@ -11997,7 +12066,10 @@ Without a terminal the CLI prints the same information as plain lines. See <a hr
 <p>Runs <code>pyronaut-validate-config --scenario production</code> by default.</p>
 </li>
 <li>
-<p>Builds a wheel using <code>pip wheel</code>.</p>
+<p>Builds a wheel with <code>pip wheel</code> from the Python interpreter that runs the build. When that interpreter has no
+pip, as in an installation made with <code>uv tool install pyronaut</code>, it uses <code>uv build --wheel</code> instead, which needs
+<code>uv</code> on the <code>PATH</code>; with neither, the build stops and says how to add one. The <code>Install with:</code> hint that follows
+uses the same tool.</p>
 </li>
 <li>
 <p>Outputs artifacts to <code>dist/</code>.</p>
@@ -12520,7 +12592,7 @@ environments = []</code></pre>
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds
