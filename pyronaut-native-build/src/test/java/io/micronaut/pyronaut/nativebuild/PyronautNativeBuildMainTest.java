@@ -108,6 +108,49 @@ class PyronautNativeBuildMainTest {
     }
 
     @Test
+    void appliesTheProjectsNativeImageArgsBeforeTheCommandLineOnesAndNeverAsItsOwnOptions() throws Exception {
+        // a project Dockerfile runs this builder against the staged pyproject.toml, so it reads the setting itself
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.build]
+            native-image-args = ["-H:Preserve=package=oracle.jdbc.*", "-Ob", "--native-image-executable=/tmp/configured-native-image", "--output", "configured-output"]
+
+            [tool.pyronaut.build.metadata]
+            enabled = false
+            """);
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            throw new IOException("metadata must not be downloaded");
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute(
+            "--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image", "-O2"
+        );
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        // the configured arguments go to native-image as they are: none of them selects this command's options
+        assertEquals("/tmp/native-image", nativeCommand.getFirst());
+        assertTrue(nativeCommand.contains("--native-image-executable=/tmp/configured-native-image"));
+        assertTrue(nativeCommand.contains("configured-output"));
+        assertFalse(Files.exists(project.resolve("configured-output")));
+        int preserve = nativeCommand.indexOf("-H:Preserve=package=oracle.jdbc.*");
+        int project0b = nativeCommand.indexOf("-Ob");
+        int commandLine = nativeCommand.indexOf("-O2");
+        assertTrue(preserve >= 0 && preserve < project0b, nativeCommand.toString());
+        // the command line comes last, so it can override what the project records
+        assertTrue(project0b < commandLine, nativeCommand.toString());
+    }
+
+    @Test
     void buildsNativeImageWithFixedPyronautRunMainEntryPoint() throws Exception {
         Path project = prepareProject("""
             [project]

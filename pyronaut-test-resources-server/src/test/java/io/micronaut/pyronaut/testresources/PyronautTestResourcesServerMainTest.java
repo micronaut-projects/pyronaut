@@ -224,6 +224,29 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void ownerPidMakesTheServerWatchItsOwner() throws Exception {
+        Path project = prepareProject("""
+            [tool.pyronaut.test-resources.server-system-properties]
+            "custom.flag" = "on"
+            """);
+        RecordingServerManager manager = new RecordingServerManager();
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+
+        int exit = new CommandLine(command).execute(
+            "start", "--project-dir", project.toString(), "--owner-token", "owner-123", "--owner-pid", "4242"
+        );
+
+        assertEquals(0, exit);
+        assertEquals("4242", manager.lastStartRequest.systemProperties().get(OwnerProcessWatchdog.OWNER_PID_PROPERTY));
+        assertEquals("on", manager.lastStartRequest.systemProperties().get("custom.flag"));
+
+        RecordingServerManager shared = new RecordingServerManager();
+        new CommandLine(new PyronautTestResourcesServerMain(new PyprojectModelReader(), shared))
+            .execute("start", "--project-dir", project.toString());
+        assertFalse(shared.lastStartRequest.systemProperties().containsKey(OwnerProcessWatchdog.OWNER_PID_PROPERTY));
+    }
+
+    @Test
     void killSwitchSkipsServerStartup() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();

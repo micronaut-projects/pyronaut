@@ -41,6 +41,11 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
     private static final String SETTINGS_DIRECTORY = ".micronaut/test-resources";
     private static final String LOGS_DIRECTORY = "logs";
     private static final String RESTARTABLE_PROPERTY = "pyronaut.dev.direct.restartable";
+    /**
+     * Launcher system property naming the process id of the Pyronaut command that runs the launcher. It is not
+     * the server's own property, so that the application's context never stops on it.
+     */
+    private static final String LAUNCHER_OWNER_PID_PROPERTY = "pyronaut.dev.owner-pid";
     private static final String SERVER_CLASSPATH_MANIFEST =
         "__pyronaut__/resolved-test-resources-server-dependencies";
     private static final String OWNED_SESSION_FILE = "__pyronaut__/test-resources-session.json";
@@ -133,7 +138,7 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
                 null,
                 clientTimeout(root),
                 null,
-                Map.of(),
+                ownerSystemProperties(Boolean.getBoolean(RESTARTABLE_PROPERTY)),
                 Map.of(),
                 false,
                 null
@@ -165,6 +170,25 @@ public final class DirectSourceTestResourcesSession implements AutoCloseable {
             cleanupFailedStart(serverManager, settingsDirectory, requestedToken);
             throw e;
         }
+    }
+
+    /**
+     * The server system properties that name the process whose exit stops an owned server.
+     *
+     * <p>A restartable launcher outlives restarts only through the Pyronaut command that runs it, so that
+     * command, passed as {@value #LAUNCHER_OWNER_PID_PROPERTY}, owns the server: it survives a restart of the
+     * launcher and stops once the command is gone, even when the command is killed. A launcher that does not
+     * restart owns the server itself. A restartable launcher started without the command has no owner.</p>
+     */
+    static Map<String, String> ownerSystemProperties(boolean restartable) {
+        String launcherOwner = System.getProperty(LAUNCHER_OWNER_PID_PROPERTY);
+        if (launcherOwner != null && launcherOwner.matches("\\d+")) {
+            return Map.of(OwnerProcessWatchdog.OWNER_PID_PROPERTY, launcherOwner);
+        }
+        if (!restartable) {
+            return Map.of(OwnerProcessWatchdog.OWNER_PID_PROPERTY, Long.toString(ProcessHandle.current().pid()));
+        }
+        return Map.of();
     }
 
     private static int clientTimeout(Path projectRoot) {
