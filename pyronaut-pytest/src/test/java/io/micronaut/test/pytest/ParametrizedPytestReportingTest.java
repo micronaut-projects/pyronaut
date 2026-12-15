@@ -317,23 +317,37 @@ class ParametrizedPytestReportingTest {
             def test_case(name):
                 assert True
             """);
+        // the first case's fixture ends the session before any test reports a result
+        Files.writeString(tempDir.resolve("test_exit.py"), """
+            import pytest
+
+            @pytest.fixture
+            def stop():
+                pytest.exit("stopping the session")
+
+            @pytest.mark.parametrize("name", ["keep", "drop"])
+            def test_case(stop, name):
+                assert True
+            """);
         PythonContextRuntime.setReuseContext(false);
         PythonContextRuntime.resetContext();
         try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
             try {
-                // pytest arguments, the passed and skipped tests, and pytest's exit status
-                record Run(List<String> arguments, long passed, long skipped, String exitStatus) {
+                // the test file, pytest arguments, the passed and skipped tests, and pytest's exit status, none when the run fails
+                record Run(Path file, List<String> arguments, long passed, long skipped, String exitStatus) {
                 }
                 for (Run run : List.of(
-                    new Run(List.of("-k", "keep"), 1, 1, "0"),
-                    new Run(List.of("-k", "no_such_case"), 0, 2, "5"),
+                    new Run(file, List.of("-k", "keep"), 1, 1, "0"),
+                    new Run(file, List.of("-k", "no_such_case"), 0, 2, "5"),
                     // collects without running: pytest succeeds, and each case it did not run is skipped
-                    new Run(List.of("--collect-only"), 0, 2, "0"))) {
+                    new Run(file, List.of("--collect-only"), 0, 2, "0"),
+                    // interrupted before any test reports a result: no report skips the cases it did not run
+                    new Run(tempDir.resolve("test_exit.py"), List.of("-vv"), 0, 0, null))) {
                     String name = String.join("-", run.arguments()).replace("-", "");
                     UniqueId engineId = UniqueId.forEngine("pytest-engine");
                     var cases = new PytestTestDescriptor(
-                        engineId.append("source", file.getFileName().toString()).append("test", "test_case"),
-                        file + "::test_case", MethodSource.from(file.toString(), "test_case"), file, 3, 5, 0, 0);
+                        engineId.append("source", run.file().getFileName().toString()).append("test", "test_case"),
+                        run.file() + "::test_case", MethodSource.from(run.file().toString(), "test_case"), run.file(), 3, 5, 0, 0);
                     var root = new EngineDescriptor(engineId, "pytest");
                     root.addChild(cases);
                     Map<String, TestExecutionResult.Status> finished = new HashMap<>();
@@ -345,7 +359,9 @@ class ParametrizedPytestReportingTest {
                             if (descriptor.getType() == TestDescriptor.Type.TEST) {
                                 finished.put(descriptor.getDisplayName(), result.getStatus());
                             } else if (descriptor == root) {
-                                assertEquals(TestExecutionResult.Status.SUCCESSFUL, result.getStatus(), name);
+                                // an interrupted session fails
+                                assertEquals(run.exitStatus() == null ? TestExecutionResult.Status.FAILED
+                                    : TestExecutionResult.Status.SUCCESSFUL, result.getStatus(), name);
                             }
                         }
 
@@ -372,7 +388,7 @@ class ParametrizedPytestReportingTest {
                     String sessionFinished = eventLines.getLast();
                     String junitXml = Files.readString(tempDir.resolve(name + ".xml"));
                     assertAll(name,
-                        () -> assertEquals(List.of(run.exitStatus()), exitStatuses),
+                        () -> assertEquals(run.exitStatus() == null ? List.of() : List.of(run.exitStatus()), exitStatuses),
                         () -> assertEquals(run.passed(),
                             finished.values().stream().filter(TestExecutionResult.Status.SUCCESSFUL::equals).count()),
                         () -> assertEquals(run.skipped(), skipped.size(), skipped.toString()),

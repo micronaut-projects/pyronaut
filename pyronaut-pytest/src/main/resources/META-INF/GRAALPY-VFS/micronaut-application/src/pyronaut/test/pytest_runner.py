@@ -62,10 +62,6 @@ def run_pytest(test_files: List[str], listener: Any, junit_xml: Optional[str] = 
 
         # Create the plugin with the Java listener
         plugin = create_plugin(listener)
-        # pytest arguments, such as -k or --collect-only, can leave collected tests unrun: every report skips them
-        if hasattr(plugin, "skip_unrun_tests"):
-            plugin.skip_unrun_tests = bool(extra_args)
-
         # Pytest's default fd capture calls os.fstat() on its temporary capture
         # files. That fails with FileNotFoundError in the embedded GraalPy
         # runtime; sys capture still captures Python stdout/stderr without the

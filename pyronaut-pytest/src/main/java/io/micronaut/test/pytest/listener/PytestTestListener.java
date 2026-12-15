@@ -125,6 +125,16 @@ public interface PytestTestListener {
     }
 
     /**
+     * The tests pytest collected but did not run that {@link #onResult} reported as skipped, so pytest's own JUnit XML
+     * report can skip the same ones.
+     *
+     * @return the pytest node ids of those tests
+     */
+    default java.util.List<String> skippedUnrunTests() {
+        return java.util.List.of();
+    }
+
+    /**
      * Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.
      *
      * @param testId the pytest node id of the test

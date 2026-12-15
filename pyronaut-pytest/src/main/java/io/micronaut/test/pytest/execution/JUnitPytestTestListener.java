@@ -81,6 +81,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
     private boolean unrunTestsSkipped;
     private boolean testsDeselected;
     private final Set<String> collectedTests = new LinkedHashSet<>();
+    private final List<String> skippedUnrunTests = new ArrayList<>();
 
     public JUnitPytestTestListener(
         EngineExecutionListener junitListener,
@@ -278,6 +279,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
             PytestTestDescriptor source = invocations.containsKey(testId) ? null : findDescriptor(testId);
             if (source != null) {
                 skip(testId, source, NOT_RUN_REASON);
+                skippedUnrunTests.add(testId);
             }
         }
         // a source whose tests pytest did not report collecting
@@ -302,6 +304,11 @@ public class JUnitPytestTestListener implements PytestTestListener {
         if (source != null && !invocations.containsKey(testId)) {
             skip(testId, source, DESELECTED_REASON);
         }
+    }
+
+    @Override
+    public List<String> skippedUnrunTests() {
+        return List.copyOf(skippedUnrunTests);
     }
 
     @Override
