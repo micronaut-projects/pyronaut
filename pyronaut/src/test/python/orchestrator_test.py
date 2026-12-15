@@ -7743,6 +7743,12 @@ additional-test-resources = ["test-fixtures"]
                     f'Install with: uv pip install --python "{windows_python}" "{windows_wheel}"',
                     cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
                 )
+            # cmd.exe reads & as an operator even in an argument without a space, so that is quoted too
+            ampersand_wheel = Path("C:\\work\\R&D\\dist\\demo-1.0-py3-none-any.whl")
+            self.assertEqual(
+                f'Install with: python.exe -m pip install "{ampersand_wheel}"',
+                cli._wheel_install_hint("python.exe", ampersand_wheel.parent, ampersand_wheel),  # noqa: SLF001
+            )
 
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
@@ -8691,6 +8697,26 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual("__pyronaut__/m2-repository/example/runtime.jar\n", manifest)
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar").exists())
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "tools" / "pyronaut-native-build" / "bin" / "pyronaut-native-build").exists())
+
+    def test_the_built_wheel_of_a_mixed_case_project_is_found_beside_another_projects_wheel(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dist_dir = Path(temp_dir)
+            other = dist_dir / "another_app-1.0.0-py3-none-any.whl"
+            built = dist_dir / "my_app-1.0.0-py3-none-any.whl"
+            other.write_text("", encoding="utf-8")
+            built.write_text("", encoding="utf-8")
+            os.utime(other, (built.stat().st_mtime + 10, built.stat().st_mtime + 10))
+
+            # build tools lower-case the distribution name of My-App, and the file system may be case-sensitive
+            self.assertEqual(built, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            with patch.object(cli.sys, "platform", "linux"), patch.object(cli, "_python_has_pip", return_value=True):
+                hint = cli._wheel_install_hint("python3", dist_dir, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            self.assertIn(built.name, hint)
+            self.assertNotIn(other.name, hint)
+
+            cli._remove_existing_built_wheels(dist_dir, "My-App")  # noqa: SLF001
+            self.assertFalse(built.exists())
+            self.assertTrue(other.exists())
 
     def test_remove_existing_built_wheels_cleans_matching_distribution_prefix(self):
         with tempfile.TemporaryDirectory() as temp_dir:

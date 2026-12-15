@@ -3685,8 +3685,7 @@ def _build_wheel(
 
 def _newest_built_wheel(dist_dir: Path, project_name: str) -> Path | None:
     """The wheel the last build wrote for ``project_name`` into ``dist_dir``, or None when there is none."""
-    prefix = _built_wheel_prefix(project_name)
-    built = sorted(dist_dir.glob(f"{prefix}-*.whl"), key=lambda wheel: wheel.stat().st_mtime) if prefix else []
+    built = sorted(_built_wheels(dist_dir, project_name), key=lambda wheel: wheel.stat().st_mtime)
     return built[-1] if built else None
 
 
@@ -3731,10 +3730,21 @@ def _wheel_install_hint(python_exec: str, dist_dir: Path, wheel: Path | None = N
     return f"Install with: {_shell_quote(python_exec)} -m pip install {wheels}"
 
 
+# What cmd.exe splits an unquoted argument at, or reads as an operator: whitespace, its separators and & | < > ^ ( ).
+_CMD_SPECIAL_CHARACTERS = frozenset(" \t,;=&|<>^()")
+
+
 def _shell_quote(argument: str) -> str:
-    """``argument`` quoted for the shell a user pastes a command into: cmd.exe's double quotes on Windows."""
+    """``argument`` quoted for the shell a user pastes a command into: cmd.exe's double quotes on Windows.
+
+    cmd.exe reads ``&`` and its other operators outside double quotes even in an argument without a space, which
+    ``subprocess.list2cmdline`` leaves bare, so an argument holding any of them is quoted. A Windows path cannot
+    contain a double quote, and the arguments quoted here end in a file name, never a backslash.
+    """
     if sys.platform == "win32":
-        return subprocess.list2cmdline([argument])
+        if not argument or any(character in _CMD_SPECIAL_CHARACTERS for character in argument):
+            return f'"{argument}"'
+        return argument
     return shlex.quote(argument)
 
 
@@ -5721,11 +5731,24 @@ def _built_wheel_prefix(project_name: str) -> str:
     return re.sub(r"[-_.]+", "_", project_name.strip()).strip("_")
 
 
-def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
-    prefix = _built_wheel_prefix(project_name)
+def _built_wheels(dist_dir: Path, project_name: str) -> list[Path]:
+    """The wheels in ``dist_dir`` built for ``project_name``.
+
+    A wheel's file name starts with the normalized distribution name, which a build tool may also lower-case
+    (``my_app-1.0-py3-none-any.whl`` for ``My-App``), so names are compared normalized and case-insensitively,
+    on a case-sensitive file system too.
+    """
+    prefix = _built_wheel_prefix(project_name).lower()
     if not prefix:
-        return
-    for wheel in dist_dir.glob(f"{prefix}-*.whl"):
+        return []
+    return [
+        wheel for wheel in dist_dir.glob("*.whl")
+        if _built_wheel_prefix(wheel.name.split("-", 1)[0]).lower() == prefix
+    ]
+
+
+def _remove_existing_built_wheels(dist_dir: Path, project_name: str) -> None:
+    for wheel in _built_wheels(dist_dir, project_name):
         with contextlib.suppress(OSError):
             wheel.unlink()
 
