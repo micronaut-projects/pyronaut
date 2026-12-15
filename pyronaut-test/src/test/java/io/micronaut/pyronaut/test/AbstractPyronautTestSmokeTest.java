@@ -249,7 +249,12 @@ abstract class AbstractPyronautTestSmokeTest {
         Files.createDirectories(project.resolve("src"));
         Files.createDirectories(testsDir);
         Files.createDirectories(pyronautDir);
-        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject(), StandardCharsets.UTF_8);
+        // only the pytest engine: pytest writes the JUnit XML report
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject() + """
+
+            [tool.pyronaut.test]
+            engine = "pytest"
+            """, StandardCharsets.UTF_8);
         Files.writeString(
             testsDir.resolve("test_books.py"),
             """
@@ -275,6 +280,17 @@ abstract class AbstractPyronautTestSmokeTest {
         RunResult selected = runJvmTest(project, null, "--", "-k", "create_book");
         assertEquals(0, selected.exitCode(), selected.output());
         assertTrue(selected.output().contains("1 test passed, 1 skipped"), selected.output());
+        // pytest writes the JUnit XML of a pytest-only run: it names the deselected test as skipped too
+        String pytestJunitXml = Files.readString(pyronautDir.resolve("reports/tests/junit.xml"), StandardCharsets.UTF_8);
+        assertTrue(pytestJunitXml.matches("(?s).*<testcase [^>]*name=\"test_delete_book\"[^>]*>\\s*<skipped .*"), pytestJunitXml);
+        assertTrue(pytestJunitXml.matches("(?s).*<testsuite [^>]*skipped=\"1\".*"), pytestJunitXml);
+
+        // pytest's cache keeps the last failures, so --lf runs only the test that failed
+        RunResult all = runJvmTest(project, null);
+        assertEquals(7, all.exitCode(), all.output());
+        RunResult lastFailed = runJvmTest(project, null, "--", "--lf");
+        assertEquals(7, lastFailed.exitCode(), lastFailed.output());
+        assertTrue(lastFailed.output().contains("1 of 1 tests failed, 1 skipped"), lastFailed.output());
 
         // when -k deselects every test, pytest's no-tests exit status is kept and nothing is reported failed
         RunResult none = runJvmTest(project, null, "--", "-k", "no_such_test");
@@ -286,6 +302,7 @@ abstract class AbstractPyronautTestSmokeTest {
         assertEquals(0, collected.exitCode(), collected.output());
 
         // the Java test classes the CLI names for an external build keep the Python tests and the pytest arguments
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject(), StandardCharsets.UTF_8);
         Path supportJar = buildSupportJar(tempDir.resolve("pytest-args-support"));
         compileGeneratedTestClass(pyronautDir.resolve("test-classes"), supportJar);
         for (String manifest : List.of("resolved-build-dependencies", "resolved-test-dependencies", "resolved-runtime-dependencies")) {

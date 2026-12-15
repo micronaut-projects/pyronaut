@@ -150,7 +150,7 @@ pyronaut test --tests tests/test_controller.py::test_index
 === Passing arguments to pytest
 
 Arguments after `--` go to pytest, so its own options work, such as `-k` to select tests by keyword, `-x` to stop at
-the first failure, or `-vv` for more detail:
+the first failure, `--lf` to run only the tests that failed last time, or `-vv` for more detail:
 
 [source,bash]
 ----

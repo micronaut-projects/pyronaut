@@ -521,6 +521,33 @@ def _skip_reason(report) -> str:
     return f"{longrepr}"
 
 
+def _report_deselected_in_junit_xml(items):
+    """Adds the tests the pytest arguments deselect to pytest's JUnit XML report as skipped.
+
+    pytest leaves deselected tests out of the report it writes for ``--junitxml``, while the console and the HTML
+    report count them as skipped. Each one is given to the report as a test skipped in its setup, as pytest
+    reports a ``pytest.skip`` there, and its entry is then closed, as a teardown report would.
+    """
+    if not items:
+        return
+    try:
+        from _pytest.junitxml import xml_key
+        from _pytest.reports import TestReport
+    except ImportError:
+        return
+    xml = items[0].config.stash.get(xml_key, None)
+    if xml is None:
+        return
+    for item in items:
+        path, lineno, _ = item.location
+        report = TestReport(
+            nodeid=item.nodeid, location=item.location, keywords={}, outcome="skipped",
+            longrepr=(str(path), (lineno or 0) + 1, "deselected by the pytest arguments"), when="setup"
+        )
+        xml.pytest_runtest_logreport(report)
+        xml.finalize(report)
+
+
 class MicronautPytestPlugin:
     """
     Pytest plugin that communicates with Java PytestTestListener.
@@ -567,6 +594,7 @@ class MicronautPytestPlugin:
     def pytest_deselected(self, items):
         """Called for the tests the pytest arguments, such as ``-k``, deselect."""
         self._deselected = True
+        _report_deselected_in_junit_xml(items)
         deselected = getattr(self.listener, "deselected", None)
         if deselected is None:
             return

@@ -66,8 +66,9 @@ def run_pytest(test_files: List[str], listener: Any, junit_xml: Optional[str] = 
         # Pytest's default fd capture calls os.fstat() on its temporary capture
         # files. That fails with FileNotFoundError in the embedded GraalPy
         # runtime; sys capture still captures Python stdout/stderr without the
-        # OS-level file-descriptor path.
-        pytest_args = ["--assert=plain", "-p", "no:cacheprovider", "--capture=sys", *(str(arg) for arg in (extra_args or [])), *test_files]
+        # OS-level file-descriptor path. The cache provider stays on, so --lf
+        # and --ff read the .pytest_cache of the project's earlier runs.
+        pytest_args = ["--assert=plain", "--capture=sys", *(str(arg) for arg in (extra_args or [])), *test_files]
         if junit_xml:
             junit_path = Path(junit_xml)
             junit_path.parent.mkdir(parents=True, exist_ok=True)
