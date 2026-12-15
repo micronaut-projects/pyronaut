@@ -160,19 +160,33 @@ class AddCommandRunTest {
         Files.writeString(project.resolve(Project.FILE_NAME), PACKAGE_JSON.replace("\"version\": \"1.0.0\",", "\"version\": \"1.0.0\",\n  \"description\": \"ours\","));
         String launch = launch(before, after, "");
 
-        assertEquals(0, AddCommand.add(launch, project, "shop", List.of("netty-server"), List.of("validation"), true));
+        assertEquals(0, AddCommand.add(launch, directory, project, "shop", List.of("netty-server"), List.of("validation"), true));
         assertTrue(out.toString().contains("package.json: io.micronaut.validation:micronaut-validation would be added to micronaut.dependencies.runtime"), out.toString());
         assertFalse(Files.readString(project.resolve(Project.FILE_NAME)).contains("micronaut-validation"));
         assertFalse(out.toString().contains("npm install"));
 
         out.reset();
-        assertEquals(0, AddCommand.add(launch, project, "shop", List.of("netty-server"), List.of("validation"), false));
+        assertEquals(0, AddCommand.add(launch, directory, project, "shop", List.of("netty-server"), List.of("validation"), false));
         assertTrue(Files.readString(project.resolve(Project.FILE_NAME)).contains("io.micronaut.validation:micronaut-validation"));
         assertEquals("# shop\n", Files.readString(project.resolve("README.md")));
         assertEquals("sourceLanguage: typescript\nfeatures: [netty-server, validation]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
         assertTrue(out.toString().contains("README.md: created"), out.toString());
         assertTrue(out.toString().contains("Next:"), out.toString());
         assertTrue(out.toString().contains("  npm install"), out.toString());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void aLaunchNamedByAPathRelativeToTheCommandsDirectoryIsFound() throws IOException, InterruptedException {
+        // Launch runs in a directory of the command's own, so ./mn is found where the command was run, as create finds it
+        Path before = template("before", PACKAGE_JSON, "features: [netty-server]");
+        Path after = template("after", PACKAGE_JSON.replace("\"io.micronaut:micronaut-http-server-netty\"",
+            "\"io.micronaut.validation:micronaut-validation\",\n        \"io.micronaut:micronaut-http-server-netty\""), "features: [netty-server, validation]");
+        Path script = Path.of(launch(before, after, ""));
+        String relative = "./" + directory.relativize(script);
+
+        assertEquals(0, AddCommand.add(relative, directory, project, "shop", List.of("netty-server"), List.of("validation"), false), err.toString());
+        assertTrue(Files.readString(project.resolve(Project.FILE_NAME)).contains("io.micronaut.validation:micronaut-validation"));
     }
 
     @Test
@@ -185,7 +199,7 @@ class AddCommandRunTest {
         Files.writeString(project.resolve("settings.txt"), "ours\n");
         String launch = launch(before, after, "");
 
-        assertEquals(1, AddCommand.add(launch, project, "shop", List.of("netty-server"), List.of("validation"), false));
+        assertEquals(1, AddCommand.add(launch, directory, project, "shop", List.of("netty-server"), List.of("validation"), false));
         assertTrue(out.toString().contains("not added: settings.txt differs from what Launch wrote, and what Launch writes for it changed"), out.toString());
         Matcher kept = Pattern.compile("What Launch writes with validation is in (.+)").matcher(out.toString());
         assertTrue(kept.find(), out.toString());
@@ -203,13 +217,13 @@ class AddCommandRunTest {
         Path before = template("before", PACKAGE_JSON, "features: [netty-server]");
         Path after = directory.resolve("nothing");
 
-        assertEquals(3, AddCommand.add(launch(before, after, "echo no such feature >&2; exit 3"), project, "shop", List.of("netty-server"), List.of("validation"), false));
+        assertEquals(3, AddCommand.add(launch(before, after, "echo no such feature >&2; exit 3"), directory, project, "shop", List.of("netty-server"), List.of("validation"), false));
         assertTrue(err.toString().contains("no such feature"), err.toString());
         assertTrue(err.toString().contains("micronaut: Micronaut Launch wrote no project with validation added"), err.toString());
 
         err.reset();
         // Launch ended well and wrote nothing, for the features the project has
-        assertEquals(1, AddCommand.add(launch(after, after, ""), project, "shop", List.of("netty-server"), List.of("validation"), false));
+        assertEquals(1, AddCommand.add(launch(after, after, ""), directory, project, "shop", List.of("netty-server"), List.of("validation"), false));
         assertTrue(err.toString().contains("micronaut: Micronaut Launch wrote no project with the features the project lists in " + AddCommand.FEATURES_FILE + ": netty-server"),
             err.toString());
     }
@@ -254,7 +268,7 @@ class AddCommandRunTest {
             """.formatted(CreateCommand.MINIMAL, before, after));
         Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"));
 
-        assertEquals(0, AddCommand.addTests(script.toString(), project, "shop", List.of("netty-server", CreateCommand.MINIMAL), false));
+        assertEquals(0, AddCommand.addTests(script.toString(), directory, project, "shop", List.of("netty-server", CreateCommand.MINIMAL), false));
 
         assertTrue(Files.readString(project.resolve(Project.FILE_NAME)).contains("\"test\": \"micronaut test\""));
         assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
