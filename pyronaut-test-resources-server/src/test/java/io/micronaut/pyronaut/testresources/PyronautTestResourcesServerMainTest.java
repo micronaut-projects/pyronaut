@@ -48,6 +48,21 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void aProjectWithoutPyprojectGetsTheDefaultClientTimeout() throws Exception {
+        // External builds and direct-source projects have no pyproject.toml. A cold image pull takes minutes, so
+        // they get the same 600-second client timeout as a project that leaves it unset.
+        Path project = Files.createDirectories(tempDir.resolve("direct-source"));
+        RecordingServerManager manager = new RecordingServerManager();
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+
+        int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
+
+        assertEquals(0, exit);
+        assertEquals(600, manager.lastStartRequest.clientTimeout());
+        assertEquals(DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS, manager.lastStartRequest.clientTimeout());
+    }
+
+    @Test
     void statusReportsStoppedWhenNoServerSettings() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
