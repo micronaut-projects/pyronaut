@@ -32,7 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -354,21 +356,93 @@ class PythonFailureReportingTest {
         assertEquals("assert sum(values) + 1 == len(values) * 2", failure.getMessage());
     }
 
+    @Test
+    void aCompiledTestModuleThatSkipsItselfIsSkippedWhileTheNextModuleRuns() throws Exception {
+        String source = """
+            import pytest
+
+            pytest.importorskip("pyronaut_missing_dependency")
+
+
+            def test_never_collected():
+                assert False
+            """;
+        // The compiled code marks that it ran before it skips the module
+        String compiledSource = "import builtins\nbuiltins._pyronaut_compiled_ran = True\n" + source;
+        Path compiled = Files.createDirectories(tempDir.resolve("vfs-src"));
+        Files.writeString(compiled.resolve("test_skipping.py"), source, StandardCharsets.UTF_8);
+        Path skipping = Files.writeString(tempDir.resolve("test_skipping.py"), source, StandardCharsets.UTF_8);
+        Path running = Files.writeString(tempDir.resolve("test_running.py"), "def test_runs():\n    assert True\n", StandardCharsets.UTF_8);
+
+        Session session = execute(
+            List.of(skipping, running),
+            false,
+            compiledCopySetup(compiled.resolve("test_skipping.py"), compiledSource),
+            "repr((getattr(__import__('builtins'), '_pyronaut_compiled_ran', False), 'test_skipping' in __import__('sys').modules))"
+        );
+
+        assertEquals(0, session.exitCode(), session.toString());
+        assertEquals(1, session.tests().size(), session.toString());
+        Finished runs = session.tests().get(0);
+        assertTrue(runs.testId().endsWith("test_running.py::test_runs"), runs.toString());
+        assertEquals(TestExecutionResult.Status.SUCCESSFUL, runs.result().getStatus(), runs.toString());
+        assertEquals(TestExecutionResult.Status.SUCCESSFUL, session.files().get("test_skipping.py").getStatus(), session.toString());
+        // The compiled code ran, and the skipped module was not left half initialised in sys.modules
+        assertEquals("(True, False)", session.check());
+    }
+
+    @Test
+    void aCompiledTestModuleThatFailsToInitialiseRunsOnceAndReportsItsError() throws Exception {
+        String count = "import builtins\nbuiltins._pyronaut_init_attempts = getattr(builtins, '_pyronaut_init_attempts', 0) + 1\n";
+        String source = count + "raise RuntimeError('source initialisation failed')\n\n\ndef test_never_collected():\n    pass\n";
+        String compiledSource = count + "raise RuntimeError('compiled initialisation failed')\n";
+        Path compiled = Files.createDirectories(tempDir.resolve("vfs-src"));
+        Files.writeString(compiled.resolve("test_initialising.py"), source, StandardCharsets.UTF_8);
+        Path initialising = Files.writeString(tempDir.resolve("test_initialising.py"), source, StandardCharsets.UTF_8);
+
+        Session session = execute(
+            List.of(initialising),
+            false,
+            compiledCopySetup(compiled.resolve("test_initialising.py"), compiledSource),
+            "repr(getattr(__import__('builtins'), '_pyronaut_init_attempts', 0))"
+        );
+
+        assertEquals(2, session.exitCode(), session.toString());
+        assertEquals("1", session.check());
+        TestExecutionResult collection = session.files().get("test_initialising.py");
+        assertEquals(TestExecutionResult.Status.FAILED, collection.getStatus(), session.toString());
+        String message = collection.getThrowable().orElseThrow().getMessage();
+        // The error the compiled code raised; the source line pytest shows is the file's
+        assertTrue(message.contains("RuntimeError: compiled initialisation failed"), message);
+        assertFalse(message.contains("RuntimeError: source initialisation failed"), message);
+    }
+
     /**
      * Makes the file the application VFS copy of the test module, with a bytecode cache that holds other code
      * than its source.
      */
     private static String compiledCopySetup(Path copy) {
+        return compiledCopySetup(copy, "def test_plain_assert():\n    raise ValueError(\"compiled code\")\n");
+    }
+
+    /**
+     * Makes the file the application VFS copy of the test module, with a bytecode cache that holds the given code.
+     */
+    private static String compiledCopySetup(Path copy, String compiledSource) {
         return """
             import importlib.util, marshal, pathlib
             from pyronaut.test import pytest_listener
             source = pathlib.Path(%s)
-            code = compile('def test_plain_assert():\\n    raise ValueError("compiled code")\\n', str(source), 'exec')
+            code = compile(%s, str(source), 'exec')
             cache = pathlib.Path(importlib.util.cache_from_source(str(source)))
             cache.parent.mkdir(exist_ok=True)
             cache.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
             pytest_listener._VFS_SOURCE_ROOT = str(source.parent)
-            """.formatted("'" + copy.toString().replace("\\", "\\\\") + "'");
+            """.formatted(pythonString(copy.toString()), pythonString(compiledSource));
+    }
+
+    private static String pythonString(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'";
     }
 
     private static PythonAssertionError failure(List<Finished> results, String testName) {
@@ -391,7 +465,18 @@ class PythonFailureReportingTest {
     private List<Finished> run(String source, boolean rewriteAssertions, int expectedResults, String setup) throws Exception {
         Path testFile = tempDir.resolve("test_failures.py");
         Files.writeString(testFile, source, StandardCharsets.UTF_8);
-        List<Finished> results = new ArrayList<>();
+        Session session = execute(List.of(testFile), rewriteAssertions, setup, null);
+        assertEquals(1, session.exitCode(), session.tests().toString());
+        assertEquals(expectedResults, session.tests().size(), session.tests().toString());
+        return session.tests();
+    }
+
+    /**
+     * Runs pytest over the test files, then evaluates {@code check}, a Python expression, in the same context.
+     */
+    private Session execute(List<Path> testFiles, boolean rewriteAssertions, String setup, String check) throws Exception {
+        List<Finished> tests = new ArrayList<>();
+        Map<String, TestExecutionResult> files = new LinkedHashMap<>();
         try (Context context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
             JUnitPytestTestListener listener = new JUnitPytestTestListener(
                 EngineExecutionListener.NOOP,
@@ -402,8 +487,14 @@ class PythonFailureReportingTest {
             ) {
                 @Override
                 public void afterTest(String testId, Value item, TestExecutionResult result) {
-                    results.add(new Finished(testId, result));
+                    tests.add(new Finished(testId, result));
                     super.afterTest(testId, item, result);
+                }
+
+                @Override
+                public void afterFile(String file, TestExecutionResult result) {
+                    files.put(Path.of(file).getFileName().toString(), result);
+                    super.afterFile(file, result);
                 }
             };
             if (rewriteAssertions) {
@@ -422,11 +513,14 @@ class PythonFailureReportingTest {
                 context.eval("python", setup);
             }
             Value runner = context.eval("python", "from pyronaut.test import run_pytest\nrun_pytest");
-            Value exitCode = runner.execute(new String[]{testFile.toString()}, listener, tempDir.resolve("junit.xml").toString());
-            assertEquals(1, exitCode.asInt(), results.toString());
+            String[] paths = testFiles.stream().map(Path::toString).toArray(String[]::new);
+            Value exitCode = runner.execute(paths, listener, tempDir.resolve("junit.xml").toString());
+            String checked = check == null ? null : context.eval("python", check).asString();
+            return new Session(exitCode.asInt(), tests, files, checked);
         }
-        assertEquals(expectedResults, results.size(), results.toString());
-        return results;
+    }
+
+    private record Session(int exitCode, List<Finished> tests, Map<String, TestExecutionResult> files, String check) {
     }
 
     private record Finished(String testId, TestExecutionResult result) {

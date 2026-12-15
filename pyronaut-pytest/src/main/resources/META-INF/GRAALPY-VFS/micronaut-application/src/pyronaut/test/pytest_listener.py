@@ -428,45 +428,58 @@ def _compiled_code(source_path):
         return None
 
 
-def _load_compiled_test_module(path) -> bool:
+class _CompiledTestModuleFinder:
     """
-    Import the test module at ``path`` with the code the Micronaut compiler
-    produced for its copy in the application VFS, when the copy is identical.
+    Finds a test module, while pytest collects it, in its file with the code
+    the Micronaut compiler produced for it.
+
+    pytest's own import then runs the module, once, and handles what it raises
+    as it handles any test module: a skip skips the module and any other error
+    is the module's collection error.
+    """
+
+    def __init__(self, module_name, path, code):
+        self._module_name = module_name
+        self._path = path
+        self._code = code
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != self._module_name:
+            return None
+        loader = _CompiledTestModuleLoader(fullname, self._path, self._code)
+        return importlib.util.spec_from_file_location(fullname, self._path, loader=loader)
+
+
+def _compiled_test_module_finder(path) -> Optional[_CompiledTestModuleFinder]:
+    """
+    A finder for the test module at ``path`` that gives pytest's import the
+    code the Micronaut compiler produced for its copy in the application VFS,
+    when the copy is identical, or None.
 
     pytest imports a test file from its source, so under ``--assert=plain`` it
     would compile its plain asserts. The compiled code also carries pytest's
     assertion rewriting when the compiler applied it, so a failing ``assert``
     explains its operands. ``pyronaut test`` collects copies that come with
     that code; continuous testing collects the test roots themselves. Only a
-    top-level test module is loaded this way; any other is imported by pytest.
+    top-level test module is found this way; any other is imported by pytest.
     """
     module_name = _rootless_module_name(path)
     source_root = _vfs_source_root()
     if not module_name or "." in module_name or module_name in sys.modules or source_root is None:
-        return False
+        return None
     compiled_source = os.path.join(source_root, module_name + ".py")
     try:
         if os.path.samefile(compiled_source, path):
-            return False
+            return None
     except OSError:
         pass
     disk_source = _read_bytes(path)
     if disk_source is None or disk_source != _read_bytes(compiled_source):
-        return False
+        return None
     code = _compiled_code(compiled_source)
     if code is None:
-        return False
-    loader = _CompiledTestModuleLoader(module_name, str(path), code)
-    spec = importlib.util.spec_from_file_location(module_name, str(path), loader=loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    try:
-        loader.exec_module(module)
-    except Exception:
-        # pytest imports the module itself, and reports why it fails to
-        del sys.modules[module_name]
-        return False
-    return True
+        return None
+    return _CompiledTestModuleFinder(module_name, str(path), code)
 
 
 class _ExpectedFailure:
@@ -555,11 +568,26 @@ class MicronautPytestPlugin:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_make_collect_report(self, collector):
-        """Collect a test module that is already imported from an identical copy."""
+        """
+        Collect a test module with the code the compiler produced for it, or,
+        when it is already imported from an identical copy, with that module.
+        """
         path = getattr(collector, "path", None)
-        if isinstance(collector, pytest.Module) and path is not None:
-            _load_compiled_test_module(path)
-        if not isinstance(collector, pytest.Module) or path is None or not _is_preloaded_copy(path):
+        if not isinstance(collector, pytest.Module) or path is None:
+            yield
+            return
+        finder = _compiled_test_module_finder(path)
+        if finder is not None:
+            sys.meta_path.insert(0, finder)
+            try:
+                yield
+            finally:
+                try:
+                    sys.meta_path.remove(finder)
+                except ValueError:
+                    pass
+            return
+        if not _is_preloaded_copy(path):
             yield
             return
         # Reuse the imported module so bean classes and tests share one module
