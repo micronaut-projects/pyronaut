@@ -6,7 +6,7 @@ See the https://github.com/{githubSlug}/releases[Pyronaut releases on GitHub] fo
 
 Pyronaut 0.1 answered errors with Micronaut's JSON error body, and invalid input with `400 Bad Request`. From 0.2, errors are https://www.rfc-editor.org/rfc/rfc9457[RFC 9457] problems (<<httpApis,Building HTTP APIs>>):
 
-* the `Content-Type` of an error is `application/problem+json`, and its body has `type`, `title`, `status` and `detail` members instead of `message` and `_embedded.errors`;
+* the `Content-Type` of an error is `application/problem+json`, and its body has `type`, `title` and `status` members, and often `detail`, instead of `message` and `_embedded.errors`: `detail` is optional, and a `422` response carries the message of each field in `violations` instead;
 * a value that fails a constraint, or that cannot be converted (a path value that is not a number, a body field of the wrong type), answers `422 Unprocessable Entity`, with a `violations` list whose `field` starts with the route's parameter, such as `item.name`;
 * an exception raised from a route answers `500` without the exception's message.
 
