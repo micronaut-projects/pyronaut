@@ -1324,7 +1324,7 @@ final class MavenClasspathResolver {
             try {
                 GenericVersionScheme scheme = new GenericVersionScheme();
                 return scheme.parseVersion(managed).compareTo(scheme.parseVersion(packaged)) >= 0 ? managed : packaged;
-            } catch (InvalidVersionSpecificationException e) {
+            } catch (InvalidVersionSpecificationException _) {
                 return managed;
             }
         });
