@@ -16,12 +16,15 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,6 +102,22 @@ class MavenClasspathResolverScopeTest {
         assertTrue(problemJsonCoordinates(List.of(), List.of(), InstallScope.DEVELOPMENT_RUNTIME).contains(PROBLEM_JSON + ":5.1.0"));
         assertTrue(problemJsonCoordinates(List.of(), List.of(PROBLEM_JSON), InstallScope.RUNTIME).isEmpty(),
             "an exclusion keeps it off");
+    }
+
+    @Test
+    void managesAtLeastTheProblemJsonPyronautIsBuiltWith() {
+        String packaged = PyronautManagedVersions.micronautProblemJsonVersion();
+        assertEquals("5.2.0", packaged);
+        // the platform manages 5.1.0, which lacks the 422 violation status the runtime turns on
+        Map<String, String> platform = new HashMap<>(Map.of(PROBLEM_JSON, "5.1.0"));
+        MavenClasspathResolver.atLeastPackagedProblemJson(platform);
+        assertEquals(packaged, platform.get(PROBLEM_JSON));
+        Map<String, String> newer = new HashMap<>(Map.of(PROBLEM_JSON, "5.3.0"));
+        MavenClasspathResolver.atLeastPackagedProblemJson(newer);
+        assertEquals("5.3.0", newer.get(PROBLEM_JSON));
+        Map<String, String> unmanaged = new HashMap<>();
+        MavenClasspathResolver.atLeastPackagedProblemJson(unmanaged);
+        assertFalse(unmanaged.containsKey(PROBLEM_JSON), "a module no BOM manages is not added");
     }
 
     @Test

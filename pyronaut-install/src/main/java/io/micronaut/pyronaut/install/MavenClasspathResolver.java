@@ -64,6 +64,8 @@ import org.eclipse.aether.util.graph.transformer.ConflictResolver;
 import org.eclipse.aether.util.graph.visitor.FilteringDependencyVisitor;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
 import org.eclipse.aether.util.repository.DefaultProxySelector;
+import org.eclipse.aether.util.version.GenericVersionScheme;
+import org.eclipse.aether.version.InvalidVersionSpecificationException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -417,6 +419,7 @@ final class MavenClasspathResolver {
                 }
                 managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
             }
+            atLeastPackagedProblemJson(managedVersions);
             managedVersions.putAll(configuration.versionOverrides());
             List<String> scopeCoordinates;
             if (scope == InstallScope.TEST_RESOURCES_SERVER) {
@@ -1302,6 +1305,29 @@ final class MavenClasspathResolver {
         return coordinates.stream()
             .map(MavenClasspathResolver::moduleKey)
             .anyMatch(MICRONAUT_CACHE_IMPLEMENTATION_MODULES::contains);
+    }
+
+    /**
+     * Raises the managed Micronaut Problem JSON version to the one Pyronaut is built with when the BOMs manage an
+     * older one, as the platform does (5.1.0, without the 422 violation status the runtime turns on): the project
+     * then answers errors as {@code pyronaut run} does. A newer managed version, or a configured override, stays, and
+     * a module no BOM manages is not added.
+     *
+     * @param managedVersions the managed versions by module, changed in place
+     */
+    static void atLeastPackagedProblemJson(Map<String, String> managedVersions) {
+        String packaged = normalizedVersion(PyronautManagedVersions.micronautProblemJsonVersion());
+        if (packaged == null) {
+            return;
+        }
+        managedVersions.computeIfPresent(MICRONAUT_PROBLEM_JSON_MODULE, (module, managed) -> {
+            try {
+                GenericVersionScheme scheme = new GenericVersionScheme();
+                return scheme.parseVersion(managed).compareTo(scheme.parseVersion(packaged)) >= 0 ? managed : packaged;
+            } catch (InvalidVersionSpecificationException e) {
+                return managed;
+            }
+        });
     }
 
     private static String defaultManagedCoordinate(String module, Map<String, String> managedVersions) {

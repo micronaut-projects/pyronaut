@@ -32,7 +32,7 @@ import java.util.Map;
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "problem-json-test-resources-client-off-runtime-v5";
+    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-test-resources-client-off-runtime-v6";
 
     private ResolutionCache() {
     }
