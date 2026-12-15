@@ -105,17 +105,19 @@ final class FrontEndRunner {
         for (boolean server : List.of(true, false)) {
             String name = server ? "server" : "client";
             Path entry = FrontEnd.entry(web, name);
-            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
-            Path record = project.state().resolve("web-outputs").resolve(name + ".txt");
+            // development mode and the tests write bundles of their own, which a build never packages
+            Path bundles = project.webOutput(development);
+            Path output = bundles.resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            Path record = project.state().resolve(development ? "web-dev-outputs" : "web-outputs").resolve(name + ".txt");
             int status = 0;
             if (entry == null) {
-                FrontEnd.replaceOutputs(project.webOutput(), output, null, record);
+                FrontEnd.replaceOutputs(bundles, output, null, record);
             } else {
                 Path staged = Files.createTempDirectory(Files.createDirectories(project.state().resolve("web-staging")), name + "-");
                 try {
                     status = jvm.execute(project, FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
                     if (status == 0) {
-                        FrontEnd.replaceOutputs(project.webOutput(), output, staged, record);
+                        FrontEnd.replaceOutputs(bundles, output, staged, record);
                     }
                 } finally {
                     JvmCommand.deleteRecursively(staged);
@@ -149,7 +151,8 @@ final class FrontEndRunner {
             for (boolean server : List.of(true, false)) {
                 Path entry = FrontEnd.entry(web, server ? "server" : "client");
                 if (entry != null) {
-                    Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                    // into the bundles of development mode, which a build never packages
+                    Path output = project.webOutput(true).resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
                     ManagedProcess bundler = ManagedProcess.start(
                         jvm.process(project, FrontEnd.bundle(project.esbuild(), entry, output, server, true, true)).inheritIO(),
                         "micronaut-bundler");
@@ -252,7 +255,8 @@ final class FrontEndRunner {
             return null;
         }
         List<Path> classpath = new ArrayList<>(project.testResourceRoots());
-        classpath.addAll(BuildCommand.applicationRoots(project));
+        // with the bundles the tests wrote of the pages
+        classpath.addAll(BuildCommand.applicationRoots(project, true));
         classpath.addAll(DependencySync.classpath(project, libraries, "test"));
         classpath.addAll(DependencySync.inspector(project, options, classpath));
         List<String> command = jvm.java(project, classpath);
