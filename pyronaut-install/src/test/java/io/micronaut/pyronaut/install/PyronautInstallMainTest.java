@@ -4335,7 +4335,7 @@ class PyronautInstallMainTest {
             project.resolve("__pyronaut__/ide-stubs").resolve("micronaut/http/__init__.pyi"),
             StandardCharsets.UTF_8
         );
-        assertTrue(httpStub.contains("class HttpResponse(Protocol[_HttpResponse_B], HttpMessage[_HttpResponse_B]):\n    \"\"\""));
+        assertTrue(httpStub.contains("class HttpResponse(HttpMessage[_HttpResponse_B], Protocol[_HttpResponse_B]):\n    \"\"\""));
         assertTrue(httpStub.contains("Common interface for HTTP response implementations."));
         assertTrue(httpStub.contains("@staticmethod\n    def ok(*args: Any, **kwargs: Any) -> MutableHttpResponse[_HttpResponse_ok_T]:\n        \"\"\""));
         assertTrue(httpStub.contains("Overloads for `ok`:"));
@@ -4583,6 +4583,18 @@ class PyronautInstallMainTest {
                     }
                 }
                 """,
+            "io.micronaut.context.NameSource", """
+                package io.micronaut.context;
+
+                public interface NameSource extends Iterable<String>, java.util.Map<String, String> {
+                }
+                """,
+            "io.micronaut.context.NameList", """
+                package io.micronaut.context;
+
+                public interface NameList extends java.util.List<String>, LifeCycle<NameList> {
+                }
+                """,
             "io.micronaut.$events.Signal", """
                 package io.micronaut.$events;
 
@@ -4616,6 +4628,11 @@ class PyronautInstallMainTest {
         assertTrue(contextStub.contains("class LifeCycle(Protocol[_LifeCycle_T]):\n"), contextStub);
         // a base Python maps is kept, so iterating Names yields str, while the unstubbed ones are still left out
         assertTrue(contextStub.contains("class Names(list[str]):\n"), contextStub);
+        // a protocol extends only protocols, with Protocol last: an interface's collection is the collections.abc
+        // protocol, and a Map, which is none, is left out
+        assertTrue(contextStub.contains("import collections.abc as _abc\n"), contextStub);
+        assertTrue(contextStub.contains("class NameSource(_abc.Iterable[str], Protocol):\n"), contextStub);
+        assertTrue(contextStub.contains("class NameList(_abc.Collection[str], LifeCycle[NameList], Protocol):\n"), contextStub);
         // io.micronaut.$events names no Python module, so its type is neither stubbed nor imported
         assertTrue(contextStub.contains("    signal: Any\n"), contextStub);
         assertFalse(contextStub.contains("$events"), contextStub);

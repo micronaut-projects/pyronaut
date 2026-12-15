@@ -909,17 +909,16 @@ final class PythonIdeStubGenerator {
     }
 
     /**
-     * The parenthesised bases of a class stub: {@code Protocol} first for an interface, {@code Generic[...]} for a
-     * generic class with no other base, else nothing.
+     * The parenthesised bases of a class stub: {@code Protocol} last for an interface, after the protocols it extends
+     * (the only order Python can linearize), {@code Generic[...]} for a generic class with no other base, else nothing.
      */
     private static String classBaseList(ClassModel model,
                                         java.lang.classfile.ClassSignature classSignature,
                                         Map<String, String> classTypeVariables) {
-        List<String> bases = new ArrayList<>();
+        List<String> bases = new ArrayList<>(classBases(model, classSignature, classTypeVariables));
         if (model.flags().has(AccessFlag.INTERFACE)) {
             bases.add(classTypeVariables.isEmpty() ? "Protocol" : "Protocol[" + String.join(", ", classTypeVariables.values()) + "]");
         }
-        bases.addAll(classBases(model, classSignature, classTypeVariables));
         if (bases.isEmpty() && !classTypeVariables.isEmpty()) {
             bases.add("Generic[" + String.join(", ", classTypeVariables.values()) + "]");
         }
@@ -1145,9 +1144,11 @@ final class PythonIdeStubGenerator {
             if (superclass != null && isStubbedBase(superclass.className())) {
                 bases.add(renderSignature(superclass, typeVariables));
             }
+            boolean protocol = model.flags().has(AccessFlag.INTERFACE);
             signature.superinterfaceSignatures().stream()
                 .filter(value -> isStubbedBase(value.className()))
-                .map(value -> renderSignature(value, typeVariables))
+                .map(value -> protocol ? protocolBase(value, typeVariables) : renderSignature(value, typeVariables))
+                .filter(Objects::nonNull)
                 .forEach(bases::add);
         } else {
             model.superclass().map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
@@ -1158,6 +1159,28 @@ final class PythonIdeStubGenerator {
                 .forEach(bases::add);
         }
         return List.copyOf(new LinkedHashSet<>(bases));
+    }
+
+    /**
+     * A base of an interface, whose stub is a {@code Protocol} and so can only extend protocols: a collection is the
+     * {@code collections.abc} protocol it implements ({@code Iterable<String>} is {@code _abc.Iterable[str]}), a
+     * stubbed type is itself, and a builtin that is no protocol ({@code list}, {@code dict}, {@code str}) is none.
+     */
+    private static String protocolBase(Signature.ClassTypeSig base, Map<String, String> typeVariables) {
+        String protocol = switch (base.className()) {
+            case "java/lang/Iterable" -> "_abc.Iterable";
+            case "java/util/Collection", "java/util/List", "java/util/Set" -> "_abc.Collection";
+            default -> BUILTIN_BASES.contains(base.className()) ? null : "";
+        };
+        if (protocol == null) {
+            return null;
+        }
+        if (protocol.isEmpty()) {
+            return renderSignature(base, typeVariables);
+        }
+        return base.typeArgs().isEmpty() ? protocol : protocol + "[" + base.typeArgs().stream()
+            .map(argument -> renderTypeArgument(argument, typeVariables))
+            .collect(Collectors.joining(", ")) + "]";
     }
 
     /**
@@ -1862,9 +1885,6 @@ final class PythonIdeStubGenerator {
                                            Set<ImportRef> imports,
                                            GenericTypeContext genericContext) {
         LinkedHashSet<String> bases = new LinkedHashSet<>();
-        if (type.isInterface()) {
-            bases.add(protocolBase(genericContext));
-        }
         String superType = renderBaseType(type.getGenericSuperclass(), currentModule, symbolRegistry, imports, genericContext);
         if (superType != null && !superType.isBlank()) {
             bases.add(superType);
@@ -1875,7 +1895,8 @@ final class PythonIdeStubGenerator {
                 bases.add(rendered);
             }
         }
-        String genericBase = type.isInterface() ? "" : genericBase(genericContext);
+        // Protocol comes after the protocols an interface extends, the only order Python can linearize
+        String genericBase = type.isInterface() ? protocolBase(genericContext) : genericBase(genericContext);
         if (!genericBase.isEmpty()) {
             bases.add(genericBase);
         }
@@ -2627,6 +2648,11 @@ final class PythonIdeStubGenerator {
         }
         if (hasAnnotations) {
             builder.append("from typing_extensions import TypeVar as _TypeVarWithDefault\n");
+        }
+        // the protocols an interface's collection base is (see protocolBase)
+        if (symbols.values().stream().anyMatch(descriptor -> descriptor.renderedStub().contains("(_abc.")
+            || descriptor.renderedStub().contains(", _abc."))) {
+            builder.append("import collections.abc as _abc\n");
         }
         if (hasEnums) {
             builder.append("from enum import Enum\n");
