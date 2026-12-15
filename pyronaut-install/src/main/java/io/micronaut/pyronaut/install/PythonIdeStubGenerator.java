@@ -611,6 +611,10 @@ final class PythonIdeStubGenerator {
             );
     }
 
+    /**
+     * The stub of {@code pyronaut.test}, in which every {@code Any} is the typing fallback, spelled as the other stubs
+     * spell it.
+     */
     private static String renderPyronautTestStub() {
         return """
             class MicronautTest:
@@ -653,7 +657,7 @@ final class PythonIdeStubGenerator {
             def create_plugin(*args: Any, **kwargs: Any) -> Any: ...
             def run_pytest(*args: Any, **kwargs: Any) -> Any: ...
             __all__: list[str]
-            """;
+            """.replaceAll("\\bAny\\b", typingAny());
     }
 
     private static Map<String, SymbolRef> buildSymbolRegistry(List<LoadedType> loadedTypes) {
@@ -1128,28 +1132,25 @@ final class PythonIdeStubGenerator {
                                            Map<String, String> typeVariables) {
         List<String> bases = new ArrayList<>();
         if (signature != null) {
-            // a base Python cannot name is left out: as Any it would say nothing, and could repeat
+            // a base the stubs do not define (java.io.Closeable), or Python cannot name, is left out: as Any it would
+            // say nothing, and could repeat
             Signature.ClassTypeSig superclass = signature.superclassSignature();
-            if (superclass != null && !"java/lang/Object".equals(superclass.className())
-                && hasPythonTypeName(superclass.className().replace('/', '.'))) {
+            if (superclass != null && mappedReferenceName(superclass.className().replace('/', '.')) != null) {
                 bases.add(renderSignature(superclass, typeVariables));
             }
             signature.superinterfaceSignatures().stream()
-                .filter(value -> hasPythonTypeName(value.className().replace('/', '.')))
+                .filter(value -> mappedReferenceName(value.className().replace('/', '.')) != null)
                 .map(value -> renderSignature(value, typeVariables))
                 .forEach(bases::add);
         } else {
-            model.superclass().map(entry -> entry.asInternalName())
-                .filter(name -> !"java/lang/Object".equals(name))
-                .map(name -> referenceName(name.replace('/', '.')))
-                .filter(Objects::nonNull)
+            model.superclass().map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .ifPresent(bases::add);
             model.interfaces().stream()
-                .map(entry -> referenceName(entry.asInternalName().replace('/', '.')))
+                .map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .filter(Objects::nonNull)
                 .forEach(bases::add);
         }
-        return List.copyOf(bases);
+        return List.copyOf(new LinkedHashSet<>(bases));
     }
 
     /**

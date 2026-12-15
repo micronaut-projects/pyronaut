@@ -3600,6 +3600,69 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void pyronautTestStubSpellsAnyAsTheOtherStubsDo() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-pyronaut-test-any");
+        // a dependency declares a class named Any, so the stubs spell the typing fallback _typing.Any
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.base.Any", """
+                package io.micronaut.http.base;
+
+                public class Any<T> {
+                    public T inherited() {
+                        return null;
+                    }
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifactWithEntries(repository, "io.micronaut.pyronaut", "micronaut-pyronaut-pytest", "1.0.0", Map.of(
+            "META-INF/GRAALPY-VFS/micronaut-application/src/pyronaut/__init__.py", "",
+            "META-INF/GRAALPY-VFS/micronaut-application/src/pyronaut/test/__init__.py", "from .test import MicronautTest, micronaut_test_fixture\n",
+            "META-INF/GRAALPY-VFS/micronaut-application/src/pyronaut/test/test.py", "class MicronautTest:\n    pass\n"
+        ));
+
+        Path project = tempDir.resolve("project-python-ide-pyronaut-test-any");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "install-test"
+            version = "1.0.0"
+
+            [tool.pyronaut]
+            repositories = ["%s"]
+
+            [tool.pyronaut.core]
+            version = ""
+
+            [tool.pyronaut.platform]
+            version = ""
+
+            [tool.pyronaut.dependencies]
+            runtime = ["com.example:runtime-dep:1.0.0"]
+            build = ["com.example:build-dep:1.0.0"]
+            test = ["io.micronaut.pyronaut:micronaut-pyronaut-pytest:1.0.0"]
+
+            [tool.pyronaut.test-resources]
+            enabled = false
+            """.formatted(repository.toUri()));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String baseStub = Files.readString(stubs.resolve("micronaut/http/base/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(baseStub.contains("class Any(Generic[_Any_T]):"), baseStub);
+        String pyronautTestStub = Files.readString(stubs.resolve("pyronaut/test/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(pyronautTestStub.contains("import typing as _typing\n"), pyronautTestStub);
+        assertFalse(pyronautTestStub.contains("from typing import Any"), pyronautTestStub);
+        assertTrue(pyronautTestStub.contains("    context_builder: _typing.Any\n"), pyronautTestStub);
+        assertTrue(pyronautTestStub.contains("def get_bean(self, key: _typing.Any, *, name: str | None = ...) -> _typing.Any: ..."), pyronautTestStub);
+        assertFalse(pyronautTestStub.matches("(?s).*(?<![.\\w])Any\\b.*"), pyronautTestStub);
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    @Test
     void installCopiesPackagedPythonVfsSourcesIntoIdeStubs() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-vfs-sources");
         writeArtifact(repository, "com.example", "build-dep", "1.0.0");
@@ -4524,7 +4587,8 @@ class PyronautInstallMainTest {
         );
         assertFalse(warningReport.contains("StackOverflowError"));
         assertTrue(contextStub.contains("_LifeCycle_T = TypeVar(\"_LifeCycle_T\""));
-        assertTrue(contextStub.contains("class LifeCycle("));
+        // Closeable and AutoCloseable are not stubbed, so neither is a base, rather than each an Any
+        assertTrue(contextStub.contains("class LifeCycle(Protocol[_LifeCycle_T]):\n"), contextStub);
         assertTrue(contextStub.contains("def start(self) -> _LifeCycle_T:"));
         assertTrue(contextStub.contains("def stop(self) -> _LifeCycle_T:"));
     }
