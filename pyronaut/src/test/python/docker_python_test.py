@@ -177,8 +177,10 @@ class DockerPythonTest(unittest.TestCase):
         bin_dir = work / "bin"
         bin_dir.mkdir(parents=True)
         # a server that accepts every request and never answers: curl waits out its --max-time each time
+        probes = work / "probes"
         curl = bin_dir / "curl"
-        curl.write_text('#!/bin/sh\nwhile [ "$1" != --max-time ]; do shift; done\nsleep "$2"\nexit 28\n',
+        curl.write_text('#!/bin/sh\nwhile [ "$1" != --max-time ]; do shift; done\n'
+                        f'echo "$2" >> \'{probes}\'\nsleep "$2"\nexit 28\n',
                         encoding="utf-8", newline="\n")
         curl.chmod(0o755)
         # an application that never logs its startup and stops when told to
@@ -195,6 +197,10 @@ class DockerPythonTest(unittest.TestCase):
         self.assertIn("no JVM AOT cache", result.stdout)
         # the 3s startup deadline, a probe capped at what is left of it, the second's pause, and the stop
         self.assertLess(elapsed, 15, result.stdout)
+        # the readiness loop probed the server, each time for no longer than what was left of the deadline
+        max_times = [int(value) for value in (probes.read_text(encoding="utf-8").split() if probes.exists() else [])]
+        self.assertTrue(max_times, result.stdout)
+        self.assertTrue(all(1 <= value <= 3 for value in max_times), max_times)
 
     def test_jvm_image_without_aot_cache_when_disabled(self):
         (self.project / "pyproject.toml").write_text(
