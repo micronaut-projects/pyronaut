@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.context.typescript.TypeScriptApplication;
+import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.pyronaut.toolchain.JavaToolchain;
 import io.micronaut.testresources.server.TestResourcesService;
 import org.junit.jupiter.api.AfterEach;
@@ -145,6 +146,31 @@ class MicronautMainBuildTest {
         if (originalOut != null) {
             System.setOut(originalOut);
             System.setErr(originalErr);
+        }
+    }
+
+    @Test
+    void aSyncAfterAVersionOverrideChangedResolvesAgain() throws IOException {
+        String previous = System.getProperty(PyronautHome.PROPERTY);
+        Path home = Files.createDirectories(directory.resolve("home"));
+        Path settings = home.resolve("settings.toml");
+        System.setProperty(PyronautHome.PROPERTY, home.toString());
+        try {
+            Files.writeString(settings, "[maven.version-overrides]\n\"io.micronaut:micronaut-core\" = \"5.3.0\"\n");
+            stamp(List.of("build", "runtime", "development-runtime", "test"));
+            command("sync", "--timings");
+            assertTrue(err().contains("[micronaut] dependencies (as resolved before) in "), this::err);
+
+            // the override changes what is resolved: the class paths of before are not used again
+            Files.writeString(settings, "[maven.version-overrides]\n\"io.micronaut:micronaut-core\" = \"5.3.1\"\n");
+            command("sync", "--timings");
+            assertFalse(err().contains("(as resolved before)"), this::err);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PyronautHome.PROPERTY);
+            } else {
+                System.setProperty(PyronautHome.PROPERTY, previous);
+            }
         }
     }
 
