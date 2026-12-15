@@ -760,7 +760,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        resources.addAll(resourceRoots());
+        resources.addAll(resourceRoots(false));
         // A jar is written when what goes into it changed: the classes, the resources, the class path, and the
         // command that writes it. A build that changed nothing leaves the file as it is, with the time it has.
         List<Path> packagedRoots = new ArrayList<>(resources);
@@ -925,7 +925,7 @@ public final class MicronautMain {
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
         List<Path> runtime = classpath(RUNTIME);
-        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        List<Path> classpath = new ArrayList<>(applicationRoots("main", false));
         classpath.addAll(runtime);
         // what the build plugins of GraalVM add for the libraries of an application: without it Netty is
         // initialized as the image is built, and the build fails on the loggers it then holds
@@ -1242,11 +1242,12 @@ public final class MicronautMain {
 
     // The directories of resources of the application: its own, and after them, where the project has no logging
     // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
-    private List<Path> resourceRoots() throws IOException {
+    private List<Path> resourceRoots(boolean development) throws IOException {
         List<Path> roots = new ArrayList<>(project.resourceRoots());
-        if (project.web() != null && Files.isDirectory(project.webOutput())) {
-            // the bundles of the front end, which the command wrote
-            roots.add(project.webOutput());
+        Path bundles = project.webOutput(development);
+        if (project.web() != null && Files.isDirectory(bundles)) {
+            // the bundles of the front end, which the command wrote: those of a build, or those of the tests
+            roots.add(bundles);
         }
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         if (!configured && Files.isRegularFile(project.classpathFile(RUNTIME)) && classpath(RUNTIME).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
@@ -1334,17 +1335,19 @@ public final class MicronautMain {
         for (boolean server : List.of(true, false)) {
             String name = server ? "server" : "client";
             Path entry = FrontEnd.entry(web, name);
-            Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
-            Path record = project.state().resolve("web-outputs").resolve(name + ".txt");
+            // development mode and the tests write bundles of their own, which a build never packages
+            Path bundles = project.webOutput(development);
+            Path output = bundles.resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            Path record = project.state().resolve(development ? "web-dev-outputs" : "web-outputs").resolve(name + ".txt");
             int status = 0;
             if (entry == null) {
-                FrontEnd.replaceOutputs(project.webOutput(), output, null, record);
+                FrontEnd.replaceOutputs(bundles, output, null, record);
             } else {
                 Path staged = Files.createTempDirectory(Files.createDirectories(project.state().resolve("web-staging")), name + "-");
                 try {
                     status = execute(FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
                     if (status == 0) {
-                        FrontEnd.replaceOutputs(project.webOutput(), output, staged, record);
+                        FrontEnd.replaceOutputs(bundles, output, staged, record);
                     }
                 } finally {
                     deleteRecursively(staged);
@@ -1359,7 +1362,7 @@ public final class MicronautMain {
     }
 
     // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
-    // ends; and the compiler of the project, which checks the pages again as they change, where the front end has a
+    // ends, into the bundles of development mode, which a build never packages; and the compiler of the project, which checks the pages again as they change, where the front end has a
     // configuration of it: esbuild bundles a page whatever its types say
     private List<Process> watchFrontEnd() throws IOException {
         List<Process> bundlers = new ArrayList<>();
@@ -1376,7 +1379,7 @@ public final class MicronautMain {
         for (boolean server : List.of(true, false)) {
             Path entry = FrontEnd.entry(web, server ? "server" : "client");
             if (entry != null) {
-                Path output = project.webOutput().resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                Path output = project.webOutput(true).resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
                 Process bundler = process(FrontEnd.bundle(project.esbuild(), entry, output, server, true, true)).inheritIO().start();
                 Runtime.getRuntime().addShutdownHook(new Thread(bundler::destroy, "micronaut-bundler"));
                 bundlers.add(bundler);
@@ -1507,7 +1510,7 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
-        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        List<Path> classpath = new ArrayList<>(applicationRoots("main", false));
         classpath.addAll(classpath(RUNTIME));
         classpath.addAll(inspector(classpath));
         List<String> command = java(classpath);
@@ -1834,7 +1837,8 @@ public final class MicronautMain {
         // what the application runs with, and what its tests have beside: their resources, before those of the
         // application as for the tests that run in it, and the client of the test resources
         List<Path> classpath = new ArrayList<>(project.testResourceRoots());
-        classpath.addAll(applicationRoots("main"));
+        // with the bundles the tests wrote of the pages
+        classpath.addAll(applicationRoots("main", true));
         classpath.addAll(classpath("test"));
         classpath.addAll(inspector(classpath));
         List<String> command = java(classpath);
@@ -1970,9 +1974,9 @@ public final class MicronautMain {
         reloadable.add(project.classes("dev"));
         List<Path> resources = new ArrayList<>(project.resourceRoots());
         if (project.web() != null) {
-            // the bundles of the front end, which the command wrote and writes again as the pages change: made where
-            // the first bundle failed, so that the application has the bundle once the page is fixed
-            resources.add(Files.createDirectories(project.webOutput()));
+            // the bundles of the front end in development mode, which the command wrote and writes again as the pages
+            // change: made where the first bundle failed, so that the application has the bundle once the page is fixed
+            resources.add(Files.createDirectories(project.webOutput(true)));
         }
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
@@ -2801,14 +2805,15 @@ public final class MicronautMain {
         return state.toString();
     }
 
-    // The directories of the application on its class path: its classes, its npm packages, its resources
-    private List<Path> applicationRoots(String kind) throws IOException {
+    // The directories of the application on its class path: its classes, its npm packages, its resources, with the
+    // bundles of the front end of a build, or of development mode and the tests
+    private List<Path> applicationRoots(String kind, boolean development) throws IOException {
         List<Path> roots = new ArrayList<>();
         roots.add(project.classes(kind));
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        roots.addAll(resourceRoots());
+        roots.addAll(resourceRoots(development));
         return roots;
     }
 

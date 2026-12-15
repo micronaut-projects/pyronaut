@@ -633,11 +633,20 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
-     * @return the directory the bundles of the front end are written to, which is one of the resources of the
-     *     application where the project has a front end
+     * @return the directory the bundles of the front end are written to for a build, which is one of the resources
+     *     of the application where the project has a front end
      */
     Path webOutput() {
-        return state().resolve("web");
+        return webOutput(false);
+    }
+
+    /**
+     * @param development whether the bundles are those of development mode and the tests, which a build never
+     *     packages: esbuild of development mode writes them again while a build may run
+     * @return the directory the bundles of the front end are written to
+     */
+    Path webOutput(boolean development) {
+        return state().resolve(development ? "web-dev" : "web");
     }
 
     /**

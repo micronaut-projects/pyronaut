@@ -497,7 +497,7 @@ class MicronautMainBuildTest {
         // same, which has the bundle once the page is fixed and esbuild writes it
         Files.writeString(web.resolve("esbuild-fails"), "");
         assertNotEquals(0, command("dev"));
-        Path bundles = project.resolve(".micronaut/web");
+        Path bundles = project.resolve(".micronaut/web-dev");
         assertFalse(Files.exists(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
         assertTrue(Files.isDirectory(bundles));
         assertTrue(Files.readString(project.resolve(".micronaut/dev/resources-other.argfile")).contains(bundles.toString()), this::err);
@@ -508,9 +508,11 @@ class MicronautMainBuildTest {
         assertTrue(err().contains("[micronaut] The front end does not compile"), this::err);
         // the client was missing, so the sources were compiled first and what they were is noted
         assertTrue(Files.readString(inputs).contains(project.resolve("src/main.ts").toString()));
-        List<String> browser = Files.readAllLines(project.resolve(".micronaut/web").resolve(FrontEnd.BROWSER_BUNDLE));
+        List<String> browser = Files.readAllLines(bundles.resolve(FrontEnd.BROWSER_BUNDLE));
         assertTrue(browser.containsAll(List.of("--define:process.env.NODE_ENV=\"development\"", "--sourcemap=inline")), browser::toString);
         assertFalse(browser.contains("--minify"), browser::toString);
+        // nor are they the bundles a build packages
+        assertFalse(Files.exists(project.resolve(".micronaut/web").resolve(FrontEnd.BROWSER_BUNDLE)));
     }
 
     @Test
@@ -538,11 +540,15 @@ class MicronautMainBuildTest {
         assertTrue(run.contains("\"url\":null"), run);
         assertFalse(Files.exists(project.resolve("listened.txt")));
 
-        // a test of a page that calls the application has it started in its test environment, and is told where
+        // a test of a page that calls the application has it started in its test environment, and is told where; the
+        // application serves the bundles the tests wrote, not those of a build
+        Files.writeString(web.resolve("client.tsx"), "");
         assertEquals(0, command("test", "web/Shelf.integration.test.tsx"), this::err);
         run = Files.readString(ran);
         assertTrue(run.contains("\"url\":\"http://localhost:"), run);
         assertEquals("test", Files.readString(project.resolve("listened.txt")));
+        String served = Files.readString(project.resolve("bundle-served.txt"));
+        assertTrue(served.endsWith(".micronaut/web-dev/" + FrontEnd.BROWSER_BUNDLE), served);
         assertTrue(err().contains("[micronaut] Starting the application for the tests of the pages, which logs to "
             + Path.of(".micronaut", "test", "pages-application-" + ProcessHandle.current().pid(), "application.log")), this::err);
 

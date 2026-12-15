@@ -61,6 +61,11 @@ public final class TypeScriptApplication {
         // and a system property the project names for the application, where it names one
         String marker = System.getProperty("shop.marker");
         Files.writeString(Path.of("listened.txt"), System.getProperty("micronaut.environments", "") + (marker == null ? "" : "\n" + marker));
+        // and what it serves of the bundle of the browser, where its class path has one
+        var bundle = TypeScriptApplication.class.getClassLoader().getResource("static/client.js");
+        if (bundle != null) {
+            Files.writeString(Path.of("bundle-served.txt"), bundle.toString());
+        }
         try (ServerSocket server = new ServerSocket(Math.max(0, Integer.parseInt(port)))) {
             String addressFile = System.getProperty("micronaut.typescript.server-address-file");
             if (addressFile != null) {
