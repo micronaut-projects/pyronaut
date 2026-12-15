@@ -49,9 +49,9 @@ import java.util.zip.ZipInputStream;
  * library whose own configuration the repository says it replaces they leave that configuration out. Netty is
  * one: its jars ask for all of Netty to be initialized as the image is built, which stores its loggers in the image
  * and fails the build where the logging library is initialized as the application runs. What builds an executable
- * without those plugins selects the same here, and leaves out either what those plugins do
- * ({@link Selection#exclusions}) or, as the native build of Pyronaut does, which restates the options of Micronaut
- * itself, the configuration of every library that was selected ({@link #exclusions}).</p>
+ * without those plugins selects the same here, and leaves out what those plugins do: the configuration of each
+ * library whose metadata replaces it, by module ({@link Selection#exclusions}) or, as the native build of Pyronaut
+ * does, by the version of each jar an image has ({@link #overridingArtifacts}).</p>
  */
 public final class ReachabilityMetadata {
 
@@ -276,13 +276,60 @@ public final class ReachabilityMetadata {
     }
 
     /**
-     * The options that leave out the configuration a jar has of its own, for each jar of a class path that is of
-     * one of the modules named.
+     * The artifacts of the class path of an image whose own version selects metadata that replaces the configuration
+     * their jar has, as the build plugins of GraalVM decide it: an entry marked to override, and only one whose
+     * directory {@code native-image} is given. A version of a module that the class path does not have selects
+     * nothing, and metadata that adds to the configuration of a jar keeps it, as it keeps the options of the
+     * Oracle JDBC driver.
      *
-     * @param modules   the modules whose jars have their configuration left out, each as {@code group:artifact}
+     * @param extracted the directory an archive of the repository was extracted into
+     * @param selection what was selected for the libraries of the application
+     * @param classpath the class path of the image
+     * @param artifact  gives the artifact of an entry of the class path as {@code group:artifact:version}, or
+     *                  {@code null} for one that is no artifact
+     * @return the artifacts, each as {@code group:artifact:version}
+     * @throws IOException if the repository cannot be read
+     */
+    public static Set<String> overridingArtifacts(Path extracted, Selection selection, List<Path> classpath,
+                                                  Function<Path, String> artifact) throws IOException {
+        Path repositoryRoot = repositoryRoot(extracted);
+        GraalVMReachabilityMetadataRepository repository = new FileSystemRepository(repositoryRoot);
+        Set<String> seen = new LinkedHashSet<>();
+        Set<String> overriding = new LinkedHashSet<>();
+        for (Path entry : classpath) {
+            String gav = artifact.apply(entry);
+            if (gav == null || !selection.modules().contains(gav.substring(0, gav.lastIndexOf(':'))) || !seen.add(gav)) {
+                continue;
+            }
+            String configVersion = configVersion(repository, repositoryRoot, gav);
+            Set<DirectoryConfiguration> found = repository.findConfigurationsFor(query -> {
+                if (configVersion == null) {
+                    query.forArtifacts(gav);
+                } else {
+                    query.forArtifact(forced -> {
+                        forced.gav(gav);
+                        forced.forceConfigVersion(configVersion);
+                    });
+                }
+                query.useLatestConfigWhenVersionIsUntested();
+            });
+            if (found.stream().anyMatch(configuration -> configuration.isOverride()
+                && selection.directories().contains(configuration.getDirectory().toAbsolutePath().normalize()))) {
+                overriding.add(gav);
+            }
+        }
+        return Set.copyOf(overriding);
+    }
+
+    /**
+     * The options that leave out the configuration a jar has of its own, for each jar of a class path that is of
+     * one of the modules, or artifacts, named.
+     *
+     * @param modules   the modules whose jars have their configuration left out, each as {@code group:artifact}, or
+     *                  the artifacts, each as {@code group:artifact:version}
      * @param classpath the class path of the application
-     * @param module    gives the module of an entry of the class path as {@code group:artifact}, or {@code null}
-     *                  for one that is no artifact
+     * @param module    gives the module, or the artifact, of an entry of the class path as {@code modules} names
+     *                  them, or {@code null} for one that is no artifact
      * @return the options of {@code native-image}
      */
     public static List<String> exclusions(Set<String> modules, List<Path> classpath, Function<Path, String> module) {
