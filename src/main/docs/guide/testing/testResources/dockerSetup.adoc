@@ -27,7 +27,26 @@ pyronaut test
 ----
 
 Make sure the runtime has enough memory and disk space for the images used by your test resources modules.
-The first run may pull images and take longer than later runs.
+
+[[testResourcesImagePulls]]
+== Image pulls on the first run
+
+The first test or request that needs a container waits while the server pulls its image, and the launchers report
+`Pulling docker image:` while it does. Database images range from a few hundred megabytes to several gigabytes:
+Oracle Database Free is about 6 GB, against a few hundred megabytes for PostgreSQL, MySQL or MariaDB. The application
+waits up to `client-timeout` seconds for the server, 600 by default; raise it under `[tool.pyronaut.test-resources]`
+on a slow connection.
+
+To keep a CI job or a first test run from waiting, pull the images ahead of time. Run the tests once with the server
+log at debug level, or look for the `Pulling docker image:` lines, to find the images your modules use, then pull them
+in an earlier step or bake them into the CI image:
+
+[source,bash]
+----
+docker pull postgres:17-alpine
+----
+
+A CI cache of the Docker image store, where the CI service supports one, saves the download on later runs.
 
 == Linux
 
