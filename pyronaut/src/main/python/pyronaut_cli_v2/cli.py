@@ -11,6 +11,7 @@ import importlib.util
 import json
 import shlex
 import shutil
+import string
 import signal
 import subprocess
 import sys
@@ -30,7 +31,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath
 from types import ModuleType
-from typing import Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Protocol, Sequence
 
 from .progress import PROGRESS_EPOCH_ENV as _PROGRESS_EPOCH_ENV
 from .progress import LaunchIndicator as _LaunchIndicator
@@ -231,7 +232,14 @@ RunnerWithEnv = Callable[[list[str], dict[str, str] | None], int]
 
 
 class ManagedProcess(Protocol):
+    @property
+    def pid(self) -> int:
+        ...
+
     def poll(self) -> int | None:
+        ...
+
+    def send_signal(self, signal_number: int) -> None:
         ...
 
     def terminate(self) -> None:
@@ -294,7 +302,7 @@ def main() -> None:
         with _sigterm_as_keyboard_interrupt():
             code = run(sys.argv[1:])
     except KeyboardInterrupt:
-        if _terminating_signal is None:
+        if _terminating_signal is None and sys.platform != "win32":
             raise
         code = 130
     if _terminating_signal is not None and code == 130:
@@ -367,7 +375,7 @@ def run(
             _print_setup_usage()
             return SUCCESS
         if not _is_supported_platform(current_platform):
-            print("Pyronaut CLI v2 phase 1 supports macOS and Linux only.", file=sys.stderr)
+            print("Pyronaut CLI v2 supports macOS, Linux, and Windows x86_64 only.", file=sys.stderr)
             return PLATFORM_UNSUPPORTED
         return _run_setup(setup_args, execute)
 
@@ -377,7 +385,7 @@ def run(
             _print_update_usage()
             return SUCCESS
         if not _is_supported_platform(current_platform):
-            print("Pyronaut CLI v2 phase 1 supports macOS and Linux only.", file=sys.stderr)
+            print("Pyronaut CLI v2 supports macOS, Linux, and Windows x86_64 only.", file=sys.stderr)
             return PLATFORM_UNSUPPORTED
         return _run_update(update_args, execute)
 
@@ -578,8 +586,7 @@ def run(
 
     if not _is_supported_project_platform(current_platform):
         print(
-            "Pyronaut CLI v2 phase 1 supports macOS and Linux; Windows project commands require "
-            "PYRONAUT_DEV_NATIVE_EXECUTABLE.",
+            f"Pyronaut CLI v2 does not support project commands on {current_platform}.",
             file=sys.stderr,
         )
         return PLATFORM_UNSUPPORTED
@@ -683,6 +690,7 @@ def run(
             )
             if install_code != SUCCESS:
                 return install_code
+            _warn_native_extensions_without_native_access(Path(project_dir).resolve(), command, forwarded_args)
         disable_test_resources_requested = _extract_flag(forwarded_args, "--disable-test-resources")
         test_resources_enabled = (
             not disable_test_resources_requested
@@ -1226,6 +1234,77 @@ def _is_launcher_script(executable_path: str) -> bool:
         return False
 
 
+def _is_java_subprocess(process: ManagedProcess) -> bool:
+    args = getattr(process, "args", None)
+    if isinstance(args, (list, tuple)) and args and isinstance(args[0], str):
+        first = args[0]
+    elif isinstance(args, str) and args.strip():
+        stripped = args.lstrip()
+        if stripped.startswith('"'):
+            end = stripped.find('"', 1)
+            first = stripped[1:end] if end > 1 else stripped[1:]
+        else:
+            first = stripped.split(None, 1)[0]
+    else:
+        return False
+    return PureWindowsPath(first).name.lower() in {"java", "java.exe", "javaw", "javaw.exe"}
+
+
+def _stop_windows_process_tree(process: ManagedProcess) -> bool:
+    pid = getattr(process, "pid", None)
+    if pid is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+            return True
+        except (OSError, TimeoutError, subprocess.TimeoutExpired):
+            process.kill()
+            try:
+                process.wait(timeout=5)
+                return True
+            except (OSError, TimeoutError, subprocess.TimeoutExpired):
+                return False
+
+    # HotSpot JVMs treat CTRL_BREAK_EVENT as SIGQUIT and print a full thread dump
+    # without exiting; terminate the process tree directly for java.exe children.
+    if not _is_java_subprocess(process):
+        control_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if control_break is not None:
+            try:
+                process.send_signal(control_break)
+            except (OSError, ValueError, AttributeError):
+                process.terminate()
+        else:
+            process.terminate()
+        try:
+            process.wait(timeout=3)
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+        if process.poll() is not None:
+            return True
+
+    try:
+        result = subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        process.kill()
+        try:
+            process.wait(timeout=5)
+            return False
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            return False
+    if process.poll() is None:
+        try:
+            process.wait(timeout=5)
+        except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            return False
+    return result.returncode == 0
+
+
 def _run_direct_source(
     command: str,
     args: Sequence[str],
@@ -1370,6 +1449,19 @@ def _sigterm_as_keyboard_interrupt() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def _suppress_sigint() -> Iterator[None]:
+    """Ignore duplicate SIGINT signals while an interrupted shutdown is already running."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGINT"):
+        yield
+        return
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def _stop_direct_source_test_resources_server(
@@ -2203,10 +2295,7 @@ def _read_external_layout(project_dir: Path) -> dict[str, list[str]] | None:
     if not layout_file.exists():
         return None
     result: dict[str, list[str]] = {}
-    for line in layout_file.read_text(encoding="utf-8").splitlines():
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
+    for key, value in _parse_java_properties(layout_file.read_text(encoding="utf-8")).items():
         if key == "kind":
             continue
         result[key] = [str(Path(entry).expanduser().resolve()) for entry in value.split(os.pathsep) if entry]
@@ -3421,7 +3510,7 @@ def _run_build(
                     return PRECONDITION_FAILED
                 output_dir = project_dir / "__pyronaut__" / "native"
                 output_dir.mkdir(parents=True, exist_ok=True)
-                output_binary = output_dir / project_name
+                output_binary = output_dir / (f"{project_name}.exe" if sys.platform == "win32" else project_name)
                 configured_base = None
                 if packaging_format == "wheel-crema" and selected_native_base is not None and not default_native_base:
                     configured_base = selected_native_base
@@ -3609,7 +3698,10 @@ def _run_showing_output_on_failure(runner: RunnerWithEnv, command_line: list[str
     if runner is not _run_subprocess:
         return runner(command_line, env)
     try:
-        completed = subprocess.run(command_line, check=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        launch_command, options = _windows_launch(command_line, env)
+        completed = subprocess.run(
+            launch_command, check=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options
+        )
     except KeyboardInterrupt:
         return 130
     except OSError as exception:
@@ -3700,8 +3792,9 @@ def _run_pip_install(runner: RunnerWithEnv, command_line: list[str], env: dict[s
     output: list[str] = []
     base_label = step.label
     try:
+        launch_command, options = _windows_launch(command_line, env)
         process = subprocess.Popen(
-            command_line, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            launch_command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **options
         )
     except OSError as exception:
         print(f"Failed executing delegated command: {exception}", file=sys.stderr)
@@ -3905,7 +3998,7 @@ def _prepare_build_wheel_staging(
         _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
 
     if mode == "native":
-        binary_name = project_name
+        binary_name = f"{project_name}.exe" if sys.platform == "win32" else project_name
         binary_path = project_dir / "__pyronaut__" / "native" / binary_name
         if not binary_path.exists():
             raise RuntimeError(f"Missing native binary for packaging: {binary_path}")
@@ -4066,10 +4159,10 @@ def _stage_manifest_artifacts(
             staged.parent.mkdir(parents=True, exist_ok=True)
             if resolved != staged.resolve():
                 shutil.copy2(resolved, staged)
-            rewritten.append(str(Path("__pyronaut__") / "m2-repository" / artifact_relative))
+            rewritten.append((Path("__pyronaut__") / "m2-repository" / artifact_relative).as_posix())
             continue
         with contextlib.suppress(ValueError):
-            rewritten.append(str(resolved.relative_to(project_root)))
+            rewritten.append(resolved.relative_to(project_root).as_posix())
             continue
         rewritten.append(entry)
     target.write_text("".join(f"{entry}\n" for entry in rewritten), encoding="utf-8")
@@ -4947,9 +5040,9 @@ def _stage_python_runner_runtime_dependencies(
             continue
         target = pyronaut_dir / "m2-repository" / jar.name
         shutil.copy2(jar, target)
-        relative = Path("__pyronaut__") / "m2-repository" / jar.name
-        if str(relative) not in entries:
-            entries.append(str(relative))
+        relative = (Path("__pyronaut__") / "m2-repository" / jar.name).as_posix()
+        if relative not in entries:
+            entries.append(relative)
     manifest.write_text("".join(f"{entry}\n" for entry in entries), encoding="utf-8")
 
 
@@ -4966,9 +5059,9 @@ def _stage_runner_runtime_dependencies(pyronaut_dir: Path, runner: str) -> None:
         target = pyronaut_dir / "m2-repository" / jar.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(jar, target)
-        relative = Path("__pyronaut__") / "m2-repository" / jar.name
-        if str(relative) not in entries:
-            entries.append(str(relative))
+        relative = (Path("__pyronaut__") / "m2-repository" / jar.name).as_posix()
+        if relative not in entries:
+            entries.append(relative)
     manifest.write_text("".join(f"{entry}\n" for entry in entries), encoding="utf-8")
 
 
@@ -5841,14 +5934,10 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
         # External Maven/Gradle builds may configure non-standard resource roots.
         # The install layout is the authoritative list used by processing and
         # validation, so include those roots in the dev restart snapshot too.
-        layout_file = project_dir / "__pyronaut__" / "project-layout.properties"
+        layout_file = _pyronaut_output_dir(project_dir) / "project-layout.properties"
         if layout_file.is_file():
-            values: dict[str, str] = {}
             try:
-                for line in layout_file.read_text(encoding="utf-8").splitlines():
-                    if "=" in line and not line.lstrip().startswith("#"):
-                        key, value = line.split("=", 1)
-                        values[key.strip()] = value.strip()
+                values = _parse_java_properties(layout_file.read_text(encoding="utf-8"))
                 main = values.get("mainResources")
                 test = values.get("testResources")
                 if main or test:
@@ -6148,23 +6237,7 @@ def _resolve_test_resources_logs_dir(project_dir: Path, settings_file: Path) -> 
 def _parse_properties_file(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
-    parsed: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        parsed[key.strip()] = _unescape_properties_value(value.strip())
-    return parsed
-
-
-def _unescape_properties_value(value: str) -> str:
-    return (
-        value.replace("\\:", ":")
-        .replace("\\=", "=")
-        .replace("\\ ", " ")
-        .replace("\\\\", "\\")
-    )
+    return _parse_java_properties(path.read_text(encoding="iso-8859-1"))
 
 
 def _test_resources_client_env_from_settings(path: Path) -> dict[str, str] | None:
@@ -6230,7 +6303,7 @@ def _virtualenv_bin(venv_dir: Path) -> Path:
 
 
 def _resolve_virtualenv_python(venv_bin: Path) -> Path | None:
-    for name in ("python.exe", "python3.exe", "python", "python3"):
+    for name in ("python.exe", "python3.exe", "python.bat", "python3.bat", "python", "python3"):
         candidate = venv_bin / name
         if candidate.is_file():
             return candidate
@@ -6748,6 +6821,7 @@ def _run_test_cycle(
         no_install=no_install,
         processor_args=processor_args,
         install_checked=install_checked,
+        delegated_args=delegated_args,
     )
     if prepare_code != SUCCESS:
         return prepare_code, test_resources_env_overrides
@@ -6781,6 +6855,7 @@ def _prepare_test_cycle(
     no_install: bool = False,
     processor_args: Sequence[str] = (),
     install_checked: bool = False,
+    delegated_args: Sequence[str] = (),
 ) -> tuple[int, dict[str, str] | None]:
     """
     What a test run needs before its tests run: the processing of the project
@@ -6802,6 +6877,7 @@ def _prepare_test_cycle(
         )
         if preflight_code != SUCCESS:
             return preflight_code, test_resources_env_overrides
+        _warn_native_extensions_once(project_dir.resolve(), "test", delegated_args, test_resources_env_overrides)
     else:
         if not install_checked:
             install_code = _ensure_install_current(
@@ -6816,6 +6892,8 @@ def _prepare_test_cycle(
             )
             if install_code != SUCCESS:
                 return install_code, test_resources_env_overrides
+        # also when the caller checked the install, which a continuous or in-process session does for its first cycle
+        _warn_native_extensions_once(project_dir.resolve(), "test", delegated_args, test_resources_env_overrides)
         # The validator reads the configuration metadata processing generates:
         # validating first checks the configuration against the previous pass.
         preflight_code = _run_preflight(
@@ -7150,6 +7228,7 @@ def _run_tests_in_process(
         no_install=no_install,
         processor_args=processor_args,
         install_checked=install_checked,
+        delegated_args=delegated_args,
     )
     if prepare_code != SUCCESS:
         return prepare_code
@@ -7395,6 +7474,29 @@ def _continuous_input_context() -> Iterable[tuple[Callable[[float | None], str |
     stream = sys.stdin
     if not hasattr(stream, "isatty") or not stream.isatty() or not hasattr(stream, "fileno"):
         yield (lambda _timeout=None: None, False)
+        return
+
+    if sys.platform == "win32":
+        try:
+            import msvcrt
+        except ImportError:
+            yield (lambda _timeout=None: None, False)
+            return
+
+        def read_key(timeout: float | None = None) -> str | None:
+            deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+            while True:
+                if msvcrt.kbhit():
+                    key = msvcrt.getwch()
+                    if key in ("\x00", "\xe0") and msvcrt.kbhit():
+                        msvcrt.getwch()
+                        continue
+                    return "\n" if key == "\r" else key
+                if deadline is not None and time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.02)
+
+        yield read_key, True
         return
 
     try:
@@ -7658,36 +7760,49 @@ def _forward_terminating_signal(process: ManagedProcess) -> bool:
 
 
 def _stop_managed_process(process: ManagedProcess, *, interrupted: bool = False) -> bool:
-    training = isinstance(process, _aot_cache.ManagedProcess)
-    terminated = interrupted and _forward_terminating_signal(process)
-    if terminated and not training:
-        # The child now has the SIGTERM; give a launcher time to stop the
-        # application and the processes it started itself.
+    with _suppress_sigint() if interrupted else contextlib.nullcontext():
+        training = isinstance(process, _aot_cache.ManagedProcess)
+        if sys.platform == "win32":
+            if training and interrupted:
+                # A training JVM runs in the console group so Ctrl-C reaches
+                # it directly; give it time to write its AOT configuration.
+                try:
+                    process.wait(timeout=process.stop_timeout)
+                    return True
+                except Exception:
+                    process.abandon()
+            elif training:
+                process.abandon()
+            return _stop_windows_process_tree(process)
+        terminated = interrupted and _forward_terminating_signal(process)
+        if terminated and not training:
+            # The child now has the SIGTERM; give a launcher time to stop the
+            # application and the processes it started itself.
+            try:
+                process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+                return True
+            except Exception:
+                pass
+        if training and interrupted:
+            # The child got the same Ctrl-C (SIGINT, or the console event on
+            # Windows). Let a JVM training an AOT cache finish writing its
+            # configuration as it exits before terminating it.
+            try:
+                process.wait(timeout=process.stop_timeout)
+                return True
+            except Exception:
+                pass
         try:
-            process.wait(timeout=_SIGTERM_STOP_TIMEOUT_SECONDS)
+            process.terminate()
+            process.wait(timeout=process.stop_timeout if training else 3)
             return True
         except Exception:
-            pass
-    if training and interrupted:
-        # The child got the same Ctrl-C (SIGINT, or the console event on
-        # Windows). Let a JVM training an AOT cache finish writing its
-        # configuration as it exits before terminating it.
-        try:
-            process.wait(timeout=process.stop_timeout)
-            return True
-        except Exception:
-            pass
-    try:
-        process.terminate()
-        process.wait(timeout=process.stop_timeout if training else 3)
-        return True
-    except Exception:
-        try:
-            process.kill()
-            process.wait(timeout=5)
-            return True
-        except Exception:
-            return False
+            try:
+                process.kill()
+                process.wait(timeout=5)
+                return True
+            except Exception:
+                return False
 
 
 DEV_RELOAD_PROPERTY = "pyronaut.dev.reload"
@@ -8068,7 +8183,7 @@ def _processor_option_inputs(project_dir: Path) -> list[tuple[str, int, int]]:
     if properties_file.is_file():
         try:
             values.update(_parse_java_properties(properties_file.read_text(encoding="latin-1")))
-        except OSError:
+        except (OSError, ValueError):
             entries.append(_file_stamp(project_dir, properties_file))
     for name in ("application.yml", "application.yaml"):
         # YAML is not parsed here: any edit needs a new process
@@ -8132,13 +8247,14 @@ def _unescape_java_property(value: str) -> str:
             position += 1
             continue
         escaped = value[position + 1]
-        if escaped == "u" and position + 6 <= len(value):
-            try:
-                result.append(chr(int(value[position + 2:position + 6], 16)))
-                position += 6
-                continue
-            except ValueError:
-                pass
+        if escaped == "u":
+            # java.util.Properties rejects anything but four hex digits after \u
+            digits = value[position + 2:position + 6]
+            if len(digits) != 4 or any(digit not in string.hexdigits for digit in digits):
+                raise ValueError(f"malformed \\uxxxx escape \\u{digits}")
+            result.append(chr(int(digits, 16)))
+            position += 6
+            continue
         result.append(_JAVA_PROPERTY_ESCAPES.get(escaped, escaped))
         position += 2
     return "".join(result)
@@ -8340,6 +8456,10 @@ def _spawn_subprocess(command_line: list[str], env: dict[str, str] | None = None
     launch = _launch_indicator(command_line)
     try:
         command_line, options = _windows_launch(command_line, env)
+        if sys.platform == "win32" and (aot.training is None or options.get("shell")):
+            create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if create_new_group:
+                options["creationflags"] = options.get("creationflags", 0) | create_new_group
         process = subprocess.Popen(command_line, env=launch.environment(env), pass_fds=launch.pass_fds, **options)
     except OSError:
         launch.abandon()
@@ -8651,21 +8771,29 @@ def _find_matching_home(root: Path, toolchain: _ToolchainSpec) -> Path | None:
 
 
 def _normalize_extracted_home(path: Path) -> Path | None:
-    if (path / "bin" / "java").exists():
-        return path
-
-    contents_home = path / "Contents" / "Home"
-    if (contents_home / "bin" / "java").exists():
-        return contents_home
-
-    candidates = [p for p in path.iterdir() if p.is_dir()] if path.exists() else []
-    for candidate in candidates:
-        if (candidate / "bin" / "java").exists():
+    pending = [(path, 0)]
+    while pending:
+        candidate, depth = pending.pop()
+        if _graalvm_bin_executable(candidate, "java").is_file():
             return candidate
-        nested_contents = candidate / "Contents" / "Home"
-        if (nested_contents / "bin" / "java").exists():
-            return nested_contents
+        contents_home = candidate / "Contents" / "Home"
+        if _graalvm_bin_executable(contents_home, "java").is_file():
+            return contents_home
+        if depth < 2 and candidate.is_dir():
+            try:
+                pending.extend(
+                    (child, depth + 1)
+                    for child in candidate.iterdir()
+                    if child.is_dir() and not child.is_symlink()
+                )
+            except OSError:
+                continue
     return None
+
+
+def _graalvm_bin_executable(java_home: Path, name: str) -> Path:
+    suffix = ".exe" if sys.platform == "win32" else ""
+    return java_home / "bin" / f"{name}{suffix}"
 
 
 def _is_compatible_graalvm_home(java_home: Path) -> bool:
@@ -8689,8 +8817,8 @@ def _matches_requested_graalvm_home(java_home: Path, toolchain: _ToolchainSpec, 
 
 
 def _read_graalvm_metadata(java_home: Path) -> _GraalVmMetadata | None:
-    java_bin = java_home / "bin" / "java"
-    if not java_bin.exists():
+    java_bin = _graalvm_bin_executable(java_home, "java")
+    if not java_bin.is_file():
         return None
     try:
         completed = subprocess.run(
@@ -9343,23 +9471,31 @@ def _native_image_platform(
     machine_name: str | None = None,
 ) -> tuple[str, str]:
     current_platform = (platform_name or sys.platform).lower()
+    platform_arch = None
+    if current_platform in {"windows-amd64", "windows-x86_64"}:
+        platform_arch = current_platform.rsplit("-", 1)[1]
+        current_platform = "windows"
     if current_platform.startswith("linux"):
         os_segment = "linux"
     elif current_platform == "darwin":
         os_segment = "macos"
+    elif current_platform in {"win32", "windows"}:
+        os_segment = "windows"
     else:
         raise RuntimeError(
             f"Native Pyronaut images are not available for platform '{platform_name or sys.platform}'. "
-            "Supported platforms are Linux and macOS."
+            "Supported platforms are Linux, macOS, and Windows x86_64."
         )
 
-    machine = (machine_name or platform.machine()).lower()
+    machine = (machine_name or platform_arch or platform.machine()).lower()
     if machine in {"x86_64", "amd64"}:
         arch = "amd64"
     elif machine in {"aarch64", "arm64"}:
         arch = "aarch64"
     else:
         raise RuntimeError(f"Native Pyronaut images are not available for architecture '{machine}'")
+    if os_segment == "windows" and arch != "amd64":
+        raise RuntimeError("Native Pyronaut images are currently available for Windows x86_64 only")
     return os_segment, arch
 
 
@@ -9621,7 +9757,8 @@ def _native_image_cache_path(
     os_segment: str,
     arch: str,
 ) -> Path:
-    return _data_home() / "bin" / version / f"{os_segment}-{arch}" / image_name
+    executable_name = f"{image_name}.exe" if os_segment == "windows" else image_name
+    return _data_home() / "bin" / version / f"{os_segment}-{arch}" / executable_name
 
 
 @contextlib.contextmanager
@@ -9694,7 +9831,7 @@ def _extract_native_image_archive(archive: Path, destination: Path, image_name: 
     try:
         with tarfile.open(archive, "r:gz") as tar:
             members = tar.getmembers()
-            expected_names = {image_name, f"./{image_name}"}
+            expected_names = {destination.name, f"./{destination.name}"}
             executable_members = [member for member in members if member.name in expected_names]
             if len(executable_members) != 1 or not executable_members[0].isreg():
                 raise RuntimeError(
@@ -9722,8 +9859,9 @@ def _extract_native_image_archive(archive: Path, destination: Path, image_name: 
     except (OSError, tarfile.TarError) as exc:
         raise RuntimeError(f"Unable to unpack native image archive: {exc}") from exc
     if not destination.is_file():
-        raise RuntimeError(f"Native image archive did not extract '{image_name}'")
-    destination.chmod(0o755)
+        raise RuntimeError(f"Native image archive did not extract '{destination.name}'")
+    if sys.platform != "win32":
+        destination.chmod(0o755)
 
 
 def _ensure_native_image(
@@ -9789,7 +9927,7 @@ def _ensure_native_image(
                 # redundant chmod can invalidate/retrigger Gatekeeper's
                 # ad-hoc signature validation and adds several seconds to
                 # every delegated native command.
-                if not os.access(executable, os.X_OK):
+                if sys.platform != "win32" and not os.access(executable, os.X_OK):
                     executable.chmod(0o755)
                 return executable
 
@@ -9797,7 +9935,7 @@ def _ensure_native_image(
         with tempfile.TemporaryDirectory(prefix=f".{image_name}-", dir=executable.parent) as temp_dir:
             temp_root = Path(temp_dir)
             archive = temp_root / archive_name
-            extracted = temp_root / "bundle" / image_name
+            extracted = temp_root / "bundle" / executable.name
             try:
                 if github_release:
                     github_asset = _github_release_asset(
@@ -10861,14 +10999,15 @@ def _ensure_micronaut_launch(version: str, *, platform_name: str) -> Path:
 
 def _capture_subprocess(command_line: list[str]) -> tuple[int, str, str]:
     try:
-        completed = subprocess.run(command_line, check=False, capture_output=True, text=True)
+        launch_command, options = _windows_launch(command_line)
+        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, **options)
         return int(completed.returncode), completed.stdout or "", completed.stderr or ""
     except OSError as exc:
         return INTERNAL_ERROR, "", str(exc)
 
 
 def _valid_micronaut_launch(executable: Path, version: str) -> bool:
-    if not executable.is_file() or not os.access(executable, os.X_OK):
+    if not _is_executable_file(executable):
         return False
     exit_code, stdout, _ = _capture_subprocess([str(executable), "--version"])
     if exit_code != SUCCESS:
@@ -10912,7 +11051,8 @@ def _extract_micronaut_launch_archive(archive: Path, destination: Path, executab
                 with source.open(member) as input_file, target.open("wb") as output:
                     shutil.copyfileobj(input_file, output)
             executable = destination / "bin" / executable_name
-            executable.chmod(0o755)
+            if os.name != "nt":
+                executable.chmod(0o755)
     except (OSError, zipfile.BadZipFile) as exc:
         raise RuntimeError(f"Unable to unpack Micronaut Launch archive: {exc}") from exc
 
@@ -11005,6 +11145,12 @@ _JVM_OPTIONS_FILE_PROPERTY = "pyronaut.jvm.options.file"
 _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH = 256
 
 
+def _windows_command_line_utf16_length(command_line: Sequence[str] | str) -> int:
+    """Return the serialized Windows command line length in UTF-16 code units, including NUL."""
+    serialized = command_line if isinstance(command_line, str) else subprocess.list2cmdline(command_line)
+    return len(serialized.encode("utf-16-le", errors="surrogatepass")) // 2 + 1
+
+
 def _windows_launch(command_line: list[str], env: dict[str, str] | None = None) -> tuple[list[str] | str, dict[str, bool]]:
     """Return the command line and Popen options for launching on the current platform."""
     if sys.platform != "win32":
@@ -11012,10 +11158,126 @@ def _windows_launch(command_line: list[str], env: dict[str, str] | None = None) 
     java_launch = _windows_java_launcher(command_line, env)
     if java_launch is not None:
         return java_launch, {}
+    java_command = _windows_java_command_argfile(command_line)
+    if java_command is not None:
+        return java_command, {}
     batch = _uses_windows_batch_shell(command_line)
     limit = _WINDOWS_BATCH_COMMAND_LINE_LIMIT if batch else _WINDOWS_COMMAND_LINE_LIMIT
     command_line = _spill_native_system_properties(command_line, limit)
     return _spill_native_process_args(command_line, limit), ({"shell": True} if batch else {})
+
+
+def _windows_argfile_encoding() -> str:
+    """Return the encoding Java uses for @argfile on the current platform."""
+    if os.name == "nt":
+        import ctypes
+        return f"cp{ctypes.windll.kernel32.GetACP()}"
+    return "utf-8"
+
+
+def _can_encode(text: str, encoding: str) -> bool:
+    try:
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _windows_short_path(path: str) -> str:
+    """Return an existing path's 8.3 short name on Windows when available."""
+    if os.name != "nt" or not path:
+        return path
+    try:
+        if not Path(path).exists():
+            return path
+    except OSError:
+        return path
+    import ctypes
+    length = ctypes.windll.kernel32.GetShortPathNameW(path, None, 0)
+    if length == 0:
+        return path
+    buffer = ctypes.create_unicode_buffer(length)
+    written = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, length)
+    return buffer.value if 0 < written < length else path
+
+
+def _shorten_unencodable_classpath(value: str, encoding: str) -> str:
+    if _can_encode(value, encoding):
+        return value
+    entries = value.split(";")
+    return ";".join(entry if _can_encode(entry, encoding) else _windows_short_path(entry) for entry in entries)
+
+
+def _create_java_args_file(content: str) -> str:
+    """Write a Java @argfile in the platform ANSI code page and schedule cleanup."""
+    encoding = _windows_argfile_encoding()
+    if not _can_encode(content, encoding):
+        encoding = "utf-8"
+    with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
+                                     prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
+        args_file.write(content)
+    # A spawned JVM may not have read the file yet when Popen returns.
+    atexit.register(Path(args_file.name).unlink, missing_ok=True)
+    return args_file.name
+
+
+def _write_java_args_file(entries: Sequence[str]) -> str:
+    """Write quoted Java @argfile entries in the platform ANSI code page."""
+    lines = [
+        '"' + entry.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
+        for entry in entries
+    ]
+    return _create_java_args_file("\n".join(lines) + "\n")
+
+
+def _partition_java_command_args(args: Sequence[str], encoding: str) -> tuple[list[str], list[str], list[str]]:
+    """Split Java arguments into @argfile entries, preserved JVM args, and preserved trailing args."""
+    argfile_entries: list[str] = []
+    preserved_jvm: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("-cp", "-classpath", "--class-path") and index + 1 < len(args):
+            cp_value = _shorten_unencodable_classpath(args[index + 1], encoding)
+            if _can_encode(arg, encoding) and _can_encode(cp_value, encoding):
+                argfile_entries.extend((arg, cp_value))
+            else:
+                preserved_jvm.extend((arg, cp_value))
+            index += 2
+            continue
+        if arg.startswith("-"):
+            if _can_encode(arg, encoding):
+                argfile_entries.append(arg)
+            else:
+                preserved_jvm.append(arg)
+            index += 1
+            continue
+        # Positional main class / module and program arguments must stay in order.
+        tail = list(args[index:])
+        if all(_can_encode(item, encoding) for item in tail):
+            argfile_entries.extend(tail)
+            return argfile_entries, preserved_jvm, []
+        return argfile_entries, preserved_jvm, tail
+    return argfile_entries, preserved_jvm, []
+
+
+def _windows_java_command_argfile(command_line: list[str]) -> list[str] | None:
+    """Spill long direct java.exe command lines into an @argfile on Windows."""
+    if not command_line or _windows_command_line_utf16_length(command_line) <= _WINDOWS_COMMAND_LINE_LIMIT:
+        return None
+    executable = PureWindowsPath(command_line[0]).name.lower()
+    if executable not in {"java", "java.exe", "javaw", "javaw.exe"}:
+        return None
+    encoding = _windows_argfile_encoding()
+    raw_args = command_line[1:]
+    argfile_entries, preserved_jvm, preserved_tail = _partition_java_command_args(raw_args, encoding)
+    if argfile_entries and (preserved_jvm or preserved_tail):
+        placeholder = [command_line[0], *preserved_jvm, f"@{tempfile.gettempdir()}\\pyronaut-java-00000000.args", *preserved_tail]
+        if _windows_command_line_utf16_length(placeholder) <= _WINDOWS_COMMAND_LINE_LIMIT:
+            args_file = _write_java_args_file(argfile_entries)
+            return [command_line[0], *preserved_jvm, f"@{args_file}", *preserved_tail]
+    args_file = _write_java_args_file(raw_args)
+    return [command_line[0], f"@{args_file}"]
 
 
 def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) -> str | None:
@@ -11051,31 +11313,29 @@ def _windows_java_launcher(command_line: list[str], env: dict[str, str] | None) 
             java = _resolve_java_executable(environment)
         except RuntimeError as exc:
             raise FileNotFoundError(str(exc)) from exc
-    entries = classpath.group(1).strip().replace("%APP_HOME%", str(script.parent.parent))
-    quoted = entries.replace("\\", "\\\\").replace('"', '\\"')
-    # Java's Windows launcher reads argument files in the ANSI code page,
-    # including when Python runs in UTF-8 mode.
-    encoding = "utf-8"
-    if os.name == "nt":
-        import ctypes
-        encoding = f"cp{ctypes.windll.kernel32.GetACP()}"
-    with tempfile.NamedTemporaryFile(mode="w", encoding=encoding, newline="\n",
-                                     prefix="pyronaut-java-", suffix=".args", delete=False) as args_file:
-        args_file.write(f'-classpath\n"{quoted}"\n')
-    # A spawned JVM may not have read the file yet when Popen returns.
-    atexit.register(Path(args_file.name).unlink, missing_ok=True)
+    encoding = _windows_argfile_encoding()
+    entries = _shorten_unencodable_classpath(
+        classpath.group(1).strip().replace("%APP_HOME%", str(script.parent.parent)),
+        encoding,
+    )
     # Pass the option strings unchanged to Windows' Java launcher, not through shlex/cmd.exe.
     # JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS are still read by Java from the child's environment.
     options = " ".join(value for value in (
         defaults.group(1), environment.get("JAVA_OPTS", ""), environment.get(invocation.group(1), ""),
     ) if value)
-    arguments = subprocess.list2cmdline([f"@{args_file.name}", invocation.group(2), *command_line[1:]])
+    if _windows_command_line_utf16_length(command_line[1:]) >= _WINDOWS_COMMAND_LINE_LIMIT // 2:
+        args_file = _write_java_args_file(["-classpath", entries, invocation.group(2), *command_line[1:]])
+        arguments = subprocess.list2cmdline([f"@{args_file}"])
+    else:
+        quoted = entries.replace("\\", "\\\\").replace('"', '\\"')
+        args_file = _create_java_args_file(f'-classpath\n"{quoted}"\n')
+        arguments = subprocess.list2cmdline([f"@{args_file}", invocation.group(2), *command_line[1:]])
     return " ".join(value for value in (subprocess.list2cmdline([java]), options, arguments) if value)
 
 
 def _spill_native_process_args(command_line: list[str], limit: int) -> list[str]:
     """Use picocli's argument file when process classpaths still exceed the Windows limit."""
-    if len(subprocess.list2cmdline(command_line)) < limit or "process" not in command_line:
+    if _windows_command_line_utf16_length(command_line) <= limit or "process" not in command_line:
         return command_line
     executable = PureWindowsPath(command_line[0]).name.lower().removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
     if executable not in _NATIVE_IMAGE_COMMANDS:
@@ -11109,7 +11369,7 @@ def _spill_native_system_properties(command_line: list[str], limit: int) -> list
     The native launchers load the file named by ``pyronaut.jvm.options.file``
     before reading any other system property.
     """
-    if not command_line or len(subprocess.list2cmdline(command_line)) < limit:
+    if not command_line or _windows_command_line_utf16_length(command_line) <= limit:
         return command_line
     executable = PureWindowsPath(command_line[0]).name.lower()
     for suffix in (".exe", ".cmd", ".bat"):
@@ -11119,7 +11379,11 @@ def _spill_native_system_properties(command_line: list[str], limit: int) -> list
     # Options after the subcommand belong to the launcher's own parser.
     index = next((i for i, value in enumerate(command_line[1:], start=1) if not value.startswith("-")), len(command_line))
     properties = [value for value in command_line[1:index] if value.startswith("-D")]
-    spilled_keys = {value[2:].split("=", 1)[0] for value in properties if len(value) >= _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH}
+    spilled_keys = {
+        value[2:].split("=", 1)[0]
+        for value in properties
+        if len(value.encode("utf-16-le", errors="surrogatepass")) // 2 >= _JVM_OPTIONS_FILE_MIN_OPTION_LENGTH
+    }
     # The options file is line-based. Keep all occurrences of an unrepresentable
     # property inline, rather than corrupting its value or duplicate precedence.
     spilled_keys.difference_update(value[2:].split("=", 1)[0] for value in properties if "\n" in value or "\r" in value)
@@ -11296,11 +11560,7 @@ def _resolved_tools_cache_complete(cache_root: Path, packaged_tools: Path, versi
 
 
 def _read_tool_runtime_properties(path: Path) -> dict[str, str]:
-    return dict(
-        line.split("=", 1)
-        for line in path.read_text(encoding="iso-8859-1").splitlines()
-        if line and not line.startswith(("#", "!")) and "=" in line
-    )
+    return _parse_java_properties(path.read_text(encoding="iso-8859-1"))
 
 
 def _bundled_executable(command_name: str) -> Path | None:
@@ -11315,9 +11575,10 @@ def _launcher_file_name(command_name: str) -> str:
 
 
 def _bundled_native_executable(command_name: str) -> Path | None:
-    if sys.platform.startswith("linux") or sys.platform == "darwin":
+    if sys.platform.startswith("linux") or sys.platform == "darwin" or sys.platform == "win32":
         package_root = Path(__file__).resolve().parent
-        return package_root / "tools" / command_name / "native" / command_name
+        binary_name = f"{command_name}.exe" if sys.platform == "win32" else command_name
+        return package_root / "tools" / command_name / "native" / binary_name
     return None
 
 
@@ -11889,13 +12150,14 @@ def _read_external_test_resources_enabled(project_dir: Path) -> bool:
 
 
 def _is_supported_platform(platform_name: str) -> bool:
-    return platform_name.startswith("linux") or platform_name == "darwin"
+    normalized = platform_name.lower()
+    return normalized.startswith("linux") or normalized in {
+        "darwin", "win32", "windows", "windows-amd64", "windows-x86_64",
+    }
 
 
 def _is_supported_project_platform(platform_name: str) -> bool:
-    return _is_supported_platform(platform_name) or (
-        platform_name == "win32" and bool(_read_env("PYRONAUT_DEV_NATIVE_EXECUTABLE"))
-    )
+    return _is_supported_platform(platform_name)
 
 
 def _print_usage(stream=None) -> None:
@@ -12055,7 +12317,11 @@ def _packaged_sdk_descriptor_hash() -> str:
 
 
 def _is_executable_file(path: Path) -> bool:
-    return path.is_file() and os.access(path, os.X_OK)
+    if not path.is_file():
+        return False
+    if sys.platform == "win32" and path.suffix.lower() in {".exe", ".bat", ".cmd"}:
+        return True
+    return os.access(path, os.X_OK)
 
 
 def _resolved_tool_executables(tool_root: Path) -> dict[str, str]:
@@ -12180,7 +12446,7 @@ def _read_valid_setup_manifest(args: Sequence[str]) -> dict[str, object]:
         if not isinstance(executable, str) or not _is_executable_file(Path(executable)):
             raise RuntimeError(_SETUP_REQUIRED_MESSAGE)
     java_home = manifest.get("javaHome")
-    if not isinstance(java_home, str) or not _is_executable_file(Path(java_home) / "bin" / "java"):
+    if not isinstance(java_home, str) or not _is_executable_file(_graalvm_bin_executable(Path(java_home), "java")):
         raise RuntimeError(_SETUP_REQUIRED_MESSAGE)
     metadata = _read_graalvm_metadata(Path(java_home))
     current_graalvm = {
@@ -13267,7 +13533,7 @@ def _graalpy_sdk_home(spec: _GraalPySpec) -> Path:
 
 
 def _graalpy_executable_in(home: Path) -> Path | None:
-    for name in ("graalpy", "graalpy.exe", "python3", "python3.exe", "python", "python.exe"):
+    for name in ("graalpy.exe", "graalpy.bat", "graalpy", "python3.exe", "python3.bat", "python3", "python.exe", "python.bat", "python"):
         candidate = home / "bin" / name
         if _is_executable_file(candidate):
             return candidate
@@ -13277,12 +13543,14 @@ def _graalpy_executable_in(home: Path) -> Path | None:
 def _probe_graalpy(executable: Path, spec: _GraalPySpec) -> _GraalPyInstallation | None:
     """Return the installation when ``executable`` is the required GraalPy."""
     try:
+        launch_command, options = _windows_launch([str(executable), "--version"])
         version = subprocess.run(
-            [str(executable), "--version"],
+            launch_command,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **options,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -13292,12 +13560,14 @@ def _probe_graalpy(executable: Path, spec: _GraalPySpec) -> _GraalPyInstallation
     if (spec.version or spec.name) and not _graalpy_versions_match(version_line, spec.version, spec.name):
         return None
     try:
+        launch_probe, probe_options = _windows_launch([str(executable), "-c", _GRAALPY_PROBE])
         probe = subprocess.run(
-            [str(executable), "-c", _GRAALPY_PROBE],
+            launch_probe,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **probe_options,
         )
         details = json.loads(_last_line(probe.stdout)) if probe.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -13359,9 +13629,10 @@ def _find_graalpy(spec: _GraalPySpec) -> _GraalPyInstallation | None:
 
 
 def _pyenv_executable() -> str | None:
-    root_executable = _pyenv_root() / "bin" / "pyenv"
-    if _is_executable_file(root_executable):
-        return str(root_executable)
+    for name in ("pyenv.exe", "pyenv.bat", "pyenv"):
+        root_executable = _pyenv_root() / "bin" / name
+        if _is_executable_file(root_executable):
+            return str(root_executable)
     return shutil.which("pyenv")
 
 
@@ -13386,7 +13657,40 @@ def _graalpy_archive_name(spec: _GraalPySpec) -> str:
     os_segment, arch = _native_image_platform()
     if os_segment == "macos" and arch != "aarch64":
         raise RuntimeError(f"GraalPy {spec.name} is not published for Intel macOS")
-    return f"{spec.name}-{os_segment}-{arch}.tar.gz"
+    extension = "zip" if os_segment == "windows" else "tar.gz"
+    return f"{spec.name}-{os_segment}-{arch}.{extension}"
+
+
+def _extract_graalpy_zip(archive: Path, destination: Path) -> None:
+    root = destination.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(archive) as zip_archive:
+            for member in zip_archive.infolist():
+                member_path = Path(member.filename)
+                windows_path = PureWindowsPath(member.filename)
+                if (
+                    member_path.is_absolute()
+                    or windows_path.is_absolute()
+                    or windows_path.drive
+                    or ".." in member_path.parts
+                    or ".." in windows_path.parts
+                ):
+                    raise RuntimeError(f"GraalPy archive contains an unsafe path: {member.filename}")
+                target = (root / member_path).resolve()
+                if target != root and root not in target.parents:
+                    raise RuntimeError(f"GraalPy archive contains an unsafe path: {member.filename}")
+                if member.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                mode = member.external_attr >> 16
+                if mode and not (mode & 0o170000) in {0, 0o100000}:
+                    raise RuntimeError(f"GraalPy archive contains an unsupported entry: {member.filename}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zip_archive.open(member) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise RuntimeError(f"Unable to unpack GraalPy archive: {exc}") from exc
 
 
 def _download_and_install_graalpy(spec: _GraalPySpec) -> _GraalPyInstallation | None:
@@ -13409,12 +13713,15 @@ def _download_and_install_graalpy(spec: _GraalPySpec) -> _GraalPyInstallation | 
             raise RuntimeError(f"Checksum mismatch for {archive_url}")
         extract_dir = temp_path / "extract"
         with _progress_console().step("Unpacking GraalPy", done="Unpacked GraalPy"):
-            with tarfile.open(archive, "r:gz") as archive_file:
-                try:
-                    archive_file.extractall(extract_dir, filter="tar")
-                except TypeError:
-                    # Python without extraction filters (before 3.10.12).
-                    archive_file.extractall(extract_dir)
+            if archive_name.endswith(".zip"):
+                _extract_graalpy_zip(archive, extract_dir)
+            else:
+                with tarfile.open(archive, "r:gz") as archive_file:
+                    try:
+                        archive_file.extractall(extract_dir, filter="tar")
+                    except TypeError:
+                        # Python without extraction filters (before 3.10.12).
+                        archive_file.extractall(extract_dir)
         homes = [child for child in extract_dir.iterdir() if _graalpy_executable_in(child) is not None]
         if len(homes) != 1:
             raise RuntimeError(f"Unexpected GraalPy archive layout in {archive_name}")
@@ -13466,12 +13773,14 @@ def _validate_explicit_graalpy(executable: Path, source: str, spec: _GraalPySpec
     if installation is not None:
         return installation
     try:
+        launch_command, options = _windows_launch([str(executable), "--version"])
         version = subprocess.run(
-            [str(executable), "--version"],
+            launch_command,
             check=False,
             capture_output=True,
             text=True,
             timeout=_GRAALPY_PROBE_TIMEOUT,
+            **options,
         )
         version_line = _last_line(version.stdout) or _last_line(version.stderr) or f"exit code {version.returncode}"
     except (OSError, subprocess.SubprocessError) as exc:
@@ -13855,6 +14164,15 @@ def _ensure_project_virtualenv(
         command_line = [uv, "sync", "--project", str(project_dir), "--python", str(venv_python)]
         label, done = "Syncing Python dependencies into .venv with uv", "Python dependencies synced into .venv with uv"
     else:
+        if sys.platform == "win32":
+            pip_probe = [str(venv_python), "-m", "pip", "--version"]
+            if runner(pip_probe, env) != SUCCESS:
+                ensurepip = [str(venv_python), "-m", "ensurepip", "--upgrade"]
+                if _delegation_trace_enabled():
+                    print(shlex.join(ensurepip), file=sys.stderr)
+                exit_code = _run_showing_output_on_failure(runner, ensurepip, env)
+                if exit_code != SUCCESS:
+                    return exit_code
         command_line = [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check"]
         for path in requirement_files:
             command_line.extend(["-r", str(path)])
@@ -14134,7 +14452,8 @@ def _lazy(factory: Callable[[], object]) -> Callable[[], object]:
 def _doctor_capture(command_line: list[str], timeout: float = _DOCTOR_SUBPROCESS_TIMEOUT) -> tuple[int, str, str]:
     """Run a probe command; never raises so a hung tool becomes a failed row."""
     try:
-        completed = subprocess.run(command_line, check=False, capture_output=True, text=True, timeout=timeout)
+        launch_command, options = _windows_launch(command_line)
+        completed = subprocess.run(launch_command, check=False, capture_output=True, text=True, timeout=timeout, **options)
         return int(completed.returncode), completed.stdout or "", completed.stderr or ""
     except subprocess.TimeoutExpired:
         return INTERNAL_ERROR, "", f"timed out after {timeout:.0f}s"
@@ -14331,7 +14650,7 @@ def _pyenv_selected_versions() -> tuple[list[str], str | None]:
     """
     configured = _read_env("PYENV_VERSION")
     if configured:
-        return [name.strip() for name in configured.split(":") if name.strip()], "PYENV_VERSION"
+        return [name.strip() for name in configured.split(os.pathsep) if name.strip()], "PYENV_VERSION"
     version_file = _pyenv_root() / "version"
     try:
         names = [line.strip() for line in version_file.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -14364,11 +14683,11 @@ def _find_global_graalpy() -> tuple[Path, str] | None:
         if not name.lower().startswith("graalpy"):
             continue
         version_dir = _pyenv_root() / "versions" / name
-        for executable in ("graalpy", "python"):
-            candidate = version_dir / "bin" / executable
-            if _is_executable_file(candidate):
-                return candidate, f"pyenv version {name} selected by {source}"
-        return version_dir / "bin" / "graalpy", f"pyenv version {name} selected by {source} (not installed)"
+        executable = _graalpy_executable_in(version_dir)
+        if executable is not None:
+            return executable, f"pyenv version {name} selected by {source}"
+        missing = version_dir / "bin" / ("graalpy.exe" if sys.platform == "win32" else "graalpy")
+        return missing, f"pyenv version {name} selected by {source} (not installed)"
     discovered = shutil.which("graalpy")
     if discovered:
         return Path(discovered), "PATH"
@@ -14528,7 +14847,7 @@ def _doctor_check_native_launchers() -> _doctor.CheckResult:
     except RuntimeError as exc:
         message = str(exc)
         fix = (
-            "Use macOS or Linux on x86_64 or arm64"
+            "Use macOS or Linux on x86_64 or arm64, or Windows x86_64"
             if "not available for" in message
             else f"Fix [native-images] in {_settings_label()}"
         )
@@ -14794,11 +15113,24 @@ _DOCTOR_PROBE_TIMEOUT = 180.0
 _DOCTOR_MAX_PROBE_THREADS = 16
 _GRAALPY_COMPATIBILITY_URL = "https://graalpy.org/module_results/python-module-testing-{release}.csv"
 _GRAALPY_COMPATIBILITY_PAGE = "https://graalpy.org/python-developers/compatibility/"
+_C_EXTENSIONS_DOCS = "https://pyronaut.io/docs/#packagesWithCExtensions"
 _GRAALPY_COMPATIBILITY_MAX_AGE = 7 * 24 * 60 * 60
 _GRAALPY_COMPATIBLE_PERCENT = 90.0
 _NATIVE_PACKAGING_FORMATS = {"wheel-native", "wheel-crema", "docker-native", "docker-crema"}
 _PYTHON_EXECUTORS = ("io", "blocking")
 _NATIVE_EXTENSION_SUFFIXES = (".so", ".pyd", ".dylib")
+
+
+def _native_access_snippet(config_file: Path) -> str:
+    """``graalpy.context.allow-native-access = true`` in the format of ``config_file``."""
+    if config_file.suffix == ".properties":
+        return "graalpy.context.allow-native-access=true"
+    if config_file.suffix in {".yml", ".yaml"}:
+        return "graalpy:\n  context:\n    allow-native-access: true"
+    if config_file.suffix == ".json":
+        return '{"graalpy": {"context": {"allow-native-access": true}}}'
+    return "[graalpy.context]\nallow-native-access = true"
+
 
 # Runs inside the project's GraalPy virtualenv. It resolves every declared
 # distribution, derives its importable modules, imports them concurrently
@@ -14896,6 +15228,13 @@ class _DoctorRuntimeConfig(NamedTuple):
     executors: dict[str, dict[str, object]]
     problems: tuple[str, ...]
     unparsed: tuple[str, ...]
+    # "enabled", "disabled" or "unknown" (only YAML/JSON configuration, which doctor does not parse)
+    native_access: str = "disabled"
+    # the source that disables native access explicitly, or the file doctor cannot parse when it is unknown
+    native_access_source: "_ConfigSource | None" = None
+    # why the setting cannot be determined, when a configuration file the run reads does not parse, and its fix
+    native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
 
 
 def _canonical_package_name(name: str) -> str:
@@ -14965,26 +15304,171 @@ def _properties_to_nested(values: dict[str, str]) -> dict[str, object]:
     return nested
 
 
-def _read_application_config(project_dir: Path) -> tuple[dict[str, object], Path | None, list[str]]:
-    """Return the parsed ``application.toml``/``.properties`` plus unparsed files."""
-    try:
-        layout = _read_pyproject_sources(project_dir)
-        resources_dir = _resolve_layout_dir(project_dir, layout.resources_dir)
-    except (RuntimeError, ValueError, TypeError):
-        resources_dir = project_dir / _DEFAULT_RESOURCES_DIR
-    unparsed: list[str] = []
-    toml_file = resources_dir / "application.toml"
-    if toml_file.is_file():
+def _read_application_config(project_dir: Path, name: str = "application") -> tuple[dict[str, object], Path | None, list[str]]:
+    """Return the parsed ``<name>.toml``/``.properties`` plus unparsed files.
+
+    Each file is the first of its name on the application's resource roots, in classpath order, as
+    Micronaut reads it.
+    """
+    roots = _launch_resource_roots(project_dir, "run")
+
+    def first(file_name: str) -> Path | None:
+        return next((root / file_name for root in roots if (root / file_name).is_file()), None)
+
+    toml_file = first(f"{name}.toml")
+    if toml_file is not None:
         with toml_file.open("rb") as handle:
             data = _toml_parser(toml_file.name).load(handle)
-        return (data if isinstance(data, dict) else {}), toml_file, unparsed
-    properties_file = resources_dir / "application.properties"
-    if properties_file.is_file():
-        return _properties_to_nested(_parse_properties_file(properties_file)), properties_file, unparsed
-    for name in ("application.yml", "application.yaml", "application.json"):
-        if (resources_dir / name).is_file():
-            unparsed.append(str(resources_dir / name))
+        return (data if isinstance(data, dict) else {}), toml_file, []
+    properties_file = first(f"{name}.properties")
+    if properties_file is not None:
+        # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1
+        try:
+            values = _parse_java_properties(properties_file.read_text(encoding="iso-8859-1"))
+        except ValueError as exc:
+            raise _ConfigParseError(properties_file, str(exc)) from exc
+        return _properties_to_nested(values), properties_file, []
+    unparsed = [str(found) for suffix in (".yml", ".yaml", ".json") if (found := first(f"{name}{suffix}")) is not None]
     return {}, None, unparsed
+
+
+def _launch_environments(command: str, args: Sequence[str], env_overrides: dict[str, str] | None = None) -> tuple[str, ...]:
+    """The environments a ``dev``, ``run`` or ``test`` launch activates, lowest priority first.
+
+    The ``micronaut.environments`` property the command passes (by default ``dev`` for dev and
+    ``test`` for test), then ``MICRONAUT_ENVIRONMENTS``, as Micronaut orders them. A test always
+    runs in ``test`` first, as the test bootstrap reads it.
+    """
+    configured = _micronaut_environments_property(args)
+    if configured is None:
+        configured = _default_environment(command, args) or ""
+    variable = (env_overrides or {}).get("MICRONAUT_ENVIRONMENTS", os.environ.get("MICRONAUT_ENVIRONMENTS", ""))
+    leading = ("test",) if command == "test" else ()
+    names = (name.strip() for value in (configured, variable) for name in value.split(","))
+    return tuple(dict.fromkeys((*leading, *(name for name in names if name))))
+
+
+def _launch_properties(args: Sequence[str]) -> dict[str, str]:
+    """The system properties a launch passes as ``-Dname=value`` or ``--property name=value``; the last one wins."""
+    properties: dict[str, str] = {}
+    for index, arg in enumerate(args):
+        assignment = None
+        if arg.startswith("-D"):
+            assignment = arg[2:]
+        elif arg.startswith("--property="):
+            assignment = arg.removeprefix("--property=")
+        elif arg == "--property" and index + 1 < len(args):
+            assignment = args[index + 1]
+        if assignment and "=" in assignment:
+            name, value = assignment.split("=", 1)
+            properties[name] = value
+    return properties
+
+
+class _ConfigSource(NamedTuple):
+    """One source of application configuration: ``values`` is ``None`` for a file the CLI cannot parse."""
+
+    label: str
+    values: dict[str, object] | None
+    path: Path | None = None
+
+
+def _launch_resource_roots(project_dir: Path, command: str) -> list[Path]:
+    """The resource directories on the classpath of ``command``, in classpath order.
+
+    A Gradle or Maven project's come from the layout its build records, as the launcher's classpath does.
+    """
+    external = _read_external_layout(project_dir)
+    if external is not None:
+        names = ["mainResources", *(["testResources"] if command in {"dev", "test"} else [])]
+        return [Path(entry) for name in names for entry in external.get(name, [])]
+    try:
+        layout = _read_pyproject_sources(project_dir)
+    except (RuntimeError, ValueError, TypeError):
+        return [project_dir / _DEFAULT_RESOURCES_DIR]
+    roots = [layout.resources_dir, *layout.additional_resources_dirs]
+    if command in {"dev", "test"}:
+        roots.extend((layout.test_resources_dir, *layout.additional_test_resources_dirs))
+    return [_resolve_layout_dir(project_dir, root) for root in roots]
+
+
+def _config_file_sources(project_dir: Path, roots: Sequence[Path], name: str) -> list[_ConfigSource]:
+    """The ``<name>.*`` files Micronaut loads: for each format, the first on the classpath."""
+    sources: list[_ConfigSource] = []
+    for suffix in (".toml", ".properties", ".yml", ".yaml", ".json"):
+        found = next((root / f"{name}{suffix}" for root in roots if (root / f"{name}{suffix}").is_file()), None)
+        if found is None:
+            continue
+        try:
+            label = str(found.relative_to(project_dir))
+        except ValueError:
+            label = str(found)
+        if suffix == ".toml":
+            parser = _toml_parser(found.name)
+            try:
+                with found.open("rb") as handle:
+                    data = parser.load(handle)
+            except parser.TOMLDecodeError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
+            except UnicodeDecodeError as exc:
+                raise _ConfigParseError(found, str(exc), encoding=True) from exc
+            sources.append(_ConfigSource(label, data if isinstance(data, dict) else {}, found))
+        elif suffix == ".properties":
+            # Micronaut loads properties with Properties.load(InputStream), which reads ISO-8859-1 and never fails to decode
+            try:
+                values = _parse_java_properties(found.read_text(encoding="iso-8859-1"))
+            except ValueError as exc:
+                raise _ConfigParseError(found, str(exc)) from exc
+            sources.append(_ConfigSource(label, _properties_to_nested(values), found))
+        else:
+            sources.append(_ConfigSource(label, None, found))
+    return sources
+
+
+class _ConfigParseError(ValueError):
+    """A configuration file of the application that does not parse."""
+
+    def __init__(self, path: Path, error: str, *, encoding: bool = False) -> None:
+        super().__init__(f"{path} is not valid UTF-8: {error}" if encoding else f"{path} does not parse: {error}")
+        self.path = path
+        self.encoding = encoding
+
+
+_NATIVE_ACCESS_KEYS = ("allow-native-access", "allow-all-access")
+
+
+def _native_access_variable(key: str) -> str:
+    return "GRAALPY_CONTEXT_" + key.upper().replace("-", "_")
+
+
+def _native_access_levels(
+    project_dir: Path,
+    command: str,
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> list[list[_ConfigSource]]:
+    """The configuration a launch reads, by precedence level, highest first.
+
+    System properties, environment variables, then the files of each active environment (later
+    environments first), then the ``application`` files.
+    """
+    levels: list[list[_ConfigSource]] = []
+    properties = _launch_properties(args)
+    for key in _NATIVE_ACCESS_KEYS:
+        name = f"graalpy.context.{key}"
+        if name in properties:
+            levels.append([_ConfigSource(f"-D{name}={properties[name]}", _properties_to_nested({name: properties[name]}))])
+    environment = {**os.environ, **(env_overrides or {})}
+    for key in _NATIVE_ACCESS_KEYS:
+        variable = _native_access_variable(key)
+        value = environment.get(variable)
+        if value is not None and value.strip():
+            levels.append([_ConfigSource(f"{variable}={value}", _properties_to_nested({f"graalpy.context.{key}": value}))])
+    roots = _launch_resource_roots(project_dir, command)
+    for name in reversed(_launch_environments(command, args, env_overrides)):
+        levels.append(_config_file_sources(project_dir, roots, f"application-{name}"))
+    levels.append(_config_file_sources(project_dir, roots, "application"))
+    return [level for level in levels if level]
 
 
 def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
@@ -15031,6 +15515,21 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
             if isinstance(settings, dict):
                 executors[str(name)] = dict(settings)
 
+    native_access_problem: str | None = None
+    native_access_problem_fix: str | None = None
+    try:
+        # every configuration file a run reads, as the launcher resolves it, not only the first format found
+        native_access = _resolve_native_access(_native_access_levels(project_dir, "run"))
+    except _ConfigParseError as exc:
+        # an active environment's file the run reads, such as application-prod.toml, may set the flag
+        native_access_problem = str(exc)
+        native_access_problem_fix = f"Save {exc.path} as UTF-8" if exc.encoding else f"Fix the syntax of {exc.path}"
+        if not any(problem.startswith("application configuration does not parse") for problem in problems):
+            problems.append(f"application configuration does not parse: {exc}")
+        native_access = _NativeAccess("unknown", unparsed=_ConfigSource(str(exc.path), None, exc.path))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        native_access = _NativeAccess("disabled")
+
     if not pool_enabled:
         probe_threads = 1
     elif pool_size:
@@ -15049,7 +15548,54 @@ def _doctor_runtime_config(project_dir: Path) -> _DoctorRuntimeConfig:
         executors,
         tuple(problems),
         tuple(unparsed),
+        native_access.state,
+        native_access.disabled_by if native_access.state == "disabled" else native_access.unparsed,
+        native_access_problem,
+        native_access_problem_fix,
     )
+
+
+def _truthy_setting(value: object) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+class _NativeAccess(NamedTuple):
+    """Whether native access is ``enabled``, ``disabled`` or ``unknown``, and the source that disabled it explicitly."""
+
+    state: str
+    disabled_by: _ConfigSource | None = None
+    # the file the CLI cannot parse that leaves the result unknown
+    unparsed: _ConfigSource | None = None
+
+
+def _resolve_native_access(levels: Sequence[Sequence[_ConfigSource]]) -> _NativeAccess:
+    """Resolve ``graalpy.context.allow-native-access`` across ``levels``, highest precedence first.
+
+    Each flag takes the value of the highest level that sets it. ``allow-all-access`` decides only
+    when ``allow-native-access`` is set nowhere, as the GraalVM context builder treats it as the
+    default of every permission. A file the CLI cannot parse at or above the deciding level could
+    set either flag, so the result is then ``unknown``.
+    """
+
+    def resolve(key: str) -> tuple[bool | None, _ConfigSource | None, _ConfigSource | None]:
+        for level in levels:
+            if (unparsed := next((source for source in level if source.values is None), None)) is not None:
+                return None, None, unparsed
+            for source in level:
+                raw = _config_value(source.values or {}, "graalpy", "context", key)
+                if raw is not None:
+                    return _truthy_setting(raw), source, None
+        return None, None, None
+
+    native_access, source, unparsed = resolve("allow-native-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
+    if native_access is not None:
+        return _NativeAccess("enabled") if native_access else _NativeAccess("disabled", source)
+    all_access, _, unparsed = resolve("allow-all-access")
+    if unparsed is not None:
+        return _NativeAccess("unknown", unparsed=unparsed)
+    return _NativeAccess("enabled" if all_access else "disabled")
 
 
 def _deployment_label(config: _DoctorRuntimeConfig) -> str:
@@ -15309,6 +15855,52 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
             f"Reinstall the package with GraalPy ({venv_python} -m pip install --force-reinstall <name>) and check {_GRAALPY_COMPATIBILITY_PAGE}", data,
         )
     detail = f"{len(packages)} declared package{'s' if len(packages) != 1 else ''} import cleanly under {threads_note} ({_deployment_label(config)})"
+    if native and config.native_access != "enabled":
+        failure = "\"Cannot run any C extensions because native access is not allowed\""
+        source = config.native_access_source
+        if config.native_access_problem is not None:
+            # the setting cannot be determined, so no file is the one to add it to
+            state = (
+                f"doctor cannot tell whether native access is allowed because {config.native_access_problem}; "
+                f"without it, importing them in the application fails with {failure}"
+            )
+            fix = config.native_access_problem_fix or "Fix the configuration file"
+        elif config.native_access == "unknown":
+            where = source.path if source is not None and source.path is not None else Path(config.unparsed[0])
+            state = (
+                f"doctor cannot tell whether {where.name} sets graalpy.context.allow-native-access = true; "
+                f"without it, importing them in the application fails with {failure}"
+            )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
+        elif source is not None and source.path is None:
+            # an environment variable overrides the files, so adding the setting to one changes nothing
+            variable = source.label.split("=", 1)[0]
+            state = (
+                f"{source.label} disables graalpy.context.allow-native-access, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Set {variable}=true"
+        elif source is not None:
+            where = source.path
+            state = (
+                f"{where} sets graalpy.context.allow-native-access to false, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Change it in {where} to:\n{_native_access_snippet(where)}"
+        else:
+            where = _native_access_config_target(project_dir, config.config_file)
+            state = (
+                f"{where} does not set graalpy.context.allow-native-access = true, so importing them "
+                f"in the application fails with {failure}"
+            )
+            fix = f"Add to {where}:\n{_native_access_snippet(where)}"
+        data["nativeAccess"] = config.native_access
+        return _doctor.CheckResult(
+            "packages", "Python packages", _doctor.WARN,
+            detail + f"; {', '.join(native)} contain native extensions, but {state}",
+            f"{fix}\nC extensions load in one GraalPy context per process; see {_C_EXTENSIONS_DOCS}",
+            data,
+        )
     if native:
         mode = "the native image" if config.native else "GraalPy"
         return _doctor.CheckResult(
@@ -15317,6 +15909,120 @@ def _doctor_check_packages(project_dir: Path, config: _DoctorRuntimeConfig) -> _
             "Verify these packages under load and at build time; prefer pure-Python alternatives or GraalPy-specific wheels", data,
         )
     return _doctor.CheckResult("packages", "Python packages", _doctor.PASS, detail, data=data)
+
+
+def _installed_native_distributions(venv_dir: Path) -> list[str]:
+    """Name the distributions in ``venv_dir`` whose RECORD lists a native extension module.
+
+    Reads only the ``*.dist-info/RECORD`` files, so it is cheap enough to run before every launch.
+    """
+    site_dirs = [*venv_dir.glob("lib/*/site-packages"), venv_dir / "Lib" / "site-packages"]
+    names: list[str] = []
+    for site_dir in site_dirs:
+        if not site_dir.is_dir():
+            continue
+        for record in sorted(site_dir.glob("*.dist-info/RECORD")):
+            try:
+                lines = record.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            if any(line.split(",", 1)[0].endswith(_NATIVE_EXTENSION_SUFFIXES) for line in lines):
+                name = record.parent.name[: -len(".dist-info")].rsplit("-", 1)[0]
+                if name not in names:
+                    names.append(name)
+    return names
+
+
+def _native_access_config_target(project_dir: Path, config_file: Path | None) -> Path:
+    """The file to add ``allow-native-access`` to: the parsed config, else application.toml."""
+    if config_file is not None:
+        return config_file
+    roots = _launch_resource_roots(project_dir, "run")
+    return (roots[0] if roots else project_dir / _DEFAULT_RESOURCES_DIR) / "application.toml"
+
+
+_NATIVE_ACCESS_CHECKED: set[tuple[Path, str, tuple[str, ...]]] = set()
+
+
+def _warn_native_extensions_once(
+    project_dir: Path,
+    command: str,
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> None:
+    """Run the native access check once per project and launch arguments in this process.
+
+    A continuous or in-process test session prepares every cycle, while the installed packages
+    and the configuration the check reads change only with a new install.
+    """
+    key = (project_dir, command, tuple(args))
+    if key in _NATIVE_ACCESS_CHECKED:
+        return
+    _NATIVE_ACCESS_CHECKED.add(key)
+    _warn_native_extensions_without_native_access(project_dir, command, args, env_overrides)
+
+
+def _warn_native_extensions_without_native_access(
+    project_dir: Path,
+    command: str = "run",
+    args: Sequence[str] = (),
+    env_overrides: dict[str, str] | None = None,
+) -> None:
+    """Warn before dev, run and test when installed C extensions cannot load.
+
+    GraalPy refuses to load C extensions in a context built without native access and fails the
+    import with "Cannot run any C extensions because native access is not allowed", which only
+    shows up when the code path that imports the package runs. The check reads what the launch
+    reads: its system properties, the environment variables, and the files of the environments
+    it activates on its classpath.
+    """
+    try:
+        native_access = _resolve_native_access(_native_access_levels(project_dir, command, args, env_overrides))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return
+    if native_access.state != "disabled":
+        return
+    native = _installed_native_distributions(project_dir / ".venv")
+    if not native:
+        return
+    console = _progress_console()
+    failure = (
+        f"importing {'it' if len(native) == 1 else 'them'} fails with "
+        "\"Cannot run any C extensions because native access is not allowed\""
+    )
+    ships = f"{', '.join(native)} {'ships' if len(native) == 1 else 'ship'} C extensions"
+    source = native_access.disabled_by
+    if source is not None:
+        console.warn(f"{ships}, but {source.label} disables graalpy.context.allow-native-access; {failure}")
+        if source.path is not None:
+            _hint_native_access_fix(console, "set", _native_access_snippet(source.path), f"in {source.label}")
+        elif source.label.startswith("-D"):
+            console.hint(f"fix: pass -Dgraalpy.context.allow-native-access=true instead of {source.label} (see {_C_EXTENSIONS_DOCS})")
+        else:
+            console.hint(f"fix: set {source.label.split('=', 1)[0]}=true (see {_C_EXTENSIONS_DOCS})")
+        return
+    try:
+        _, config_file, _ = _read_application_config(project_dir)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        config_file = None
+    where: Path = _native_access_config_target(project_dir, config_file)
+    try:
+        where = where.relative_to(project_dir)
+    except ValueError:
+        pass
+    console.warn(f"{ships}, but {where} does not set graalpy.context.allow-native-access = true; {failure}")
+    _hint_native_access_fix(console, "add", _native_access_snippet(where), f"to {where}")
+
+
+def _hint_native_access_fix(console: Any, verb: str, snippet: str, place: str) -> None:
+    """Hint the native access fix; a multi-line snippet keeps its lines, as a TOML table header needs its own."""
+    if "\n" not in snippet:
+        console.hint(f"fix: {verb} {snippet} {place} (see {_C_EXTENSIONS_DOCS})")
+        return
+    console.hint(f"fix: {verb} {place}:")
+    for line in snippet.splitlines():
+        console.hint(f"     {line}")
+    console.hint(f"     (see {_C_EXTENSIONS_DOCS})")
 
 
 def _graalpy_release_tag(version_line: str | None, expected: str | None) -> str | None:
