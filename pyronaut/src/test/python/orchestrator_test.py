@@ -98,6 +98,10 @@ class OrchestratorTest(unittest.TestCase):
         pip = patch.object(cli, "_python_has_pip", return_value=True)
         pip.start()
         self.addCleanup(pip.stop)
+        # starting a test-resources server checks the machine's Docker daemon; doctor_test covers that check
+        docker = patch.object(cli, "_test_resources_docker_problem", return_value=None)
+        docker.start()
+        self.addCleanup(docker.stop)
         self._previous_run_jar = os.environ.get("PYRONAUT_RUN_JAR")
         self._previous_test_jar = os.environ.get("PYRONAUT_TEST_JAR")
         os.environ["PYRONAUT_RUN_JAR"] = "/tmp/pyronaut-run.jar"
@@ -1104,7 +1108,7 @@ class OrchestratorTest(unittest.TestCase):
 
         self.assertEqual(0, exit_code)
         self.assertEqual(
-            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
+            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", f"-Dpyronaut.dev.owner-pid={os.getpid()}", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
             executed,
         )
 
@@ -1724,6 +1728,7 @@ class OrchestratorTest(unittest.TestCase):
                 "-Dmicronaut.control-panel.enabled=false",
                 "-Dmicronaut.graalvm.imagesingletons.enabled=false",
                 "-Dpyronaut.dev.direct.restartable=true",
+                f"-Dpyronaut.dev.owner-pid={os.getpid()}",
                 str(source),
             ],
             started[0],
@@ -1795,6 +1800,34 @@ class OrchestratorTest(unittest.TestCase):
             # A second SIGTERM must not interrupt the cleanup already running.
             handler(signal.SIGTERM, None)
         self.assertIs(previous, signal.getsignal(signal.SIGTERM))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_of_a_closed_terminal_takes_the_interrupt_path(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        # a runner started under nohup inherits an ignored SIGHUP, which the CLI keeps: start from the default
+        inherited = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, inherited)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            handler = signal.getsignal(signal.SIGHUP)
+            with self.assertRaises(KeyboardInterrupt):
+                handler(signal.SIGHUP, None)
+            self.assertEqual(signal.SIGHUP, cli._terminating_signal)  # noqa: SLF001
+        self.assertIs(signal.SIG_DFL, signal.getsignal(signal.SIGHUP))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_stays_ignored_for_a_command_started_with_nohup(self):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+            self.assertIsNot(signal.SIG_IGN, signal.getsignal(signal.SIGTERM))
+        self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+
+    def test_direct_source_dev_and_test_name_this_command_as_the_test_resources_owner(self):
+        owner = f"-Dpyronaut.dev.owner-pid={os.getpid()}"
+        for command in ("dev", "test"):
+            self.assertIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command=command))  # noqa: SLF001
+        self.assertNotIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command="run"))  # noqa: SLF001
 
     @staticmethod
     def _sigterm_recording_child(directory: Path) -> Path:
@@ -3813,6 +3846,48 @@ mode = "jvm"
         assert run_command is not None
         self.assertEqual(str(native_run), run_command[0])
         self.assertIn("-Dmicronaut.test.resources.enabled=false", run_command)
+
+    def test_native_run_never_loads_the_test_resources_client_that_dev_and_test_load(self):
+        # The client serves the server a dev or test session owns: run, like a packaged application, never loads it,
+        # even with test resources enabled and the client in the development and test manifests (#511).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_run = root / "pyronaut-run"
+            for executable in (native_dev, native_run):
+                executable.write_text("", encoding="utf-8")
+                executable.chmod(0o755)
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            (project_dir / "pyproject.toml").write_text(
+                '[tool.pyronaut.toolchain]\ntype = "native"\n\n[tool.pyronaut.test-resources]\nenabled = true\n',
+                encoding="utf-8",
+            )
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: {"pyronaut-dev": native_dev, "pyronaut-run": native_run}.get(command_name),
+            ):
+                # run goes through the run launcher, as the CLI does; test through the dev launcher
+                command_lines = {
+                    "run": cli._pyronaut_run_native_command_line(  # noqa: SLF001
+                        "run",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                    "test": cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                        "test",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                }
+
+        client_classpath = "-Dpyronaut.dev.test.resources.client.classpath="
+        self.assertIsNotNone(command_lines["run"])
+        self.assertEqual(str(native_run), command_lines["run"][0])
+        self.assertFalse(any(value.startswith(client_classpath) for value in command_lines["run"]), command_lines["run"])
+        test_client = [value for value in command_lines["test"] if value.startswith(client_classpath)]
+        self.assertEqual(1, len(test_client), command_lines["test"])
+        self.assertIn("micronaut-test-resources-client-4.1.0.jar", test_client[0])
 
     def test_test_resources_client_stays_enabled_for_owned_server_and_direct_sources(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10960,8 +11035,66 @@ java-version = 25
         self.assertEqual(("darwin", "aarch64", "mn"), cli._create_sdk_platform("darwin", "arm64"))
         self.assertEqual(("linux", "amd64", "mn"), cli._create_sdk_platform("linux", "amd64"))
         self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "AMD64"))
+        # no native mn is published for Linux arm64: the JVM distribution runs there (#520)
+        self.assertEqual(("jvm", "any", "mn"), cli._create_sdk_platform("linux", "aarch64"))
+        # Windows on ARM64 runs the x64 mn.exe under emulation, never mn.bat through cmd.exe
+        self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "ARM64"))
         with self.assertRaises(cli._CreatePreconditionError):
-            cli._create_sdk_platform("linux", "aarch64")
+            cli._create_sdk_platform("win32", "x86")
+
+    @unittest.skipIf(os.name == "nt", "stages a POSIX shell script as mn")
+    def test_a_snapshot_staged_where_the_error_says_is_found_on_a_jvm_platform(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": str(home / "no-sdkman")}, clear=False):
+                with self.assertRaises(cli._CreatePreconditionError) as raised:
+                    cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                staging = Path(str(raised.exception).rsplit(" or ", 1)[1].rstrip("."))
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.3.0-SNAPSHOT-jvm" / "bin", staging)
+                staging.mkdir(parents=True)
+                (staging / "mn").write_text('#!/bin/sh\necho "Micronaut Version: 5.3.0-SNAPSHOT"\n', encoding="utf-8")
+                (staging / "mn").chmod(0o755)
+                self.assertEqual(
+                    staging / "mn", cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                )
+
+    @unittest.skipIf(os.name == "nt", "runs a POSIX shell script as mn")
+    def test_create_sdk_runs_the_jvm_distribution_on_the_setup_jdk_without_a_native_mn(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            downloaded = []
+
+            def download(url, destination, label, headers=None):
+                downloaded.append(url)
+                with zipfile.ZipFile(destination, "w") as archive:
+                    archive.writestr(
+                        "micronaut-cli-5.2.0/bin/mn",
+                        '#!/bin/sh\n[ -n "$JAVA_HOME" ] || exit 3\necho "Micronaut Version: 5.2.0"\n',
+                    )
+                    archive.writestr("micronaut-cli-5.2.0/lib/micronaut-cli-5.2.0.jar", "jar")
+
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value="/opt/graalvm"), \
+                    patch.object(cli, "_download_url_with_progress", side_effect=download), redirect_stderr(io.StringIO()):
+                env = cli._micronaut_launch_env("linux")
+                self.assertEqual("/opt/graalvm", env["JAVA_HOME"])
+                executable = cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env)
+                # cached apart from a native mn, and found again without a download
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.2.0-jvm" / "bin" / "mn", executable)
+                self.assertEqual(executable, cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env))
+
+            self.assertEqual(
+                ["https://github.com/micronaut-projects/micronaut-starter/releases/download/v5.2.0/micronaut-cli-5.2.0.zip"],
+                downloaded,
+            )
+            with patch.object(cli.platform, "machine", return_value="x86_64"):
+                self.assertIsNone(cli._micronaut_launch_env("linux"))
+            with patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value=None):
+                with self.assertRaisesRegex(cli._CreatePreconditionError, "pyronaut setup"):
+                    cli._micronaut_launch_env("linux")
 
     def test_create_sdk_prefers_exact_sdkman_candidate_and_ignores_mismatched_current(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10982,7 +11115,7 @@ java-version = 25
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
                     patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
                     patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
-                    patch.object(cli, "_capture_subprocess", side_effect=lambda command: (
+                    patch.object(cli, "_capture_subprocess", side_effect=lambda command, env=None: (
                         0,
                         "Micronaut Version: 5.2.0\n" if "5.2.0" in command[0] else "Micronaut Version: 5.1.3\n",
                         "",
@@ -12428,6 +12561,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
         ):
             exit_code = cli.run(
                 ["create", "demo", "--features", "data-jdbc,mysql"],
@@ -12466,6 +12600,7 @@ java-version = 25
                     with (
                         patch.object(cli, "_micronaut_platform_version", return_value="5.2.1"),
                         patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+                        patch.object(cli, "_micronaut_launch_env", return_value=None),
                         patch.object(cli, "_read_version_properties", return_value={"micronaut.core": "5.2.13"}),
                     ):
                         exit_code = cli.run(
@@ -12563,6 +12698,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
             patch.object(cli, "_capture_subprocess", return_value=(0, output, "")) as capture,
             redirect_stdout(io.StringIO()) as stdout,
         ):
@@ -12576,7 +12712,7 @@ java-version = 25
         capture.assert_called_once_with([
             "/tmp/mn", "create-app", "--list-features",
             "--lang", "python", "--build", "pyronaut", "--test", "pytest",
-        ])
+        ], None)
         self.assertIn("data-jdbc", stdout.getvalue())
         self.assertIn("micrometer-new-relic", stdout.getvalue())
         self.assertNotIn("jackson-databind", stdout.getvalue())
@@ -13629,6 +13765,73 @@ java-version = 25
         self.assertEqual(("install", java_home_provider), delegated[0])
         self.assertEqual(1, sum(1 for command, _ in delegated if command == "install"))
         self.assertEqual("test", delegated[-1][0])
+
+    def _native_access_checks(self):
+        """Record the native access checks of a CLI invocation, starting from none run in this process."""
+        checks: list[tuple[Path, tuple[str, ...]]] = []
+        cli._NATIVE_ACCESS_CHECKED.clear()  # noqa: SLF001
+        self.addCleanup(cli._NATIVE_ACCESS_CHECKED.clear)  # noqa: SLF001
+        patcher = patch.object(
+            cli,
+            "_warn_native_extensions_without_native_access",
+            side_effect=lambda project_dir, command, args=(), env_overrides=None: checks.append(
+                (project_dir, cli._launch_environments(command, args, env_overrides))
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return checks
+
+    def test_every_test_entry_path_checks_native_access_once_in_the_test_environment(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            # continuous testing in a new process per run: the first cycle reuses the install run() checked
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir, continuous="process")
+                keys = iter([" ", "q"])
+                with redirect_stdout(io.StringIO()):
+                    exit_code = cli.run(
+                        ["test", "--project-dir", str(project_dir), "--continuous"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        input_reader=lambda _timeout: next(keys),
+                    )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test",))], checks)
+
+            # continuous testing in one JVM
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir)
+                resolver, _ = self._continuous_test_resolver(temp_dir)
+                with redirect_stdout(io.StringIO()):
+                    cli.run(
+                        ["test", "--project-dir", str(project_dir), "-t", "-Dmicronaut.environments=integration"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=resolver,
+                        platform_name="linux",
+                        input_reader=lambda _timeout: "q",
+                    )
+                self.assertEqual([(project_dir.resolve(), ("test", "integration"))], checks)
+
+            # an external build, which installs through its own build
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = Path(temp_dir) / "external"
+                project_dir.mkdir()
+                (project_dir / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+                with patch.object(cli, "_delegate", return_value=0), patch.object(cli, "_run_lifecycle_validation", return_value=0):
+                    with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "ci"}):
+                        exit_code = cli.run(
+                            ["test", "--project-dir", str(project_dir)],
+                            runner_with_env=lambda command_line, env=None: 0,
+                            resolver=self._resolver(),
+                            platform_name="linux",
+                        )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test", "ci"))], checks)
 
     def test_windows_continuous_input_context_reads_keys_via_msvcrt(self):
         events = iter([True, True, True, False])

@@ -665,7 +665,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         command.add(nativeDevExecutable.toString());
         if ("run".equals(commandName) || "test".equals(commandName)) {
             command.add("-Djava.class.path=" + String.join(File.pathSeparator, nativeApplicationClasspathEntries(project, commandName)));
-            String testResourcesClientClasspath = nativeTestResourcesClientClasspath(project);
+            // the Test Resources client serves the server a test session owns; run never loads it
+            String testResourcesClientClasspath = "test".equals(commandName) ? nativeTestResourcesClientClasspath(project) : "";
             if (!testResourcesClientClasspath.isBlank()) {
                 command.add("-Dpyronaut.dev.test.resources.client.classpath=" + testResourcesClientClasspath);
             }
