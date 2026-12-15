@@ -212,7 +212,7 @@ final class PythonIdeStubGenerator {
                 return false;
             }
         }
-        return packages.getOrDefault(module, Map.of()).containsKey(simpleName(outer));
+        return packages.getOrDefault(module, Map.of()).containsKey(pythonSimpleName(outer));
     }
 
     private static List<ResolvedArtifact> normalizedArtifacts(List<EditorArtifactManifest.Entry> artifacts) {
@@ -425,7 +425,7 @@ final class PythonIdeStubGenerator {
                 String className = classNameFromEntry(entry.getName());
                 if (entry.getName().equals("module-info.class") || !seen.add(className)
                     || !matchesMappedPackage(entry.getName(), packageMappings) || isExcludedPackage(className)
-                    || isExcludedTypeName(className, excludePatterns)) {
+                    || isExcludedTypeName(className, excludePatterns) || !hasPythonTypeName(typeDisplayName(className))) {
                     continue;
                 }
                 try (InputStream input = binary.getInputStream(entry)) {
@@ -696,7 +696,7 @@ final class PythonIdeStubGenerator {
                                                      Map<String, PendingType> pending,
                                                      boolean asMember) {
         ClassModel model = type.model();
-        String simpleName = simpleName(type.className());
+        String simpleName = pythonSimpleName(type.className());
         List<PendingType> children = nestedTypes(type.className(), pending);
         NestedTypes nested = renderNestedTypes(children, pending);
         if (model.flags().has(AccessFlag.ANNOTATION)) {
@@ -704,7 +704,7 @@ final class PythonIdeStubGenerator {
         }
         Set<String> declaredNames = declaredMemberNames(model);
         // a nested type is a member of the enclosing class too, so a keyword alias cannot take its name
-        children.forEach(child -> declaredNames.add(simpleName(child.className())));
+        children.forEach(child -> declaredNames.add(pythonSimpleName(child.className())));
         if (model.flags().has(AccessFlag.ENUM)) {
             return describeEnumModel(type, simpleName, nested, declaredNames);
         }
@@ -1060,7 +1060,11 @@ final class PythonIdeStubGenerator {
         String packageName = dottedName.substring(0, separator);
         // A nested type is imported by the outermost type enclosing it; that is the only
         // module-level name, and the one the reference `Mapper.Mapping` is resolved against.
-        String symbolName = importedName(dottedName.substring(separator + 1));
+        String displayName = dottedName.substring(separator + 1);
+        if (!hasPythonTypeName(displayName)) {
+            return;
+        }
+        String symbolName = escapeKeyword(importedName(displayName));
         if (!(packageName.startsWith(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE))) {
             return;
         }
@@ -1094,6 +1098,8 @@ final class PythonIdeStubGenerator {
                 .map(entry -> qualifiedReferenceName(entry.asInternalName().replace('/', '.')))
                 .forEach(bases::add);
         }
+        // a base Python cannot name is typed Any, which says nothing as a base and would repeat
+        bases.removeIf("Any"::equals);
         return List.copyOf(bases);
     }
 
@@ -1358,7 +1364,7 @@ final class PythonIdeStubGenerator {
                 case "java/lang/String", "java/lang/CharSequence" -> "str";
                 default -> qualifiedReferenceName(type.className().replace('/', '.'));
             };
-            if (type.typeArgs().isEmpty()) {
+            if (type.typeArgs().isEmpty() || "Any".equals(raw)) {
                 return raw;
             }
             return raw + "[" + type.typeArgs().stream().map(argument -> renderTypeArgument(argument, typeVariables)).collect(java.util.stream.Collectors.joining(", ")) + "]";
@@ -1416,7 +1422,35 @@ final class PythonIdeStubGenerator {
      * @return The dotted reference name
      */
     private static String referenceName(String displayName) {
-        return displayName.replace('$', '.');
+        if (!hasPythonTypeName(displayName)) {
+            return "Any";
+        }
+        return Arrays.stream(displayName.split("\\$")).map(PythonIdeStubGenerator::escapeKeyword)
+            .collect(Collectors.joining("."));
+    }
+
+    /**
+     * The name a type is declared under in its stub: its simple name, escaped with a trailing underscore when it is a
+     * keyword ({@code None_}), as the runtime names the module of a Java type.
+     */
+    private static String pythonSimpleName(String className) {
+        return escapeKeyword(simpleName(className));
+    }
+
+    /**
+     * Whether a stub can declare and reference a type: each type in its name, the enclosing ones included, is a
+     * Python identifier. A keyword is escaped ({@code None_}); a name Python never binds ({@code __debug__}) leaves
+     * the type out, and a reference to it is typed {@code Any}.
+     *
+     * @param displayName A name relative to its package, nested types separated by {@code $}
+     * @return Whether Python can name the type
+     */
+    static boolean hasPythonTypeName(String displayName) {
+        return Arrays.stream(displayName.split("\\$", -1)).allMatch(PythonIdeStubGenerator::isPythonIdentifier);
+    }
+
+    private static String typeDisplayName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
     }
 
     /**
