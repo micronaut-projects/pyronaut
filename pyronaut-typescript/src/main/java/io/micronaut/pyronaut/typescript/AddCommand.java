@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -128,7 +129,7 @@ final class AddCommand {
         if (launch == null || launch.isBlank()) {
             return noLaunch();
         }
-        return add(launch, root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
+        return add(launch, Path.of(""), root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
     }
 
     // `micronaut add tests`: what Launch writes for the tests of a project with the same features
@@ -147,7 +148,7 @@ final class AddCommand {
         if (withoutLaunch && !current.equals(List.of(CreateCommand.MINIMAL))) {
             return noLaunch();
         }
-        return addTests(withoutLaunch ? null : launch, root, safeProjectLaunchName(project.name()), current, dryRun);
+        return addTests(withoutLaunch ? null : launch, Path.of(""), root, safeProjectLaunchName(project.name()), current, dryRun);
     }
 
     private static int noLaunch() {
@@ -173,8 +174,12 @@ final class AddCommand {
         return feature.matches("[A-Za-z0-9][A-Za-z0-9._-]*") && !feature.contains("..");
     }
 
-    // Has Launch write the project without the features and with them, and adds to the project what the second has
-    static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
+    // Has Launch write the project without the features and with them, and adds to the project what the second has.
+    // Launch runs in a directory of its own, so a path to it relative to the directory the command was run in is
+    // resolved first, as create resolves it
+    static int add(String named, Path workingDirectory, Path root, String name, List<String> current, List<String> added, boolean dryRun)
+        throws IOException, InterruptedException {
+        String launch = CreateCommand.launchPath(named, workingDirectory);
         List<String> wanted = new ArrayList<>(current);
         wanted.addAll(added);
         return add(root, name, added, dryRun, file -> true, work -> launchBoth(launch, work, name, current, wanted, added));
@@ -185,14 +190,17 @@ final class AddCommand {
      * features, or where Launch is not named and the project was created with nothing but --minimal, the tests the
      * command writes by itself.
      *
-     * @param launch  the mn command of Launch, or null for none
-     * @param root    the project
-     * @param name    the name Launch writes the project by
-     * @param current the features the project lists
-     * @param dryRun  whether nothing is to be written
+     * @param launchCommand    the mn command of Launch, or null for none
+     * @param workingDirectory the directory the command was run in, which a relative path to Launch is resolved against
+     * @param root             the project
+     * @param name             the name Launch writes the project by
+     * @param current          the features the project lists
+     * @param dryRun           whether nothing is to be written
      * @return the exit status
      */
-    static int addTests(String launch, Path root, String name, List<String> current, boolean dryRun) throws IOException, InterruptedException {
+    static int addTests(String launchCommand, Path workingDirectory, Path root, String name, List<String> current, boolean dryRun)
+        throws IOException, InterruptedException {
+        String launch = launchCommand == null ? null : CreateCommand.launchPath(launchCommand, workingDirectory);
         // the project Launch writes with the same features and its tests is the one that is not minimal
         List<String> wanted = new ArrayList<>(current);
         wanted.remove(CreateCommand.MINIMAL);
@@ -261,13 +269,22 @@ final class AddCommand {
 
     private static int launch(String launch, Path directory, String name, List<String> features, List<String> added) throws IOException, InterruptedException {
         Files.createDirectories(directory);
-        List<String> command = new ArrayList<>(List.of(launch, "create-app", name, "--lang", "typescript", "--build", "npm", "--test", "vitest"));
+        List<String> arguments = new ArrayList<>(List.of(name));
+        arguments.addAll(CreateCommand.TYPESCRIPT);
         if (!features.isEmpty()) {
-            command.add("--features");
-            command.add(String.join(",", features));
+            arguments.add("--features");
+            arguments.add(String.join(",", features));
         }
+        List<String> command = CreateCommand.launchCommand(launch, arguments, CreateCommand.isWindows());
         Path output = directory.resolve(LAUNCH_LOG);
-        int status = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start().waitFor();
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        // a Launch that stalls is ended, and one that is interrupted is gone before its directory is removed
+        if (!CreateCommand.awaitExit(process, CreateCommand.LAUNCH_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
+            System.err.print(Files.readString(output));
+            System.err.println(PREFIX + "Micronaut Launch timed out after " + CreateCommand.LAUNCH_TIMEOUT_MINUTES + " minutes");
+            return 1;
+        }
+        int status = process.exitValue();
         if (status != 0 || !Files.isRegularFile(directory.resolve(name).resolve(Project.FILE_NAME))) {
             System.err.print(Files.readString(output));
             System.err.println(PREFIX + (added.isEmpty() ? "Micronaut Launch wrote no project with the features the project lists in " + FEATURES_FILE + ": " + String.join(", ", features)
