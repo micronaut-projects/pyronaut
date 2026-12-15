@@ -118,6 +118,13 @@ public interface PytestTestListener {
     }
 
     /**
+     * Called when pytest stopped after a failure, as {@code -x} or {@code --maxfail} make it, before running every
+     * test it collected, whether the option was given on the command line or in the pytest configuration.
+     */
+    default void stoppedEarly() {
+    }
+
+    /**
      * Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.
      *
      * @param testId the pytest node id of the test

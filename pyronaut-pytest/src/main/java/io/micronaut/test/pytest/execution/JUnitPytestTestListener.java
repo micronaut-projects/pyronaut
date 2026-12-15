@@ -304,6 +304,12 @@ public class JUnitPytestTestListener implements PytestTestListener {
         }
     }
 
+    @Override
+    public void stoppedEarly() {
+        // -x or --maxfail from the pytest configuration, with no pytest arguments: the tests it did not reach are skipped
+        unrunTestsSkipped = true;
+    }
+
     /**
      * @return Whether the pytest arguments deselected any test. pytest exits with status 5 when they deselect every
      *         test, which is then not a failure of the run.

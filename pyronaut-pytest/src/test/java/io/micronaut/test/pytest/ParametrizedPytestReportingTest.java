@@ -448,6 +448,59 @@ class ParametrizedPytestReportingTest {
     }
 
     @Test
+    void aCaseAConfiguredEarlyStopLeftUnrunIsSkippedInEveryReport() throws Exception {
+        Path file = tempDir.resolve("test_stop.py");
+        Files.writeString(file, """
+            import pytest
+
+            @pytest.mark.parametrize("name", ["first", "second"])
+            def test_case(name):
+                assert name != "first"
+            """);
+        // -x from the pytest configuration, with no pytest arguments
+        Files.writeString(tempDir.resolve("pytest.ini"), "[pytest]\naddopts = -x\n");
+        PythonContextRuntime.setReuseContext(false);
+        PythonContextRuntime.resetContext();
+        try (var context = GraalPyContextFactory.bootstrapReusableContext(getClass().getClassLoader())) {
+            try {
+                UniqueId engineId = UniqueId.forEngine("pytest-engine");
+                var cases = new PytestTestDescriptor(
+                    engineId.append("source", file.getFileName().toString()).append("test", "test_case"),
+                    file + "::test_case", MethodSource.from(file.toString(), "test_case"), file, 3, 5, 0, 0);
+                var root = new EngineDescriptor(engineId, "pytest");
+                root.addChild(cases);
+                Map<String, TestExecutionResult.Status> finished = new HashMap<>();
+                Map<String, String> skipped = new HashMap<>();
+                var events = new EngineExecutionListener() {
+                    @Override
+                    public void executionFinished(TestDescriptor descriptor, TestExecutionResult result) {
+                        if (descriptor.getType() == TestDescriptor.Type.TEST) {
+                            finished.put(descriptor.getDisplayName(), result.getStatus());
+                        }
+                    }
+
+                    @Override
+                    public void executionSkipped(TestDescriptor descriptor, String reason) {
+                        skipped.put(descriptor.getDisplayName(), reason);
+                    }
+                };
+                new PytestTestExecutor(context, events, tempDir.resolve("stop.xml").toString(), null, null, null, List.of())
+                    .execute(root);
+
+                assertEquals(Map.of("test_stop.py::test_case[first]", TestExecutionResult.Status.FAILED), finished);
+                assertEquals(Set.of("test_stop.py::test_case[second]"), skipped.keySet(), skipped.toString());
+                // pytest's JUnit XML names the case it never ran as skipped too
+                String junitXml = Files.readString(tempDir.resolve("stop.xml"));
+                assertTrue(junitXml.matches("(?s).*<testcase [^>]*name=\"test_case\\[second\\]\"[^>]*>\\s*<skipped [^>]*"
+                    + "message=\"not run by pytest with the given arguments\".*"), junitXml);
+                assertTrue(junitXml.matches("(?s).*<testsuite [^>]*skipped=\"1\"[^>]*tests=\"2\".*"), junitXml);
+            } finally {
+                PythonContextRuntime.resetContext();
+            }
+        }
+    }
+
+    @Test
     void executorCompletesSourcesOnceAfterPartialCallbacksAndSessionErrors() throws Exception {
         PythonContextRuntime.setReuseContext(false);
         PythonContextRuntime.resetContext();

@@ -740,8 +740,17 @@ class MicronautPytestPlugin:
         except Exception:
             pass
         yield
-        # an early stop, such as -x after a failure, leaves the remaining tests unrun
+        # an early stop after a failure, such as -x or --maxfail given on the command line or in the pytest
+        # configuration, leaves the remaining tests unrun: the Java listener and pytest's JUnit XML report both
+        # count them as skipped
+        if not (session.shouldfail and session.testsfailed):
+            return
         unrun = [item for item in session.items if item.nodeid not in self._reported_tests]
+        if not unrun:
+            return
+        stopped_early = getattr(self.listener, "stoppedEarly", None)
+        if stopped_early is not None:
+            stopped_early()
         _report_skipped_in_junit_xml(unrun, _NOT_RUN_REASON)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
