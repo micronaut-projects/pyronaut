@@ -202,6 +202,59 @@ class ReloadController:
             finally:
                 self._stop_process(process)
 
+    @unittest.skipUnless(_e2e_enabled(), "Set PYRONAUT_E2E=true to run project e2e tests")
+    def test_jvm_dev_serves_swagger_ui_and_redoc(self):
+        # pyronaut dev launches a JVM-toolchain project through the run launcher, which must expose
+        # the OpenAPI views as the direct-source dev launcher does (#434)
+        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
+            project = Path(temp_dir)
+            import tomllib
+
+            fixture = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+            with (fixture / "pyproject.toml").open("rb") as manifest:
+                repositories = tomllib.load(manifest)["tool"]["pyronaut"]["repositories"]
+            repositories = [repo for repo in repositories if Path(repo).is_absolute() or repo == "mavenCentral"]
+            (project / "pyproject.toml").write_text(
+                '[project]\nname = "openapi-views"\nversion = "1.0.0"\n'
+                f'[tool.pyronaut]\nrepositories = {json.dumps(repositories)}\n'
+                '[tool.pyronaut.test-resources]\nenabled = false\n',
+                encoding="utf-8",
+            )
+            source = project / "src" / "controller.py"
+            source.parent.mkdir()
+            source.write_text(
+                """from pyronaut import http
+
+@http.Controller
+class ItemsController:
+    @http.Get(value='/items/{item_id}', produces='text/plain')
+    def item(self, item_id: int) -> str:
+        return str(item_id)
+""",
+                encoding="utf-8",
+            )
+            environment = {"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}
+            install = self._run_cli("install", "--project-dir", str(project), extra_env=environment)
+            self.assertEqual(0, install.returncode, install.stdout + install.stderr)
+            port = self._allocate_port()
+            process = subprocess.Popen(
+                self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
+                stdout=output, stderr=subprocess.STDOUT, env=self._env(environment),
+                cwd=project, start_new_session=True,
+            )
+            try:
+                self.assertEqual("7", self._wait_for_http(f"http://127.0.0.1:{port}/items/7", timeout_seconds=120))
+                swagger_ui = self._wait_for_http(f"http://127.0.0.1:{port}/swagger-ui/index.html", timeout_seconds=30)
+                self.assertIn("SwaggerUIBundle", swagger_ui)
+                redoc = self._wait_for_http(f"http://127.0.0.1:{port}/redoc/index.html", timeout_seconds=30)
+                self.assertIn("redoc", redoc.lower())
+            except AssertionError as error:
+                self._stop_process(process)
+                output.seek(0)
+                raise AssertionError(f"{error}\n{output.read()}") from error
+            finally:
+                self._stop_process(process)
+
     @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
     def test_orchestrated_install_process_run_test_flow(self):
         fixture_dir = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])

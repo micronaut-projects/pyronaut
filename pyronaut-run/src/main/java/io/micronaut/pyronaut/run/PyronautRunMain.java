@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.run;
 
+import io.micronaut.context.ApplicationContextBuilder;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.core.beans.BeanIntrospectionProviders;
 import io.micronaut.core.beans.BeanIntrospectionsProvider;
 import io.micronaut.pyronaut.config.model.JvmOptionsFile;
@@ -45,6 +47,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -55,6 +58,7 @@ import java.util.stream.Stream;
 public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
+    private static final String MICRONAUT_ENVIRONMENTS_VARIABLE = "MICRONAUT_ENVIRONMENTS";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
     private static final String DEFAULT_CONFIG_DIR = "config";
@@ -72,6 +76,15 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String DEV_RELOAD_CLASS = "io.micronaut.pyronaut.dev.PyronautDevReload";
     private static final String CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT = "micronaut.jsonschema.configuration.validator.fail-on-not-present";
     private static final String CONFIGURATION_VALIDATOR_SUPPRESSIONS = "micronaut.jsonschema.configuration.validator.suppressions";
+    private static final String OPENAPI_SWAGGER_PATHS = "micronaut.router.static-resources.swagger.paths";
+    private static final String OPENAPI_SWAGGER_MAPPING = "micronaut.router.static-resources.swagger.mapping";
+    private static final String OPENAPI_SWAGGER_UI_PATHS = "micronaut.router.static-resources.swagger-ui.paths";
+    private static final String OPENAPI_SWAGGER_UI_MAPPING = "micronaut.router.static-resources.swagger-ui.mapping";
+    private static final String OPENAPI_REDOC_PATHS = "micronaut.router.static-resources.redoc.paths";
+    private static final String OPENAPI_REDOC_MAPPING = "micronaut.router.static-resources.redoc.mapping";
+    private static final String DEFAULT_PROPERTIES_SOURCE_NAME = "pyronaut-run-defaults";
+    // Below application files (-200 and up) and the pyronaut-defaults source (-500).
+    private static final int DEFAULT_PROPERTIES_SOURCE_ORDER = -600;
     @CommandLine.Option(names = "--project-dir", defaultValue = ".", description = "Project directory")
     Path projectDir = Path.of(".");
 
@@ -200,7 +213,10 @@ public class PyronautRunMain implements Callable<Integer> {
                 PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
-                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(), appArgs, verboseLogger != null
+                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
+                    appArgs,
+                    verboseLogger != null,
+                    developmentOpenApiDefaults(explicitEnvironments(System.getProperty(MICRONAUT_ENVIRONMENTS), System.getenv(MICRONAUT_ENVIRONMENTS_VARIABLE)))
             );
             if (launch(root, layout, model, applicationArgs)) {
                 blockUntilInterrupted();
@@ -369,6 +385,70 @@ public class PyronautRunMain implements Callable<Integer> {
     protected void resolveDefaultConfiguration(Path root, Path configDir) {
     }
 
+    /**
+     * The routes that expose the generated OpenAPI YAML, Swagger UI and ReDoc
+     * views in the {@code dev} environment, as they are for direct sources.
+     * {@code pyronaut dev} launches this runner for projects that use the JVM
+     * toolchain, so the defaults cannot live in the dev launcher alone.
+     *
+     * <p>The routes are applied as the lowest-priority property source of the
+     * application context rather than as system properties, so any
+     * configuration the application supplies, in any file, format or
+     * environment-specific variant, overrides them key by key.
+     *
+     * @param environments the environments the application was explicitly started in, comma-separated
+     * @return the default properties, empty outside the {@code dev} environment
+     */
+    static Map<String, Object> developmentOpenApiDefaults(String environments) {
+        boolean development = Arrays.stream(environments.split(","))
+                .map(String::trim)
+                .anyMatch("dev"::equalsIgnoreCase);
+        if (!development) {
+            return Map.of();
+        }
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put(OPENAPI_SWAGGER_PATHS, List.of("classpath:META-INF/swagger"));
+        defaults.put(OPENAPI_SWAGGER_MAPPING, "/swagger/**");
+        defaults.put(OPENAPI_SWAGGER_UI_PATHS, List.of("classpath:META-INF/swagger/views/swagger-ui"));
+        defaults.put(OPENAPI_SWAGGER_UI_MAPPING, "/swagger-ui/**");
+        defaults.put(OPENAPI_REDOC_PATHS, List.of("classpath:META-INF/swagger/views/redoc"));
+        defaults.put(OPENAPI_REDOC_MAPPING, "/redoc/**");
+        return Collections.unmodifiableMap(defaults);
+    }
+
+    /**
+     * The environments an application is explicitly started in, as Micronaut collects them from the
+     * {@code micronaut.environments} system property and the {@code MICRONAUT_ENVIRONMENTS} environment
+     * variable. Micronaut never deduces the {@code dev} environment, so these are the only places it
+     * can come from for a launched application.
+     *
+     * @param property the value of the {@code micronaut.environments} system property, or null
+     * @param variable the value of the {@code MICRONAUT_ENVIRONMENTS} environment variable, or null
+     * @return the environment names, comma-separated
+     */
+    static String explicitEnvironments(String property, String variable) {
+        return Stream.of(property, variable)
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(","));
+    }
+
+    /**
+     * Add the launcher's default properties to an application context as its
+     * lowest-priority property source.
+     *
+     * @param builder the application context builder
+     * @param defaultProperties the default properties
+     */
+    static void applyDefaultProperties(ApplicationContextBuilder builder, Map<String, Object> defaultProperties) {
+        if (!defaultProperties.isEmpty()) {
+            builder.propertySources(PropertySource.of(
+                DEFAULT_PROPERTIES_SOURCE_NAME,
+                defaultProperties,
+                DEFAULT_PROPERTIES_SOURCE_ORDER
+            ));
+        }
+    }
+
     static void enableContextClassLoaderIntrospections() {
         if (System.getProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER) == null) {
             System.setProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, "true");
@@ -404,10 +484,23 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    private static boolean startMicronautApplication(Path resolvedClassesDir,
-                                                     ApplicationArgs applicationArgs) {
+    /**
+     * Create the application builder from the launcher's arguments, banner
+     * setting, and default properties.
+     *
+     * @param applicationArgs the application arguments
+     * @return the application builder
+     */
+    static Micronaut buildMicronaut(ApplicationArgs applicationArgs) {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
+        applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
+        return micronaut;
+    }
+
+    private static boolean startMicronautApplication(Path resolvedClassesDir,
+                                                     ApplicationArgs applicationArgs) {
+        Micronaut micronaut = buildMicronaut(applicationArgs);
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         if (contextClassLoader != null) {
             micronaut.classLoader(contextClassLoader);
@@ -591,8 +684,20 @@ public class PyronautRunMain implements Callable<Integer> {
      * @param bannerEnabled Whether the banner is shown
      * @param appArgs The command line arguments
      * @param verbose Whether verbose logging was requested
+     * @param defaultProperties Properties the application starts with at the lowest priority
      */
-    public record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+    public record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose, Map<String, Object> defaultProperties) {
+
+        /**
+         * The arguments an application is started with, without default properties.
+         *
+         * @param bannerEnabled Whether the banner is shown
+         * @param appArgs The command line arguments
+         * @param verbose Whether verbose logging was requested
+         */
+        public ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+            this(bannerEnabled, appArgs, verbose, Map.of());
+        }
     }
 
     @FunctionalInterface
