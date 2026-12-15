@@ -83,6 +83,280 @@ class PyronautRunMainTest {
         }
     }
 
+    private static final List<String> OPENAPI_ROUTE_PROPERTIES = List.of(
+        "micronaut.router.static-resources.swagger.paths",
+        "micronaut.router.static-resources.swagger.mapping",
+        "micronaut.router.static-resources.swagger-ui.paths",
+        "micronaut.router.static-resources.swagger-ui.mapping",
+        "micronaut.router.static-resources.redoc.paths",
+        "micronaut.router.static-resources.redoc.mapping"
+    );
+
+    @Test
+    void exposesOpenApiViewsForProjectsInTheDevEnvironment() throws Exception {
+        String previousEnvironments = System.getProperty("micronaut.environments");
+        try {
+            Path project = tempDir.resolve("project-openapi-dev");
+            Files.createDirectories(project.resolve("__pyronaut__/classes"));
+            writeMinimalPyproject(project);
+
+            System.setProperty("micronaut.environments", "dev");
+            Map<String, Object> routes = startAndResolveRoutes(project);
+            assertEquals("/swagger/**", routes.get("micronaut.router.static-resources.swagger.mapping"));
+            assertEquals(List.of("classpath:META-INF/swagger"), routes.get("micronaut.router.static-resources.swagger.paths"));
+            assertEquals("/swagger-ui/**", routes.get("micronaut.router.static-resources.swagger-ui.mapping"));
+            assertEquals(List.of("classpath:META-INF/swagger/views/swagger-ui"), routes.get("micronaut.router.static-resources.swagger-ui.paths"));
+            assertEquals("/redoc/**", routes.get("micronaut.router.static-resources.redoc.mapping"));
+            assertEquals(List.of("classpath:META-INF/swagger/views/redoc"), routes.get("micronaut.router.static-resources.redoc.paths"));
+            OPENAPI_ROUTE_PROPERTIES.forEach(name -> assertNull(System.getProperty(name), name));
+
+            // Production runs keep the routes opt-in.
+            System.clearProperty("micronaut.environments");
+            routes = startAndResolveRoutes(project);
+            assertNull(routes.get("micronaut.router.static-resources.swagger-ui.mapping"));
+            assertNull(routes.get("micronaut.router.static-resources.redoc.mapping"));
+        } finally {
+            restoreProperty("micronaut.environments", previousEnvironments);
+        }
+    }
+
+    @Test
+    void environmentSpecificApplicationConfigurationOverridesOpenApiViewDefaults() throws Exception {
+        String previousEnvironments = System.getProperty("micronaut.environments");
+        try {
+            Path project = tempDir.resolve("project-openapi-custom-mapping");
+            Files.createDirectories(project.resolve("__pyronaut__/classes"));
+            Files.writeString(
+                project.resolve("pyproject.toml"),
+                """
+                    [project]
+                    name = "demo"
+                    version = "1.0.0"
+
+                    [tool.pyronaut]
+                    repositories = ["mavenCentral"]
+
+                    [tool.pyronaut.dependencies]
+                    runtime = []
+                    build = []
+                    test = []
+
+                    [tool.pyronaut.sources]
+                    resources = "app-config"
+                    """,
+                StandardCharsets.UTF_8
+            );
+            // The mapping lives in an environment-specific file of a
+            // non-default resources directory, so it only wins when the
+            // runner puts that directory on the classpath and the defaults
+            // sit below application configuration.
+            Files.createDirectories(project.resolve("app-config"));
+            Files.writeString(project.resolve("app-config/application-dev.toml"), """
+                [micronaut.router.static-resources.swagger-ui]
+                mapping = "/docs/**"
+                """, StandardCharsets.UTF_8);
+
+            System.setProperty("micronaut.environments", "dev");
+            Map<String, Object> routes = startAndResolveRoutes(project);
+            assertEquals("/docs/**", routes.get("micronaut.router.static-resources.swagger-ui.mapping"));
+            assertEquals(List.of("classpath:META-INF/swagger/views/swagger-ui"), routes.get("micronaut.router.static-resources.swagger-ui.paths"));
+            assertEquals("/redoc/**", routes.get("micronaut.router.static-resources.redoc.mapping"));
+        } finally {
+            restoreProperty("micronaut.environments", previousEnvironments);
+        }
+    }
+
+    @Test
+    void packagedJarReadsItsOwnAndTheWorkingDirectoryConfigurationOverTheOpenApiViewDefaults() throws Exception {
+        // The JAR's own resources, on the launched JVM's class path.
+        Path jarResources = tempDir.resolve("packaged-openapi-resources");
+        Files.createDirectories(jarResources);
+        Files.writeString(jarResources.resolve("application-dev.toml"), """
+            [micronaut.router.static-resources.swagger-ui]
+            mapping = "/docs/**"
+            """, StandardCharsets.UTF_8);
+        Path plainDirectory = tempDir.resolve("packaged-cwd-plain");
+        Files.createDirectories(plainDirectory);
+        // Micronaut resolves its implicit file:config/ location against the
+        // process working directory, which only a new JVM can change, so each
+        // launch runs in its own process from its own directory. A deployment
+        // that mounts ./config beside the JAR relies on that location.
+        Path projectDirectory = tempDir.resolve("packaged-cwd-project");
+        Files.createDirectories(projectDirectory.resolve("config"));
+        Files.writeString(projectDirectory.resolve("config/application-dev.toml"), """
+            [micronaut.router.static-resources.redoc]
+            mapping = "/elsewhere/**"
+            """, StandardCharsets.UTF_8);
+        writeMinimalPyproject(projectDirectory);
+
+        Map<String, String> fromPlain = launchPackagedJarProbe(jarResources, plainDirectory);
+        Map<String, String> fromProject = launchPackagedJarProbe(jarResources, projectDirectory);
+
+        assertEquals("/docs/**", fromPlain.get("micronaut.router.static-resources.swagger-ui.mapping"));
+        assertEquals("/redoc/**", fromPlain.get("micronaut.router.static-resources.redoc.mapping"));
+        assertEquals("/docs/**", fromProject.get("micronaut.router.static-resources.swagger-ui.mapping"));
+        assertEquals("/elsewhere/**", fromProject.get("micronaut.router.static-resources.redoc.mapping"));
+
+        // Configuration the user names explicitly still applies.
+        Path explicit = tempDir.resolve("explicit-openapi.toml");
+        Files.writeString(explicit, """
+            [micronaut.router.static-resources.redoc]
+            mapping = "/explicit/**"
+            """, StandardCharsets.UTF_8);
+        Map<String, String> fromExplicit = launchPackagedJarProbe(
+            jarResources, projectDirectory, "-Dmicronaut.config.files=" + explicit.toAbsolutePath()
+        );
+        assertEquals("/explicit/**", fromExplicit.get("micronaut.router.static-resources.redoc.mapping"));
+        assertEquals("/docs/**", fromExplicit.get("micronaut.router.static-resources.swagger-ui.mapping"));
+    }
+
+    @Test
+    void exposesOpenApiViewsWhenOnlyTheEnvironmentVariableSelectsTheDevEnvironment() throws Exception {
+        assertEquals("dev", PyronautRunMain.explicitEnvironments(null, "dev"));
+        assertEquals("test,dev", PyronautRunMain.explicitEnvironments("test", "dev"));
+        assertEquals("", PyronautRunMain.explicitEnvironments(null, null));
+        assertTrue(PyronautRunMain.developmentOpenApiDefaults(PyronautRunMain.explicitEnvironments(null, "prod")).isEmpty());
+
+        // A launch whose only selector is MICRONAUT_ENVIRONMENTS, which Micronaut
+        // reads to activate the environment and its application-dev files.
+        Path jarResources = tempDir.resolve("environment-variable-resources");
+        Files.createDirectories(jarResources);
+        Path workingDirectory = tempDir.resolve("environment-variable-cwd");
+        Files.createDirectories(workingDirectory);
+        Map<String, String> routes = launchPackagedJarProbe(
+            jarResources, workingDirectory, Map.of("MICRONAUT_ENVIRONMENTS", "dev"), PackagedJarRouteProbe.ENVIRONMENT_VARIABLE_ONLY
+        );
+        assertEquals("/swagger-ui/**", routes.get("micronaut.router.static-resources.swagger-ui.mapping"));
+        assertEquals("/redoc/**", routes.get("micronaut.router.static-resources.redoc.mapping"));
+    }
+
+    /**
+     * Launch {@link PackagedJarRouteProbe} in a new JVM, with the JAR's
+     * resources first on its class path and the given working directory, and
+     * collect the OpenAPI view routes it resolves.
+     */
+    private static Map<String, String> launchPackagedJarProbe(Path jarResources,
+                                                              Path workingDirectory,
+                                                              String... jvmArguments) throws Exception {
+        return launchPackagedJarProbe(jarResources, workingDirectory, Map.of(), null, jvmArguments);
+    }
+
+    private static Map<String, String> launchPackagedJarProbe(Path jarResources,
+                                                              Path workingDirectory,
+                                                              Map<String, String> environment,
+                                                              String probeArgument,
+                                                              String... jvmArguments) throws Exception {
+        List<String> command = new java.util.ArrayList<>();
+        command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        command.addAll(List.of(jvmArguments));
+        command.add("-cp");
+        command.add(jarResources.toAbsolutePath() + java.io.File.pathSeparator + System.getProperty("java.class.path"));
+        command.add(PackagedJarRouteProbe.class.getName());
+        if (probeArgument != null) {
+            command.add(probeArgument);
+        }
+        // output goes to a file, so a probe that hangs cannot block the read before the timeout applies
+        Path outputFile = Files.createTempFile("pyronaut-packaged-jar-probe", ".log");
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command)
+                .directory(workingDirectory.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(outputFile.toFile());
+            builder.environment().remove("MICRONAUT_ENVIRONMENTS");
+            builder.environment().putAll(environment);
+            Process process = builder.start();
+            boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            assertTrue(finished, () -> "the packaged JAR probe did not finish within two minutes:\n" + output);
+            assertEquals(0, process.exitValue(), output);
+            return probedRoutes(output);
+        } finally {
+            Files.deleteIfExists(outputFile);
+        }
+    }
+
+    private static Map<String, String> probedRoutes(String output) {
+        Map<String, String> routes = new java.util.HashMap<>();
+        output.lines()
+            .filter(line -> line.startsWith(PackagedJarRouteProbe.PREFIX))
+            .map(line -> line.substring(PackagedJarRouteProbe.PREFIX.length()).split("=", 2))
+            .forEach(entry -> routes.put(entry[0], entry[1]));
+        assertFalse(routes.isEmpty(), output);
+        return routes;
+    }
+
+    /**
+     * Runs the launcher as a packaged JAR in the {@code dev} environment from
+     * the process working directory, builds the application context with the
+     * launcher's own {@link PyronautRunMain#buildMicronaut} builder, and prints
+     * the OpenAPI view routes it resolves. With {@link #ENVIRONMENT_VARIABLE_ONLY}
+     * the environment comes from {@code MICRONAUT_ENVIRONMENTS} alone.
+     */
+    public static final class PackagedJarRouteProbe {
+        static final String PREFIX = "ROUTE ";
+        static final String ENVIRONMENT_VARIABLE_ONLY = "--environment-variable-only";
+
+        public static void main(String[] args) {
+            System.setProperty("pyronaut.packaged.jar", "true");
+            if (args.length == 0 || !ENVIRONMENT_VARIABLE_ONLY.equals(args[0])) {
+                System.setProperty("micronaut.environments", "dev");
+            }
+            PyronautRunMain runMain = new PyronautRunMain(
+                new PyprojectModelReader(),
+                classLoader -> { },
+                (classesDir, applicationArgs) -> {
+                    io.micronaut.runtime.Micronaut micronaut = PyronautRunMain.buildMicronaut(applicationArgs);
+                    micronaut.classLoader(Thread.currentThread().getContextClassLoader());
+                    micronaut.deduceEnvironment(false);
+                    try (io.micronaut.context.ApplicationContext context = micronaut.build()) {
+                        context.getEnvironment().start();
+                        for (String name : OPENAPI_ROUTE_PROPERTIES) {
+                            if (name.endsWith(".mapping")) {
+                                context.getProperty(name, String.class)
+                                    .ifPresent(value -> System.out.println(PREFIX + name + "=" + value));
+                            }
+                        }
+                    }
+                    return false;
+                }
+            );
+            System.exit(runMain.call());
+        }
+    }
+
+    /**
+     * Run the launcher with a starter that builds a real application context
+     * from the launcher's classpath and default properties, as the default
+     * starter does, and resolve the OpenAPI view routes from it.
+     */
+    private static Map<String, Object> startAndResolveRoutes(Path project) {
+        Map<String, Object> resolved = new java.util.HashMap<>();
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> { },
+            (classesDir, applicationArgs) -> {
+                io.micronaut.context.ApplicationContextBuilder builder = io.micronaut.context.ApplicationContext.builder()
+                    .classLoader(Thread.currentThread().getContextClassLoader())
+                    .deduceEnvironment(false);
+                PyronautRunMain.applyDefaultProperties(builder, applicationArgs.defaultProperties());
+                try (io.micronaut.context.ApplicationContext context = builder.build()) {
+                    context.getEnvironment().start();
+                    for (String name : OPENAPI_ROUTE_PROPERTIES) {
+                        Class<?> type = name.endsWith(".paths") ? List.class : String.class;
+                        context.getProperty(name, type).ifPresent(value -> resolved.put(name, value));
+                    }
+                }
+                return false;
+            }
+        );
+        runMain.projectDir = project;
+        assertEquals(0, runMain.call());
+        return resolved;
+    }
+
     @Test
     void failsWhenProcessedClassesDirectoryMissing() throws Exception {
         Path project = tempDir.resolve("project-missing-classes");
@@ -408,6 +682,117 @@ class PyronautRunMainTest {
 
         assertEquals(0, runMain.call());
         assertEquals(false, bannerEnabled.get());
+    }
+
+    @Test
+    void runsExternalMavenProjectWithoutProjectTomlFromItsBuildOutput() throws Exception {
+        Path project = tempDir.resolve("external-maven-run");
+        Path classes = Files.createDirectories(project.resolve("target/pyronaut/classes"));
+        Path resources = Files.createDirectories(project.resolve("src/main/resources"));
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        new ExternalProjectLayout(
+            ExternalProjectLayout.ProjectKind.MAVEN,
+            List.of(), List.of(), List.of(resources), List.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of()
+        ).write(project);
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        // Without project.toml there is no model, so the banner keeps its default.
+        assertEquals(Boolean.TRUE, started.bannerEnabled());
+        assertTrue(started.classpath().stream().anyMatch(url -> url.contains("src/main/resources")));
+    }
+
+    @Test
+    void runsExternalGradleProjectWithProjectTomlSettings() throws Exception {
+        Path project = tempDir.resolve("external-gradle-run");
+        Path classes = Files.createDirectories(project.resolve("build/pyronaut/classes"));
+        Files.writeString(project.resolve("build.gradle.kts"), "");
+        Files.writeString(
+            project.resolve("project.toml"),
+            """
+                [project]
+                name = "demo"
+                version = "1.0.0"
+
+                [tool.pyronaut]
+                repositories = ["mavenCentral"]
+
+                [tool.pyronaut.run]
+                banner-enabled = false
+
+                [tool.pyronaut.dependencies]
+                runtime = []
+                build = []
+                test = []
+                """,
+            StandardCharsets.UTF_8
+        );
+        new ExternalProjectLayout(
+            ExternalProjectLayout.ProjectKind.GRADLE,
+            List.of(), List.of(), List.of(), List.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of()
+        ).write(project);
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        assertEquals(Boolean.FALSE, started.bannerEnabled());
+    }
+
+    @Test
+    void runsPackagedWheelLayoutWithoutPyprojectFromCompiledOutputAndConfigDir() throws Exception {
+        Path project = tempDir.resolve("wheel-layout-run");
+        Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Path config = Files.createDirectories(project.resolve("config"));
+
+        StartedApplication started = runAndCapture(project);
+
+        assertEquals(classes.toAbsolutePath().normalize(), started.classesDir());
+        assertEquals(Boolean.TRUE, started.bannerEnabled());
+        String configUrl = config.toUri().toURL().toString();
+        assertTrue(started.classpath().contains(configUrl), started.classpath().toString());
+    }
+
+    @Test
+    void micronautBuilderCarriesArgumentsAndDefaultPropertiesBelowApplicationConfiguration() {
+        PyronautRunMain.ApplicationArgs applicationArgs = new PyronautRunMain.ApplicationArgs(
+            Boolean.FALSE,
+            List.of("--demo.from-args=cli"),
+            false,
+            Map.of("demo.default-only", "default", "demo.from-args", "default")
+        );
+        io.micronaut.runtime.Micronaut micronaut = PyronautRunMain.buildMicronaut(applicationArgs);
+        micronaut.deduceEnvironment(false);
+        try (io.micronaut.context.ApplicationContext context = micronaut.build()) {
+            context.getEnvironment().start();
+            assertEquals("default", context.getProperty("demo.default-only", String.class).orElse(null));
+            assertEquals("cli", context.getProperty("demo.from-args", String.class).orElse(null));
+        }
+    }
+
+    private record StartedApplication(Path classesDir, Boolean bannerEnabled, List<String> classpath) {
+    }
+
+    private static StartedApplication runAndCapture(Path project) {
+        AtomicReference<StartedApplication> started = new AtomicReference<>();
+        AtomicReference<List<String>> classpath = new AtomicReference<>(List.of());
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> {
+                if (classLoader instanceof java.net.URLClassLoader urlClassLoader) {
+                    classpath.set(java.util.Arrays.stream(urlClassLoader.getURLs()).map(URL::toString).toList());
+                }
+            },
+            (classesDir, applicationArgs) -> {
+                started.set(new StartedApplication(classesDir, applicationArgs.bannerEnabled(), classpath.get()));
+                return false;
+            }
+        );
+        runMain.projectDir = project;
+        assertEquals(0, runMain.call());
+        return started.get();
     }
 
     private static void writeMinimalPyproject(Path project) throws Exception {
