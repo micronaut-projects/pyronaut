@@ -16,10 +16,13 @@
 package io.micronaut.pyronaut.typescript;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -299,13 +302,35 @@ final class FrontEndRunner {
                 boolean running = !pid.isEmpty() && pid.chars().allMatch(Character::isDigit)
                     && ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false);
                 if (!running) {
-                    JvmCommand.deleteRecursively(other);
+                    // another command that starts at the same time may remove it too
+                    deleteRacing(other);
                 }
             }
         }
         Path own = tests.resolve(prefix + ProcessHandle.current().pid());
-        JvmCommand.deleteRecursively(own);
+        deleteRacing(own);
         return Files.createDirectories(own);
+    }
+
+    // Removes a directory that another command may be removing at the same time: what it removed first is gone
+    // already, and is no failure
+    private static void deleteRacing(Path directory) throws IOException {
+        List<Path> files;
+        try (Stream<Path> walked = Files.walk(directory)) {
+            files = walked.sorted(Comparator.reverseOrder()).toList();
+        } catch (NoSuchFileException _) {
+            return;
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                // a directory below it was removed as it was walked: what is left is walked again
+                deleteRacing(directory);
+                return;
+            }
+            throw e.getCause();
+        }
+        for (Path file : files) {
+            Files.deleteIfExists(file);
+        }
     }
 
     /**
