@@ -604,6 +604,22 @@ public final class DirectSourceDependencyResolver {
                               List<String> repositories,
                               Path localRepository,
                               List<String> additionalInputs) {
+        return fingerprint(build, runtime, repositories, localRepository, additionalInputs, LAUNCH_CACHE_VERSION);
+    }
+
+    /**
+     * The fingerprint of the given declarations, keyed by the version of what a manifest holds, so that every
+     * resolution path, not only a launch, stops reusing a manifest written before that changed.
+     *
+     * @param cacheVersion the version of what a manifest holds, or {@code null} for the key of a manifest written
+     *                     before the version was part of it
+     */
+    static String fingerprint(List<String> build,
+                              List<String> runtime,
+                              List<String> repositories,
+                              Path localRepository,
+                              List<String> additionalInputs,
+                              String cacheVersion) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             update(digest, "build", build);
@@ -614,6 +630,9 @@ public final class DirectSourceDependencyResolver {
                 ? List.of()
                 : List.of(localRepository.toAbsolutePath().normalize().toString()));
             update(digest, "additional", additionalInputs);
+            if (cacheVersion != null) {
+                update(digest, "cache-version", List.of(cacheVersion));
+            }
             // Direct sources inherit the tool's managed versions; a change must
             // not reuse manifests resolved against a different Micronaut Core.
             update(digest, "managed-versions", List.of(
