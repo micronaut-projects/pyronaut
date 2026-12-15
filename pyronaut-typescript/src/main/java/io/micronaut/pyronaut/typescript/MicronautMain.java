@@ -234,13 +234,14 @@ public final class MicronautMain {
      * @param options         what the command was asked
      * @param lock            the lock of the project, which may not be there
      * @param localRepository the local Maven repository
-     * @return the digest of what a resolution depends on: the project file, the lock, the local repository and the
-     *     options
+     * @return the digest of what a resolution depends on: the project file, the lock, the local repository, the
+     *     Maven settings of the user and the options
      * @throws IOException if the project file or the lock cannot be read
      */
     static String syncInputs(Project project, Options options, Path lock, Path localRepository) throws IOException {
         return digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
-            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT);
+            + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
+            + "\n" + ProjectDependencies.mavenSettingsFingerprint());
     }
 
     // --locked checks against the lock, --update and a project without one record it, and otherwise it is verified

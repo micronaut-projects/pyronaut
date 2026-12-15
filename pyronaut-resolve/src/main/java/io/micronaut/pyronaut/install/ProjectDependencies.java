@@ -45,6 +45,14 @@ public final class ProjectDependencies {
     }
 
     /**
+     * @return the fingerprint of the Maven settings of the user a resolution reads, such as its repositories and
+     *     version overrides, which changes where they do
+     */
+    public static String mavenSettingsFingerprint() {
+        return MavenRepositoryConfiguration.load().fingerprint();
+    }
+
+    /**
      * Resolves scopes of a project.
      *
      * @param request what to resolve, and where
