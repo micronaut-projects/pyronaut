@@ -574,6 +574,9 @@ class MicronautPytestPlugin:
         self._finishing_items = {}  # Items whose result is published once the teardown report exists
         self._deselected = False  # Whether the pytest arguments, such as -k, deselected any test
         self._reported_tests = set()  # The tests pytest reported a phase of
+        # Whether the tests pytest collected and did not run are skipped, as the Java listener skips them when
+        # pytest arguments are given; an early stop after a failure skips them too
+        self.skip_unrun_tests = False
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -740,17 +743,19 @@ class MicronautPytestPlugin:
         except Exception:
             pass
         yield
-        # an early stop after a failure, such as -x or --maxfail given on the command line or in the pytest
-        # configuration, leaves the remaining tests unrun: the Java listener and pytest's JUnit XML report both
-        # count them as skipped
-        if not (session.shouldfail and session.testsfailed):
+        # pytest arguments, such as --collect-only, or an early stop after a failure, such as -x or --maxfail given
+        # on the command line or in the pytest configuration, leave collected tests unrun: the Java listener and
+        # pytest's JUnit XML report both count them as skipped
+        stopped_early = bool(session.shouldfail and session.testsfailed)
+        if not (stopped_early or self.skip_unrun_tests):
             return
         unrun = [item for item in session.items if item.nodeid not in self._reported_tests]
         if not unrun:
             return
-        stopped_early = getattr(self.listener, "stoppedEarly", None)
-        if stopped_early is not None:
-            stopped_early()
+        if stopped_early:
+            listener_stopped_early = getattr(self.listener, "stoppedEarly", None)
+            if listener_stopped_early is not None:
+                listener_stopped_early()
         _report_skipped_in_junit_xml(unrun, _NOT_RUN_REASON)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)

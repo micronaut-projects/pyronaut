@@ -370,6 +370,7 @@ class ParametrizedPytestReportingTest {
 
                     List<String> eventLines = Files.readAllLines(eventsReport);
                     String sessionFinished = eventLines.getLast();
+                    String junitXml = Files.readString(tempDir.resolve(name + ".xml"));
                     assertAll(name,
                         () -> assertEquals(List.of(run.exitStatus()), exitStatuses),
                         () -> assertEquals(run.passed(),
@@ -386,7 +387,15 @@ class ParametrizedPytestReportingTest {
                         () -> assertTrue(sessionFinished.contains("\"passed\":\"" + run.passed() + "\"")
                             && sessionFinished.contains("\"skipped\":\"" + run.skipped() + "\""), sessionFinished),
                         () -> assertTrue(Files.readString(html).contains(
-                            run.passed() + " passed, 0 failed, " + run.skipped() + " skipped"), "HTML totals")
+                            run.passed() + " passed, 0 failed, " + run.skipped() + " skipped"), "HTML totals"),
+                        // pytest's JUnit XML names each case, and counts the skipped ones as the other reports do
+                        () -> assertTrue(junitXml.matches("(?s).*<testsuite [^>]*skipped=\"" + run.skipped() + "\"[^>]*tests=\""
+                            + (run.passed() + run.skipped()) + "\".*"), junitXml),
+                        () -> assertTrue(run.skipped() < 2 || junitXml.matches(
+                            "(?s).*name=\"test_case\\[keep\\]\"[^>]*>\\s*<skipped .*name=\"test_case\\[drop\\]\"[^>]*>\\s*<skipped .*")
+                            || junitXml.matches(
+                            "(?s).*name=\"test_case\\[drop\\]\"[^>]*>\\s*<skipped .*name=\"test_case\\[keep\\]\"[^>]*>\\s*<skipped .*"),
+                            junitXml)
                     );
                 }
             } finally {
