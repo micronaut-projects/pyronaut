@@ -109,6 +109,11 @@ class DockerPythonTest(unittest.TestCase):
         with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
                 patch.object(cli, "_doctor_capture", side_effect=inspect(missing)):
             self.assertEqual(expected, cli._native_builder_pull_notice(dockerfile, image))
+        # a leading UTF-8 byte order mark, which BuildKit skips, does not hide a FROM on the first line
+        dockerfile.write_bytes(f"\ufeffFROM {image} AS builder\n".encode("utf-8"))
+        with patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=inspect(missing)):
+            self.assertEqual(expected, cli._native_builder_pull_notice(dockerfile, image))
         # Podman words a missing image differently
         self.assertEqual(expected, notice(f"FROM {image}\n", (125, "", f"Error: {image}: image not known\n")))
 

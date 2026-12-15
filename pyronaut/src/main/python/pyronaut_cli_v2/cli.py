@@ -5314,7 +5314,8 @@ def _dockerfile_uses_builder_image(dockerfile: Path, image: str) -> bool:
     /example.Dockerfile``), which are file content or a script, not instructions, whatever they hold.
     """
     try:
-        text = dockerfile.read_bytes().decode("utf-8", errors="replace")
+        # utf-8-sig skips a leading byte order mark, as BuildKit does, so a FROM on the first line is still read
+        text = dockerfile.read_bytes().decode("utf-8-sig", errors="replace")
     except OSError:
         return False
     lines = text.splitlines()
