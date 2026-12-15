@@ -188,6 +188,13 @@ public final class ProjectConfigSpec {
         List.of(),
         List.of()
     );
+    public static final FieldSpec PYRONAUT_BUILD_NATIVE_IMAGE_ARGS = stringArray(
+        "tool.pyronaut.build.native-image-args",
+        "Extra native-image arguments for every native build of the project; arguments after -- on the pyronaut build command line follow them.",
+        null,
+        List.of(),
+        List.of("tool.pyronaut.build.nativeImageArgs")
+    );
     public static final FieldSpec PYRONAUT_TEST_MODE = enumString(
         "tool.pyronaut.test.mode",
         "Test execution mode.",
@@ -400,6 +407,13 @@ public final class ProjectConfigSpec {
         null,
         List.of(),
         List.of("tool.pyronaut.build.docker.jvmBaseImage")
+    );
+    public static final FieldSpec PYRONAUT_BUILD_DOCKER_AOT_CACHE = bool(
+        "tool.pyronaut.build.docker.aot-cache",
+        "Whether docker-jvm images are built with a JVM AOT cache, trained by starting the application once during the image build, so containers start faster. Needs JDK 25 or later in the base image.",
+        true,
+        List.of(),
+        List.of("tool.pyronaut.build.docker.aotCache")
     );
     public static final FieldSpec PYRONAUT_BUILD_DOCKER_NATIVE_BUILDER_IMAGE = string(
         "tool.pyronaut.build.docker.native-builder-image",
@@ -781,6 +795,7 @@ public final class ProjectConfigSpec {
         PYRONAUT_DEPENDENCIES_ARTIFACT_EXCLUSIONS,
         PYRONAUT_PACKAGING_FORMAT,
         PYRONAUT_BUILD_NATIVE_BASE,
+        PYRONAUT_BUILD_NATIVE_IMAGE_ARGS,
         PYRONAUT_TEST_MODE,
         PYRONAUT_TEST_VERBOSE,
         PYRONAUT_TEST_CONTINUOUS,
@@ -810,6 +825,7 @@ public final class ProjectConfigSpec {
         PYRONAUT_BUILD_DOCKER_DOCKERFILE,
         PYRONAUT_BUILD_DOCKER_DOCKERFILE_NATIVE,
         PYRONAUT_BUILD_DOCKER_JVM_BASE_IMAGE,
+        PYRONAUT_BUILD_DOCKER_AOT_CACHE,
         PYRONAUT_BUILD_DOCKER_NATIVE_BUILDER_IMAGE,
         PYRONAUT_BUILD_DOCKER_NATIVE_BASE_IMAGE,
         PYRONAUT_BUILD_DOCKER_STATIC_NATIVE_BUILDER_IMAGE,

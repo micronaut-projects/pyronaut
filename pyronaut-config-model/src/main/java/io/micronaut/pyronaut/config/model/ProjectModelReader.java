@@ -172,7 +172,8 @@ public final class ProjectModelReader {
                 packaging.format().legacyMode(),
                 readString(parsed, ProjectConfigSpec.PYRONAUT_BUILD_NATIVE_BASE),
                 resolveBuildMetadata(parsed),
-                resolveBuildDocker(parsed)
+                resolveBuildDocker(parsed),
+                readStringList(parsed, ProjectConfigSpec.PYRONAUT_BUILD_NATIVE_IMAGE_ARGS)
             ),
             new ProjectModel.Test(resolveTestMode(parsed), readBoolean(parsed, ProjectConfigSpec.PYRONAUT_TEST_VERBOSE),
                 readEnum(parsed, ProjectConfigSpec.PYRONAUT_TEST_CONTINUOUS), readString(parsed, ProjectConfigSpec.PYRONAUT_TEST_REPORT_PATH)),
