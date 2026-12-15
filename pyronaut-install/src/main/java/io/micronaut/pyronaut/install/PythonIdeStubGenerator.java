@@ -143,6 +143,12 @@ final class PythonIdeStubGenerator {
      */
     private static final ThreadLocal<Set<String>> TYPES_WITHOUT_ALIAS = ThreadLocal.withInitial(Set::of);
 
+    /**
+     * How the stubs being written spell {@code typing.Any}: {@code Any}, or {@code _typing.Any} when one of the types
+     * is itself named {@code Any}, so that the class neither redefines nor hides the typing fallback.
+     */
+    private static final ThreadLocal<String> TYPING_ANY = ThreadLocal.withInitial(() -> "Any");
+
     WriteResult write(Path projectDir,
                       PyprojectModel.IdeStubs ideStubs,
                       List<EditorArtifactManifest.Entry> artifacts) throws IOException {
@@ -150,7 +156,22 @@ final class PythonIdeStubGenerator {
             return writeStubs(projectDir, ideStubs, artifacts);
         } finally {
             TYPES_WITHOUT_ALIAS.remove();
+            TYPING_ANY.remove();
         }
+    }
+
+    /**
+     * {@code typing.Any}, as the stubs being written spell it.
+     */
+    static String typingAny() {
+        return TYPING_ANY.get();
+    }
+
+    /**
+     * Parameters that take any arguments, as {@code *args: Any, **kwargs: Any}.
+     */
+    private static String anyArguments() {
+        return "*args: " + typingAny() + ", **kwargs: " + typingAny();
     }
 
     private WriteResult writeStubs(Path projectDir,
@@ -184,6 +205,9 @@ final class PythonIdeStubGenerator {
         Map<String, PendingType> types = collectTypes(jars, packageMappings, excludePatterns, warnings);
         TYPES_WITHOUT_ALIAS.set(typesWithoutAlias(types.keySet()));
         types.keySet().removeIf(className -> !hasPythonTypeName(className));
+        if (types.keySet().stream().anyMatch(className -> "Any".equals(pythonSimpleName(className)))) {
+            TYPING_ANY.set("_typing.Any");
+        }
         Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
         if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
@@ -783,7 +807,7 @@ final class PythonIdeStubGenerator {
             .append("(").append(asMember ? "self, " : "").append("target: _T, /) -> _T");
         appendCallableBody(annotationStub, annotationDocumentation, "");
         annotationStub.append("def ").append(simpleName)
-            .append("(").append(asMember ? "self, " : "").append("*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T");
+            .append("(").append(asMember ? "self, " : "").append(anyArguments()).append(") -> Callable[[_T], _T] | _T");
         appendCallableBody(annotationStub, annotationDocumentation, "");
         return new TypeDescriptor(type.module(), simpleName, annotationStub.toString(),
             Set.of(), Set.of(), true, false);
@@ -810,7 +834,7 @@ final class PythonIdeStubGenerator {
         }
         annotationStub.append(")").append(ANNOTATION_CALL_RETURN).append(ELLIPSIS_BODY);
         annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
-        annotationStub.append("    def __call__(self, *args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T: ...\n");
+        annotationStub.append("    def __call__(self, " + anyArguments() + ") -> Callable[[_T], _T] | _T: ...\n");
         annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
         return new TypeDescriptor(module, simpleName, annotationStub.toString(),
             Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), true, nested.enums());
@@ -947,7 +971,7 @@ final class PythonIdeStubGenerator {
             }
         }
         if (overloadedConstructors) {
-            stub.append("    def __init__(self, *args: Any, **kwargs: Any) -> None");
+            stub.append("    def __init__(self, " + anyArguments() + ") -> None");
             appendCallableBody(stub, mergeOverloadDocumentation("__init__", renderedConstructors), "    ");
         }
         return true;
@@ -1258,15 +1282,18 @@ final class PythonIdeStubGenerator {
         if (rendered.startsWith("list[") && rendered.endsWith("]")) {
             String component = rendered.substring(5, rendered.length() - 1);
             if (!component.equals("str") && !component.equals("int") && !component.equals("bool") && !component.equals("float")) {
-                component = "Callable[..., Any]";
+                component = "Callable[..., " + typingAny() + "]";
             }
             return component + " | list[" + component + "]";
         }
-        if (rendered.startsWith("Class[")) {
-            return "type[" + rendered.substring("Class[".length());
+        if (rendered.equals("type")) {
+            return "type[" + typingAny() + "]";
+        }
+        if (rendered.startsWith("type[")) {
+            return rendered;
         }
         if (rendered.matches("[A-Z][A-Za-z0-9_]*")) {
-            return "Callable[..., Any]";
+            return "Callable[..., " + typingAny() + "]";
         }
         return rendered;
     }
@@ -1275,13 +1302,13 @@ final class PythonIdeStubGenerator {
         String rendered = renderClassDesc(type);
         if (!type.isArray()) {
             if (rendered.equals("Class")) {
-                return "type[Any]";
+                return "type[" + typingAny() + "]";
             }
             return rendered;
         }
         String component = renderClassDesc(type.componentType());
         if (!component.equals("str") && !component.equals("int") && !component.equals("bool") && !component.equals("float")) {
-            component = "Callable[..., Any]";
+            component = "Callable[..., " + typingAny() + "]";
         }
         return component + " | list[" + component + "]";
     }
@@ -1362,8 +1389,8 @@ final class PythonIdeStubGenerator {
             String identifier = parameter.identifier();
             String alias = variables.get(identifier);
             if (!inherited.containsKey(identifier) || !Objects.equals(inherited.get(identifier), alias)) {
-                String bound = parameter.classBound().map(value -> renderSignature(value, variables)).orElse("Any");
-                String declaration = "Any".equals(bound)
+                String bound = parameter.classBound().map(value -> renderSignature(value, variables)).orElse(typingAny());
+                String declaration = typingAny().equals(bound)
                     ? alias + " = TypeVar(\"" + alias + "\")"
                     : alias + " = TypeVar(\"" + alias + "\", bound=" + bound + ")";
                 bindings.add(new TypeVarBinding(alias, declaration, Set.of()));
@@ -1374,7 +1401,7 @@ final class PythonIdeStubGenerator {
 
     private static String renderSignature(Signature signature, Map<String, String> typeVariables) {
         if (signature instanceof Signature.TypeVarSig variable) {
-            return typeVariables.getOrDefault(variable.identifier(), "Any");
+            return typeVariables.getOrDefault(variable.identifier(), typingAny());
         }
         if (signature instanceof Signature.ArrayTypeSig array) {
             return "list[" + renderSignature(array.componentSignature(), typeVariables) + "]";
@@ -1387,24 +1414,25 @@ final class PythonIdeStubGenerator {
                 case "java/util/List", "java/util/Collection", "java/util/Set", "java/lang/Iterable" -> "list";
                 case "java/util/Map" -> "dict";
                 case "java/lang/String", "java/lang/CharSequence" -> "str";
-                default -> referenceName(type.className().replace('/', '.'));
+                case "java/lang/Class" -> "type";
+                default -> mappedReferenceName(type.className().replace('/', '.'));
             };
             if (raw == null) {
-                return "Any";
+                return typingAny();
             }
             if (type.typeArgs().isEmpty()) {
                 return raw;
             }
             return raw + "[" + type.typeArgs().stream().map(argument -> renderTypeArgument(argument, typeVariables)).collect(java.util.stream.Collectors.joining(", ")) + "]";
         }
-        return "Any";
+        return typingAny();
     }
 
     private static String renderTypeArgument(Signature.TypeArg argument, Map<String, String> typeVariables) {
         if (argument instanceof Signature.TypeArg.Bounded bounded) {
             return renderSignature(bounded.boundType(), typeVariables);
         }
-        return "Any";
+        return typingAny();
     }
 
     private static String renderClassDesc(ClassDesc type) {
@@ -1417,17 +1445,27 @@ final class PythonIdeStubGenerator {
             case "B", "S", "I", "J" -> "int";
             case "F", "D" -> "float";
             case "C", "Ljava/lang/String;", "Ljava/lang/CharSequence;" -> "str";
-            case "Ljava/lang/Object;" -> "Any";
+            case "Ljava/lang/Object;" -> typingAny();
             default -> mappedClassDescriptorName(type);
         };
     }
 
     private static String mappedClassDescriptorName(ClassDesc type) {
-        String packageName = type.packageName();
+        return Objects.requireNonNullElse(mappedReferenceName(type.packageName() + "." + type.displayName()), typingAny());
+    }
+
+    /**
+     * The name a stub refers to a Java type by, when the stubs map its package (Micronaut's and Jakarta's), or
+     * {@code null} for another type, such as {@code java.lang.Object}, or one Python cannot name.
+     *
+     * @param binaryName A package-qualified binary name, nested types separated by {@code $}
+     */
+    private static String mappedReferenceName(String binaryName) {
+        String packageName = packageName(binaryName);
         return packageName.equals(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("io.micronaut.")
             || packageName.equals(JAKARTA_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE + ".")
-            ? Objects.requireNonNullElse(referenceName(packageName + "." + type.displayName()), "Any")
-            : "Any";
+            ? referenceName(binaryName)
+            : null;
     }
 
     private static String packageName(String className) {
@@ -1661,7 +1699,7 @@ final class PythonIdeStubGenerator {
         }
         builder.append("@overload\n");
         builder.append("def ").append(type.getSimpleName()).append("(target: _T, /) -> _T: ...\n");
-        builder.append("def ").append(type.getSimpleName()).append("(*args: Any, **kwargs: Any) -> Callable[[_T], _T] | _T");
+        builder.append("def ").append(type.getSimpleName()).append("(").append(anyArguments()).append(") -> Callable[[_T], _T] | _T");
         appendCallableBody(builder, documentation, "");
         return new TypeDescriptor(currentModule, type.getSimpleName(), builder.toString(), Set.copyOf(imports), Set.of(), true, false);
     }
@@ -1832,7 +1870,7 @@ final class PythonIdeStubGenerator {
             return null;
         }
         MappedType mappedType = mapType(type, currentModule, symbolRegistry, genericContext);
-        if ("Any".equals(mappedType.rendered())) {
+        if (typingAny().equals(mappedType.rendered())) {
             return null;
         }
         imports.addAll(mappedType.imports());
@@ -1885,7 +1923,7 @@ final class PythonIdeStubGenerator {
             .filter(constructor -> !constructor.isSynthetic())
             .toList();
         if (publicConstructors.isEmpty()) {
-            builder.append("    def __init__(self, *args: Any, **kwargs: Any) -> None: ...\n");
+            builder.append("    def __init__(self, " + anyArguments() + ") -> None: ...\n");
             return true;
         }
         boolean overloaded = publicConstructors.size() > 1;
@@ -1919,7 +1957,7 @@ final class PythonIdeStubGenerator {
             }
         }
         if (overloaded) {
-            builder.append("    def __init__(self, *args: Any, **kwargs: Any) -> None");
+            builder.append("    def __init__(self, " + anyArguments() + ") -> None");
             appendCallableBody(builder, firstDocumentation(constructorDocs), "    ");
         }
         return true;
@@ -2026,14 +2064,14 @@ final class PythonIdeStubGenerator {
             builder.append("    @staticmethod\n");
             builder.append("    def ")
                 .append(escapeKeyword(key.name()))
-                .append("(*args: Any, **kwargs: Any) -> ")
+                .append("(").append(anyArguments()).append(") -> ")
                 .append(returnType);
             appendCallableBody(builder, documentation, "    ");
             return;
         }
         builder.append("    def ")
             .append(escapeKeyword(key.name()))
-            .append("(self, *args: Any, **kwargs: Any) -> ")
+            .append("(self, ").append(anyArguments()).append(") -> ")
             .append(returnType);
         appendCallableBody(builder, documentation, "    ");
     }
@@ -2239,7 +2277,7 @@ final class PythonIdeStubGenerator {
                         return new MappedType("type[" + firstType.rendered() + "]", firstType.imports());
                     }
                     MappedType rawMapped = mapClass(rawClass, currentModule, symbolRegistry);
-                    if (!"Any".equals(rawMapped.rendered()) && arguments.length > 0) {
+                    if (!typingAny().equals(rawMapped.rendered()) && arguments.length > 0) {
                         List<String> renderedArguments = new ArrayList<>(arguments.length);
                         Set<ImportRef> imports = new LinkedHashSet<>(rawMapped.imports());
                         for (Type argument : arguments) {
@@ -2339,7 +2377,7 @@ final class PythonIdeStubGenerator {
             return new MappedType("str", Set.of());
         }
         if (cls.isAnnotation()) {
-            return new MappedType("Callable[..., Any]", Set.of());
+            return new MappedType("Callable[..., " + typingAny() + "]", Set.of());
         }
         SymbolRef symbolRef = symbolRegistry.get(cls.getName());
         if (symbolRef != null) {
@@ -2355,7 +2393,7 @@ final class PythonIdeStubGenerator {
             return new MappedType("str", Set.of());
         }
         if (cls == Class.class) {
-            return new MappedType("type[Any]", Set.of());
+            return new MappedType("type[" + typingAny() + "]", Set.of());
         }
         if (cls.isArray()) {
             MappedType componentType = mapClass(cls.getComponentType(), currentModule, symbolRegistry);
@@ -2557,7 +2595,12 @@ final class PythonIdeStubGenerator {
 
         StringBuilder builder = new StringBuilder();
         builder.append("from __future__ import annotations\n\n");
-        builder.append("from typing import Any, Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+        if ("Any".equals(typingAny())) {
+            builder.append("from typing import Any, Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+        } else {
+            builder.append("import typing as _typing\n");
+            builder.append("from typing import Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+        }
         if (hasAnnotations) {
             builder.append("from typing_extensions import TypeVar as _TypeVarWithDefault\n");
         }
@@ -2624,7 +2667,7 @@ final class PythonIdeStubGenerator {
             String alias = "_" + sanitizeTypeVarSegment(owner.getSimpleName())
                 + "_" + sanitizeTypeVarSegment(method.getName())
                 + "_" + sanitizeTypeVarSegment(typeParameter.getName());
-            String declaration = boundImports.isEmpty() || "Any".equals(bound.rendered())
+            String declaration = boundImports.isEmpty() || typingAny().equals(bound.rendered())
                 ? alias + " = TypeVar(\"" + alias + "\")"
                 : alias + " = TypeVar(\"" + alias + "\", bound=" + bound.rendered() + ")";
             bindings.put(typeParameter, new TypeVarBinding(alias, declaration, Set.copyOf(boundImports)));
@@ -2644,7 +2687,7 @@ final class PythonIdeStubGenerator {
             MappedType bound = firstUsefulBound(typeParameter.getBounds(), currentModule, symbolRegistry, GenericTypeContext.empty());
             Set<ImportRef> boundImports = new LinkedHashSet<>(bound.imports());
             String alias = "_" + sanitizeTypeVarSegment(type.getSimpleName()) + "_" + sanitizeTypeVarSegment(typeParameter.getName());
-            String declaration = boundImports.isEmpty() || "Any".equals(bound.rendered())
+            String declaration = boundImports.isEmpty() || typingAny().equals(bound.rendered())
                 ? alias + " = TypeVar(\"" + alias + "\")"
                 : alias + " = TypeVar(\"" + alias + "\", bound=" + bound.rendered() + ")";
             bindings.put(typeParameter, new TypeVarBinding(alias, declaration, Set.copyOf(boundImports)));
@@ -2818,7 +2861,7 @@ final class PythonIdeStubGenerator {
 
     private record MappedType(String rendered, Set<ImportRef> imports) {
         private static MappedType any() {
-            return new MappedType("Any", Set.of());
+            return new MappedType(typingAny(), Set.of());
         }
     }
 

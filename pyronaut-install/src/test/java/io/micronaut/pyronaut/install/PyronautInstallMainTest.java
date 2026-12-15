@@ -3160,7 +3160,8 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("class Carrier(None_):"), httpStub);
         assertTrue(httpStub.contains("    none: None_"), httpStub);
         assertTrue(httpStub.contains("    passed: None_.pass_"), httpStub);
-        assertTrue(httpStub.contains("    debug: Any"), httpStub);
+        // a class named Any is among the types, so every stub spells the typing fallback _typing.Any
+        assertTrue(httpStub.contains("    debug: _typing.Any"), httpStub);
         assertTrue(httpStub.contains("    nones: list[None_]"), httpStub);
         assertFalse(httpStub.contains("class None:"), httpStub);
         String clientStub = Files.readString(stubs.resolve("micronaut/http/client/__init__.pyi"), StandardCharsets.UTF_8);
@@ -3171,11 +3172,24 @@ class PyronautInstallMainTest {
         String flagStub = Files.readString(stubs.resolve("micronaut/http/flag/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(flagStub.contains("def literal(self) -> None"), flagStub);
         assertFalse(flagStub.contains("fromKeyword"), flagStub);
-        assertTrue(flagStub.contains("    keyword: Any"), flagStub);
+        assertTrue(flagStub.contains("    keyword: _typing.Any"), flagStub);
         assertTrue(flagStub.contains("    literal: True_"), flagStub);
         // a Java class named Any is a base like any other, with its type argument
         String baseStub = Files.readString(stubs.resolve("micronaut/http/base/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(baseStub.contains("class Child(Any[str]):"), baseStub);
+        // the class is the only Any in its stub: typing's is imported under another name, not redefined
+        assertTrue(baseStub.contains("import typing as _typing\n"), baseStub);
+        assertFalse(baseStub.contains("from typing import Any"), baseStub);
+        assertTrue(baseStub.contains("class Any(Generic[_Any_T]):"), baseStub);
+        assertTrue(baseStub.contains("def inherited(self) -> _Any_T"), baseStub);
+        // an Object bound is no bound, rather than a name the stub never defines
+        assertTrue(baseStub.contains("_Any_T = TypeVar(\"_Any_T\")\n"), baseStub);
+        try (var files = Files.walk(stubs)) {
+            for (Path stub : files.filter(file -> file.toString().endsWith(".pyi")).toList()) {
+                String text = Files.readString(stub, StandardCharsets.UTF_8);
+                assertFalse(text.contains("from typing import Any"), stub + "\n" + text);
+            }
+        }
         assertStubsParseWherePythonIsAvailable(stubs);
     }
 
@@ -3781,7 +3795,7 @@ class PyronautInstallMainTest {
         assertTrue(annotationStub.contains("_M = _TypeVarWithDefault(\"_M\", default=_Annotation)"));
         assertTrue(annotationStub.contains("    def __call__(self, target: _T, /) -> _T: ...\n    def __and__(self, other: object, /) -> _M: ..."));
         assertTrue(annotationStub.contains("@overload\ndef Headers(value: Callable[..., Any] | list[Callable[..., Any]] = ...) -> _M: ..."));
-        assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> _M: ..."));
+        assertTrue(annotationStub.contains("@overload\ndef Error(value: type[Any] = ..., *, exception: type[Any] = ..., global_: bool = ..., status: str = ...) -> _M: ..."), annotationStub);
         assertFalse(annotationStub.contains("type[Any][Any]"));
         assertFalse(annotationStub.contains(" global: "));
     }
@@ -4079,10 +4093,10 @@ class PyronautInstallMainTest {
             StandardCharsets.UTF_8
         );
         assertTrue(stub.contains(
-            "def of(name: str, map: dict[str, Object], convention: PropertySource.Convention, origin: PropertySource.Origin) -> PropertySource: ..."),
+            "def of(name: str, map: dict[str, Any], convention: PropertySource.Convention, origin: PropertySource.Origin) -> PropertySource: ..."),
             stub);
         assertTrue(stub.contains(
-            "def of(name: str, map: dict[str, Object], origin: PropertySource.Origin, priority: int) -> PropertySource: ..."),
+            "def of(name: str, map: dict[str, Any], origin: PropertySource.Origin, priority: int) -> PropertySource: ..."),
             stub);
         assertTrue(stub.contains("def named(label: "), stub);
         assertTrue(stub.contains("def named(name: str, priority: int) -> PropertySource: ..."), stub);
