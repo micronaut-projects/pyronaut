@@ -348,13 +348,20 @@ final class DependencySync {
      * @throws IOException if the lock or a list cannot be read
      */
     static String resolutionStamp(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository, List<Path> lists) throws IOException {
-        return JvmCommand.digest(inputs(project, libraries, options, lock, localRepository) + "\n" + artifacts(lists));
+        return resolutionStamp(project, libraries, options, lock, localRepository, lists, ProjectDependencies.environment());
     }
 
-    private static String inputs(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository) throws IOException {
+    // with the settings the resolution read
+    private static String resolutionStamp(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository, List<Path> lists,
+        String environment) throws IOException {
+        return JvmCommand.digest(inputs(project, libraries, options, lock, localRepository, environment) + "\n" + artifacts(lists));
+    }
+
+    private static String inputs(Project project, Libraries libraries, CliOptions options, Path lock, Path localRepository, String environment)
+        throws IOException {
         return project.described() + "\n" + libraries.described() + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
-            + "\n" + ProjectDependencies.environment() + "\n" + JvmCommand.installed();
+            + "\n" + environment + "\n" + JvmCommand.installed();
     }
 
     // A list of paths, a line each
@@ -417,6 +424,9 @@ final class DependencySync {
         private final Set<InstallScope> documented = EnumSet.of(InstallScope.RUNTIME, InstallScope.TEST);
         private final Path stamp;
         private final List<Path> lists;
+        // the settings the resolution reads, read once: a change made while it downloads is a change the next run
+        // resolves again for
+        private String environment;
 
         private Resolution(Project project, Libraries libraries, CliOptions options) {
             this.project = project;
@@ -447,6 +457,7 @@ final class DependencySync {
                 System.setProperty(SNAPSHOTS_PROPERTY, "false");
             }
             try {
+                environment = ProjectDependencies.environment();
                 if (resolvedBefore()) {
                     return true;
                 }
@@ -485,7 +496,7 @@ final class DependencySync {
         }
 
         private String stamp() throws IOException {
-            return resolutionStamp(project, libraries, options, lock, localRepository, lists);
+            return resolutionStamp(project, libraries, options, lock, localRepository, lists, environment);
         }
     }
 }
