@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "18";
+    private static final String GENERATOR_VERSION = "19";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -133,10 +133,8 @@ final class PythonIdeStubGenerator {
 
         def __getattr__(name: str) -> Any: ...
         """;
-    // the name a generated stub gives java.util.Optional, which no generated io.micronaut or jakarta type shares
+    // the name a generated stub gives java.util.Optional, unless a generated type has it
     private static final String JAVA_OPTIONAL_ALIAS = "_JavaOptional";
-    private static final ImportRef JAVA_OPTIONAL_IMPORT = new ImportRef("java.util", "Optional as " + JAVA_OPTIONAL_ALIAS);
-    private static final Pattern JAVA_OPTIONAL_REFERENCE = Pattern.compile("(?<![\\w.])" + JAVA_OPTIONAL_ALIAS + "\\b");
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -204,6 +202,13 @@ final class PythonIdeStubGenerator {
      */
     private static final ThreadLocal<String> TYPING_ANY = ThreadLocal.withInitial(() -> "Any");
 
+    /**
+     * The alias under which the stubs being written import {@code java.util.Optional}: {@code _JavaOptional}, with
+     * underscores appended while a generated type has the name, so that no class declaration hides the import.
+     */
+    private static final ThreadLocal<JavaOptionalAlias> JAVA_OPTIONAL =
+        ThreadLocal.withInitial(() -> new JavaOptionalAlias(JAVA_OPTIONAL_ALIAS));
+
     WriteResult write(Path projectDir,
                       PyprojectModel.IdeStubs ideStubs,
                       List<EditorArtifactManifest.Entry> artifacts) throws IOException {
@@ -212,6 +217,7 @@ final class PythonIdeStubGenerator {
         } finally {
             TYPES_WITHOUT_ALIAS.remove();
             TYPING_ANY.remove();
+            JAVA_OPTIONAL.remove();
         }
     }
 
@@ -263,6 +269,13 @@ final class PythonIdeStubGenerator {
         if (types.keySet().stream().anyMatch(className -> "Any".equals(pythonSimpleName(className)))) {
             TYPING_ANY.set("_typing.Any");
         }
+        Set<String> typeNames = types.keySet().stream().map(PythonIdeStubGenerator::pythonSimpleName)
+            .collect(Collectors.toSet());
+        String javaOptionalAlias = JAVA_OPTIONAL_ALIAS;
+        while (typeNames.contains(javaOptionalAlias)) {
+            javaOptionalAlias += "_";
+        }
+        JAVA_OPTIONAL.set(new JavaOptionalAlias(javaOptionalAlias));
         Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
         if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
@@ -1477,7 +1490,7 @@ final class PythonIdeStubGenerator {
                 case "java/lang/String", "java/lang/CharSequence" -> "str";
                 // java.util.Optional, which Python receives as is: typing's Optional would tell a type checker
                 // the value is T or None (#505). The alias leaves the name Optional to io.micronaut and jakarta types
-                case "java/util/Optional" -> JAVA_OPTIONAL_ALIAS;
+                case "java/util/Optional" -> JAVA_OPTIONAL.get().name();
                 case "java/lang/Class" -> "type";
                 default -> mappedReferenceName(type.className().replace('/', '.'));
             };
@@ -1497,7 +1510,8 @@ final class PythonIdeStubGenerator {
      * needed where the rendering of a Java signature produced its alias, which no generated type is named.
      */
     private static Set<ImportRef> javaOptionalImports(CharSequence rendered) {
-        return JAVA_OPTIONAL_REFERENCE.matcher(rendered).find() ? Set.of(JAVA_OPTIONAL_IMPORT) : Set.of();
+        JavaOptionalAlias alias = JAVA_OPTIONAL.get();
+        return alias.reference().matcher(rendered).find() ? Set.of(alias.importRef()) : Set.of();
     }
 
     private static String renderTypeArgument(Signature.TypeArg argument, Map<String, String> typeVariables) {
@@ -1519,7 +1533,7 @@ final class PythonIdeStubGenerator {
             case "C", "Ljava/lang/String;", "Ljava/lang/CharSequence;" -> "str";
             case "Ljava/lang/Object;" -> typingAny();
             // a raw java.util.Optional, declared without type arguments, so without a generic signature
-            case "Ljava/util/Optional;" -> JAVA_OPTIONAL_ALIAS + "[" + typingAny() + "]";
+            case "Ljava/util/Optional;" -> JAVA_OPTIONAL.get().name() + "[" + typingAny() + "]";
             default -> mappedClassDescriptorName(type);
         };
     }
@@ -2348,8 +2362,9 @@ final class PythonIdeStubGenerator {
                         // checker the value is T or None (#505). It is imported under its own alias, so that an
                         // io.micronaut or jakarta type named Optional keeps its name
                         Set<ImportRef> imports = new LinkedHashSet<>(firstType.imports());
-                        imports.add(JAVA_OPTIONAL_IMPORT);
-                        return new MappedType(JAVA_OPTIONAL_ALIAS + "[" + firstType.rendered() + "]", Set.copyOf(imports));
+                        JavaOptionalAlias alias = JAVA_OPTIONAL.get();
+                        imports.add(alias.importRef());
+                        return new MappedType(alias.name() + "[" + firstType.rendered() + "]", Set.copyOf(imports));
                     }
                     if (rawClass == Class.class) {
                         MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
@@ -3041,5 +3056,18 @@ final class PythonIdeStubGenerator {
     }
 
     private record ResolvedArtifact(Path binaryJar, Path sourceJar, String groupId, String artifactId, String version) {
+    }
+
+    /**
+     * The alias of {@code java.util.Optional} in the stubs being written, its import, and a reference to it.
+     *
+     * @param name the alias
+     * @param importRef the import of java.util.Optional under the alias
+     * @param reference a reference to the alias in rendered stub text
+     */
+    private record JavaOptionalAlias(String name, ImportRef importRef, Pattern reference) {
+        JavaOptionalAlias(String name) {
+            this(name, new ImportRef("java.util", "Optional as " + name), Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "(?!\\w)"));
+        }
     }
 }

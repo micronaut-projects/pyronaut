@@ -2892,6 +2892,49 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsImportJavaOptionalUnderAnAliasNoGeneratedTypeHas() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-optional-alias");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            // a type of its own named like the alias, which would hide the import
+            "io.micronaut.http._JavaOptional", """
+                package io.micronaut.http;
+
+                public class _JavaOptional {
+                }
+                """,
+            "io.micronaut.http.Titles", """
+                package io.micronaut.http;
+
+                public interface Titles {
+                    java.util.Optional<String> title();
+
+                    _JavaOptional local();
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-optional-alias");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        String httpStub = Files.readString(project.resolve("__pyronaut__/ide-stubs/micronaut/http/__init__.pyi"),
+            StandardCharsets.UTF_8);
+        // java.util.Optional takes the next free alias, and the class keeps its own name
+        assertTrue(httpStub.contains("from java.util import Optional as _JavaOptional_\n"), httpStub);
+        assertFalse(httpStub.contains("Optional as _JavaOptional\n"), httpStub);
+        assertTrue(httpStub.contains("class _JavaOptional:"), httpStub);
+        assertTrue(httpStub.contains("def title(self) -> _JavaOptional_[str]: ..."), httpStub);
+        assertTrue(httpStub.contains("def local(self) -> _JavaOptional: ..."), httpStub);
+        assertStubsParseWherePythonIsAvailable(project.resolve("__pyronaut__/ide-stubs"));
+    }
+
+    @Test
     void ideStubsTypeJavaOptionalAsTheJavaObjectPythonReceives() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs-optional");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
