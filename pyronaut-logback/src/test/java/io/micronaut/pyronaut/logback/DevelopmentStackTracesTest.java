@@ -25,6 +25,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.LoggingEvent;
 import ch.qos.logback.core.ConsoleAppender;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -45,12 +46,32 @@ class DevelopmentStackTracesTest {
     @TempDir
     Path projectDir;
 
+    private String previousFullStack;
+
+    @BeforeEach
+    void rememberFullStack() {
+        previousFullStack = System.getProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY);
+    }
+
     @AfterEach
     void cleanUp() {
         context.stop();
         System.clearProperty(ENVIRONMENTS);
-        System.clearProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY);
+        if (previousFullStack == null) {
+            System.clearProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY);
+        } else {
+            System.setProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY, previousFullStack);
+        }
         System.clearProperty(PyronautLauncherLogging.APPLICATION_DEFAULTS_MARKER);
+    }
+
+    /**
+     * Activates the dev environment with frames collapsed, which the system property keeps even when
+     * PYRONAUT_LOGGING_FULL_STACK is set in the environment the tests run in.
+     */
+    private static void developmentMode() {
+        System.setProperty(ENVIRONMENTS, "dev");
+        System.setProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY, "false");
     }
 
     @Test
@@ -83,7 +104,7 @@ class DevelopmentStackTracesTest {
 
     @Test
     void developmentConsoleCollapsesFrameworkFrames() {
-        System.setProperty(ENVIRONMENTS, "dev");
+        developmentMode();
 
         String logged = logRequestFailure();
 
@@ -97,7 +118,7 @@ class DevelopmentStackTracesTest {
 
     @Test
     void theSettingShowsEveryFrameInDevelopmentMode() {
-        System.setProperty(ENVIRONMENTS, "dev");
+        developmentMode();
         System.setProperty(DevelopmentStackTraces.FULL_STACK_PROPERTY, "true");
         Throwable failure = PythonFirstThrowableConverterTest.requestFailure(projectDir);
 
@@ -117,7 +138,7 @@ class DevelopmentStackTracesTest {
 
     @Test
     void developmentConsoleStartsEachConverterOnce() {
-        System.setProperty(ENVIRONMENTS, "dev");
+        developmentMode();
         Map<String, String> registry = new java.util.HashMap<>();
         registry.put("started", CountingConverter.class.getName());
         context.putObject(ch.qos.logback.core.CoreConstants.PATTERN_RULE_REGISTRY, registry);
@@ -167,7 +188,7 @@ class DevelopmentStackTracesTest {
 
     @Test
     void pythonDictConfigConsoleHandlersUseTheDevelopmentConverter() {
-        System.setProperty(ENVIRONMENTS, "dev");
+        developmentMode();
         LoggerContext shared = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
         try {
             LogbackConfigurer.configure(Map.of(
@@ -197,7 +218,7 @@ class DevelopmentStackTracesTest {
 
     @Test
     void consoleHandlersKeepTheThrowableConversionTheirFormatAsksFor() {
-        System.setProperty(ENVIRONMENTS, "dev");
+        developmentMode();
         LoggerContext shared = (LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
         try {
             LogbackConfigurer.configure(Map.of(

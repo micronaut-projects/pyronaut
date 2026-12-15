@@ -205,7 +205,7 @@ ValueError: ValueError: no owner 42
 	... 37 framework frames
 ----
 
-Each run of Micronaut, Netty, GraalVM and JDK frames becomes one `... N framework frames` line. This applies to the console only: file handlers and a `logback.xml` configuration keep full stack traces, and `pyronaut run`, `pyronaut test` and deployed applications print them in full too.
+Each run of Micronaut, Netty, GraalVM and JDK frames becomes one `... N framework frames` line. This applies to console output while the `dev` environment is active, whether `pyronaut dev` selects it or `MICRONAUT_ENVIRONMENTS=dev` does, a deployed application included. File handlers and a `logback.xml` configuration keep full stack traces, and so do `pyronaut run`, `pyronaut test` and applications without the `dev` environment.
 
 To see every frame in development mode, set `pyronaut.logging.full-stack` to `true` (or the `PYRONAUT_LOGGING_FULL_STACK` environment variable):
 
