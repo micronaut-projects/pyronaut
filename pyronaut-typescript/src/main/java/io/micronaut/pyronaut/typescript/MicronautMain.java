@@ -1851,8 +1851,8 @@ public final class MicronautMain {
     private static void checkSameContents(String name, String range, Path library, Path selected, Path own) {
         if (fromSource(range) && own != null && !sameContents(selected, own)) {
             throw new IllegalStateException("The npm package " + name + " is installed twice: from " + selected + ", and from " + own
-                + " for the library in " + library + ", which depends on it as " + range + ". The two copies hold other files, though they may"
-                + " give the same name and version. The application runs with one copy of each package: install " + name
+                + " for the library in " + library + ", which depends on it as " + range + ". The two copies hold other files, or find other code for"
+                + " what they depend on, though they may give the same name and version. The application runs with one copy of each package: install " + name
                 + " from the same source for the application and its libraries");
         }
     }
@@ -1896,10 +1896,16 @@ public final class MicronautMain {
     // Whether two copies of a package hold the same files, byte for byte, all that is in a node_modules of theirs
     // among them: two archives can give the same name and version and hold other code, anywhere in them. A link in a
     // copy, such as the one npm makes for a linked dependency, is held to what it leads to: two links that lead to
-    // other code are other copies, though all the files of the copies themselves are the same
+    // other code are other copies, though all the files of the copies themselves are the same. So are two copies
+    // whose dependencies Node finds in other places that hold other code: a copy requires what it depends on from the
+    // node_modules above where it is, where npm hoists it, and a linked one from those above where it leads, such as
+    // its own workspace's, not from where it is linked
     private static boolean sameContents(Path selected, Path own) {
         try {
-            return sameTree(selected.toRealPath(), own.toRealPath(), new HashSet<>());
+            Path realSelected = selected.toRealPath();
+            Path realOwn = own.toRealPath();
+            Set<List<Path>> compared = new HashSet<>();
+            return sameTree(realSelected, realOwn, compared) && sameDependencies(realSelected, realOwn, compared, new HashSet<>());
         } catch (IOException _) {
             // read as copies that differ, a link that leads nowhere among them
             return false;
@@ -1929,12 +1935,73 @@ public final class MicronautMain {
         return true;
     }
 
-    // Whether two links lead to the same code: to one file or directory, or to two that hold the same
+    // Whether two links lead to the same code: to one file or directory, or to two that hold the same and find the
+    // same code for what they depend on
     private static boolean sameLinked(Path selected, Path own, Set<List<Path>> compared) throws IOException {
         if (Files.isDirectory(selected) && Files.isDirectory(own)) {
-            return sameTree(selected, own, compared);
+            return sameTree(selected, own, compared) && sameDependencies(selected, own, compared, new HashSet<>());
         }
         return Files.isRegularFile(selected) && Files.isRegularFile(own) && (selected.equals(own) || Files.mismatch(selected, own) == -1);
+    }
+
+    // Whether two directories that hold the same files find the same code for each package their description depends
+    // on, where Node looks for it: in the node_modules of the directory and of each directory above it. One that only
+    // one of them finds, or two that hold other code or depend on other code in turn, make them other copies
+    private static boolean sameDependencies(Path selected, Path own, Set<List<Path>> compared,
+                                            Set<List<Path>> resolved) throws IOException {
+        if (selected.equals(own) || !resolved.add(List.of(selected, own))) {
+            return true;
+        }
+        for (String dependency : declaredDependencies(selected)) {
+            Path selectedDependency = requiredFrom(selected, dependency);
+            Path ownDependency = requiredFrom(own, dependency);
+            if (selectedDependency == null || ownDependency == null) {
+                if (selectedDependency != ownDependency) {
+                    return false;
+                }
+                continue;
+            }
+            if (!sameTree(selectedDependency, ownDependency, compared)
+                || !sameDependencies(selectedDependency, ownDependency, compared, resolved)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The packages a directory's description depends on, peers and optional ones among them
+    private static Set<String> declaredDependencies(Path directory) {
+        Set<String> names = new TreeSet<>();
+        try {
+            if (Json.parse(Files.readString(directory.resolve(Project.FILE_NAME))) instanceof Map<?, ?> described) {
+                for (String field : List.of("dependencies", "optionalDependencies", "peerDependencies")) {
+                    if (described.get(field) instanceof Map<?, ?> declared) {
+                        declared.keySet().forEach(name -> names.add(String.valueOf(name)));
+                    }
+                }
+            }
+        } catch (IOException | IllegalArgumentException _) {
+            // a directory with no description, or one that is no JSON, depends on nothing it names
+        }
+        return names;
+    }
+
+    // The real directory of the package Node finds for a bare require of a name from a directory, or null
+    private static Path requiredFrom(Path directory, String name) throws IOException {
+        Path relative = Path.of(name).normalize();
+        if (relative.isAbsolute() || relative.startsWith("..")) {
+            return null;
+        }
+        for (Path above = directory; above != null; above = above.getParent()) {
+            if (above.getFileName() != null && above.getFileName().toString().equals(NODE_MODULES)) {
+                continue;
+            }
+            Path candidate = above.resolve(NODE_MODULES).resolve(relative);
+            if (Files.isDirectory(candidate)) {
+                return candidate.toRealPath();
+            }
+        }
+        return null;
     }
 
     // The files and links of a copy of a package, by their path in it, those of the packages in a node_modules of its

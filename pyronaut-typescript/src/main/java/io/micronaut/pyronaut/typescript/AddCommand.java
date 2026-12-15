@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -116,7 +117,7 @@ final class AddCommand {
                 + "Name the mn command of a build that does with " + CreateCommand.LAUNCH + ".");
             return 8;
         }
-        return add(launch, root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
+        return add(launch, Path.of(""), root, safeProjectLaunchName(project.name()), current, added, arguments.dryRun());
     }
 
     // The features the project lists in its micronaut-cli.yml
@@ -136,8 +137,12 @@ final class AddCommand {
         return feature.matches("[A-Za-z0-9][A-Za-z0-9._-]*") && !feature.contains("..");
     }
 
-    // Has Launch write the project without the features and with them, and adds to the project what the second has
-    static int add(String launch, Path root, String name, List<String> current, List<String> added, boolean dryRun) throws IOException, InterruptedException {
+    // Has Launch write the project without the features and with them, and adds to the project what the second has.
+    // Launch runs in a directory of its own, so a path to it relative to the directory the command was run in is
+    // resolved first, as create resolves it
+    static int add(String named, Path workingDirectory, Path root, String name, List<String> current, List<String> added, boolean dryRun)
+        throws IOException, InterruptedException {
+        String launch = CreateCommand.launchPath(named, workingDirectory);
         Path work = privateTempDirectory("micronaut-add");
         boolean preserveConflictWork = false;
         try {
@@ -182,13 +187,22 @@ final class AddCommand {
 
     private static int launch(String launch, Path directory, String name, List<String> features, List<String> added) throws IOException, InterruptedException {
         Files.createDirectories(directory);
-        List<String> command = new ArrayList<>(List.of(launch, "create-app", name, "--lang", "typescript", "--build", "npm", "--test", "vitest"));
+        List<String> arguments = new ArrayList<>(List.of(name));
+        arguments.addAll(CreateCommand.TYPESCRIPT);
         if (!features.isEmpty()) {
-            command.add("--features");
-            command.add(String.join(",", features));
+            arguments.add("--features");
+            arguments.add(String.join(",", features));
         }
+        List<String> command = CreateCommand.launchCommand(launch, arguments, CreateCommand.isWindows());
         Path output = directory.resolve(LAUNCH_LOG);
-        int status = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start().waitFor();
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        // a Launch that stalls is ended, and one that is interrupted is gone before its directory is removed
+        if (!CreateCommand.awaitExit(process, CreateCommand.LAUNCH_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
+            System.err.print(Files.readString(output));
+            System.err.println(PREFIX + "Micronaut Launch timed out after " + CreateCommand.LAUNCH_TIMEOUT_MINUTES + " minutes");
+            return 1;
+        }
+        int status = process.exitValue();
         if (status != 0 || !Files.isRegularFile(directory.resolve(name).resolve(Project.FILE_NAME))) {
             System.err.print(Files.readString(output));
             System.err.println(PREFIX + (added.isEmpty() ? "Micronaut Launch wrote no project with the features the project lists in " + FEATURES_FILE + ": " + String.join(", ", features)
