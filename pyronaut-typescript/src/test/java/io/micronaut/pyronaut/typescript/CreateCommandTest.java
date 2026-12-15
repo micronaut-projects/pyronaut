@@ -470,14 +470,42 @@ class CreateCommandTest {
         String aligned = CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6", "7.1.1-rc");
         assertTrue(aligned.contains("\"typescript\": \"7.1.1-rc\""), aligned);
         assertFalse(aligned.contains("\"typescript\": \"7.1.0-beta\""), aligned);
-        // a package of the compiler's own is not the compiler a project names
-        assertTrue(aligned.contains("\"@typescript/typescript-linux-x64\": \"7.1.0-beta\""), aligned);
+        // the package of the compiler's executable a manifest names is what runs, and is pinned with it
+        assertTrue(aligned.contains("\"@typescript/typescript-linux-x64\": \"7.1.1-rc\""), aligned);
+        assertFalse(aligned.contains("7.1.0-beta"), aligned);
         assertTrue(aligned.contains("\"core\": \"5.4.0\""), aligned);
         // a newer release is no release Core works with either
         assertTrue(CreateCommand.align(written.replace("7.1.0-beta", "7.2.0"), null, null, null, "7.1.1-rc")
             .contains("\"typescript\": \"7.1.1-rc\""));
         // and without a release to pin, the compiler the manifest names stands
         assertEquals(written, CreateCommand.align(written, null, null, null, null));
+    }
+
+    @Test
+    void alignKeepsTheCompilerOfANewerCoreTheManifestKeeps() {
+        // a newer Launch writes a newer Core and the compiler that Core works with: both stand
+        String written = """
+            {
+              "dependencies": {
+                "@typescript/typescript-darwin-arm64": "7.2.0"
+              },
+              "devDependencies": {
+                "typescript": "7.2.0"
+              },
+              "micronaut": {
+                "core": "5.5.0"
+              }
+            }
+            """;
+        String aligned = CreateCommand.align(written, null, "5.4.0", null, "7.1.1-rc");
+        assertEquals(written, aligned);
+        // and with the Core of this command, or an older one, the compiler is the one this Core works with
+        for (String core : List.of("5.4.0", "5.3.0")) {
+            String pinned = CreateCommand.align(written.replace("5.5.0", core), null, "5.4.0", null, "7.1.1-rc");
+            assertTrue(pinned.contains("\"typescript\": \"7.1.1-rc\""), pinned);
+            assertTrue(pinned.contains("\"@typescript/typescript-darwin-arm64\": \"7.1.1-rc\""), pinned);
+            assertTrue(pinned.contains("\"core\": \"5.4.0\""), pinned);
+        }
     }
 
     @Test
