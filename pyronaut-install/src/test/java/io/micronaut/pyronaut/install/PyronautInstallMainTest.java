@@ -4752,6 +4752,12 @@ class PyronautInstallMainTest {
                 public interface NameList extends java.util.List<String>, LifeCycle<NameList> {
                 }
                 """,
+            "io.micronaut.context.NameCollection", """
+                package io.micronaut.context;
+
+                public interface NameCollection extends Iterable<String>, java.util.Collection<String> {
+                }
+                """,
             "io.micronaut.$events.Signal", """
                 package io.micronaut.$events;
 
@@ -4790,6 +4796,8 @@ class PyronautInstallMainTest {
         assertTrue(contextStub.contains("import collections.abc as _abc\n"), contextStub);
         assertTrue(contextStub.contains("class NameSource(_abc.Iterable[str], Protocol):\n"), contextStub);
         assertTrue(contextStub.contains("class NameList(_abc.Collection[str], LifeCycle[NameList], Protocol):\n"), contextStub);
+        // a Collection is already an Iterable, which would otherwise precede its own subtype
+        assertTrue(contextStub.contains("class NameCollection(_abc.Collection[str], Protocol):\n"), contextStub);
         // io.micronaut.$events names no Python module, so its type is neither stubbed nor imported
         assertTrue(contextStub.contains("    signal: Any\n"), contextStub);
         assertFalse(contextStub.contains("$events"), contextStub);

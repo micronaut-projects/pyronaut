@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "21";
+    private static final String GENERATOR_VERSION = "22";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -1223,6 +1223,10 @@ final class PythonIdeStubGenerator {
                 .map(value -> protocol ? protocolBase(value, typeVariables) : renderSignature(value, typeVariables))
                 .filter(Objects::nonNull)
                 .forEach(bases::add);
+            // Collection is an Iterable, so an Iterable base beside it would come before its own subtype
+            if (bases.stream().anyMatch(base -> base.startsWith("_abc.Collection"))) {
+                bases.removeIf(base -> base.startsWith("_abc.Iterable"));
+            }
         } else {
             model.superclass().map(entry -> mappedReferenceName(entry.asInternalName().replace('/', '.')))
                 .ifPresent(bases::add);
