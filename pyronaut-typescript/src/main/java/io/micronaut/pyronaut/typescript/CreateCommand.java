@@ -45,7 +45,8 @@ final class CreateCommand {
     // the feature of Launch that writes one source file, and no tests
     static final String MINIMAL = "typescript-minimal";
 
-    private static final int LAUNCH_TIMEOUT_MINUTES = 5;
+    static final int LAUNCH_TIMEOUT_MINUTES = 5;
+    static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     // how long the processes of Launch are waited for once they are ended
     private static final long CLEANUP_SECONDS = 10;
     // how long a script of Launch is given to reap what it started, once that is ended, and to end of itself
@@ -74,7 +75,6 @@ final class CreateCommand {
     // the repositories a starter on a snapshot of Micronaut Core resolves it from: the local one, where a checkout
     // of Core publishes it, and that of the snapshots of Maven Central
     private static final String SNAPSHOT_REPOSITORIES = "[\"mavenCentral\", \"mavenLocal\", \"https://central.sonatype.com/repository/maven-snapshots/\"]";
-    private static final List<String> TYPESCRIPT = List.of("--lang", "typescript", "--build", "npm", "--test", "vitest");
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
@@ -842,7 +842,7 @@ final class CreateCommand {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
-    private static boolean isWindows() {
+    static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 
