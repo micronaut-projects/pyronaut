@@ -191,9 +191,26 @@ final class PythonIdeStubGenerator {
         "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"
     );
 
+    /**
+     * The binary names of the types named like a keyword whose escaped name is another type's own, in the same
+     * package or enclosing type ({@code None} beside {@code None_}), while stubs are written: the literal name is
+     * the type's, so the keyword type has none in Python.
+     */
+    private static final ThreadLocal<Set<String>> TYPES_WITHOUT_ALIAS = ThreadLocal.withInitial(Set::of);
+
     WriteResult write(Path projectDir,
                       PyprojectModel.IdeStubs ideStubs,
                       List<EditorArtifactManifest.Entry> artifacts) throws IOException {
+        try {
+            return writeStubs(projectDir, ideStubs, artifacts);
+        } finally {
+            TYPES_WITHOUT_ALIAS.remove();
+        }
+    }
+
+    private WriteResult writeStubs(Path projectDir,
+                                   PyprojectModel.IdeStubs ideStubs,
+                                   List<EditorArtifactManifest.Entry> artifacts) throws IOException {
         List<WarningDetail> warnings = new ArrayList<>();
         List<PackageMapping> packageMappings = configuredPackageMappings(ideStubs.packages(), warnings);
         List<Pattern> excludePatterns = configuredExcludePatterns(ideStubs.excludePatterns(), warnings);
@@ -220,6 +237,8 @@ final class PythonIdeStubGenerator {
         }
 
         Map<String, PendingType> types = collectTypes(jars, packageMappings, excludePatterns, warnings);
+        TYPES_WITHOUT_ALIAS.set(typesWithoutAlias(types.keySet()));
+        types.keySet().removeIf(className -> !hasPythonTypeName(className));
         Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
         if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
@@ -262,13 +281,16 @@ final class PythonIdeStubGenerator {
                                            Map<String, PendingType> types,
                                            String module,
                                            String binaryName) {
+        if (!hasPythonTypeName(binaryName)) {
+            return false;
+        }
         String outer = binaryName.split("\\$", 2)[0];
         for (String name = binaryName; !name.equals(outer); name = enclosingBinaryName(name)) {
             if (!types.containsKey(name)) {
                 return false;
             }
         }
-        return packages.getOrDefault(module, Map.of()).containsKey(simpleName(outer));
+        return packages.getOrDefault(module, Map.of()).containsKey(pythonSimpleName(outer));
     }
 
     private static List<ResolvedArtifact> normalizedArtifacts(List<EditorArtifactManifest.Entry> artifacts) {
@@ -481,7 +503,7 @@ final class PythonIdeStubGenerator {
                 String className = classNameFromEntry(entry.getName());
                 if (entry.getName().equals("module-info.class") || !seen.add(className)
                     || !matchesMappedPackage(entry.getName(), packageMappings) || isExcludedPackage(className)
-                    || isExcludedTypeName(className, excludePatterns)) {
+                    || isExcludedTypeName(className, excludePatterns) || !hasPythonTypeName(className)) {
                     continue;
                 }
                 try (InputStream input = binary.getInputStream(entry)) {
@@ -752,7 +774,7 @@ final class PythonIdeStubGenerator {
                                                      Map<String, PendingType> pending,
                                                      boolean asMember) {
         ClassModel model = type.model();
-        String simpleName = simpleName(type.className());
+        String simpleName = pythonSimpleName(type.className());
         List<PendingType> children = nestedTypes(type.className(), pending);
         NestedTypes nested = renderNestedTypes(children, pending);
         if (model.flags().has(AccessFlag.ANNOTATION)) {
@@ -760,7 +782,7 @@ final class PythonIdeStubGenerator {
         }
         Set<String> declaredNames = declaredMemberNames(model);
         // a nested type is a member of the enclosing class too, so a keyword alias cannot take its name
-        children.forEach(child -> declaredNames.add(simpleName(child.className())));
+        children.forEach(child -> declaredNames.add(pythonSimpleName(child.className())));
         if (model.flags().has(AccessFlag.ENUM)) {
             return describeEnumModel(type, simpleName, nested, declaredNames);
         }
@@ -1120,7 +1142,11 @@ final class PythonIdeStubGenerator {
         String packageName = dottedName.substring(0, separator);
         // A nested type is imported by the outermost type enclosing it; that is the only
         // module-level name, and the one the reference `Mapper.Mapping` is resolved against.
-        String symbolName = importedName(dottedName.substring(separator + 1));
+        String displayName = dottedName.substring(separator + 1);
+        if (!hasPythonTypeName(dottedName)) {
+            return;
+        }
+        String symbolName = escapeKeyword(importedName(displayName));
         if (!(packageName.startsWith(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE))) {
             return;
         }
@@ -1138,20 +1164,25 @@ final class PythonIdeStubGenerator {
                                            Map<String, String> typeVariables) {
         List<String> bases = new ArrayList<>();
         if (signature != null) {
+            // a base Python cannot name is left out: as Any it would say nothing, and could repeat
             Signature.ClassTypeSig superclass = signature.superclassSignature();
-            if (superclass != null && !"java/lang/Object".equals(superclass.className())) {
+            if (superclass != null && !"java/lang/Object".equals(superclass.className())
+                && hasPythonTypeName(superclass.className().replace('/', '.'))) {
                 bases.add(renderSignature(superclass, typeVariables));
             }
             signature.superinterfaceSignatures().stream()
+                .filter(value -> hasPythonTypeName(value.className().replace('/', '.')))
                 .map(value -> renderSignature(value, typeVariables))
                 .forEach(bases::add);
         } else {
             model.superclass().map(entry -> entry.asInternalName())
                 .filter(name -> !"java/lang/Object".equals(name))
-                .map(name -> qualifiedReferenceName(name.replace('/', '.')))
+                .map(name -> referenceName(name.replace('/', '.')))
+                .filter(Objects::nonNull)
                 .ifPresent(bases::add);
             model.interfaces().stream()
-                .map(entry -> qualifiedReferenceName(entry.asInternalName().replace('/', '.')))
+                .map(entry -> referenceName(entry.asInternalName().replace('/', '.')))
+                .filter(Objects::nonNull)
                 .forEach(bases::add);
         }
         return List.copyOf(bases);
@@ -1419,8 +1450,11 @@ final class PythonIdeStubGenerator {
                 // java.util.Optional, which Python receives as is: typing's Optional would tell a type checker
                 // the value is T or None (#505). The alias leaves the name Optional to io.micronaut and jakarta types
                 case "java/util/Optional" -> JAVA_OPTIONAL_ALIAS;
-                default -> qualifiedReferenceName(type.className().replace('/', '.'));
+                default -> referenceName(type.className().replace('/', '.'));
             };
+            if (raw == null) {
+                return "Any";
+            }
             if (type.typeArgs().isEmpty()) {
                 return raw;
             }
@@ -1465,7 +1499,7 @@ final class PythonIdeStubGenerator {
         String packageName = type.packageName();
         return packageName.equals(MICRONAUT_JAVA_PACKAGE) || packageName.startsWith("io.micronaut.")
             || packageName.equals(JAKARTA_JAVA_PACKAGE) || packageName.startsWith(JAKARTA_JAVA_PACKAGE + ".")
-            ? referenceName(type.displayName())
+            ? Objects.requireNonNullElse(referenceName(packageName + "." + type.displayName()), "Any")
             : "Any";
     }
 
@@ -1483,24 +1517,69 @@ final class PythonIdeStubGenerator {
     /**
      * The name a type is referenced by within its own module. A nested type keeps its enclosing
      * types, because that is how it is reached in Python: {@code Mapper.Mapping}, never
-     * {@code Mapping}, which does not exist as a type of its own.
+     * {@code Mapping}, which does not exist as a type of its own. The package goes, and a keyword is escaped
+     * ({@code None_}).
      *
-     * @param displayName A name relative to its package, nested types separated by {@code $}
-     * @return The dotted reference name
+     * @param binaryName A package-qualified binary name, nested types separated by {@code $}
+     * @return The dotted reference name, or {@code null} when Python cannot name the type
      */
-    private static String referenceName(String displayName) {
-        return displayName.replace('$', '.');
+    private static String referenceName(String binaryName) {
+        if (!hasPythonTypeName(binaryName)) {
+            return null;
+        }
+        return Arrays.stream(typeDisplayName(binaryName).split("\\$")).map(PythonIdeStubGenerator::escapeKeyword)
+            .collect(Collectors.joining("."));
     }
 
     /**
-     * The reference name for a fully qualified type: the package goes, the enclosing types stay.
-     *
-     * @param qualifiedName A dotted package-qualified name, nested types separated by {@code $}
-     * @return The dotted reference name
+     * The name a type is declared under in its stub: its simple name, escaped with a trailing underscore when it is a
+     * keyword ({@code None_}), as the runtime names the module of a Java type.
      */
-    private static String qualifiedReferenceName(String qualifiedName) {
-        int separator = qualifiedName.lastIndexOf('.');
-        return referenceName(separator < 0 ? qualifiedName : qualifiedName.substring(separator + 1));
+    private static String pythonSimpleName(String className) {
+        return escapeKeyword(simpleName(className));
+    }
+
+    /**
+     * Whether a stub can declare and reference a type: each type in its name, the enclosing ones included, is a
+     * Python identifier, and a keyword's escaped name ({@code None_}) is not another type's own. A name Python never
+     * binds ({@code __debug__}), or a keyword whose escaped name is taken, leaves the type out, and a reference to it
+     * is typed {@code Any}.
+     *
+     * @param binaryName A package-qualified binary name, nested types separated by {@code $}
+     * @return Whether Python can name the type
+     */
+    static boolean hasPythonTypeName(String binaryName) {
+        if (!Arrays.stream(typeDisplayName(binaryName).split("\\$", -1)).allMatch(PythonIdeStubGenerator::isPythonIdentifier)) {
+            return false;
+        }
+        Set<String> withoutAlias = TYPES_WITHOUT_ALIAS.get();
+        for (String name = binaryName; name != null; name = enclosingBinaryName(name)) {
+            if (withoutAlias.contains(name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The types named like a keyword whose escaped name another of the types has, in the same package or
+     * enclosing type. The literal name is reserved first: {@code None_} names the class declared {@code None_}.
+     *
+     * @param classNames The binary names of the types being stubbed
+     * @return The binary names of the keyword types left without a name
+     */
+    static Set<String> typesWithoutAlias(Set<String> classNames) {
+        Set<String> withoutAlias = new HashSet<>();
+        for (String className : classNames) {
+            if (PYTHON_KEYWORDS.contains(simpleName(className)) && classNames.contains(className + "_")) {
+                withoutAlias.add(className);
+            }
+        }
+        return withoutAlias;
+    }
+
+    private static String typeDisplayName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
     }
 
     /**

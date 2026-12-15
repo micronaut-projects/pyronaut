@@ -3170,6 +3170,120 @@ class PyronautInstallMainTest {
         assertStubsParseWherePythonIsAvailable(stubs);
     }
 
+    @Test
+    void ideStubsNameTypesLikeTheRuntime() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-type-names");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.None", """
+                package io.micronaut.http;
+
+                public class None {
+                    public static class pass {
+                    }
+                }
+                """,
+            "io.micronaut.http.__debug__", """
+                package io.micronaut.http;
+
+                public class __debug__ {
+                }
+                """,
+            "io.micronaut.http.Carrier", """
+                package io.micronaut.http;
+
+                public class Carrier extends None {
+                    public None none;
+                    public None.pass passed;
+                    public __debug__ debug;
+                    public java.util.List<None> nones;
+                }
+                """,
+            "io.micronaut.http.flag.True", """
+                package io.micronaut.http.flag;
+
+                public class True {
+                    public void fromKeyword() {
+                    }
+                }
+                """,
+            "io.micronaut.http.flag.True_", """
+                package io.micronaut.http.flag;
+
+                public class True_ {
+                    public void literal() {
+                    }
+                }
+                """,
+            "io.micronaut.http.flag.Switch", """
+                package io.micronaut.http.flag;
+
+                public class Switch {
+                    public True keyword;
+                    public True_ literal;
+                }
+                """,
+            "io.micronaut.http.base.Any", """
+                package io.micronaut.http.base;
+
+                public class Any<T> {
+                    public T inherited() {
+                        return null;
+                    }
+                }
+                """,
+            "io.micronaut.http.base.Child", """
+                package io.micronaut.http.base;
+
+                public class Child extends Any<String> {
+                }
+                """,
+            "io.micronaut.http.client.Remote", """
+                package io.micronaut.http.client;
+
+                public class Remote {
+                    public io.micronaut.http.None none;
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-type-names");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        // a type named like a keyword is declared and referenced under its escaped name, as the runtime names it;
+        // one Python never binds is left out, and a reference to it is typed Any
+        assertTrue(httpStub.contains("class None_:\n"), httpStub);
+        assertTrue(httpStub.contains("    class pass_:"), httpStub);
+        assertTrue(httpStub.contains("class Carrier(None_):"), httpStub);
+        assertTrue(httpStub.contains("    none: None_"), httpStub);
+        assertTrue(httpStub.contains("    passed: None_.pass_"), httpStub);
+        assertTrue(httpStub.contains("    debug: Any"), httpStub);
+        assertTrue(httpStub.contains("    nones: list[None_]"), httpStub);
+        assertFalse(httpStub.contains("class None:"), httpStub);
+        String clientStub = Files.readString(stubs.resolve("micronaut/http/client/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(clientStub.contains("from micronaut.http import None_"), clientStub);
+        assertTrue(clientStub.contains("    none: None_"), clientStub);
+        assertFalse(httpStub.contains("__debug__"), httpStub);
+        // None_ is the literal class's name, so the class named True beside True_ has none, and is typed Any
+        String flagStub = Files.readString(stubs.resolve("micronaut/http/flag/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(flagStub.contains("def literal(self) -> None"), flagStub);
+        assertFalse(flagStub.contains("fromKeyword"), flagStub);
+        assertTrue(flagStub.contains("    keyword: Any"), flagStub);
+        assertTrue(flagStub.contains("    literal: True_"), flagStub);
+        // a Java class named Any is a base like any other, with its type argument
+        String baseStub = Files.readString(stubs.resolve("micronaut/http/base/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(baseStub.contains("class Child(Any[str]):"), baseStub);
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
     /**
      * Compile every stub with Python, when a {@code python3} is on the path, which also rejects what
      * parsing accepts, such as a repeated parameter name; the orchestrator e2e suite checks the stubs
