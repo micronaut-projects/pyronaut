@@ -124,6 +124,12 @@ class DockerPythonTest(unittest.TestCase):
         # text that only looks like a here-document opens none, so a later builder stage still counts
         self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo 'marker=<<EOF' > /marker\nFROM {image} AS builder\n", missing))
         self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo \"a<<EOF\" x<<EOF > /marker\nFROM {image} AS builder\n", missing))
+        # a quoted operator is text, however the quotes fall
+        self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo '<<EOF' > /marker\nFROM {image} AS builder\n", missing))
+        self.assertEqual(expected, notice(f"FROM scratch AS marker\nRUN echo \\<<EOF \"<<\"EOF > /marker\nFROM {image} AS builder\n", missing))
+        # the delimiter is the whole word, so the body ends at END-FILE, not at a line reading END
+        self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<END-FILE /notes\nnotes\nEND-FILE\nFROM {image} AS builder\n", missing))
+        self.assertIsNone(notice(f"FROM scratch AS notes\nCOPY <<\"END-FILE\" /notes\nEND\nFROM {image}\nEND-FILE\n", missing))
         # instructions after a here-document are read again
         self.assertEqual(expected, notice(f"FROM scratch AS notes\nCOPY <<EOF /notes.txt\nnotes\nEOF\nFROM {image} AS builder\n", missing))
 
