@@ -92,6 +92,14 @@ jobs:
           cd verified-app
           # the packages of the command from the local registry, everything else from npm
           npm install --no-audit --no-fund "--@micronaut-projects:registry=${REGISTRY}" --ignore-scripts
+          # a release resolves from Maven Central alone: a starter on a snapshot of Core names the snapshot repositories
+          # in package.json, which the setting below does not turn off
+          node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            manifest.micronaut.repositories = ["mavenCentral"];
+            fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
           PYRONAUT_SONATYPE_SNAPSHOTS=false npx micronaut sync --local-repository "${RUNNER_TEMP}/empty-m2"
 
   publish:
