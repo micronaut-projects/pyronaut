@@ -190,7 +190,11 @@ assert (6 + 1) == (3 * 2)
 ----
 
 The modules pytest collects by default are rewritten: `test_*.py`, `*_test.py` and `conftest.py`. Without pytest in the
-environment, the report names the failing `assert` statement instead. The full pytest report of the failure is in the
+environment, the report names the failing `assert` statement instead. Continuous testing (`pyronaut test -t`) collects
+the test files themselves rather than the processed copies, and runs a top-level test module, such as `tests/test_app.py`
+in a test root without `__init__.py`, with the compiled code. A test module inside a package (a directory with
+`__init__.py`) is imported from its source there, so its failing `assert` statements are reported without the values of
+their operands. The full pytest report of the failure is in the
 test's captured output.
 
 When a pytest test fails, the exceptions that the application logged at error level while the test ran are added to the
