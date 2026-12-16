@@ -16,7 +16,8 @@
 package io.micronaut.pyronaut.config.model;
 
 /**
- * Exception thrown when {@code pyproject.toml} cannot be read or mapped.
+ * Exception thrown when a project file, such as the {@code pyproject.toml} of a Python project or the
+ * {@code package.json} of a TypeScript project, cannot be read or mapped to a {@link ProjectModel}.
  */
 public final class ProjectModelException extends RuntimeException {
     public ProjectModelException(String message) {
