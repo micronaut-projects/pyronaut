@@ -3065,6 +3065,9 @@ class PyronautInstallMainTest {
                     public void pair(String None, String None_, String self) {
                     }
 
+                    public static void of(String self) {
+                    }
+
                     public String __debug__;
 
                     public void debug(boolean __debug__) {
@@ -3190,6 +3193,8 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("def set(self, None_: str, True_: bool, False_: bool) -> None"), httpStub);
         // a signature never repeats a name, nor takes the receiver's
         assertTrue(httpStub.contains("def pair(self, None_: str, arg1: str, arg2: str) -> None"), httpStub);
+        // a static method has no receiver, so self is the parameter's own name
+        assertTrue(httpStub.contains("def of(self: str) -> None"), httpStub);
         // Python never lets a stub bind __debug__: the parameter falls back to its position, the members are left out
         assertTrue(httpStub.contains("def debug(self, arg0: bool) -> None"), httpStub);
         assertFalse(httpStub.contains("__debug__"), httpStub);

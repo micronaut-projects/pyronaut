@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "25";
+    private static final String GENERATOR_VERSION = "26";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -1481,7 +1481,7 @@ final class PythonIdeStubGenerator {
         // enclosing instance of an inner class constructor, for one), so it lines up with the descriptor's tail
         int signatureOffset = signature == null ? 0 : method.methodTypeSymbol().parameterCount() - signature.arguments().size();
         StringBuilder parameters = new StringBuilder();
-        Set<String> usedNames = reservedParameterNames();
+        Set<String> usedNames = reservedParameterNames(!method.flags().has(AccessFlag.STATIC));
         for (int index = 0; index < method.methodTypeSymbol().parameterCount(); index++) {
             if (!parameters.isEmpty()) {
                 parameters.append(", ");
@@ -2318,11 +2318,17 @@ final class PythonIdeStubGenerator {
     }
 
     /**
-     * The names a signature cannot give a parameter: {@code self}, the receiver of a method.
+     * The names a signature cannot give a parameter: {@code self}, the receiver of a constructor or an instance
+     * method. A static method has no receiver, so its parameter keeps the name.
+     *
+     * @param receiver Whether the signature has a receiver
+     * @return The reserved names, which the caller adds to
      */
-    private static Set<String> reservedParameterNames() {
+    private static Set<String> reservedParameterNames(boolean receiver) {
         Set<String> names = new HashSet<>();
-        names.add("self");
+        if (receiver) {
+            names.add("self");
+        }
         return names;
     }
 
