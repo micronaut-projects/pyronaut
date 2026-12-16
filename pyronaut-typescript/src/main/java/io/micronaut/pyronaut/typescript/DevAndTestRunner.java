@@ -552,12 +552,14 @@ final class DevAndTestRunner {
             List.of(classes, classes.resolveSibling("dev-typescript"), classes.resolveSibling("dev-typescript-work")), configured.processorOptions());
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        List<Path> resources = new ArrayList<>(project.resourceRoots());
+        List<Path> resources = new ArrayList<>();
         if (project.web() != null) {
             // the bundles of the front end in development mode, which the command wrote and writes again as the pages
-            // change: made where the first bundle failed, so that the application has the bundle once the page is fixed
+            // change: made where the first bundle failed, so that the application has the bundle once the page is
+            // fixed. Before the project's own resources, as at run time: the first resource of a name is the one loaded
             resources.add(Files.createDirectories(project.webOutput(true)));
         }
+        resources.addAll(project.resourceRoots());
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile",

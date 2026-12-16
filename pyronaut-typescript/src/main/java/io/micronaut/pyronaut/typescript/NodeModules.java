@@ -134,7 +134,8 @@ final class NodeModules {
         Path joined = state.resolve(DIRECTORY);
         // again where npm installed since: development mode restarts in the same process when package.json changes
         String installed = installed(roots);
-        if (!installed.equals(JOINED.get(joined))) {
+        // and where the joined directory is gone, as after a clean of what the command keeps
+        if (!installed.equals(JOINED.get(joined)) || !Files.isDirectory(joined)) {
             try {
                 join(joined, roots);
             } catch (IOException e) {

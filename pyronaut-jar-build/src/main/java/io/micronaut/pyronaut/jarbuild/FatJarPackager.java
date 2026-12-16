@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -496,7 +497,9 @@ public final class FatJarPackager {
         if (posix == null) {
             return;
         }
-        Path probe = file.resolveSibling(file.getFileName() + ".mode");
+        // a name of its own, as another build may be probing beside it; and created as any file is, not as a
+        // temporary file, which Files.createTempFile makes readable by its owner alone whatever the umask
+        Path probe = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".mode");
         Files.createFile(probe);
         try {
             posix.setPermissions(Files.getPosixFilePermissions(probe));

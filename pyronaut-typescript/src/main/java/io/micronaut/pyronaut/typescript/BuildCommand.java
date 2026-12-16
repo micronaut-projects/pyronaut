@@ -280,12 +280,15 @@ final class BuildCommand {
     }
 
     private static List<Path> resourceRoots(Project project, List<Path> runtimeClasspath, boolean development) throws IOException {
-        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        List<Path> roots = new ArrayList<>();
         Path bundles = project.webOutput(development);
         if (project.web() != null && Files.isDirectory(bundles)) {
-            // the bundles of the front end, which the command wrote: those of a build, or those of the tests
+            // the bundles of the front end, which the command wrote: those of a build, or those of the tests. They
+            // come first, as the first resource of a name is the one the application loads: a file of the project's
+            // resources by the name of a bundle does not stand in for the bundle the command just wrote.
             roots.add(bundles);
         }
+        roots.addAll(project.resourceRoots());
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         boolean hasLogback = !configured && Files.isRegularFile(project.classpathFile(RUNTIME));
         if (hasLogback) {
@@ -456,10 +459,8 @@ final class BuildCommand {
 
     private static Path imageResources(Project project, List<Path> classpath, List<Path> libraryJars) throws IOException {
         Set<String> resources = new TreeSet<>(jarResourceNames(libraryJars));
-        // the directories of the class path are walked once, for the resources and for what Logback reads of them
-        Map<String, Path> named = resourceFiles(classpath);
-        resources.addAll(named.keySet());
-        Logged logged = logged(classpath, named, project.directory());
+        resources.addAll(resourceFiles(classpath).keySet());
+        Logged logged = logged(classpath, project.directory());
         // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
         resources.addAll(logged.resources());
         Path directory = project.state().resolve("native").resolve("resources");
@@ -499,11 +500,6 @@ final class BuildCommand {
      *     than a configuration can be
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
-        return logged(classpath, resourceFiles(classpath), directory);
-    }
-
-    // As above, with the resources of the directories of the class path already read
-    private static Logged logged(List<Path> classpath, Map<String, Path> named, Path directory) throws IOException {
         // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
         // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
         // configurations the class path has; another is read beside it for what it needs only where it can be, and
@@ -515,14 +511,14 @@ final class BuildCommand {
         for (String name : NativeLogback.entryConfigurations()) {
             NativeLogback.Include entry = new NativeLogback.Include(false, name);
             if (!started) {
-                started = readLogback(entry, classpath, named, directory, logged, resources, read);
+                started = readLogback(entry, classpath, directory, logged, resources, read);
                 continue;
             }
             Set<String> otherLogged = new TreeSet<>();
             Set<String> otherResources = new TreeSet<>();
             Set<NativeLogback.Include> otherRead = new HashSet<>(read);
             try {
-                readLogback(entry, classpath, named, directory, otherLogged, otherResources, otherRead);
+                readLogback(entry, classpath, directory, otherLogged, otherResources, otherRead);
             } catch (IOException _) {
                 continue;
             }
@@ -535,7 +531,7 @@ final class BuildCommand {
 
     // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
     // configuration itself is there to read
-    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Map<String, Path> named, Path directory,
+    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Path directory,
                                        Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
         Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
         boolean found = false;
@@ -547,7 +543,7 @@ final class BuildCommand {
             if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
                 throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
             }
-            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, include.path());
             if (configuration.isPresent()) {
                 found |= include == entry;
                 if (!include.file()) {
@@ -589,11 +585,11 @@ final class BuildCommand {
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
-    private static Optional<byte[]> resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+    private static Optional<byte[]> resource(List<Path> classpath, String name) throws IOException {
         for (Path entry : classpath) {
             Optional<byte[]> found = Optional.empty();
             if (Files.isDirectory(entry)) {
-                found = directoryResource(entry, named.get(name), name);
+                found = directoryResource(entry, name);
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
                 found = jarResource(entry, name);
             }
@@ -604,9 +600,13 @@ final class BuildCommand {
         return Optional.empty();
     }
 
-    // The resource of a directory of the class path, where the file of its name is in it
-    private static Optional<byte[]> directoryResource(Path directory, Path file, String name) throws IOException {
-        if (file == null || !file.startsWith(directory)) {
+    // The resource of a directory of the class path, as its class loader finds it: the file of the name in the
+    // directory itself, with what ./ and ../ say of it, so that ./logging/appenders.xml is logging/appenders.xml; not
+    // a file of a directory below it that is another entry of the class path, nor one out of it
+    private static Optional<byte[]> directoryResource(Path directory, String name) throws IOException {
+        Path root = directory.toAbsolutePath().normalize();
+        Path file = root.resolve(name).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
             return Optional.empty();
         }
         try (InputStream in = Files.newInputStream(file)) {
