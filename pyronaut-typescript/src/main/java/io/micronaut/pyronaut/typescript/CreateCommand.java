@@ -876,7 +876,10 @@ final class CreateCommand {
         }
     }
 
-    // The version of the npm package this command was installed with: the executable is in its bin directory
+    // The version of the npm package this command was installed with. What npm installs is the native executable of
+    // the package of its platform, in that package's bin directory, which is the process itself: the npm package of
+    // the command starts no JVM. A command run on a JVM, as in its own build, is installed by no package and has
+    // no version of one.
     private static Optional<String> ownVersion() {
         return ProcessHandle.current().info().command().flatMap(executable -> packageVersion(Path.of(executable)));
     }
@@ -995,12 +998,12 @@ final class CreateCommand {
                 return Integer.compare(leftRank, rightRank);
             }
             if (leftRank == 1 || leftRank == 2) {
-                return Integer.compare(milestoneNumber(left), milestoneNumber(right));
+                return compareDigits(milestoneNumber(left), milestoneNumber(right));
             }
             boolean leftNumeric = isDigits(left);
             boolean rightNumeric = isDigits(right);
             if (leftNumeric && rightNumeric) {
-                return Integer.compare(Integer.parseInt(left), Integer.parseInt(right));
+                return compareDigits(left, right);
             }
             if (leftNumeric != rightNumeric) {
                 return leftNumeric ? -1 : 1;
@@ -1019,12 +1022,27 @@ final class CreateCommand {
             return 3;
         }
 
-        private static int milestoneNumber(String id) {
+        // the number of a milestone or a release candidate, as its digits: none is 0
+        private static String milestoneNumber(String id) {
             Matcher matcher = MILESTONE_OR_RC.matcher(id.toUpperCase(Locale.ROOT));
-            if (matcher.matches() && !matcher.group(2).isEmpty()) {
-                return Integer.parseInt(matcher.group(2));
+            return matcher.matches() && !matcher.group(2).isEmpty() ? matcher.group(2) : "0";
+        }
+
+        // Two numbers by their digits, which may be more than any int or long holds: a prerelease's numeric
+        // identifier has no bound. Without their leading zeros, the longer is the larger, and of one length the
+        // later in the order of the digits.
+        private static int compareDigits(String left, String right) {
+            String l = withoutLeadingZeros(left);
+            String r = withoutLeadingZeros(right);
+            return l.length() != r.length() ? Integer.compare(l.length(), r.length()) : l.compareTo(r);
+        }
+
+        private static String withoutLeadingZeros(String digits) {
+            int first = 0;
+            while (first < digits.length() - 1 && digits.charAt(first) == '0') {
+                first++;
             }
-            return 0;
+            return digits.substring(first);
         }
 
         private static boolean isDigits(String value) {

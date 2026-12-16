@@ -972,9 +972,8 @@ public final class MicronautMain {
     // classes a configuration of Logback among those resources names, which Logback makes by reflection.
     private Path imageResources(List<Path> classpath, List<Path> libraryJars) throws IOException {
         Path directory = project.state().resolve("native").resolve("resources");
-        // the directories of the class path are walked once, for the resources and for what Logback reads of them
         Map<String, Path> named = resourceFiles(classpath);
-        Logged logged = logged(classpath, named, project.directory());
+        Logged logged = logged(classpath, project.directory());
         // what a configuration includes of a jar is a resource the image needs as well: Logback reads it as it starts
         Set<String> resources = new TreeSet<>(imageResourceNames(named, libraryJars));
         resources.addAll(logged.resources());
@@ -1037,11 +1036,6 @@ public final class MicronautMain {
      *     than a configuration can be
      */
     static Logged logged(List<Path> classpath, Path directory) throws IOException {
-        return logged(classpath, resourceFiles(classpath), directory);
-    }
-
-    // As above, with the resources of the directories of the class path already read
-    private static Logged logged(List<Path> classpath, Map<String, Path> named, Path directory) throws IOException {
         // what Logback reads as it starts, of a directory or a jar, and what that includes: another resource named as
         // a configuration is is no configuration unless one includes it. Logback starts with the first of the entry
         // configurations the class path has; another is read beside it for what it needs only where it can be, and
@@ -1053,14 +1047,14 @@ public final class MicronautMain {
         for (String name : NativeLogback.entryConfigurations()) {
             NativeLogback.Include entry = new NativeLogback.Include(false, name);
             if (!started) {
-                started = readLogback(entry, classpath, named, directory, logged, resources, read);
+                started = readLogback(entry, classpath, directory, logged, resources, read);
                 continue;
             }
             Set<String> otherLogged = new TreeSet<>();
             Set<String> otherResources = new TreeSet<>();
             Set<NativeLogback.Include> otherRead = new HashSet<>(read);
             try {
-                readLogback(entry, classpath, named, directory, otherLogged, otherResources, otherRead);
+                readLogback(entry, classpath, directory, otherLogged, otherResources, otherRead);
             } catch (IOException _) {
                 continue;
             }
@@ -1073,7 +1067,7 @@ public final class MicronautMain {
 
     // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
     // configuration itself is there to read
-    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Map<String, Path> named, Path directory,
+    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Path directory,
                                        Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
         Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
         boolean found = false;
@@ -1085,7 +1079,7 @@ public final class MicronautMain {
             if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
                 throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
             }
-            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, named, include.path());
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, include.path());
             if (configuration.isPresent()) {
                 found |= include == entry;
                 if (!include.file()) {
@@ -1127,11 +1121,11 @@ public final class MicronautMain {
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
-    private static Optional<byte[]> resource(List<Path> classpath, Map<String, Path> named, String name) throws IOException {
+    private static Optional<byte[]> resource(List<Path> classpath, String name) throws IOException {
         for (Path entry : classpath) {
             Optional<byte[]> found = Optional.empty();
             if (Files.isDirectory(entry)) {
-                found = directoryResource(entry, named.get(name), name);
+                found = directoryResource(entry, name);
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
                 found = jarResource(entry, name);
             }
@@ -1142,9 +1136,13 @@ public final class MicronautMain {
         return Optional.empty();
     }
 
-    // The resource of a directory of the class path, where the file of its name is in it
-    private static Optional<byte[]> directoryResource(Path directory, Path file, String name) throws IOException {
-        if (file == null || !file.startsWith(directory)) {
+    // The resource of a directory of the class path, as its class loader finds it: the file of the name in the
+    // directory itself, with what ./ and ../ say of it, so that ./logging/appenders.xml is logging/appenders.xml; not
+    // a file of a directory below it that is another entry of the class path, nor one out of it
+    private static Optional<byte[]> directoryResource(Path directory, String name) throws IOException {
+        Path root = directory.toAbsolutePath().normalize();
+        Path file = root.resolve(name).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
             return Optional.empty();
         }
         try (InputStream in = Files.newInputStream(file)) {
