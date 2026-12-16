@@ -521,6 +521,39 @@ def _skip_reason(report) -> str:
     return f"{longrepr}"
 
 
+def _report_skipped_in_junit_xml(items, reason):
+    """Adds tests that never ran to pytest's JUnit XML report as skipped, for the given reason.
+
+    pytest leaves the tests the pytest arguments deselect, and those an early stop such as ``-x`` never reaches, out
+    of the report it writes for ``--junitxml``, while the console and the HTML report count them as skipped. Each one
+    is given to the report as a test skipped in its setup, as pytest reports a ``pytest.skip`` there, and its entry is
+    then closed, as a teardown report would.
+    """
+    if not items:
+        return
+    try:
+        from _pytest.junitxml import xml_key
+        from _pytest.reports import TestReport
+    except ImportError:
+        return
+    xml = items[0].config.stash.get(xml_key, None)
+    if xml is None:
+        return
+    for item in items:
+        path, lineno, _ = item.location
+        report = TestReport(
+            nodeid=item.nodeid, location=item.location, keywords={}, outcome="skipped",
+            longrepr=(str(path), (lineno or 0) + 1, reason), when="setup"
+        )
+        xml.pytest_runtest_logreport(report)
+        xml.finalize(report)
+
+
+# the reasons the Java listener gives the tests the pytest arguments leave unrun
+_DESELECTED_REASON = "deselected by the pytest arguments"
+_NOT_RUN_REASON = "not run by pytest with the given arguments"
+
+
 class MicronautPytestPlugin:
     """
     Pytest plugin that communicates with Java PytestTestListener.
@@ -539,6 +572,8 @@ class MicronautPytestPlugin:
         self.failure_messages = {}  # Store pytest-rendered failure details by test id
         self._failure_reported = set()  # Track tests for which failure block was forwarded
         self._finishing_items = {}  # Items whose result is published once the teardown report exists
+        self._deselected = False  # Whether the pytest arguments, such as -k, deselected any test
+        self._reported_tests = set()  # The tests pytest reported a phase of
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -550,15 +585,36 @@ class MicronautPytestPlugin:
         failure = _foreign_exception_failure(outcome)
         _force_python_failure(outcome, failure)
 
+    @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
-        """Called when pytest session finishes."""
+        """Called when pytest session finishes, before pytest's JUnit XML report is written."""
         # Convert pytest exit status to JUnit TestExecutionResult
-        if exitstatus == pytest.ExitCode.OK:
+        if exitstatus == pytest.ExitCode.OK or (
+            # the pytest arguments deselected every test: not a failed session
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and self._deselected
+        ):
             result = self.listener.successfulResult()
         else:
             result = self.listener.failedResult(f"Pytest session failed with exit code: {exitstatus}")
 
         self.listener.onResult(result)
+        # the Java listener decides, from the session's outcome, which of the tests pytest did not run it skips:
+        # pytest's JUnit XML report skips the same ones
+        skipped_unrun_tests = getattr(self.listener, "skippedUnrunTests", None)
+        if skipped_unrun_tests is not None:
+            skipped = {str(test_id) for test_id in skipped_unrun_tests()}
+            items = getattr(session, "items", None) or []
+            _report_skipped_in_junit_xml([item for item in items if item.nodeid in skipped], _NOT_RUN_REASON)
+
+    def pytest_deselected(self, items):
+        """Called for the tests the pytest arguments, such as ``-k``, deselect."""
+        self._deselected = True
+        _report_skipped_in_junit_xml(items, _DESELECTED_REASON)
+        deselected = getattr(self.listener, "deselected", None)
+        if deselected is None:
+            return
+        for item in items:
+            deselected(item.nodeid)
 
     def pytest_collectstart(self, collector):
         """Called when collection starts for a file."""
@@ -632,6 +688,11 @@ class MicronautPytestPlugin:
     def pytest_collection_finish(self, session):
         files = vars(sys).setdefault("_pyronaut_collected_test_files", set())
         files.update(str(item.path) for item in session.items)
+        # every test pytest is to run, after deselection: those it does not run, as when -x stops it, are skipped
+        collected = getattr(self.listener, "collected", None)
+        if collected is not None:
+            for item in session.items:
+                collected(self._get_test_id(item))
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):
@@ -687,6 +748,13 @@ class MicronautPytestPlugin:
         except Exception:
             pass
         yield
+        # an early stop after a failure, such as -x or --maxfail given on the command line or in the pytest
+        # configuration, leaves collected tests unrun: the Java listener skips them, as it does for pytest arguments
+        if session.shouldfail and session.testsfailed:
+            if any(item.nodeid not in self._reported_tests for item in session.items):
+                listener_stopped_early = getattr(self.listener, "stoppedEarly", None)
+                if listener_stopped_early is not None:
+                    listener_stopped_early()
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
@@ -797,6 +865,7 @@ class MicronautPytestPlugin:
         test_id = getattr(report, "nodeid", None)
         if not test_id:
             return
+        self._reported_tests.add(test_id)
         try:
             self._log_phase_report(test_id, report)
         finally:

@@ -36,7 +36,7 @@ import java.util.Map;
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "test-resources-client-off-runtime-v4";
+    private static final String INSTALL_CACHE_VERSION = "context-python-netty-test-resources-client-off-runtime-v5";
 
     private ResolutionCache() {
     }
