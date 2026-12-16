@@ -183,6 +183,14 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     }
 
     /**
+     * @return what a command that runs has to be started again for when it changes: the dependencies and the
+     *     settings, and not the scripts of the file or how it is laid out
+     */
+    String described() {
+        return String.join("\n", name, version, npmDependencies.toString(), npmDevelopment.toString(), sources.toString(), tests.toString(), String.valueOf(model));
+    }
+
+    /**
      * @return the tsc executable of the typescript package the project has installed
      */
     Path tsc() {
