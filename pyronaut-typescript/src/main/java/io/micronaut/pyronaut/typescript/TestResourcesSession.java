@@ -383,10 +383,16 @@ final class TestResourcesSession {
         quoted.append('"');
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c == '\\' || c == '"') {
-                quoted.append('\\');
+            // the launcher ends a quoted token at a line break: one in a value is written as the escape the launcher
+            // reads back as it, as are a tab and a form feed
+            switch (c) {
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                case '\t' -> quoted.append("\\t");
+                case '\f' -> quoted.append("\\f");
+                case '\\', '"' -> quoted.append('\\').append(c);
+                default -> quoted.append(c);
             }
-            quoted.append(c);
         }
         quoted.append('"');
         return quoted.toString();
