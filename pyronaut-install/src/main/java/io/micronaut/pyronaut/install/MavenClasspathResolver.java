@@ -64,6 +64,8 @@ import org.eclipse.aether.util.graph.transformer.ConflictResolver;
 import org.eclipse.aether.util.graph.visitor.FilteringDependencyVisitor;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
 import org.eclipse.aether.util.repository.DefaultProxySelector;
+import org.eclipse.aether.util.version.GenericVersionScheme;
+import org.eclipse.aether.version.InvalidVersionSpecificationException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -100,6 +102,7 @@ final class MavenClasspathResolver {
     private static final String MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE = "io.micronaut:micronaut-context-python-netty";
     private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
+    private static final String MICRONAUT_PROBLEM_JSON_MODULE = "io.micronaut.problem:micronaut-problem-json";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
     private static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
     private static final String MICRONAUT_DEV_TEST_REPORT_MODULE = "io.micronaut:micronaut-dev-test-report";
@@ -417,6 +420,7 @@ final class MavenClasspathResolver {
                 }
                 managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
             }
+            atLeastPackagedProblemJson(managedVersions);
             managedVersions.putAll(configuration.versionOverrides());
             List<String> scopeCoordinates;
             if (scope == InstallScope.TEST_RESOURCES_SERVER) {
@@ -713,6 +717,9 @@ final class MavenClasspathResolver {
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
+            // errors are application/problem+json, with the violations of invalid input, under pyronaut test as under
+            // pyronaut run, whose launcher bundles it (#527)
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_PROBLEM_JSON_MODULE, managedVersions);
             if (controlPanelProductionEnabled(model)) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
                 addDefaultCacheImplementationIfMissing(runtime, managedVersions);
@@ -1342,6 +1349,27 @@ final class MavenClasspathResolver {
         return coordinates.stream()
             .map(MavenClasspathResolver::moduleKey)
             .anyMatch(MICRONAUT_CACHE_IMPLEMENTATION_MODULES::contains);
+    }
+
+    /**
+     * Raises a managed Problem JSON older than the one Pyronaut is built with (the platform's 5.1.0 lacks the 422
+     * violation status) to it, so errors are answered as under {@code pyronaut run}; newer or unmanaged ones stay.
+     *
+     * @param managedVersions the managed versions by module, changed in place
+     */
+    static void atLeastPackagedProblemJson(Map<String, String> managedVersions) {
+        String packaged = normalizedVersion(PyronautManagedVersions.micronautProblemJsonVersion());
+        if (packaged == null) {
+            return;
+        }
+        managedVersions.computeIfPresent(MICRONAUT_PROBLEM_JSON_MODULE, (module, managed) -> {
+            try {
+                GenericVersionScheme scheme = new GenericVersionScheme();
+                return scheme.parseVersion(managed).compareTo(scheme.parseVersion(packaged)) >= 0 ? managed : packaged;
+            } catch (InvalidVersionSpecificationException _) {
+                return managed;
+            }
+        });
     }
 
     private static String defaultManagedCoordinate(String module, Map<String, String> managedVersions) {

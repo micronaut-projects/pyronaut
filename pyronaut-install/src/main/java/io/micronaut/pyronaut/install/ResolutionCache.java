@@ -26,13 +26,14 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Cache utilities for resolved dependency manifests.
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "context-python-netty-test-resources-client-off-runtime-v5";
+    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-context-python-netty-test-resources-client-off-runtime-v7";
 
     private ResolutionCache() {
     }
@@ -67,6 +68,10 @@ final class ResolutionCache {
             digest.update((byte) 0);
             digest.update("micronautControlPanelVersion=".getBytes(StandardCharsets.UTF_8));
             digest.update(PyronautManagedVersions.micronautControlPanelVersion().getBytes(StandardCharsets.UTF_8));
+            // the runtime raises Problem JSON to this version over the platform's, so it can change what is resolved
+            digest.update((byte) 0);
+            digest.update("micronautProblemJsonVersion=".getBytes(StandardCharsets.UTF_8));
+            digest.update(Objects.toString(PyronautManagedVersions.micronautProblemJsonVersion(), "").getBytes(StandardCharsets.UTF_8));
             if (!"off".equals(lockFingerprint)) {
                 digest.update((byte) 0);
                 digest.update("dependencyLock=".getBytes(StandardCharsets.UTF_8));
