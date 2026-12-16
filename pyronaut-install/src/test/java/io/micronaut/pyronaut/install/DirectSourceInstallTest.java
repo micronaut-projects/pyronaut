@@ -99,6 +99,11 @@ final class DirectSourceInstallTest {
                   </dependency>
                   <dependency>
                     <groupId>io.micronaut</groupId>
+                    <artifactId>micronaut-context-python-netty</artifactId>
+                    <version>%1$s</version>
+                  </dependency>
+                  <dependency>
+                    <groupId>io.micronaut</groupId>
                     <artifactId>micronaut-inject-python</artifactId>
                     <version>%1$s</version>
                   </dependency>
@@ -107,6 +112,7 @@ final class DirectSourceInstallTest {
             </project>
             """.formatted(coreVersion), StandardCharsets.UTF_8);
         writeArtifact(localRepository, "io.micronaut", "micronaut-context-python", coreVersion);
+        writeArtifact(localRepository, "io.micronaut", "micronaut-context-python-netty", coreVersion);
         writeArtifact(localRepository, "io.micronaut", "micronaut-inject-python", coreVersion);
         Files.writeString(project.resolve("App.java"), "class App {}\n");
 
