@@ -45,13 +45,14 @@ def setup_virtual_filesystem():
                 sys.path.insert(0, str(site_packages_dir))
 
 
-def run_pytest(test_files: List[str], listener: Any, junit_xml: Optional[str] = None):
+def run_pytest(test_files: List[str], listener: Any, junit_xml: Optional[str] = None, extra_args: Any = None):
     """
     Run pytest with the specified test files and listener.
 
     Args:
         test_files: List of test file paths to run
         listener: Java object implementing PytestTestListener interface
+        extra_args: pytest arguments given after ``--`` on ``pyronaut test``, such as ``-k`` or ``-x``
     """
     try:
         setup_virtual_filesystem()
@@ -61,12 +62,12 @@ def run_pytest(test_files: List[str], listener: Any, junit_xml: Optional[str] = 
 
         # Create the plugin with the Java listener
         plugin = create_plugin(listener)
-
         # Pytest's default fd capture calls os.fstat() on its temporary capture
         # files. That fails with FileNotFoundError in the embedded GraalPy
         # runtime; sys capture still captures Python stdout/stderr without the
-        # OS-level file-descriptor path.
-        pytest_args = ["--assert=plain", "-p", "no:cacheprovider", "--capture=sys", *test_files]
+        # OS-level file-descriptor path. The cache provider stays on, so --lf
+        # and --ff read the .pytest_cache of the project's earlier runs.
+        pytest_args = ["--assert=plain", "--capture=sys", *(str(arg) for arg in (extra_args or [])), *test_files]
         if junit_xml:
             junit_path = Path(junit_xml)
             junit_path.parent.mkdir(parents=True, exist_ok=True)
