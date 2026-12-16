@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -49,7 +50,7 @@ import java.util.Set;
 public final class DirectSourceDependencyResolver {
     private static final String HASH_FILE = "direct-source-declarations.sha256";
     private static final String LAUNCH_METADATA_FILE = "direct-source-launch.properties";
-    private static final String LAUNCH_CACHE_VERSION = "7-context-python-netty-test-resources-client-off-runtime";
+    private static final String LAUNCH_CACHE_VERSION = "9-problem-json-5.2-context-python-netty-test-resources-client-off-runtime";
     /** Micronaut's Python runtime, which Java direct sources never need. */
     private static final List<String> JAVA_SOURCE_EXCLUSIONS = List.of(
         "io.micronaut:micronaut-context-python",
@@ -639,7 +640,7 @@ public final class DirectSourceDependencyResolver {
      * resolution path, not only a launch, stops reusing a manifest written before that changed.
      *
      * @param cacheVersion the version of what a manifest holds, or {@code null} for the key of a manifest written
-     *                     before the version was part of it
+     *                     before the version, and the Problem JSON version, were part of it
      */
     static String fingerprint(List<String> build,
                               List<String> runtime,
@@ -659,6 +660,10 @@ public final class DirectSourceDependencyResolver {
             update(digest, "additional", additionalInputs);
             if (cacheVersion != null) {
                 update(digest, "cache-version", List.of(cacheVersion));
+                // the runtime raises Problem JSON to this version over the platform's (MavenClasspathResolver); like
+                // the cache version, a key written before either was part of it has neither
+                update(digest, "problem-json-version",
+                    List.of(Objects.toString(PyronautManagedVersions.micronautProblemJsonVersion(), "")));
             }
             // Direct sources inherit the tool's managed versions; a change must
             // not reuse manifests resolved against a different Micronaut Core.
