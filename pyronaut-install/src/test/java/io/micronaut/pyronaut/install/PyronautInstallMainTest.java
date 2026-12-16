@@ -3010,6 +3010,8 @@ class PyronautInstallMainTest {
         assertFalse(httpStub.contains("from typing import Any, Callable, ClassVar, Generic, Optional"), httpStub);
         assertFalse(httpStub.contains("from java.util import Optional\n"), httpStub);
         assertTrue(httpStub.contains("def title(self) -> _JavaOptional[str]: ..."), httpStub);
+        // the interface's type parameter, so that the value .get() returns is the entity
+        assertTrue(httpStub.matches("(?s).*def findById\\(self[^)]*\\) -> _JavaOptional\\[_Books_E]: \\.\\.\\..*"), httpStub);
         assertTrue(httpStub.contains("def local(self) -> Optional[str]: ..."), httpStub);
         String dataStub = Files.readString(stubs.resolve("micronaut/data/__init__.pyi"), StandardCharsets.UTF_8);
         assertTrue(dataStub.contains("from java.util import Optional as _JavaOptional\n"), dataStub);
