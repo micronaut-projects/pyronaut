@@ -28,6 +28,8 @@ micronaut-reactor = "4.3.0"
 micronaut-cache = "6.1.1"
 micronaut-sql = "7.2.1"
 micronaut-data = "5.2.3"
+# newer than the platform's 5.1.0: 5.2.0 adds the 422 violation status and the settings Pyronaut turns on (#527)
+micronaut-problem-json = "5.2.0"
 javaparser = "3.28.2"
 graalvm-reachability-metadata = "1.1.18"
 # the validator Micronaut JSON Schema validates with, for the tests of the bundled schema
@@ -81,6 +83,7 @@ micronaut-test-core = { module = "io.micronaut.test:micronaut-test-core", versio
 micronaut-sourcegen-annotations = { module = "io.micronaut.sourcegen:micronaut-sourcegen-annotations", version.ref = "micronaut-sourcegen" }
 micronaut-reactor = { module = "io.micronaut.reactor:micronaut-reactor", version.ref = "micronaut-reactor" }
 micronaut-cache-core = { module = "io.micronaut.cache:micronaut-cache-core", version.ref = "micronaut-cache" }
+micronaut-problem-json = { module = "io.micronaut.problem:micronaut-problem-json", version.ref = "micronaut-problem-json" }
 micronaut-jdbc = { module = "io.micronaut.sql:micronaut-jdbc", version.ref = "micronaut-sql" }
 micronaut-data-jdbc = { module = "io.micronaut.data:micronaut-data-jdbc", version.ref = "micronaut-data" }
 micronaut-data-model = { module = "io.micronaut.data:micronaut-data-model", version.ref = "micronaut-data" }

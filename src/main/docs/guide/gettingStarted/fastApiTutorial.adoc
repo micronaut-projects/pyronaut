@@ -79,11 +79,15 @@ Verify validation with a path value that Pyronaut cannot convert to an integer:
 curl -i http://localhost:8080/items/foo
 ----
 
-A representative response begins:
+The response is a `422` that names the invalid parameter:
 
 [source,text]
 ----
-HTTP/1.1 400 Bad Request
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{"type":"https://zalando.github.io/problem/constraint-violation","title":"Constraint Violation","status":422,
+ "violations":[{"field":"item_id","message":"Failed to convert argument [item_id] for value [foo] ..."}]}
 ----
 
 == Step 4: Explore the API documentation
@@ -133,12 +137,18 @@ curl -i -X PUT http://localhost:8080/items/5 \
   -d '{"name":"","price":-1}'
 ----
 
-The response begins:
+The response lists each invalid field:
 
 [source,text]
 ----
-HTTP/1.1 400 Bad Request
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{"type":"https://zalando.github.io/problem/constraint-violation","title":"Constraint Violation","status":422,
+ "violations":[{"field":"item.name","message":"must not be blank"},{"field":"item.price","message":"must be greater than 0"}]}
 ----
+
+See <<httpApis,HTTP APIs>> for the error format.
 
 == Step 6: Test the application
 

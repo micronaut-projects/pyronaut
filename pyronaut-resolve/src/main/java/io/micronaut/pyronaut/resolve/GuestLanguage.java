@@ -50,7 +50,10 @@ public record GuestLanguage(String name,
             // subprocesses and TLS connections fail. Every launcher must see it, so it is part of the runtime
             "io.micronaut:micronaut-context-python-netty",
             "io.micronaut.toml:micronaut-toml",
-            "io.micronaut.openapi:micronaut-openapi-annotations"
+            "io.micronaut.openapi:micronaut-openapi-annotations",
+            // errors are application/problem+json, with the violations of invalid input, under pyronaut test as
+            // under pyronaut run, whose launcher bundles it (#527)
+            "io.micronaut.problem:micronaut-problem-json"
         ),
         List.of(),
         List.of()
