@@ -256,7 +256,7 @@ class TestResourcesSessionTest {
         };
         ProjectModel.TestResources configured = new ProjectModel.TestResources(
             true, true, null, null, false, List.of(), null, null, null, null, null,
-            Map.of("custom.prop", "value"), Map.of(), null, null, null, List.of()
+            Map.of("custom.prop", "value", "custom.lines", "line\nbreak\r\tend"), Map.of(), null, null, null, List.of()
         );
         List<String> lines = TestResourcesSession.buildArgfileLines(parameters, configured);
         assertTrue(lines.contains("--enable-native-access=ALL-UNNAMED"));
@@ -273,6 +273,8 @@ class TestResourcesSessionTest {
         String shown = new String(launcher.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, launcher.waitFor(), shown);
         assertTrue(shown.contains("java.class.path = " + jar.toAbsolutePath().normalize()), shown);
+        // a value with a line break in it is one value, not the end of the argument and a main class after it
+        assertTrue(shown.contains("custom.lines = line"), shown);
         if (Files.getFileStore(dir).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class)) {
             assertEquals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(argsFile));
         }
