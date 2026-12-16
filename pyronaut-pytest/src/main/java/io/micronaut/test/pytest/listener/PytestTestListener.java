@@ -110,6 +110,39 @@ public interface PytestTestListener {
     void onResult(TestExecutionResult result);
 
     /**
+     * Called for each test the pytest arguments, such as {@code -k}, deselect.
+     *
+     * @param testId the pytest node id of the deselected test
+     */
+    default void deselected(String testId) {
+    }
+
+    /**
+     * Called when pytest stopped after a failure, as {@code -x} or {@code --maxfail} make it, before running every
+     * test it collected, whether the option was given on the command line or in the pytest configuration.
+     */
+    default void stoppedEarly() {
+    }
+
+    /**
+     * The tests pytest collected but did not run that {@link #onResult} reported as skipped, so pytest's own JUnit XML
+     * report can skip the same ones.
+     *
+     * @return the pytest node ids of those tests
+     */
+    default java.util.List<String> skippedUnrunTests() {
+        return java.util.List.of();
+    }
+
+    /**
+     * Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.
+     *
+     * @param testId the pytest node id of the test
+     */
+    default void collected(String testId) {
+    }
+
+    /**
      * Build a successful test execution result without requiring Python-side class lookup.
      *
      * @return A successful result
