@@ -3057,6 +3057,7 @@ class PyronautInstallMainTest {
                     public String $anchor;
                     public String name;
                     public String \u037Avalue;
+                    public String mark\u2E2F;
 
                     public void set(String None, boolean True, boolean False) {
                     }
@@ -3196,6 +3197,8 @@ class PyronautInstallMainTest {
         assertTrue(httpStub.contains("class Holder:\n    class None_:"), httpStub);
         assertFalse(httpStub.contains("    None_: str"), httpStub);
         assertFalse(httpStub.contains("value: str"), httpStub);
+        // Java takes U+2E2F VERTICAL TILDE as a letter, Python does not
+        assertFalse(httpStub.contains("mark\u2E2F"), httpStub);
         // Kind declares None_ itself, so its None has no free alias; Flag.None_ resolves to Flag.None at runtime
         assertTrue(httpStub.contains("class Kind(Enum):\n    PLAIN = ...\n    None_ = ...\n\n"), httpStub);
         assertTrue(httpStub.contains("class Flag(Enum):\n    None_ = ...\n"), httpStub);

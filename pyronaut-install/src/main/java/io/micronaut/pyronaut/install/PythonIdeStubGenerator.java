@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "24";
+    private static final String GENERATOR_VERSION = "25";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -140,6 +140,11 @@ final class PythonIdeStubGenerator {
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
 
     private static final String MICRONAUT_JAVA_PACKAGE = "io.micronaut";
+    /**
+     * The one character Java's Unicode identifier classes accept that Python's ({@code XID_Start} and
+     * {@code XID_Continue}) do not: U+2E2F VERTICAL TILDE, a letter that UAX #31 leaves out as pattern syntax.
+     */
+    private static final char VERTICAL_TILDE = '\u2E2F';
     private static final String JAVA_ITERABLE = "java/lang/Iterable";
     private static final String JAVA_COLLECTION = "java/util/Collection";
     private static final String JAVA_LIST = "java/util/List";
@@ -2726,7 +2731,7 @@ final class PythonIdeStubGenerator {
             return false;
         }
         int first = name.codePointAt(0);
-        if (first != '_' && !Character.isUnicodeIdentifierStart(first)) {
+        if ((first != '_' && !Character.isUnicodeIdentifierStart(first)) || name.indexOf(VERTICAL_TILDE) >= 0) {
             return false;
         }
         return name.codePoints().skip(1).allMatch(codePoint -> codePoint == '_'
