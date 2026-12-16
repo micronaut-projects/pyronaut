@@ -120,6 +120,9 @@ final class PythonIdeStubGenerator {
      * The body of a stub that declares a signature only.
      */
     private static final String ELLIPSIS_BODY = ": ...\n";
+    private static final String LIST_OPEN = "list[";
+    private static final String TYPE_OPEN = "type[";
+    private static final String DEF = "    def ";
     /**
      * Starts a class statement.
      */
@@ -191,7 +194,7 @@ final class PythonIdeStubGenerator {
      * Any class, as {@code type[Any]}.
      */
     private static String anyType() {
-        return "type[" + typingAny() + "]";
+        return TYPE_OPEN + typingAny() + "]";
     }
 
     /**
@@ -1074,7 +1077,7 @@ final class PythonIdeStubGenerator {
         if (key.isStatic()) {
             stub.append("    @staticmethod\n    def ").append(escapeKeyword(key.name())).append("(").append(parameters).append(RETURNS).append(returnType);
         } else {
-            stub.append("    def ").append(escapeKeyword(key.name())).append("(self");
+            stub.append(DEF).append(escapeKeyword(key.name())).append("(self");
             if (!parameters.isEmpty()) {
                 stub.append(", ").append(parameters);
             }
@@ -1351,7 +1354,7 @@ final class PythonIdeStubGenerator {
 
     private static String renderAnnotationMemberSignature(Signature signature) {
         String rendered = renderSignature(signature, Map.of());
-        if (rendered.startsWith("list[") && rendered.endsWith("]")) {
+        if (rendered.startsWith(LIST_OPEN) && rendered.endsWith("]")) {
             String component = rendered.substring(5, rendered.length() - 1);
             if (!component.equals("str") && !component.equals("int") && !component.equals("bool") && !component.equals("float")) {
                 component = anyCallable();
@@ -1361,7 +1364,7 @@ final class PythonIdeStubGenerator {
         if (rendered.equals("type")) {
             return anyType();
         }
-        if (rendered.startsWith("type[")) {
+        if (rendered.startsWith(TYPE_OPEN)) {
             return rendered;
         }
         if (rendered.matches("[A-Z][A-Za-z0-9_]*")) {
@@ -1476,7 +1479,7 @@ final class PythonIdeStubGenerator {
             return typeVariables.getOrDefault(variable.identifier(), typingAny());
         }
         if (signature instanceof Signature.ArrayTypeSig array) {
-            return "list[" + renderSignature(array.componentSignature(), typeVariables) + "]";
+            return LIST_OPEN + renderSignature(array.componentSignature(), typeVariables) + "]";
         }
         if (signature instanceof Signature.BaseTypeSig primitive) {
             return renderClassDesc(ClassDesc.ofDescriptor(String.valueOf(primitive.baseType())));
@@ -1509,7 +1512,7 @@ final class PythonIdeStubGenerator {
 
     private static String renderClassDesc(ClassDesc type) {
         if (type.isArray()) {
-            return "list[" + renderClassDesc(type.componentType()) + "]";
+            return LIST_OPEN + renderClassDesc(type.componentType()) + "]";
         }
         return switch (type.descriptorString()) {
             case "V" -> "None";
@@ -1999,7 +2002,7 @@ final class PythonIdeStubGenerator {
             .filter(constructor -> !constructor.isSynthetic())
             .toList();
         if (publicConstructors.isEmpty()) {
-            builder.append(anyInitializer() + ": ...\n");
+            builder.append(anyInitializer() + ELLIPSIS_BODY);
             return true;
         }
         boolean overloaded = publicConstructors.size() > 1;
@@ -2096,7 +2099,7 @@ final class PythonIdeStubGenerator {
                 }
                 if (entry.getKey().isStatic()) {
                     builder.append("    @staticmethod\n");
-                    builder.append("    def ")
+                    builder.append(DEF)
                         .append(escapeKeyword(method.getName()))
                         .append("(")
                         .append(renderedParameters)
@@ -2108,7 +2111,7 @@ final class PythonIdeStubGenerator {
                         appendCallableBody(builder, methodDocumentation, "    ");
                     }
                 } else {
-                    builder.append("    def ")
+                    builder.append(DEF)
                         .append(escapeKeyword(method.getName()))
                         .append("(self");
                     if (!renderedParameters.isEmpty()) {
@@ -2138,14 +2141,14 @@ final class PythonIdeStubGenerator {
         String documentation = mergeOverloadDocumentation(key.name(), renderedOverloads);
         if (key.isStatic()) {
             builder.append("    @staticmethod\n");
-            builder.append("    def ")
+            builder.append(DEF)
                 .append(escapeKeyword(key.name()))
                 .append("(").append(anyArguments()).append(RETURNS)
                 .append(returnType);
             appendCallableBody(builder, documentation, "    ");
             return;
         }
-        builder.append("    def ")
+        builder.append(DEF)
             .append(escapeKeyword(key.name()))
             .append("(self, ").append(anyArguments()).append(RETURNS)
             .append(returnType);
@@ -2342,7 +2345,7 @@ final class PythonIdeStubGenerator {
             }
             if (type instanceof GenericArrayType genericArrayType) {
                 MappedType componentType = mapType(genericArrayType.getGenericComponentType(), currentModule, symbolRegistry, genericContext, visiting);
-                return new MappedType("list[" + componentType.rendered() + "]", componentType.imports());
+                return new MappedType(LIST_OPEN + componentType.rendered() + "]", componentType.imports());
             }
             return MappedType.any();
         } finally {
@@ -2362,7 +2365,7 @@ final class PythonIdeStubGenerator {
                                                Set<Type> visiting) {
         if (List.class.isAssignableFrom(rawClass) || Set.class.isAssignableFrom(rawClass) || Iterable.class.isAssignableFrom(rawClass)) {
             MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
-            return new MappedType("list[" + firstType.rendered() + "]", firstType.imports());
+            return new MappedType(LIST_OPEN + firstType.rendered() + "]", firstType.imports());
         }
         if (Map.class.isAssignableFrom(rawClass)) {
             MappedType keyType = arguments.length > 0 ? mapType(arguments[0], currentModule, symbolRegistry, genericContext, visiting) : MappedType.any();
@@ -2378,7 +2381,7 @@ final class PythonIdeStubGenerator {
         }
         if (rawClass == Class.class) {
             MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
-            return new MappedType("type[" + firstType.rendered() + "]", firstType.imports());
+            return new MappedType(TYPE_OPEN + firstType.rendered() + "]", firstType.imports());
         }
         MappedType rawMapped = mapClass(rawClass, currentModule, symbolRegistry);
         if (typingAny().equals(rawMapped.rendered()) || arguments.length == 0) {
@@ -2491,7 +2494,7 @@ final class PythonIdeStubGenerator {
         }
         if (cls.isArray()) {
             MappedType componentType = mapClass(cls.getComponentType(), currentModule, symbolRegistry);
-            return new MappedType("list[" + componentType.rendered() + "]", componentType.imports());
+            return new MappedType(LIST_OPEN + componentType.rendered() + "]", componentType.imports());
         }
         if (cls == Object.class) {
             return MappedType.any();
