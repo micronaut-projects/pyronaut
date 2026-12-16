@@ -24,10 +24,6 @@ import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession.CloseableSession;
 import org.eclipse.aether.RepositorySystemSession.SessionBuilder;
 import org.eclipse.aether.artifact.Artifact;
-import org.eclipse.aether.collection.DependencyCollectionContext;
-import org.eclipse.aether.collection.DependencyManagement;
-import org.eclipse.aether.collection.DependencyManager;
-import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.repository.Authentication;
 import org.eclipse.aether.repository.Proxy;
 import org.eclipse.aether.repository.ProxySelector;
@@ -40,8 +36,6 @@ import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.spi.connector.transport.TransporterFactory;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
-import org.eclipse.aether.transfer.TransferEvent;
-import org.eclipse.aether.transfer.TransferListener;
 import org.eclipse.aether.transport.file.FileTransporterFactory;
 import org.eclipse.aether.transport.jdk.JdkTransporterFactory;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
@@ -498,76 +492,6 @@ final class AetherSessionFactory {
             if (event.getArtifact() != null) {
                 listener.artifactCompleted(event.getArtifact().toString());
             }
-        }
-    }
-
-    private record VersionOverrideDependencyManager(DependencyManager delegate,
-                                                    Map<String, String> overrides) implements DependencyManager {
-        @Override
-        public DependencyManagement manageDependency(Dependency dependency) {
-            DependencyManagement management = delegate.manageDependency(dependency);
-            String module = dependency.getArtifact().getGroupId() + ":" + dependency.getArtifact().getArtifactId();
-            String version = overrides.get(module);
-            if (version == null) {
-                return management;
-            }
-            if (management == null) {
-                management = new DependencyManagement();
-            }
-            return management.setVersion(version);
-        }
-
-        @Override
-        public DependencyManager deriveChildManager(DependencyCollectionContext context) {
-            DependencyManager child = delegate.deriveChildManager(context);
-            return child == null ? null : new VersionOverrideDependencyManager(child, overrides);
-        }
-    }
-
-    private static final class ProgressTransferListener implements TransferListener {
-        private final DependencyProgressListener listener;
-
-        private ProgressTransferListener(DependencyProgressListener listener) {
-            this.listener = listener;
-        }
-
-        @Override
-        public void transferInitiated(TransferEvent event) {
-            // a transfer is told of once it starts, with the size of what it moves
-        }
-
-        @Override
-        public void transferStarted(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactStarted(event.getResource().getResourceName());
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferProgressed(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferCorrupted(TransferEvent event) {
-            // a corrupted transfer is retried or fails, and is told of then
-        }
-
-        @Override
-        public void transferSucceeded(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactTransferFinished(event.getResource().getResourceName());
-            }
-        }
-
-        @Override
-        public void transferFailed(TransferEvent event) {
-            // a failed transfer fails the resolution, which says what could not be resolved
         }
     }
 }

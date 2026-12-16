@@ -242,6 +242,85 @@ abstract class AbstractPyronautTestSmokeTest {
         assertPassedTests(project, result, "test_keyword_safe_java_method_alias");
     }
 
+    protected void assertPytestArgumentsSelectTestsAndTheRestAreSkipped() throws Exception {
+        Path project = tempDir.resolve("pytest-args-app");
+        Path pyronautDir = project.resolve("__pyronaut__");
+        Path testsDir = project.resolve("tests");
+        Files.createDirectories(project.resolve("src"));
+        Files.createDirectories(testsDir);
+        Files.createDirectories(pyronautDir);
+        // only the pytest engine: pytest writes the JUnit XML report
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject() + """
+
+            [tool.pyronaut.test]
+            engine = "pytest"
+            """, StandardCharsets.UTF_8);
+        Files.writeString(
+            testsDir.resolve("test_books.py"),
+            """
+                def test_create_book():
+                    assert True
+
+
+                def test_delete_book():
+                    assert False
+                """,
+            StandardCharsets.UTF_8
+        );
+        for (String manifest : List.of("resolved-build-dependencies", "resolved-test-dependencies", "resolved-runtime-dependencies")) {
+            Files.writeString(pyronautDir.resolve(manifest), testClasspathManifest(null), StandardCharsets.UTF_8);
+        }
+        int processExit = new picocli.CommandLine(new PyronautProcessorMain()).execute(
+            "--project-dir", project.toString(),
+            "--no-cache"
+        );
+        assertEquals(0, processExit);
+
+        // -k deselects the failing test: the run passes, and the summary counts it as skipped
+        RunResult selected = runJvmTest(project, null, "--", "-k", "create_book");
+        assertEquals(0, selected.exitCode(), selected.output());
+        assertTrue(selected.output().contains("1 test passed, 1 skipped"), selected.output());
+        // pytest writes the JUnit XML of a pytest-only run: it names the deselected test as skipped too
+        String pytestJunitXml = Files.readString(pyronautDir.resolve("reports/tests/junit.xml"), StandardCharsets.UTF_8);
+        assertTrue(pytestJunitXml.matches("(?s).*<testcase [^>]*name=\"test_delete_book\"[^>]*>\\s*<skipped .*"), pytestJunitXml);
+        assertTrue(pytestJunitXml.matches("(?s).*<testsuite [^>]*skipped=\"1\".*"), pytestJunitXml);
+
+        // pytest's cache keeps the last failures, so --lf runs only the test that failed
+        RunResult all = runJvmTest(project, null);
+        assertEquals(7, all.exitCode(), all.output());
+        RunResult lastFailed = runJvmTest(project, null, "--", "--lf");
+        assertEquals(7, lastFailed.exitCode(), lastFailed.output());
+        assertTrue(lastFailed.output().contains("1 of 1 tests failed, 1 skipped"), lastFailed.output());
+
+        // when -k deselects every test, pytest's no-tests exit status is kept and nothing is reported failed
+        RunResult none = runJvmTest(project, null, "--", "-k", "no_such_test");
+        assertEquals(5, none.exitCode(), none.output());
+        assertTrue(none.output().contains("No tests ran, 2 skipped"), none.output());
+
+        // pytest succeeds collecting without running: so does the run
+        RunResult collected = runJvmTest(project, null, "--", "--collect-only");
+        assertEquals(0, collected.exitCode(), collected.output());
+
+        // the Java test classes the CLI names for an external build keep the Python tests and the pytest arguments
+        Files.writeString(project.resolve("pyproject.toml"), minimalPyproject(), StandardCharsets.UTF_8);
+        Path supportJar = buildSupportJar(tempDir.resolve("pytest-args-support"));
+        compileGeneratedTestClass(pyronautDir.resolve("test-classes"), supportJar);
+        for (String manifest : List.of("resolved-build-dependencies", "resolved-test-dependencies", "resolved-runtime-dependencies")) {
+            Files.writeString(pyronautDir.resolve(manifest), testClasspathManifest(supportJar), StandardCharsets.UTF_8);
+        }
+        RunResult mixed = runJvmTest(project, null, "--include-class", "smoke.GeneratedPassingTest", "--", "-k", "delete_book");
+        assertEquals(7, mixed.exitCode(), mixed.output());
+        assertTrue(mixed.output().contains("PASSED GeneratedPassingTest.pass()")
+            && mixed.output().contains("FAILED __pyronaut__/test-sources/test_books.py::test_delete_book")
+            && mixed.output().contains("1 of 2 tests failed, 1 skipped"), mixed.output());
+        // the final reports, which the launcher writes over pytest's, name the test -k deselected too
+        Path reports = pyronautDir.resolve("reports/tests");
+        String junitXml = Files.readString(reports.resolve("junit.xml"), StandardCharsets.UTF_8);
+        String html = Files.readString(reports.resolve("index.html"), StandardCharsets.UTF_8);
+        assertTrue(junitXml.contains("test_create_book") && junitXml.contains("<skipped"), junitXml);
+        assertTrue(html.contains("test_create_book"), "index.html names the skipped test");
+    }
+
     protected void assertPytestLoadsProjectTypeConverterRegistrars() throws Exception {
         Path project = tempDir.resolve("app");
         Path pyronautDir = project.resolve("__pyronaut__");
@@ -339,7 +418,7 @@ abstract class AbstractPyronautTestSmokeTest {
         return runJvmTest(project, "smoke.GeneratedPassingTest");
     }
 
-    protected static RunResult runJvmTest(Path project, String className) throws Exception {
+    protected static RunResult runJvmTest(Path project, String className, String... extraArgs) throws Exception {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         PrintStream originalOut = System.out;
@@ -358,6 +437,7 @@ abstract class AbstractPyronautTestSmokeTest {
                 args.add("--select-class");
                 args.add(className);
             }
+            args.addAll(List.of(extraArgs));
             exitCode = new picocli.CommandLine(new PyronautTestMain()).execute(args.toArray(String[]::new));
         } finally {
             System.setOut(originalOut);

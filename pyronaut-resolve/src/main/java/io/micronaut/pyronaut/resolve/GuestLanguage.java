@@ -46,6 +46,9 @@ public record GuestLanguage(String name,
         ),
         List.of(
             "io.micronaut:micronaut-context-python",
+            // the Netty-backed asyncio event loop: without it streaming from an async generator, asyncio
+            // subprocesses and TLS connections fail. Every launcher must see it, so it is part of the runtime
+            "io.micronaut:micronaut-context-python-netty",
             "io.micronaut.toml:micronaut-toml",
             "io.micronaut.openapi:micronaut-openapi-annotations"
         ),
