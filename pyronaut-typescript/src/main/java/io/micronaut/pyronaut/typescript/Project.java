@@ -278,7 +278,10 @@ final class Project {
                 continue;
             }
             sawAny = true;
-            if (!trimmed.startsWith("type ") && !trimmed.startsWith("type\t")) {
+            // type as a modifier: "type A", "type A as B", "type as", "type as as B"; and not "type as B", which
+            // imports the value named type
+            String[] words = trimmed.split("\\s+");
+            if (!words[0].equals("type") || words.length == 1 || words.length == 3 && words[1].equals("as")) {
                 return false;
             }
         }

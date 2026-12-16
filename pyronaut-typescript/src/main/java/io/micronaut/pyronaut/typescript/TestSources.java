@@ -118,8 +118,21 @@ final class TestSources {
         String name = file.getFileName().toString();
         int extension = name.lastIndexOf('.');
         String base = extension > 0 ? name.substring(0, extension) : name;
-        type.append(sanitizeSegment(base));
+        type.append(simpleName(base));
         return type.toString();
+    }
+
+    // The simple name of the class of a test file, as Core's processor names it: a first character that cannot start
+    // a Java name is replaced, a digit as well, so that 123.test is _23_test; every other that cannot be in one is an
+    // underscore
+    private static String simpleName(String base) {
+        StringBuilder name = new StringBuilder(base.length() + 1);
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            name.append(i == 0 ? (Character.isJavaIdentifierStart(c) ? c : '_') : (Character.isJavaIdentifierPart(c) ? c : '_'));
+        }
+        String identifier = name.toString();
+        return SourceVersion.isKeyword(identifier) ? identifier + "_" : identifier;
     }
 
     /**

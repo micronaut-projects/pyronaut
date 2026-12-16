@@ -479,9 +479,11 @@ class ProjectTest {
     @Test
     void handlesInlineTypesNonImportStringsPnpmSiblingBinariesAndResourceContainment() throws IOException {
         assertEquals(
-            Set.of("mixed", "real-req"),
+            Set.of("mixed", "real-req", "arktype"),
             Project.imports("""
                 import { type OnlyA, type OnlyB } from "ignored-types";
+                import { type as schema } from "arktype";
+                import { type as as Named, type as, type Kind as Other } from "only-types";
                 import { type OnlyC, valueD } from "mixed";
                 const msg = 'select * from "fake-sql"';
                 const txt = "import x from 'not-imported'";

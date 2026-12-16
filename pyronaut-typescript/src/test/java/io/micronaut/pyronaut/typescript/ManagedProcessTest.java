@@ -16,8 +16,11 @@
 package io.micronaut.pyronaut.typescript;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
@@ -50,6 +53,26 @@ class ManagedProcessTest {
 
         stubborn.stop();
         assertFalse(stubborn.process().isAlive());
+    }
+
+    @Test
+    void whatTheProcessStartedIsKilledWhereItTakesNoNoticeAndTheProcessStopped(@TempDir Path directory) throws IOException, InterruptedException {
+        assumeFalse(windows(), "the process is a shell");
+        // a shell that stops when asked, having started one that does not
+        Path pid = directory.resolve("pid");
+        ManagedProcess parent = ManagedProcess.start(new ProcessBuilder("sh", "-c",
+            "sh -c \"trap '' TERM; while true; do sleep 1; done\" & echo $! > '" + pid + "'; wait"), "parent");
+        long waited = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!Files.isRegularFile(pid) || Files.readString(pid).isBlank()) {
+            assertTrue(System.nanoTime() < waited, "the shell started nothing");
+            Thread.sleep(20);
+        }
+        ProcessHandle child = ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElseThrow();
+        assertTrue(child.isAlive());
+
+        parent.stop();
+        assertFalse(parent.process().isAlive());
+        assertFalse(child.isAlive());
     }
 
     private static boolean windows() {
