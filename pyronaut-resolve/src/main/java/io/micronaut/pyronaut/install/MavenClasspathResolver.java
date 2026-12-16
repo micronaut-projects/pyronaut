@@ -32,9 +32,6 @@ import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.collection.CollectRequest;
 import org.eclipse.aether.collection.CollectResult;
-import org.eclipse.aether.collection.DependencyCollectionContext;
-import org.eclipse.aether.collection.DependencyManagement;
-import org.eclipse.aether.collection.DependencyManager;
 import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.graph.DependencyNode;
 import org.eclipse.aether.graph.DependencyVisitor;
@@ -56,8 +53,6 @@ import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.AbstractRepositoryListener;
 import org.eclipse.aether.RepositoryEvent;
-import org.eclipse.aether.transfer.TransferEvent;
-import org.eclipse.aether.transfer.TransferListener;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
 import org.eclipse.aether.spi.connector.transport.TransporterFactory;
@@ -770,10 +765,7 @@ final class MavenClasspathResolver {
     private List<String> developmentRuntimeCoordinates(PyprojectModel model,
                                                        PyprojectModel.Dependencies dependencies,
                                                        Map<String, String> managedVersions) {
-        LinkedHashSet<String> runtime = new LinkedHashSet<>(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
-        if (dependencies.developmentRuntime() != null) {
-            runtime.addAll(dependencies.developmentRuntime());
-        }
+        LinkedHashSet<String> runtime = inheritRuntime(model, dependencies, dependencies.developmentRuntime(), managedVersions);
         TestResourcesClientModule.addTo(runtime, model, managedVersions, isTestResourcesDisabledViaEnvironment());
         for (String module : language.developmentModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
@@ -794,11 +786,7 @@ final class MavenClasspathResolver {
     private List<String> testCoordinates(PyprojectModel model,
                                          PyprojectModel.Dependencies dependencies,
                                          Map<String, String> managedVersions) {
-        LinkedHashSet<String> merged = new LinkedHashSet<>();
-        merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
-        if (dependencies.test() != null) {
-            merged.addAll(dependencies.test());
-        }
+        LinkedHashSet<String> merged = inheritRuntime(model, dependencies, dependencies.test(), managedVersions);
         TestResourcesClientModule.addTo(merged, model, managedVersions, isTestResourcesDisabledViaEnvironment());
         for (String module : language.testModules()) {
             addDefaultCoordinate(merged, dependencies, module, managedVersions);
@@ -806,6 +794,30 @@ final class MavenClasspathResolver {
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
         return List.copyOf(merged);
+    }
+
+    /**
+     * The runtime coordinates a scope that extends the runtime starts from, followed by the scope's own
+     * declarations. A default the runtime adds is left out when the scope declares the same module's jar,
+     * so that a version pinned only for that scope is the only coordinate of the module there, as it would
+     * be in the runtime. What the project declares for the runtime itself is always kept.
+     */
+    private LinkedHashSet<String> inheritRuntime(PyprojectModel model,
+                                                 PyprojectModel.Dependencies dependencies,
+                                                 List<String> scopeDeclared,
+                                                 Map<String, String> managedVersions) {
+        LinkedHashSet<String> declared = scopeDeclared == null ? new LinkedHashSet<>() : new LinkedHashSet<>(scopeDeclared);
+        List<String> runtimeDeclared = dependencies.runtime() == null ? List.of() : dependencies.runtime();
+        LinkedHashSet<String> inherited = new LinkedHashSet<>();
+        for (String coordinate : coordinatesForScope(model, InstallScope.RUNTIME, managedVersions)) {
+            boolean runtimeDefault = !runtimeDeclared.contains(coordinate);
+            if (runtimeDefault && declaresJar(Set.of(coordinate), moduleKey(coordinate)) && declaresJar(declared, moduleKey(coordinate))) {
+                continue;
+            }
+            inherited.add(coordinate);
+        }
+        inherited.addAll(declared);
+        return inherited;
     }
 
     private List<String> testResourcesServerCoordinates(PyprojectModel model,
@@ -1269,11 +1281,33 @@ final class MavenClasspathResolver {
         addDefaultCoordinate(coordinates, module, managedVersions);
     }
 
+    /**
+     * Adds a default module at its managed version, unless the coordinates already
+     * declare the module's jar: the project's own declaration, with or without a
+     * version, then stays the only one, rather than a second coordinate of the same
+     * module that the resolver has to reconcile with it.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates, String module, Map<String, String> managedVersions) {
+        if (declaresJar(coordinates, module)) {
+            return;
+        }
         String coordinate = defaultManagedCoordinate(module, managedVersions);
         if (coordinate != null) {
             coordinates.add(coordinate);
         }
+    }
+
+    // group:artifact[:version] and group:artifact:jar:version name the module's jar; a
+    // classifier or another extension names a different artifact of the module.
+    private static boolean declaresJar(Set<String> coordinates, String module) {
+        for (String coordinate : coordinates) {
+            String[] parts = coordinate.split(":");
+            boolean jar = parts.length <= 3 || (parts.length == 4 && "jar".equals(parts[2]));
+            if (jar && module.equals(moduleKey(coordinate))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addDefaultCacheImplementationIfMissing(Set<String> coordinates, Map<String, String> managedVersions) {
@@ -1694,75 +1728,6 @@ final class MavenClasspathResolver {
         @Override
         public void artifactResolved(RepositoryEvent event) {
             if (event.getArtifact() != null) listener.artifactCompleted(event.getArtifact().toString());
-        }
-    }
-
-    private record VersionOverrideDependencyManager(DependencyManager delegate,
-                                                    Map<String, String> overrides) implements DependencyManager {
-        @Override
-        public DependencyManagement manageDependency(Dependency dependency) {
-            DependencyManagement management = delegate.manageDependency(dependency);
-            String module = dependency.getArtifact().getGroupId() + ":" + dependency.getArtifact().getArtifactId();
-            String version = overrides.get(module);
-            if (version == null) {
-                return management;
-            }
-            if (management == null) {
-                management = new DependencyManagement();
-            }
-            return management.setVersion(version);
-        }
-
-        @Override
-        public DependencyManager deriveChildManager(DependencyCollectionContext context) {
-            DependencyManager child = delegate.deriveChildManager(context);
-            return child == null ? null : new VersionOverrideDependencyManager(child, overrides);
-        }
-    }
-
-    private static final class ProgressTransferListener implements TransferListener {
-        private final DependencyProgressListener listener;
-
-        private ProgressTransferListener(DependencyProgressListener listener) {
-            this.listener = listener;
-        }
-
-        @Override
-        public void transferInitiated(TransferEvent event) {
-            // progress is reported once the transfer starts and knows the size of the resource
-        }
-
-        @Override
-        public void transferStarted(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactStarted(event.getResource().getResourceName());
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferProgressed(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferCorrupted(TransferEvent event) {
-            // the checksum policy of the repository decides what a corrupted transfer does; progress has nothing to show
-        }
-
-        @Override
-        public void transferSucceeded(TransferEvent event) {
-            if (event.getResource() != null) listener.artifactTransferFinished(event.getResource().getResourceName());
-        }
-
-        @Override
-        public void transferFailed(TransferEvent event) {
-            // Transfer failures may belong to optional source artifacts. The enclosing
-            // dependency resolution result is the authoritative scope failure signal.
         }
     }
 
