@@ -144,6 +144,22 @@ class MicronautMainBuildTest {
     }
 
     @Test
+    void theStampOfASyncIsOfTheProjectItResolvedEvenWhereItsFileChangedSince() throws IOException {
+        MicronautMain.Options options = MicronautMain.Options.parse(new String[] {"sync", "--offline"});
+        Path lock = project.resolve("micronaut.lock");
+        List<Path> lists = Stream.of("build", "runtime", "development-runtime", "test").map(scope -> project.resolve(".micronaut/resolved").resolve(scope + ".classpath")).toList();
+        Project resolved = Project.load(project);
+        String before = MicronautMain.syncStamp(resolved, options, lock, localRepository, lists);
+
+        // a dependency added while the sync downloads: the stamp it writes is of what it resolved, so the next sync
+        // resolves the new dependency
+        Path file = project.resolve(Project.FILE_NAME);
+        Files.writeString(file, Files.readString(file).replace("\"zod\": \"^4.1.0\"", "\"zod\": \"^4.1.0\", \"added\": \"1.0.0\""));
+        assertEquals(before, MicronautMain.syncStamp(resolved, options, lock, localRepository, lists));
+        assertNotEquals(before, MicronautMain.syncStamp(Project.load(project), options, lock, localRepository, lists));
+    }
+
+    @Test
     void aSyncAfterAVersionOverrideChangedResolvesAgain() throws IOException {
         String previous = System.getProperty(PyronautHome.PROPERTY);
         Path home = Files.createDirectories(directory.resolve("home"));
