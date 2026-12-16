@@ -99,6 +99,11 @@ final class DirectSourceInstallTest {
                   </dependency>
                   <dependency>
                     <groupId>io.micronaut</groupId>
+                    <artifactId>micronaut-context-python-netty</artifactId>
+                    <version>%1$s</version>
+                  </dependency>
+                  <dependency>
+                    <groupId>io.micronaut</groupId>
                     <artifactId>micronaut-inject-python</artifactId>
                     <version>%1$s</version>
                   </dependency>
@@ -107,6 +112,7 @@ final class DirectSourceInstallTest {
             </project>
             """.formatted(coreVersion), StandardCharsets.UTF_8);
         writeArtifact(localRepository, "io.micronaut", "micronaut-context-python", coreVersion);
+        writeArtifact(localRepository, "io.micronaut", "micronaut-context-python-netty", coreVersion);
         writeArtifact(localRepository, "io.micronaut", "micronaut-inject-python", coreVersion);
         Files.writeString(project.resolve("App.java"), "class App {}\n");
 
@@ -463,6 +469,9 @@ final class DirectSourceInstallTest {
         );
         assertTrue(Files.readString(project.resolve(".vscode/settings.json")).contains("__pyronaut__/ide-stubs"));
         assertTrue(Files.isDirectory(project.resolve("__pyronaut__/ide-stubs")));
+        // pyronaut dev --debug-python starts the debug adapter this configuration attaches to
+        assertTrue(Files.readString(project.resolve(".vscode/launch.json")).contains(
+            "{\"name\":\"Pyronaut: Attach to Python\",\"type\":\"node\",\"request\":\"attach\",\"debugServer\":4711}"));
         String editorArtifacts = Files.readString(project.resolve("__pyronaut__/resolved-editor-artifacts.json"));
         assertTrue(editorArtifacts.contains("python-direct-dependency"));
         assertTrue(editorArtifacts.contains("micronaut-context-python"));

@@ -45,10 +45,11 @@ import java.util.Set;
 public final class DirectSourceDependencyResolver {
     private static final String HASH_FILE = "direct-source-declarations.sha256";
     private static final String LAUNCH_METADATA_FILE = "direct-source-launch.properties";
-    private static final String LAUNCH_CACHE_VERSION = "8-problem-json-5.2-test-resources-client-off-runtime";
+    private static final String LAUNCH_CACHE_VERSION = "9-problem-json-5.2-context-python-netty-test-resources-client-off-runtime";
     /** Micronaut's Python runtime, which Java direct sources never need. */
     private static final List<String> JAVA_SOURCE_EXCLUSIONS = List.of(
         "io.micronaut:micronaut-context-python",
+        "io.micronaut:micronaut-context-python-netty",
         "io.micronaut:micronaut-inject-python"
     );
     private final MavenClasspathResolver resolver;

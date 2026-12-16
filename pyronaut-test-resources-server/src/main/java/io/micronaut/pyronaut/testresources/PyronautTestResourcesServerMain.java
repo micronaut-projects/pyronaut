@@ -64,6 +64,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     @CommandLine.Option(names = "--owner-token", hidden = true, description = "Internal orchestration ownership token")
     String ownerToken;
 
+    @CommandLine.Option(names = "--owner-pid", hidden = true, description = "Internal: the server exits when this process does")
+    Long ownerPid;
+
     private final PyprojectModelReader modelReader;
     private final ServerManager serverManager;
     private final Function<String, String> envReader;
@@ -131,8 +134,21 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     }
 
     private static PyprojectModel.TestResources defaultTestResourcesConfig() {
-        return new PyprojectModel.TestResources(true, true, null, null, true, List.of(), 60,
+        return new PyprojectModel.TestResources(true, true, null, null, true, List.of(),
+            DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             false, null, null, null, java.util.Map.of(), java.util.Map.of(), false, null, "none", List.of());
+    }
+
+    private java.util.Map<String, String> serverSystemProperties(PyprojectModel.TestResources config) {
+        if (ownerPid == null) {
+            return config.serverSystemProperties();
+        }
+        java.util.Map<String, String> properties = new java.util.LinkedHashMap<>();
+        if (config.serverSystemProperties() != null) {
+            properties.putAll(config.serverSystemProperties());
+        }
+        properties.put(OwnerProcessWatchdog.OWNER_PID_PROPERTY, Long.toString(ownerPid));
+        return properties;
     }
 
     private Integer start(Path root, Path settingsDir, Path logsDir, Path portFile, PyprojectModel.TestResources config) throws IOException {
@@ -155,9 +171,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             config.explicitPort(),
             accessToken(config),
             optimization.cdsDirectory().orElse(null),
-            config.clientTimeout(),
+            config.clientTimeout() != null ? config.clientTimeout() : DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             config.serverIdleTimeoutMinutes(),
-            config.serverSystemProperties(),
+            serverSystemProperties(config),
             config.serverEnvironment(),
             config.debugServer() != null && config.debugServer(),
             config.javaExecutable()

@@ -33,7 +33,7 @@ import java.util.Objects;
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-test-resources-client-off-runtime-v6";
+    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-context-python-netty-test-resources-client-off-runtime-v7";
 
     private ResolutionCache() {
     }

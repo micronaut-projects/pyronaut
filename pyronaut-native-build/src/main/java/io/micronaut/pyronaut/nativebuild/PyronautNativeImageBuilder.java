@@ -125,6 +125,11 @@ public final class PyronautNativeImageBuilder {
             "-H:Preserve=package=io.micronaut.discovery.*",
             "-H:Preserve=package=io.micronaut.transaction.*",
             "-H:Preserve=package=io.micronaut.jdbc.*",
+            // The connection pools and their micronaut-sql configuration: without them a native
+            // application fails with "Unable to call AOT method: ...HikariConfig.<init>" (#521).
+            "-H:Preserve=package=io.micronaut.configuration.jdbc.*",
+            "-H:Preserve=package=io.micronaut.sql.*",
+            "-H:Preserve=package=com.zaxxer.hikari.*",
             "-H:Preserve=package=io.micronaut.management.*",
             "-H:Preserve=package=io.micronaut.messaging.*",
             "-H:Preserve=package=io.micronaut.reactor.*",

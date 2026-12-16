@@ -28,6 +28,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -438,7 +439,7 @@ class PytestFunctionInvokerTest {
     }
 
     @Test
-    void pytestRunnerUsesSysCaptureAndDisablesPytestCacheProvider() throws Exception {
+    void pytestRunnerUsesSysCaptureAndKeepsPytestCacheProvider() throws Exception {
         try (Context context = Context.newBuilder("python")
             .allowAllAccess(true)
             .build()) {
@@ -479,11 +480,16 @@ class PytestFunctionInvokerTest {
                 """);
 
             Value recordedArgs = context.getBindings("python").getMember("recorded_args");
-            assertEquals("--assert=plain", recordedArgs.getArrayElement(0).asString());
-            assertEquals("-p", recordedArgs.getArrayElement(1).asString());
-            assertEquals("no:cacheprovider", recordedArgs.getArrayElement(2).asString());
-            assertEquals("--capture=sys", recordedArgs.getArrayElement(3).asString());
-            assertEquals("tests/test_demo.py", recordedArgs.getArrayElement(4).asString());
+            // the cache provider stays on, for --lf and --ff
+            assertEquals(List.of("--assert=plain", "--capture=sys", "tests/test_demo.py"), recordedArgs.as(List.class));
+
+            // the arguments of pyronaut test -- ... come before the test files
+            context.eval("python", """
+                recorded_args.clear()
+                run_pytest(["tests/test_demo.py"], object(), None, ["-k", "create_book", "-x"])
+                """);
+            assertEquals(List.of("--assert=plain", "--capture=sys", "-k", "create_book", "-x", "tests/test_demo.py"),
+                recordedArgs.as(List.class));
         }
     }
 

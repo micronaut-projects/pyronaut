@@ -48,6 +48,21 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void aProjectWithoutPyprojectGetsTheDefaultClientTimeout() throws Exception {
+        // External builds and direct-source projects have no pyproject.toml. A cold image pull takes minutes, so
+        // they get the same 600-second client timeout as a project that leaves it unset.
+        Path project = Files.createDirectories(tempDir.resolve("direct-source"));
+        RecordingServerManager manager = new RecordingServerManager();
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+
+        int exit = new CommandLine(command).execute("start", "--project-dir", project.toString());
+
+        assertEquals(0, exit);
+        assertEquals(600, manager.lastStartRequest.clientTimeout());
+        assertEquals(DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS, manager.lastStartRequest.clientTimeout());
+    }
+
+    @Test
     void statusReportsStoppedWhenNoServerSettings() throws Exception {
         Path project = prepareProject("");
         RecordingServerManager manager = new RecordingServerManager();
@@ -221,6 +236,29 @@ class PyronautTestResourcesServerMainTest {
 
         assertEquals(0, exit);
         assertTrue(manager.lastStartRequest != null);
+    }
+
+    @Test
+    void ownerPidMakesTheServerWatchItsOwner() throws Exception {
+        Path project = prepareProject("""
+            [tool.pyronaut.test-resources.server-system-properties]
+            "custom.flag" = "on"
+            """);
+        RecordingServerManager manager = new RecordingServerManager();
+        PyronautTestResourcesServerMain command = new PyronautTestResourcesServerMain(new PyprojectModelReader(), manager);
+
+        int exit = new CommandLine(command).execute(
+            "start", "--project-dir", project.toString(), "--owner-token", "owner-123", "--owner-pid", "4242"
+        );
+
+        assertEquals(0, exit);
+        assertEquals("4242", manager.lastStartRequest.systemProperties().get(OwnerProcessWatchdog.OWNER_PID_PROPERTY));
+        assertEquals("on", manager.lastStartRequest.systemProperties().get("custom.flag"));
+
+        RecordingServerManager shared = new RecordingServerManager();
+        new CommandLine(new PyronautTestResourcesServerMain(new PyprojectModelReader(), shared))
+            .execute("start", "--project-dir", project.toString());
+        assertFalse(shared.lastStartRequest.systemProperties().containsKey(OwnerProcessWatchdog.OWNER_PID_PROPERTY));
     }
 
     @Test

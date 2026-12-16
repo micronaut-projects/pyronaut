@@ -17,8 +17,8 @@ This separation keeps dependency resolution, processing, run/test execution, and
 == Platform support
 
 The Pyronaut runtime commands support macOS, Linux, and Windows x86_64.
-`pyronaut create` also supports the published Micronaut Launch SDK for Windows
-x64.
+`pyronaut create` also supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
+published Micronaut Launch SDK.
 
 == Command syntax
 
@@ -221,7 +221,7 @@ Exit codes follow the conventions listed under Exit code conventions below: `0` 
 
 === `pyronaut create`
 
-Creates a Python application by delegating to the Micronaut Launch native CLI:
+Creates a Python application by delegating to the Micronaut Launch CLI (`mn`):
 
 [source,bash]
 ----
@@ -242,19 +242,32 @@ automatically. Supported options are:
 the command removes known reflection-dependent and JVM-only features before it
 shows the catalog, while Micronaut Starter performs final validation.
 
-The command does not require `pyronaut setup`. It first looks for an exact
-matching Micronaut candidate in `SDKMAN_DIR/candidates/micronaut/<version>`
-(default `~/.sdkman`), then in
-`~/.pyronaut/sdks/micronaut/<version>`. If neither contains a matching
-executable, the command downloads the platform-specific archive from Micronaut
-Starter releases and installs it in the latter location.
+On a platform with a published native `mn` the command does not require
+`pyronaut setup`. It first looks for an exact matching Micronaut candidate in
+`SDKMAN_DIR/candidates/micronaut/<version>` (default `~/.sdkman`), then in
+`sdks/micronaut/<version>` in the Pyronaut data directory: `~/.pyronaut`, or
+`~/.local/share/pyronaut` with the <<pyronautHome,XDG layout>> that new
+installations on Linux use. If neither contains a matching executable, the
+command downloads the platform-specific archive from Micronaut Starter releases
+and installs it in the latter location.
+
+On a platform without a published native `mn`, such as Linux arm64, the command
+runs the JVM distribution of Micronaut Launch (`micronaut-cli-<version>.zip`)
+instead. It runs on the JDK that `pyronaut setup` installs, as `JAVA_HOME`, so run
+`pyronaut setup` first. The JVM distribution is kept apart from a native one, in
+`sdks/micronaut/<version>-jvm` in the Pyronaut data directory, after the same SDKMAN lookup.
+Windows on ARM64 runs the Windows x64 native `mn.exe` under x64 emulation, which needs Windows 11 on Arm or later:
+Windows 10 on Arm emulates only x86 applications.
 
 Downloads use the same proxy settings, retry behavior, and progress indicator
 as the rest of the CLI. The first download prints `Project Creation Tooling is
 being installed`. Python creation requires Micronaut Platform 5.2.0 or newer.
 Published native archives are available for macOS x64/arm64, Linux x64, and
 Windows x64. Stage a locally built snapshot at the exact versioned SDK path
-before using it.
+before using it: `sdks/micronaut/<version>/bin` in the Pyronaut data directory, or
+`sdks/micronaut/<version>-jvm/bin` on a platform that runs the JVM
+distribution. Run the command once first: the error for a missing snapshot
+prints the resolved path to stage it at.
 
 === `pyronaut install`
 
@@ -434,10 +447,11 @@ Build-wheel and Docker packaging copy those artifacts into the packaged applicat
 Managed runtime defaults:
 
 - When the Micronaut platform manages dependency versions, `pyronaut install` adds `io.micronaut.toml:micronaut-toml` to the runtime classpath by default, so `application.toml` in the configured resources directory works without an explicit dependency declaration.
-- `pyronaut install` also adds `io.micronaut:micronaut-context-python` to `runtime` by default.
+- `pyronaut install` also adds `io.micronaut:micronaut-context-python` and `io.micronaut:micronaut-context-python-netty`, the Netty-backed asyncio event loop, to `runtime` by default.
 - `pyronaut install` also adds `io.micronaut:micronaut-inject-python` and `io.micronaut:micronaut-context-python` to `build` by default.
 - `pyronaut install` also adds `io.micronaut.openapi:micronaut-openapi` to `build` and its annotations to `runtime`, enabling OpenAPI processing without a project-specific processor declaration.
 - `pyronaut install` also adds `org.junit.platform:junit-platform-launcher` and `org.junit.jupiter:junit-jupiter-engine` to `test` by default.
+- A default that the project already declares in the same scope, as `group:artifact` or with a version, is not added a second time: the project's declaration is used. A module listed under `exclusions` is not added.
 - Commands that need a GraalVM JDK resolve one through the shared toolchain flow described in <<graalvm-toolchains>>.
 
 Editor support:
@@ -571,6 +585,7 @@ Runs the processed application via `pyronaut-dev` in development mode.
 Common options:
 
 - `--project-dir <dir>`
+- `--debug-python[=<port>]`: runs the application on the JVM with GraalPy's Debug Adapter Protocol server on `127.0.0.1:<port>` (default 4711), without waiting for a debugger (see <<debugPython,Debugging Python Code>>)
 - `--debug-vm`: enables JDWP JVM debug flags (port 5005)
 - `--no-install`: does not install changed dependencies first; prints a warning instead (see <<autoInstall,Automatic install>> for the persistent settings)
 - `--no-validate`: explicitly bypasses lifecycle config validation
@@ -588,6 +603,7 @@ Behavior:
 - Propagates active test-resources client settings to the delegated JVM via `JAVA_TOOL_OPTIONS`.
 - Uses the development runtime classpath manifest plus processed classes.
 - Includes the configured resources directory, any `additional-resources` directories, the configured test resources directory, and any `additional-test-resources` directories on the classpath when present.
+- Logs an exception raised in Python with its Python frames first and the framework frames collapsed; `-Dpyronaut.logging.full-stack=true` prints every frame (see <<developmentStackTraces,Exceptions in development mode>>).
 
 [[devReload]]
 ==== Applying a change
@@ -775,7 +791,7 @@ Common options:
 On a terminal every stage of a build is shown as a live row that collapses into a stamped summary line:
 configuration validation and the install/process preflight, `Packaging FAT JAR · n/m dependencies`,
 `Downloading reachability metadata`, `Building native image · [3/8] Performing analysis` (native-image's
-own output flows above the row), `Building wheel` (pip's output is shown only when it fails) and
+own output flows above the row), `Building wheel` (the output of pip or uv is shown only when it fails) and
 `Building Docker image <tag>` (Docker keeps the terminal while it builds). The final
 The `✓ … build complete` line names the artifact, and the CLI follows it with an `Install with:` or `Run it with:` hint.
 Without a terminal the CLI prints the same information as plain lines. See <<progressOutput,Progress output>>.
@@ -783,7 +799,10 @@ Without a terminal the CLI prints the same information as plain lines. See <<pro
 JVM mode:
 
 - Runs `pyronaut-validate-config --scenario production` by default.
-- Builds a wheel using `pip wheel`.
+- Builds a wheel with `pip wheel` from the Python interpreter that runs the build. When that interpreter has no
+  pip, as in an installation made with `uv tool install pyronaut`, it uses `uv build --wheel` instead, which needs
+  `uv` on the `PATH`; with neither, the build stops and says how to add one. The `Install with:` hint that follows
+  uses the same tool.
 - Outputs artifacts to `dist/`.
 
 FAT JAR (`pyronaut build --jar`):
@@ -1102,7 +1121,7 @@ Example `pyproject.toml` test resources settings:
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds
@@ -1215,6 +1234,21 @@ pyronaut build --native --project-dir /path/to/app -- \
 ----
 
 The CLI supports `--` to explicitly separate orchestrator arguments from native-image passthrough arguments.
+
+To record arguments that every native build of the project needs, list them in `pyproject.toml`. They apply to
+`wheel-native`, `docker-native`, and custom native bases, including a custom `DockerfileNative` that runs the bundled
+`pyronaut-native-build` against the project's `pyproject.toml`, because `pyronaut-native-build` reads them where the
+build runs. They go to native-image as they are, never as options of `pyronaut-native-build`, and the arguments on
+the command line come after them, so the command line can override them:
+
+[source,toml]
+----
+[tool.pyronaut.build]
+native-image-args = ["--initialize-at-run-time=io.netty.util.ResourceLeakDetector"]
+----
+
+Native builds already keep the Hikari connection pool and the micronaut-sql pool configuration when they are on the
+classpath.
 
 [[reachability-metadata]]
 === Reachability metadata repository (native mode)

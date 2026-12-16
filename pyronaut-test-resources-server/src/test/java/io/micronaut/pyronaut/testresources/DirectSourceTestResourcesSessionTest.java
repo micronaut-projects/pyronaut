@@ -116,6 +116,55 @@ final class DirectSourceTestResourcesSessionTest {
     }
 
     @Test
+    void theCommandRunningARestartableLauncherOwnsTheServerAcrossLauncherRestarts(@TempDir Path projectRoot) throws Exception {
+        RecordingServerManager manager = new RecordingServerManager();
+        String previousRestartable = System.getProperty("pyronaut.dev.direct.restartable");
+        String previousOwner = System.getProperty("pyronaut.dev.owner-pid");
+        System.setProperty("pyronaut.dev.direct.restartable", "true");
+        System.setProperty("pyronaut.dev.owner-pid", "4242");
+        try {
+            DirectSourceTestResourcesSession first = DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { });
+            // the server stops once process 4242, the pyronaut command, is gone; OwnerProcessWatchdogTest covers that
+            assertEquals("4242", manager.lastStartRequest.systemProperties().get(OwnerProcessWatchdog.OWNER_PID_PROPERTY));
+            first.close();
+
+            // the launcher restarts: the next launcher attaches to the same server, which kept running
+            DirectSourceTestResourcesSession second = DirectSourceTestResourcesSession.open(projectRoot, manager, line -> { });
+            assertFalse(second.owned());
+            second.close();
+            assertEquals(1, manager.startCalls);
+            assertEquals(0, manager.stopCalls);
+        } finally {
+            restore("pyronaut.dev.direct.restartable", previousRestartable);
+            restore("pyronaut.dev.owner-pid", previousOwner);
+        }
+    }
+
+    @Test
+    void aLauncherThatDoesNotRestartOwnsTheServerItself() {
+        String previousOwner = System.getProperty("pyronaut.dev.owner-pid");
+        System.clearProperty("pyronaut.dev.owner-pid");
+        try {
+            assertEquals(
+                java.util.Map.of(OwnerProcessWatchdog.OWNER_PID_PROPERTY, Long.toString(ProcessHandle.current().pid())),
+                DirectSourceTestResourcesSession.ownerSystemProperties(false)
+            );
+            // restartable without the command: the server outlives the launcher, as before
+            assertEquals(java.util.Map.of(), DirectSourceTestResourcesSession.ownerSystemProperties(true));
+        } finally {
+            restore("pyronaut.dev.owner-pid", previousOwner);
+        }
+    }
+
+    private static void restore(String property, String previous) {
+        if (previous == null) {
+            System.clearProperty(property);
+        } else {
+            System.setProperty(property, previous);
+        }
+    }
+
+    @Test
     void attachesWithoutStoppingAnExternalServer(@TempDir Path projectRoot) throws Exception {
         RecordingServerManager manager = new RecordingServerManager();
         manager.running = true;
@@ -183,6 +232,8 @@ final class DirectSourceTestResourcesSessionTest {
     private static final class RecordingServerManager implements PyronautTestResourcesServerMain.ServerManager {
         private boolean running;
         private int stopCalls;
+        private int startCalls;
+        private PyronautTestResourcesServerMain.ServerStartRequest lastStartRequest;
         private String startedToken;
         private boolean failStart;
         private boolean externalTokenOnStart;
@@ -192,6 +243,8 @@ final class DirectSourceTestResourcesSessionTest {
             PyronautTestResourcesServerMain.ServerStartRequest request
         ) throws IOException {
             running = true;
+            startCalls++;
+            lastStartRequest = request;
             startedToken = request.accessToken();
             String persistedToken = externalTokenOnStart ? "external-token" : startedToken;
             ServerUtils.writeServerSettings(
