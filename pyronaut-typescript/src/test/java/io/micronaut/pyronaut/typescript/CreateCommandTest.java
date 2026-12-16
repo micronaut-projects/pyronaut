@@ -390,6 +390,12 @@ class CreateCommandTest {
         assertFalse(CreateCommand.older("", "1.0.0"));
         assertFalse(CreateCommand.older("1.0", "1.0.1"));
         assertFalse(CreateCommand.older("99999999999.0.0", "1.0.1"));
+        // a numeric identifier of a prerelease, and the number of a milestone, have no bound
+        assertTrue(CreateCommand.older("1.0.0-99999999999", "1.0.0-100000000000000000000"));
+        assertFalse(CreateCommand.older("1.0.0-100000000000000000000", "1.0.0-99999999999"));
+        assertTrue(CreateCommand.older("1.0.0-2", "1.0.0-0010"));
+        assertTrue(CreateCommand.older("1.0.0-M99999999999", "1.0.0-M100000000000"));
+        assertFalse(CreateCommand.older("1.0.0-RC007", "1.0.0-RC7"));
         for (String range : Set.of("1.x", "1.0.0 - 2.0.0", "~1.0.0", "<2.0.0", "(1.0,2.0]", "*")) {
             assertFalse(CreateCommand.older(range, "9.0.0"), range);
         }

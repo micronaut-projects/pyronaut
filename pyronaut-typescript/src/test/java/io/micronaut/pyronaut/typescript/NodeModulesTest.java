@@ -24,8 +24,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -88,6 +90,15 @@ class NodeModulesTest {
         Files.delete(joined.resolve("zod"));
         assertEquals(joined, NodeModules.of(app, state));
         assertFalse(Files.exists(joined.resolve("zod"), LinkOption.NOFOLLOW_LINKS));
+        // the joined directory gone, as after a clean, is joined again
+        // its links taken away, not what they lead to: the walk does not follow them
+        try (Stream<Path> paths = Files.walk(joined)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+        assertEquals(joined, NodeModules.of(app, state));
+        assertEquals(app.resolve("node_modules/zod").toRealPath(), joined.resolve("zod").toRealPath());
     }
 
     @Test

@@ -908,6 +908,30 @@ class MicronautMainTest {
     }
 
     @Test
+    void aResourceOfADirectoryIsFoundAsItsClassLoaderFindsIt(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        // an include that names the resource with ./, which the class loader of the directory finds
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include resource=\"./logging/appenders.xml\"/></configuration>");
+        Files.writeString(Files.createDirectories(resources.resolve("logging")).resolve("appenders.xml"),
+            "<included><appender name=\"A\" class=\"com.example.DotAppender\"/></included>");
+
+        assertEquals(Set.of("com.example.DotAppender"), BuildCommand.logged(List.of(resources), project).classes());
+
+        // a directory below another of the class path is an entry of its own: a jar before it comes first, as it
+        // does for the class loader
+        Path other = Files.createDirectories(directory.resolve("other"));
+        Path nested = Files.createDirectories(other.resolve("extra"));
+        Files.writeString(nested.resolve("logback.xml"), "<configuration><appender name=\"N\" class=\"com.example.Nested\"/></configuration>");
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("logback.xml"));
+            zip.write("<configuration><appender name=\"J\" class=\"com.example.FromJar\"/></configuration>".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(Set.of("com.example.FromJar"), BuildCommand.logged(List.of(other, jar, nested), project).classes());
+    }
+
+    @Test
     void theConfigurationOfLogbackForTestsThatAJarAloneHasIsReadBesideTheProjectsOwn(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));
