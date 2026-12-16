@@ -497,9 +497,10 @@ public final class FatJarPackager {
         if (posix == null) {
             return;
         }
-        // a name of its own, as another build may be probing beside it; and created as any file is, not as a
+        // a name of its own, as another build may be probing beside it, and not the file's name lengthened, which a
+        // name as long as a file system allows would take over its limit; created as any file is, not as a
         // temporary file, which Files.createTempFile makes readable by its owner alone whatever the umask
-        Path probe = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".mode");
+        Path probe = file.resolveSibling("." + UUID.randomUUID() + ".mode");
         Files.createFile(probe);
         try {
             posix.setPermissions(Files.getPosixFilePermissions(probe));
