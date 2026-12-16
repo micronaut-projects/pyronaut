@@ -657,7 +657,11 @@ class FatJarPackagerTest {
         Path directory = Files.createDirectories(temporaryDirectory.resolve("permissions"));
         Path file = Files.createTempFile(directory, "application", ".jar");
         Path plain = Files.createFile(directory.resolve("plain.txt"));
+        // a file of the name a probe once had, as another build may have beside it, is left alone
+        Path other = Files.createFile(file.resolveSibling(file.getFileName() + ".mode"));
         FatJarPackager.permissionsOfANewFile(file);
+        assertTrue(Files.exists(other));
+        Files.delete(other);
         if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
             // what the umask gives a new file: nothing that a restrictive umask takes away is given back
             assertEquals(Files.getPosixFilePermissions(plain), Files.getPosixFilePermissions(file));
