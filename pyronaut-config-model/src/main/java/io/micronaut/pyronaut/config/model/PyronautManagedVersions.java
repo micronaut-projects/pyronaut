@@ -28,6 +28,7 @@ public final class PyronautManagedVersions {
     private static final String MICRONAUT_CORE_VERSION = "micronaut.core.version";
     private static final String MICRONAUT_PLATFORM_VERSION = "micronaut.platform.version";
     private static final String MICRONAUT_CONTROL_PANEL_VERSION = "micronaut.control-panel.version";
+    private static final String MICRONAUT_PROBLEM_JSON_VERSION = "micronaut.problem-json.version";
     private static final Properties PROPERTIES = load();
 
     private PyronautManagedVersions() {
@@ -43,6 +44,15 @@ public final class PyronautManagedVersions {
 
     public static String micronautControlPanelVersion() {
         return property(MICRONAUT_CONTROL_PANEL_VERSION);
+    }
+
+    /**
+     * The Micronaut Problem JSON version Pyronaut is built with, which may be newer than the platform's.
+     *
+     * @return the version, or {@code null} when unknown
+     */
+    public static String micronautProblemJsonVersion() {
+        return property(MICRONAUT_PROBLEM_JSON_VERSION);
     }
 
     private static String property(String name) {

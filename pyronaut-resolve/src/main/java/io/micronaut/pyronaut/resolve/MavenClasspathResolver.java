@@ -38,6 +38,8 @@ import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.util.artifact.JavaScopes;
 import org.eclipse.aether.util.filter.DependencyFilterUtils;
+import org.eclipse.aether.util.version.GenericVersionScheme;
+import org.eclipse.aether.version.InvalidVersionSpecificationException;
 
 import java.nio.file.Path;
 import java.util.Collection;
@@ -57,6 +59,7 @@ import java.util.function.Supplier;
 @SuppressWarnings({"checkstyle:InnerTypeLast", "checkstyle:NeedBraces"})
 public final class MavenClasspathResolver {
     private static final String POM_EXTENSION = "pom";
+    private static final String MICRONAUT_PROBLEM_JSON_MODULE = "io.micronaut.problem:micronaut-problem-json";
 
     private final RepositorySystem repositorySystem;
     private final ProxyConfigurationLoader proxyConfigurationLoader;
@@ -530,8 +533,30 @@ public final class MavenClasspathResolver {
                 managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
             }
         }
+        atLeastPackagedProblemJson(managedVersions);
         managedVersions.putAll(configuration.versionOverrides());
         return managedVersions;
+    }
+
+    /**
+     * Raises a managed Problem JSON older than the one Pyronaut is built with (the platform's 5.1.0 lacks the 422
+     * violation status) to it, so errors are answered as under {@code pyronaut run}; newer or unmanaged ones stay.
+     *
+     * @param managedVersions the managed versions by module, changed in place
+     */
+    static void atLeastPackagedProblemJson(Map<String, String> managedVersions) {
+        String packaged = ScopeCoordinatePlanner.normalizedVersion(PyronautManagedVersions.micronautProblemJsonVersion());
+        if (packaged == null) {
+            return;
+        }
+        managedVersions.computeIfPresent(MICRONAUT_PROBLEM_JSON_MODULE, (module, managed) -> {
+            try {
+                GenericVersionScheme scheme = new GenericVersionScheme();
+                return scheme.parseVersion(managed).compareTo(scheme.parseVersion(packaged)) >= 0 ? managed : packaged;
+            } catch (InvalidVersionSpecificationException _) {
+                return managed;
+            }
+        });
     }
 
     // Collects the dependencies of a scope, and plans what the progress shows: the Pyronaut BOM, where versionless
