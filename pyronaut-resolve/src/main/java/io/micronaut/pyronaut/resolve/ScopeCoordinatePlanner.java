@@ -132,10 +132,8 @@ final class ScopeCoordinatePlanner {
                                                              GuestLanguage language,
                                                              boolean everyPlatform,
                                                              TestResourcesScopePlanner testResourcesPlanner) {
-        Set<String> runtime = runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
-        if (dependencies.developmentRuntime() != null) {
-            runtime.addAll(dependencies.developmentRuntime());
-        }
+        Set<String> runtime = inheritRuntime(runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner),
+            dependencies, dependencies.developmentRuntime());
         TestResourcesClientModule.addTo(runtime, model, testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions));
         for (String module : language.developmentModules()) {
             addDefaultCoordinate(runtime, dependencies, module, managedVersions);
@@ -158,10 +156,8 @@ final class ScopeCoordinatePlanner {
                                                Map<String, String> managedVersions,
                                                GuestLanguage language,
                                                TestResourcesScopePlanner testResourcesPlanner) {
-        Set<String> merged = runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner);
-        if (dependencies.test() != null) {
-            merged.addAll(dependencies.test());
-        }
+        Set<String> merged = inheritRuntime(runtimeCoordinates(model, dependencies, managedVersions, language, testResourcesPlanner),
+            dependencies, dependencies.test());
         TestResourcesClientModule.addTo(merged, model, testResourcesPlanner.testResourcesClientCoordinate(model, managedVersions));
         for (String module : language.testModules()) {
             addDefaultCoordinate(merged, dependencies, module, managedVersions);
@@ -169,6 +165,29 @@ final class ScopeCoordinatePlanner {
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
         return merged;
+    }
+
+    /**
+     * The runtime coordinates a scope that extends the runtime starts from, followed by the scope's own
+     * declarations. A default the runtime adds is left out when the scope declares the same module's jar,
+     * so that a version pinned only for that scope is the only coordinate of the module there, as it would
+     * be in the runtime. What the project declares for the runtime itself is always kept.
+     */
+    private static Set<String> inheritRuntime(Set<String> runtime,
+                                              ProjectModel.Dependencies dependencies,
+                                              List<String> scopeDeclared) {
+        Set<String> declared = scopeDeclared == null ? new LinkedHashSet<>() : new LinkedHashSet<>(scopeDeclared);
+        List<String> runtimeDeclared = dependencies.runtime() == null ? List.of() : dependencies.runtime();
+        Set<String> inherited = new LinkedHashSet<>();
+        for (String coordinate : runtime) {
+            boolean runtimeDefault = !runtimeDeclared.contains(coordinate);
+            if (runtimeDefault && declaresJar(Set.of(coordinate), moduleKey(coordinate)) && declaresJar(declared, moduleKey(coordinate))) {
+                continue;
+            }
+            inherited.add(coordinate);
+        }
+        inherited.addAll(declared);
+        return inherited;
     }
 
     static Dependency toDependency(ProjectModel model,
@@ -291,6 +310,11 @@ final class ScopeCoordinatePlanner {
         }
     }
 
+    /**
+     * Adds a default module unless the project excludes it globally, so that an
+     * exclusion keeps the module off the classpath rather than only removing it
+     * as a transitive dependency.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              ProjectModel.Dependencies dependencies,
                                              String module,
@@ -301,11 +325,33 @@ final class ScopeCoordinatePlanner {
         addDefaultCoordinate(coordinates, module, managedVersions);
     }
 
+    /**
+     * Adds a default module at its managed version, unless the coordinates already
+     * declare the module's jar: the project's own declaration, with or without a
+     * version, then stays the only one, rather than a second coordinate of the same
+     * module that the resolver has to reconcile with it.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates, String module, Map<String, String> managedVersions) {
+        if (declaresJar(coordinates, module)) {
+            return;
+        }
         String version = normalizedVersion(managedVersions.get(module));
         if (version != null) {
             coordinates.add(module + ":" + version);
         }
+    }
+
+    // group:artifact[:version] and group:artifact:jar:version name the module's jar; a
+    // classifier or another extension names a different artifact of the module.
+    private static boolean declaresJar(Set<String> coordinates, String module) {
+        for (String coordinate : coordinates) {
+            String[] parts = coordinate.split(":");
+            boolean jar = parts.length <= 3 || (parts.length == 4 && "jar".equals(parts[2]));
+            if (jar && module.equals(moduleKey(coordinate))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addDefaultCacheImplementationIfMissing(Set<String> coordinates, Map<String, String> managedVersions) {

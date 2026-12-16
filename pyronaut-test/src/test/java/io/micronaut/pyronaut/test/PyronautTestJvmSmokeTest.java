@@ -27,6 +27,11 @@ class PyronautTestJvmSmokeTest extends AbstractPyronautTestSmokeTest {
     }
 
     @Test
+    void jvmLauncherPassesPytestArgumentsAndReportsDeselectedTestsAsSkipped() throws Exception {
+        assertPytestArgumentsSelectTestsAndTheRestAreSkipped();
+    }
+
+    @Test
     void jvmLauncherLoadsProjectTypeConverterRegistrarsForPytestMicronautContext() throws Exception {
         assertPytestLoadsProjectTypeConverterRegistrars();
     }
