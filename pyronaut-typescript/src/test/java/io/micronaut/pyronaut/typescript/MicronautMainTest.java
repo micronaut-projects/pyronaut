@@ -337,6 +337,21 @@ class MicronautMainTest {
         String npm2 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
         Files.writeString(built, "built v2, rebuilt");
         assertNotEquals(npm2, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        // a file of it that is a link, by where it leads: another file of the same size and time is a change
+        Path first = Files.writeString(directory.resolve("first.js"), "same");
+        Path second = Files.writeString(directory.resolve("second.js"), "same");
+        Files.setLastModifiedTime(second, Files.getLastModifiedTime(first));
+        Path linked = Files.createSymbolicLink(workedTarget.resolve("linked.js"), first);
+        String npm4 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
+        assertEquals(npm4, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        Files.delete(linked);
+        Files.createSymbolicLink(linked, second);
+        assertNotEquals(npm4, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        // and what is installed in its own node_modules, by what the package manager wrote there
+        Path ownModules = Files.createDirectories(workedTarget.resolve("node_modules"));
+        String npm5 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
+        Files.writeString(ownModules.resolve(".package-lock.json"), "{}");
+        assertNotEquals(npm5, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
         // what the package manager wrote is read in each node_modules it installed in, not in the joined one
         Path libraryModules = Files.createDirectories(directory.resolve("library/node_modules"));
         Path joined = Files.createDirectories(directory.resolve(".micronaut/npm/main-node_modules"));

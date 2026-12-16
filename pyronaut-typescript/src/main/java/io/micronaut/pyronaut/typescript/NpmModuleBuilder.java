@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -29,6 +30,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -655,13 +657,27 @@ final class NpmModuleBuilder {
         return state.toString();
     }
 
+    // A package worked on beside the project, file by file. A link in it is followed, and listed with where it leads,
+    // so that a file it now leads to elsewhere is a change; and what is installed in its own node_modules is read
+    // from what the package manager wrote there, as it is for the project's.
     private static void appendWorkedPackageListing(StringBuilder builder, Path root) throws IOException {
         List<String> lines = new ArrayList<>();
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+        Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
             @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 if (!dir.equals(root) && dir.getFileName() != null && IGNORED_DIRS.contains(dir.getFileName().toString())) {
+                    if (NODE_MODULES.equals(dir.getFileName().toString())) {
+                        for (String written : INSTALL_MARKERS) {
+                            Path marker = dir.resolve(written);
+                            if (Files.isRegularFile(marker)) {
+                                lines.add(root.relativize(marker) + " " + Files.size(marker) + " " + Files.getLastModifiedTime(marker).toMillis());
+                            }
+                        }
+                    }
                     return FileVisitResult.SKIP_SUBTREE;
+                }
+                if (Files.isSymbolicLink(dir)) {
+                    lines.add(root.relativize(dir) + " -> " + dir.toRealPath());
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -669,8 +685,16 @@ final class NpmModuleBuilder {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (attrs.isRegularFile()) {
-                    lines.add(root.relativize(file) + " " + attrs.size() + " " + Files.getLastModifiedTime(file).toMillis());
+                    String link = Files.isSymbolicLink(file) ? " -> " + file.toRealPath() : "";
+                    lines.add(root.relativize(file) + link + " " + attrs.size() + " " + attrs.lastModifiedTime().toMillis());
                 }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) {
+                // a link that leads nowhere, or back to a directory above it: that it is so is what is listed
+                lines.add(root.relativize(file) + " ! " + e.getClass().getSimpleName());
                 return FileVisitResult.CONTINUE;
             }
         });

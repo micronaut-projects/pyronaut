@@ -109,6 +109,9 @@ class PackagingTest {
 
         assertEquals("shop.orderLines.order_lines_controller_test", TestSources.testClass(project.tests(), project.tests().resolve("shop/orderLines/order-lines.controller.test.ts")));
         assertEquals("smoke_test", TestSources.testClass(project.tests(), project.tests().resolve("smoke.test.ts")));
+        // a file whose name starts with a digit, as Core names its class: the digit is replaced, not kept
+        assertEquals("shop._23_test", TestSources.testClass(project.tests(), project.tests().resolve("shop/123.test.ts")));
+        assertEquals("shop._orders_test", TestSources.testClass(project.tests(), project.tests().resolve("shop/-orders.test.ts")));
         assertEquals(List.of("shop.orderLines.order_lines_controller_test", "smoke_test", "shop.*", "shop.orderLines.*", "*", "*orders*", "*Test", "shop.other_test"),
             MicronautMain.testPatterns(project, List.of("test/shop/orderLines/order-lines.controller.test.ts", "smoke.test.ts", "test/shop", "shop/orderLines", "test", "orders", "*Test",
                 "shop.other_test")));

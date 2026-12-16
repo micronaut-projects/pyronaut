@@ -662,6 +662,10 @@ class FatJarPackagerTest {
         FatJarPackager.permissionsOfANewFile(file);
         assertTrue(Files.exists(other));
         Files.delete(other);
+        // a file whose name is as long as a file system takes has the permissions as well
+        Path longest = Files.createFile(directory.resolve("a".repeat(251) + ".jar"));
+        FatJarPackager.permissionsOfANewFile(longest);
+        Files.delete(longest);
         if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
             // what the umask gives a new file: nothing that a restrictive umask takes away is given back
             assertEquals(Files.getPosixFilePermissions(plain), Files.getPosixFilePermissions(file));
