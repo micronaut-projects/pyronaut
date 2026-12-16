@@ -21,6 +21,7 @@ import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -665,6 +666,10 @@ final class NpmModuleBuilder {
         Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                // where a directory that is a link leads, its node_modules too, before what is in it is read or skipped
+                if (Files.isSymbolicLink(dir)) {
+                    lines.add(root.relativize(dir) + " -> " + dir.toRealPath());
+                }
                 if (!dir.equals(root) && dir.getFileName() != null && IGNORED_DIRS.contains(dir.getFileName().toString())) {
                     if (NODE_MODULES.equals(dir.getFileName().toString())) {
                         for (String written : INSTALL_MARKERS) {
@@ -676,9 +681,6 @@ final class NpmModuleBuilder {
                     }
                     return FileVisitResult.SKIP_SUBTREE;
                 }
-                if (Files.isSymbolicLink(dir)) {
-                    lines.add(root.relativize(dir) + " -> " + dir.toRealPath());
-                }
                 return FileVisitResult.CONTINUE;
             }
 
@@ -687,15 +689,22 @@ final class NpmModuleBuilder {
                 if (attrs.isRegularFile()) {
                     String link = Files.isSymbolicLink(file) ? " -> " + file.toRealPath() : "";
                     lines.add(root.relativize(file) + link + " " + attrs.size() + " " + attrs.lastModifiedTime().toMillis());
+                } else if (attrs.isSymbolicLink()) {
+                    // a link that leads nowhere, which the walk gives as the link itself
+                    lines.add(root.relativize(file) + " -> " + Files.readSymbolicLink(file) + " (missing)");
                 }
                 return FileVisitResult.CONTINUE;
             }
 
             @Override
-            public FileVisitResult visitFileFailed(Path file, IOException e) {
-                // a link that leads nowhere, or back to a directory above it: that it is so is what is listed
-                lines.add(root.relativize(file) + " ! " + e.getClass().getSimpleName());
-                return FileVisitResult.CONTINUE;
+            public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
+                // a link back to a directory above it is listed as such; any other failure to read the package fails
+                // the fingerprint, which is otherwise of less than the package
+                if (e instanceof FileSystemLoopException) {
+                    lines.add(root.relativize(file) + " -> (loop)");
+                    return FileVisitResult.CONTINUE;
+                }
+                throw e;
             }
         });
         Collections.sort(lines);
