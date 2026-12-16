@@ -23,11 +23,29 @@ jobs:
         id: version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           if [[ "${version}" == *-SNAPSHOT* ]] || [[ ! "${version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release tag ${RELEASE_TAG} is not a publishable release npm version"
+            exit 1
+          fi
+          # npm's provenance names the ref and commit the run is of, and the packages are built from the tag: a run
+          # started by hand runs at the tag, so that the two are one
+          if [[ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" ]]; then
+            echo "::error::The run is of ${GITHUB_REF}, and would publish the packages of ${RELEASE_TAG} with provenance that names it: run the workflow at the tag (gh workflow run publish-npm-release.yml --ref ${RELEASE_TAG} -f release_tag=${RELEASE_TAG})"
+            exit 1
+          fi
+          # a prerelease of GitHub is published as one, under next, which a version with no prerelease part is not
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            prerelease="${EVENT_PRERELEASE}"
+          else
+            prerelease="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json isPrerelease --jq .isPrerelease)"
+          fi
+          if [[ "${prerelease}" == "true" && "${version}" != *-* ]]; then
+            echo "::error::Release ${RELEASE_TAG} is a prerelease, and its version ${version} has no prerelease part: npm would make it the latest. Tag it as a prerelease version, such as ${version}-RC1"
             exit 1
           fi
           echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"

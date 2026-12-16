@@ -146,7 +146,9 @@ graalvmNative {
             imageName.set("micronaut")
             sharedLibrary.set(false)
             mainClass.set("io.micronaut.pyronaut.typescript.MicronautMain")
-            buildArgs.addAll("--no-fallback", "-Os", "--enable-url-protocols=https")
+            // -march=compatibility: the executable is distributed, and starts on any CPU of its architecture, not only
+            // on one with the features of the machine that built it, which native-image targets otherwise
+            buildArgs.addAll("--no-fallback", "-Os", "--enable-url-protocols=https", "-march=compatibility")
         }
     }
 }
@@ -155,6 +157,8 @@ graalvmNative {
 // @micronaut-projects/cli-<platform>, which has that command and the jars it starts beside it, and create-micronaut, what
 // `npm create micronaut` runs. -Pnpm.version names their version, the version of Pyronaut by default, and
 // -Pnpm.platform the platform of the package of the command, the one of the machine by default.
+// The oldest glibc a Linux package of the command runs with: that of Ubuntu 22.04, which the release builds them on
+val linuxGlibcMinimum = "2.35"
 val npmPlatforms = mapOf(
     "darwin-arm64" to "macOS on arm64",
     "linux-arm64" to "Linux on arm64",
@@ -227,11 +231,14 @@ val npmPlatformPackage = tasks.register<Sync>("npmPlatformPackage") {
             throw GradleException("Cannot build native npm package for $platform ($targetCpu) on a $currentCpu host: native-image does not cross-compile")
         }
     }
+    // a platform no package is made for is refused as the task runs, above, and not as it is configured: listing the
+    // tasks, or importing the build into an IDE, on such a machine is no packaging
     val platform = platformProvider.get()
-    val described = npmPlatforms[platform]
-        ?: throw GradleException("No npm package of the command is made for $platform: it is one of ${npmPlatforms.keys}")
-    val (os, cpu) = platform.split('-')
-    val libcToken = if (os == "linux") "\n  \"libc\": [\"glibc\"]," else ""
+    val described = npmPlatforms[platform] ?: platform
+    val os = platform.substringBefore('-')
+    val cpu = platform.substringAfter('-')
+    // the oldest glibc the command runs with is that of the machine that built it, which the launcher checks
+    val libcToken = if (os == "linux") "\n  \"libc\": [\"glibc\"],\n  \"micronaut\": { \"glibc\": \"$linuxGlibcMinimum\" }," else ""
     // Windows on arm64 runs the x64 command, which npm installs there only where the package names that CPU too
     val cpus = if (platform == "win32-x64") listOf("x64", "arm64") else listOf(cpu)
     val cpuToken = cpus.joinToString(", ") { "\"$it\"" }
@@ -311,8 +318,9 @@ val npmArchives = listOf(
     npmArchive("Create", npmCreatePackage, npmVersion.map { "create-micronaut-$it.tgz" }),
     npmArchive("Platform", npmPlatformPackage, npmVersion.zip(npmPlatform) { version, platform -> "micronaut-projects-cli-$platform-$version.tgz" }),
 )
-// A project created by a released command names the Core of that command, which its `prepare` script resolves with no
-// snapshot repository: a release of the command names a released Core.
+// A project created by a published command names the Core of that command, which its `prepare` script resolves with no
+// snapshot repository: a release of the command, and a prerelease too, names a released Core. Only a snapshot of the
+// command, which is never published, may name a snapshot.
 val npmReleaseCheck = tasks.register("npmReleaseCheck") {
     group = "npm"
     description = "Fails where a release version of the npm packages would name a snapshot of Micronaut Core."
@@ -321,10 +329,10 @@ val npmReleaseCheck = tasks.register("npmReleaseCheck") {
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
     inputs.property("version", version)
     doLast {
-        val released = !version.get().contains('-')
+        val published = !version.get().endsWith("-SNAPSHOT")
         val snapshots = listOf(core.get(), platform.get()).filter { it.endsWith("-SNAPSHOT") }
-        if (released && snapshots.isNotEmpty()) {
-            throw GradleException("The npm packages ${version.get()} are a release, and would create projects that name $snapshots, " +
+        if (published && snapshots.isNotEmpty()) {
+            throw GradleException("The npm packages ${version.get()} are published, and would create projects that name $snapshots, " +
                 "which npm install cannot resolve: build them with a released Micronaut Core and platform")
         }
     }

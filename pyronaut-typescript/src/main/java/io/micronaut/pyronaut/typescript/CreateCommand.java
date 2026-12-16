@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -689,10 +690,12 @@ final class CreateCommand {
     // The text with the version of the command replaced on @micronaut-projects/cli, the package npm publishes it
     // under, where the project depends on it: in its dependencies or its devDependencies, and not where overrides or
     // another field names it, as "$@micronaut-projects/cli" in overrides refers to the version the project depends on.
-    // A text that names only the package npm published the command under before has that one renamed, so that npm
-    // finds the version; one that names both keeps the older package as it is, whichever comes first.
+    // A text that names only the package npm published the command under before has that one renamed, in each of
+    // the two it is in, so that npm finds the version and fetches no package of the older name; one that names both
+    // keeps the older package as it is, whichever comes first.
     private static String withCommand(String text, String version) {
-        java.util.regex.MatchResult chosen = null;
+        MatchResult chosen = null;
+        List<MatchResult> older = new ArrayList<>();
         for (String field : List.of("devDependencies", "dependencies")) {
             int[] span = objectOfKey(text, field);
             if (span.length == 0) {
@@ -703,34 +706,49 @@ final class CreateCommand {
                 if (chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY)) {
                     chosen = found.toMatchResult();
                 }
+                if (found.group(1).startsWith(LEGACY_CLI_KEY)) {
+                    older.add(found.toMatchResult());
+                }
             }
         }
         if (chosen == null) {
             return text;
         }
-        String entry = chosen.group(1);
-        boolean renamed = entry.startsWith(LEGACY_CLI_KEY);
-        if (renamed) {
-            entry = CLI_KEY + entry.substring(LEGACY_CLI_KEY.length());
+        if (!chosen.group(1).startsWith(LEGACY_CLI_KEY)) {
+            return text.substring(0, chosen.start(2)) + version + text.substring(chosen.end(2));
         }
-        String aligned = text.substring(0, chosen.start(1)) + entry + version + text.substring(chosen.end(2));
-        return renamed ? withRenamedReferences(aligned) : aligned;
+        // from the last, so that the offsets of those before it stand
+        older.sort(Comparator.comparingInt((MatchResult entry) -> entry.start(1)).reversed());
+        String aligned = text;
+        for (MatchResult entry : older) {
+            String renamed = CLI_KEY + entry.group(1).substring(LEGACY_CLI_KEY.length());
+            aligned = aligned.substring(0, entry.start(1)) + renamed + version + aligned.substring(entry.end(2));
+        }
+        return withRenamedReferences(aligned);
     }
 
     // The text with what refers in overrides to the version of the command under its older name, at any depth,
     // referring to it under the name it was renamed to: npm resolves "$@micronaut/cli" to the version the project
-    // depends on under that name, and with none it cannot apply the override
+    // depends on under that name, and with none it cannot apply the override. And an override of the command itself,
+    // a key of the overrides object under the older name, is renamed with the dependency, so that what it says of the
+    // command and of what the command depends on still applies; one the overrides have under both names stays as it
+    // is. A key below another package's stays: it is of what that package depends on.
     private static String withRenamedReferences(String text) {
         int[] span = objectOfKey(text, "overrides");
         if (span.length == 0) {
             return text;
         }
+        String legacyName = decoded(LEGACY_CLI_KEY);
+        String name = decoded(CLI_KEY);
+        boolean renameKeys = !overridesTheCommand(text.substring(span[0], span[1]), name);
         StringBuilder out = new StringBuilder(text.substring(0, span[0]));
         int at = span[0];
+        int depth = 0;
         while (at < span[1]) {
             char c = text.charAt(at);
             int end = c == '"' ? stringEnd(text, at) : -1;
             if (end < 0 || end >= span[1]) {
+                depth += depthChange(c);
                 out.append(c);
                 at++;
                 continue;
@@ -738,10 +756,28 @@ final class CreateCommand {
             String token = text.substring(at, end + 1);
             int next = skipWhitespace(text, end + 1);
             boolean value = next >= text.length() || text.charAt(next) != ':';
-            out.append(value && LEGACY_CLI_REFERENCE.equals(decoded(token)) ? CLI_REFERENCE : token);
+            String decoded = decoded(token);
+            if (value && LEGACY_CLI_REFERENCE.equals(decoded)) {
+                out.append(CLI_REFERENCE);
+            } else if (!value && renameKeys && depth == 1 && decoded != null && (decoded.equals(legacyName) || decoded.startsWith(legacyName + "@"))) {
+                out.append(Json.write(name + decoded.substring(legacyName.length())).strip());
+            } else {
+                out.append(token);
+            }
             at = end + 1;
         }
         return out.append(text.substring(span[1])).toString();
+    }
+
+    // Whether an overrides object has a key of its own for the package named, with or without a version; an object
+    // that cannot be read is taken to have one, so that nothing of it is renamed
+    private static boolean overridesTheCommand(String overrides, String name) {
+        try {
+            return !(Json.parse(overrides) instanceof Map<?, ?> keys)
+                || keys.keySet().stream().anyMatch(key -> key instanceof String selector && (selector.equals(name) || selector.startsWith(name + "@")));
+        } catch (IllegalArgumentException _) {
+            return true;
+        }
     }
 
     // What a string of JSON, quotes included, holds once its escapes are read; null where it is no string

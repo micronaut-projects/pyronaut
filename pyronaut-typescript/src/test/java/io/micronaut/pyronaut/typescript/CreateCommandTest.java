@@ -622,6 +622,10 @@ class CreateCommandTest {
             CreateCommand.align("{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}", "0.3.0", null));
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\", \"@micronaut/cli\": \"0.0.1\"}}",
             CreateCommand.align("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.0.2\", \"@micronaut/cli\": \"0.0.1\"}}", "0.3.0", null));
+        // and the older name alone, in the dependencies and the devDependencies, is renamed in both: npm would
+        // otherwise still fetch the package of the older name
+        assertEquals("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"dependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}", "0.3.0", null));
     }
 
     @Test
@@ -637,16 +641,25 @@ class CreateCommandTest {
             }
             """;
         String aligned = CreateCommand.align(written, "0.3.0", null);
+        // the override of the command itself is renamed with it, and one of what another package depends on stays
         assertEquals("""
             {
               "overrides": {
-                "@micronaut/cli": "$@micronaut-projects/cli",
+                "@micronaut-projects/cli": "$@micronaut-projects/cli",
                 "some-tool": { "@micronaut/cli": "$@micronaut-projects/cli", "other": "$@micronaut-projects/cli" },
                 "kept": "@micronaut/cli"
               },
               "devDependencies": { "@micronaut-projects/cli": "0.3.0" }
             }
             """, aligned);
+        // an override of what the command depends on is renamed with it, with a version or without, and an
+        // override object that has the command under both names keeps them as they are
+        String nested = "{\"overrides\": {\"@micronaut/cli\": {\"semver\": \"7\"}, \"@micronaut/cli@0.0.1\": {\"ws\": \"8\"}}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals("{\"overrides\": {\"@micronaut-projects/cli\": {\"semver\": \"7\"}, \"@micronaut-projects/cli@0.0.1\": {\"ws\": \"8\"}}, \"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align(nested, "0.3.0", null));
+        String twice = "{\"overrides\": {\"@micronaut/cli\": {\"semver\": \"7\"}, \"@micronaut-projects/cli\": {\"semver\": \"6\"}}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals(twice.replace("\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}", "\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}"),
+            CreateCommand.align(twice, "0.3.0", null));
         // where the project keeps the older name beside the newer one, what refers to it stays
         String both = "{\"overrides\": {\"x\": \"$@micronaut/cli\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}";
         assertEquals(both.replace("0.0.2", "0.3.0"), CreateCommand.align(both, "0.3.0", null));

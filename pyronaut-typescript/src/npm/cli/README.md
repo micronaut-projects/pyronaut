@@ -22,8 +22,8 @@ npx micronaut --help
 
 Native platform binaries are published via optional dependencies for:
 
-- `linux-x64` (glibc)
-- `linux-arm64` (glibc)
+- `linux-x64` (glibc 2.35 or newer, as on Ubuntu 22.04 and Debian 12)
+- `linux-arm64` (glibc 2.35 or newer, as on Ubuntu 22.04 and Debian 12)
 - `darwin-arm64` (Apple Silicon)
 - `win32-x64` (also used on `win32-arm64` via Windows x64 emulation)
 

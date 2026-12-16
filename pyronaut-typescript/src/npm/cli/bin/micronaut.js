@@ -12,12 +12,14 @@ const candidates = process.platform === "win32" && process.arch === "arm64"
 const binaryName = process.platform === "win32" ? "micronaut.exe" : "micronaut";
 
 let executable = null;
+let described = null;
 for (const pkg of candidates) {
     try {
         const description = require.resolve(`${pkg}/package.json`);
         const candidate = path.join(path.dirname(description), "bin", binaryName);
         if (fs.existsSync(candidate)) {
             executable = candidate;
+            described = description;
             break;
         }
     } catch (ignored) {
@@ -28,6 +30,42 @@ for (const pkg of candidates) {
 if (!executable) {
     console.error(`micronaut: no command is packaged for ${platform}. Checked optional dependencies: ${candidates.join(", ")}.`);
     process.exit(9);
+}
+
+// A command for Linux is linked against the glibc of the machine that built it, the oldest it runs with, which its
+// package names. npm installs it on a machine with an older one all the same, where it could not start: that is said.
+if (process.platform === "linux") {
+    let minimum;
+    try {
+        minimum = JSON.parse(fs.readFileSync(described, "utf8")).micronaut?.glibc;
+    } catch (ignored) {
+        minimum = undefined;
+    }
+    let runtime;
+    try {
+        process.report.excludeNetwork = true;
+        runtime = process.report.getReport().header.glibcVersionRuntime;
+    } catch (ignored) {
+        runtime = undefined;
+    }
+    if (typeof minimum === "string" && typeof runtime === "string" && olderVersion(runtime, minimum)) {
+        console.error(`micronaut: the command for ${platform} needs glibc ${minimum} or newer, and this machine has glibc ${runtime}.`);
+        process.exit(9);
+    }
+}
+
+// Whether a version of dotted numbers is older than another
+function olderVersion(version, than) {
+    const left = version.split(".").map((part) => Number.parseInt(part, 10) || 0);
+    const right = than.split(".").map((part) => Number.parseInt(part, 10) || 0);
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+        const a = left[i] ?? 0;
+        const b = right[i] ?? 0;
+        if (a !== b) {
+            return a < b;
+        }
+    }
+    return false;
 }
 
 const command = spawn(executable, process.argv.slice(2), { stdio: "inherit" });
