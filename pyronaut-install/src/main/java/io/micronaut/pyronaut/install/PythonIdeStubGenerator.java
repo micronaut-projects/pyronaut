@@ -278,11 +278,11 @@ final class PythonIdeStubGenerator {
         }
         Set<String> typeNames = types.keySet().stream().map(PythonIdeStubGenerator::pythonSimpleName)
             .collect(Collectors.toSet());
-        String javaOptionalAlias = JAVA_OPTIONAL_ALIAS;
-        while (typeNames.contains(javaOptionalAlias)) {
-            javaOptionalAlias += "_";
+        StringBuilder javaOptionalAlias = new StringBuilder(JAVA_OPTIONAL_ALIAS);
+        while (typeNames.contains(javaOptionalAlias.toString())) {
+            javaOptionalAlias.append('_');
         }
-        JAVA_OPTIONAL.set(new JavaOptionalAlias(javaOptionalAlias));
+        JAVA_OPTIONAL.set(new JavaOptionalAlias(javaOptionalAlias.toString()));
         Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
         if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
