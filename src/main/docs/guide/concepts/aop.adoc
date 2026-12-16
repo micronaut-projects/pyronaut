@@ -32,7 +32,7 @@ The following decorators are built in and require no code from you. Each is list
 |Decorator |Effect
 
 |`@validation.validated` (`micronaut.validation`) with `jakarta.validation` constraints
-|Validates method arguments before the method runs and raises a `ConstraintViolationException` (a `400 Bad Request` in controllers). Module-level routes enable validation automatically when a constraint is present.
+|Validates method arguments before the method runs and raises a `ConstraintViolationException` (a `422 Unprocessable Entity` in controllers). Module-level routes enable validation automatically when a constraint is present.
 
 |`@retry.retryable` and `@retry.circuit_breaker` (`micronaut.retry.annotation`)
 |Retry a failing call with configurable attempts and delay, optionally opening a circuit after repeated failures.
