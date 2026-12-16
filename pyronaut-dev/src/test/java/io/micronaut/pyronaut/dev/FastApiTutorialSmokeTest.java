@@ -81,7 +81,7 @@ final class FastApiTutorialSmokeTest {
         assertTrue(finished, testOutput);
         assertEquals(0, process.exitValue(), testOutput);
         // The summary lists skipped or failed counts before " in " only when non-zero.
-        assertTrue(Pattern.compile("(?m)^4 tests passed in \\d").matcher(testOutput).find(), testOutput);
+        assertTrue(Pattern.compile("(?m)^5 tests passed in \\d").matcher(testOutput).find(), testOutput);
     }
 
     private static void verifyDevelopmentDocumentation(Path projectDirectory, Path source) throws Exception {
