@@ -58,7 +58,9 @@ final class DirectSourceDependencyResolverTest {
         assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
 
         // the manifest of an earlier Pyronaut, keyed by the same declarations without the cache version
+        // the key an earlier Pyronaut wrote, before the cache version and the Problem JSON version were part of it
         String previousKey = DirectSourceDependencyResolver.fingerprint(List.of(), List.of(), List.of(), localRepository, List.of(), null);
+        assertNotEquals(previousKey, DirectSourceDependencyResolver.fingerprint(List.of(), List.of(), List.of(), localRepository, List.of()));
         Files.writeString(cacheDirectory.resolve("direct-source-declarations.sha256"), previousKey);
 
         assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
