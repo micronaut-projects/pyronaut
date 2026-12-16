@@ -16,8 +16,10 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -81,6 +83,18 @@ class MavenClasspathResolverScopeTest {
         assertFalse(projectCoordinates(null, InstallScope.DEVELOPMENT_RUNTIME).stream().anyMatch(c -> c.startsWith(MICRONAUT_DEV + ":")));
     }
 
+    private static final String PROBLEM_JSON = "io.micronaut.problem:micronaut-problem-json";
+
+    private static List<String> problemJsonCoordinates(List<String> runtime, List<String> exclusions, InstallScope scope) {
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of(), List.of(), exclusions, Map.of()),
+            null, null, null, null, null, null, null, null, false, null));
+        return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(PROBLEM_JSON, "5.1.0")).stream()
+            .filter(c -> c.startsWith(PROBLEM_JSON))
+            .toList();
+    }
+
     private static final String CONTEXT_PYTHON_NETTY = "io.micronaut:micronaut-context-python-netty";
 
     private static List<String> nettyCoordinates(List<String> runtime, List<String> exclusions, InstallScope scope) {
@@ -99,6 +113,31 @@ class MavenClasspathResolverScopeTest {
         return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(CONTEXT_PYTHON_NETTY, "5.3.0")).stream()
             .filter(c -> c.startsWith(CONTEXT_PYTHON_NETTY + ":") || c.equals(CONTEXT_PYTHON_NETTY))
             .toList();
+    }
+
+    @Test
+    void addsProblemJsonToTheRuntimeSoPyronautTestAnswersErrorsAsPyronautRunDoes() {
+        // the pyronaut-test launcher brings no HTTP error handling of its own: the project's runtime does
+        assertTrue(problemJsonCoordinates(List.of(), List.of(), InstallScope.RUNTIME).contains(PROBLEM_JSON + ":5.1.0"));
+        assertTrue(problemJsonCoordinates(List.of(), List.of(), InstallScope.DEVELOPMENT_RUNTIME).contains(PROBLEM_JSON + ":5.1.0"));
+        assertTrue(problemJsonCoordinates(List.of(), List.of(PROBLEM_JSON), InstallScope.RUNTIME).isEmpty(),
+            "an exclusion keeps it off");
+    }
+
+    @Test
+    void managesAtLeastTheProblemJsonPyronautIsBuiltWith() {
+        String packaged = PyronautManagedVersions.micronautProblemJsonVersion();
+        assertEquals("5.2.0", packaged);
+        // the platform manages 5.1.0, which lacks the 422 violation status the runtime turns on
+        Map<String, String> platform = new HashMap<>(Map.of(PROBLEM_JSON, "5.1.0"));
+        MavenClasspathResolver.atLeastPackagedProblemJson(platform);
+        assertEquals(packaged, platform.get(PROBLEM_JSON));
+        Map<String, String> newer = new HashMap<>(Map.of(PROBLEM_JSON, "5.3.0"));
+        MavenClasspathResolver.atLeastPackagedProblemJson(newer);
+        assertEquals("5.3.0", newer.get(PROBLEM_JSON));
+        Map<String, String> unmanaged = new HashMap<>();
+        MavenClasspathResolver.atLeastPackagedProblemJson(unmanaged);
+        assertFalse(unmanaged.containsKey(PROBLEM_JSON), "a module no BOM manages is not added");
     }
 
     @Test
