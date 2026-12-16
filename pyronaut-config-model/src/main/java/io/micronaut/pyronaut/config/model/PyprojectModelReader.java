@@ -550,7 +550,8 @@ public final class PyprojectModelReader {
                 }
                 out.put(entry.getKey(), entry.getValue().getStringValue());
             }
-            return Map.copyOf(out);
+            // in the order of the file, the same from one run to the next
+            return java.util.Collections.unmodifiableMap(out);
         }
         return Map.of();
     }
@@ -578,7 +579,8 @@ public final class PyprojectModelReader {
             }
             out.put(entry.getKey(), List.copyOf(values));
         }
-        return Map.copyOf(out);
+        // in the order of the file, the same from one run to the next
+        return java.util.Collections.unmodifiableMap(out);
     }
 
     private static PyprojectModel.TestResources resolveTestResources(JsonNode parsed) {

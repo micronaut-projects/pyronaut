@@ -368,6 +368,26 @@ class PyprojectModelReaderTest {
     }
 
     @Test
+    void readsTablesOfNamesInTheOrderOfTheFile() throws IOException {
+        // the text of the model is what a command compares a run with the one before by: a table it reads keeps the
+        // order of the file, which is the same in every run
+        List<String> names = List.of("zeta", "alpha", "omega", "beta", "kappa", "delta", "sigma", "gamma", "epsilon");
+        StringBuilder toml = new StringBuilder("[project]\nname = \"demo\"\n[tool.pyronaut.dependencies.artifact-exclusions]\n");
+        names.forEach(name -> toml.append('"').append(name).append(":").append(name).append("\" = [\"x:x\"]\n"));
+        toml.append("[tool.pyronaut.test-resources]\nenabled = true\n[tool.pyronaut.test-resources.server-system-properties]\n");
+        names.forEach(name -> toml.append(name).append(" = \"x\"\n"));
+        toml.append("[tool.pyronaut.test-resources.server-environment]\n");
+        names.forEach(name -> toml.append(name).append(" = \"x\"\n"));
+        Path file = tempDir.resolve("pyproject.toml");
+        Files.writeString(file, toml.toString());
+
+        PyprojectModel.Pyronaut settings = reader.readFile(file).pyronaut();
+        assertEquals(names.stream().map(name -> name + ":" + name).toList(), List.copyOf(settings.dependencies().artifactExclusions().keySet()));
+        assertEquals(names, List.copyOf(settings.testResources().serverSystemProperties().keySet()));
+        assertEquals(names, List.copyOf(settings.testResources().serverEnvironment().keySet()));
+    }
+
+    @Test
     void rejectInvalidToml() throws IOException {
         Path file = tempDir.resolve("pyproject.toml");
         Files.writeString(file, "[project\nname = \"broken\"\n");
