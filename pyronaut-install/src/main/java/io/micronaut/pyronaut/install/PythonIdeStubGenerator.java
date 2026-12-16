@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "26";
+    private static final String GENERATOR_VERSION = "27";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -2968,18 +2968,21 @@ final class PythonIdeStubGenerator {
     /**
      * Writes the stubs of GraalPy's {@code java} module, and of {@code java.util} with the {@code Optional}
      * that the generated signatures refer to, unless the configured packages generated them. A placeholder
-     * {@code java/__init__.pyi}, written for a generated {@code java.*} package, is replaced.
+     * {@code java/__init__.pyi} or {@code java/util/__init__.pyi}, written for a generated {@code java.*} or
+     * {@code java.util.*} package, is replaced.
      */
     private static void writeJavaModuleStubs(Path outputDir) throws IOException {
-        Path javaInit = outputDir.resolve("java/__init__.pyi");
-        if (!Files.exists(javaInit) || Files.readString(javaInit, StandardCharsets.UTF_8).equals(PACKAGE_PLACEHOLDER)) {
-            Files.createDirectories(javaInit.getParent());
-            Files.writeString(javaInit, withTypingAny(JAVA_MODULE_STUB), StandardCharsets.UTF_8);
-        }
-        Path javaUtilInit = outputDir.resolve("java/util/__init__.pyi");
-        if (!Files.exists(javaUtilInit)) {
-            Files.createDirectories(javaUtilInit.getParent());
-            Files.writeString(javaUtilInit, withTypingAny(JAVA_UTIL_MODULE_STUB), StandardCharsets.UTF_8);
+        writeUnlessGenerated(outputDir.resolve("java/__init__.pyi"), withTypingAny(JAVA_MODULE_STUB));
+        writeUnlessGenerated(outputDir.resolve("java/util/__init__.pyi"), withTypingAny(JAVA_UTIL_MODULE_STUB));
+    }
+
+    /**
+     * Writes a fixed module stub where no stub is, or where a placeholder of a parent package is.
+     */
+    private static void writeUnlessGenerated(Path stubFile, String stub) throws IOException {
+        if (!Files.exists(stubFile) || Files.readString(stubFile, StandardCharsets.UTF_8).equals(PACKAGE_PLACEHOLDER)) {
+            Files.createDirectories(stubFile.getParent());
+            Files.writeString(stubFile, stub, StandardCharsets.UTF_8);
         }
     }
 

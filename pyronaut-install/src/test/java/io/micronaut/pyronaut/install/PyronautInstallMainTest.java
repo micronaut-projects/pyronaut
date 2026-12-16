@@ -3047,6 +3047,74 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsKeepJavaOptionalWhenAFacadeGeneratesAJavaUtilSubpackage() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-java-util-subpackage");
+        // a facade whose member is in a java.util subpackage, which the stubs generate, with placeholders for the
+        // parent packages java and java.util
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "java.util.extra.Extra", """
+                package java.util.extra;
+
+                public class Extra {
+                    public java.util.Optional<String> name() {
+                        return java.util.Optional.empty();
+                    }
+                }
+                """,
+            "com.example.facade.ExtraMapper", """
+                package com.example.facade;
+
+                import io.micronaut.python.imports.PythonImportMapper;
+                import io.micronaut.python.imports.PythonModuleMapping;
+                import java.util.List;
+
+                public final class ExtraMapper implements PythonImportMapper {
+                    @Override
+                    public List<PythonModuleMapping> getMappings() {
+                        return List.of(PythonModuleMapping.builder("pyronaut.extra").javaType("java.util.extra.Extra").build());
+                    }
+                }
+                """
+        ), true, List.of(
+            Path.of(io.micronaut.python.imports.PythonImportMapper.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+            Path.of(io.micronaut.core.order.Ordered.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+        ));
+        Path runtimeJar = repository.resolve("com/example/runtime-dep/1.0.0/runtime-dep-1.0.0.jar");
+        try (java.nio.file.FileSystem jar = java.nio.file.FileSystems.newFileSystem(runtimeJar)) {
+            Path service = jar.getPath("META-INF/services/io.micronaut.python.imports.PythonImportMapper");
+            Files.createDirectories(service.getParent());
+            Files.writeString(service, "com.example.facade.ExtraMapper\n", StandardCharsets.UTF_8);
+        }
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        // the facades index every jar, so this one is a real jar
+        writeCompiledArtifact(repository, "com.example", "test-dep", "1.0.0", Map.of(
+            "com.example.testing.Fixture", """
+                package com.example.testing;
+
+                public class Fixture {
+                }
+                """
+        ));
+
+        Path project = tempDir.resolve("project-python-ide-stubs-java-util-subpackage");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String extraStub = Files.readString(stubs.resolve("java/util/extra/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(extraStub.contains("from java.util import Optional as _JavaOptional\n"), extraStub);
+        // the stub of java.util that the import names replaces the placeholder of the parent package
+        String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
+        assertTrue(Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8).contains("def type(name: str) -> Any: ..."));
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    @Test
     void ideStubsUseOnlyNamesPythonAccepts() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs-python-names");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
