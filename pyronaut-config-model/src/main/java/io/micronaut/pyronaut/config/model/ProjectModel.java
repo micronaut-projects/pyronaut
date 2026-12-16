@@ -331,7 +331,9 @@ public record ProjectModel(Project project,
             } else {
                 var normalized = new java.util.LinkedHashMap<String, List<String>>();
                 artifactExclusions.forEach((key, value) -> normalized.put(key, value == null ? List.of() : List.copyOf(value)));
-                artifactExclusions = Map.copyOf(normalized);
+                // in the order the file gives them, as Map.copyOf would not keep it from one run to the next: the
+                // text of the model is what a command compares a run with the one before by
+                artifactExclusions = java.util.Collections.unmodifiableMap(normalized);
             }
         }
 
@@ -534,9 +536,15 @@ public record ProjectModel(Project project,
                                 List<String> leydenJvmArgs) {
         public TestResources {
             additionalModules = additionalModules == null ? List.of() : List.copyOf(additionalModules);
-            serverSystemProperties = serverSystemProperties == null ? Map.of() : Map.copyOf(serverSystemProperties);
-            serverEnvironment = serverEnvironment == null ? Map.of() : Map.copyOf(serverEnvironment);
+            serverSystemProperties = ordered(serverSystemProperties);
+            serverEnvironment = ordered(serverEnvironment);
             leydenJvmArgs = leydenJvmArgs == null ? List.of() : List.copyOf(leydenJvmArgs);
+        }
+
+        // An unmodifiable copy in the order it was given, the order of the file, where Map.copyOf would not keep it
+        // from one run to the next: the text of the model is what a command compares a run with the one before by
+        private static Map<String, String> ordered(Map<String, String> values) {
+            return values == null || values.isEmpty() ? Map.of() : java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(values));
         }
     }
 }

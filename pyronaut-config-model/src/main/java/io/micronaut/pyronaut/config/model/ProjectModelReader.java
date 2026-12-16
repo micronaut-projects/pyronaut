@@ -537,7 +537,8 @@ public final class ProjectModelReader {
                 }
                 out.put(entry.getKey(), entry.getValue().getStringValue());
             }
-            return Map.copyOf(out);
+            // in the order of the file, the same from one run to the next
+            return java.util.Collections.unmodifiableMap(out);
         }
         return Map.of();
     }
@@ -555,7 +556,8 @@ public final class ProjectModelReader {
             for (Map.Entry<String, JsonNode> entry : table.entries()) {
                 out.put(entry.getKey(), readStringArrayEntry(field, entry.getKey(), entry.getValue()));
             }
-            return Map.copyOf(out);
+            // in the order of the file, the same from one run to the next
+            return java.util.Collections.unmodifiableMap(out);
         }
         return Map.of();
     }
