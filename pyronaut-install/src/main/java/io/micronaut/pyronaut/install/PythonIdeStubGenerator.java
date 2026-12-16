@@ -81,7 +81,7 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "23";
+    private static final String GENERATOR_VERSION = "24";
     private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
     private static final String JAVA_MODULE_STUB = """
         from __future__ import annotations
@@ -994,7 +994,8 @@ final class PythonIdeStubGenerator {
         boolean members = !nested.isEmpty();
         members |= appendFields(stub, model, declaredNames, classTypeVariables, documentation);
         if (!model.flags().has(AccessFlag.INTERFACE)) {
-            members |= appendConstructors(stub, model, classTypeVariables, documentation, simpleName);
+            // the source declares the constructor by the Java name, not the escaped one (None, not None_)
+            members |= appendConstructors(stub, model, classTypeVariables, documentation, simpleName(type.className()));
         }
         for (Map.Entry<MethodGroupKey, List<MethodModel>> entry : methodGroups(model, declaredNames).entrySet()) {
             appendMethodGroup(stub, entry.getKey(), entry.getValue(), classTypeVariables, typeVarBindings, documentation, simpleName);

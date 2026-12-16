@@ -4206,6 +4206,43 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void sourceMetadataDocumentsTheConstructorOfAClassNamedForAKeyword() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-keyword-constructor");
+        writeCompiledArtifactWithoutParameterMetadata(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.None", """
+                package io.micronaut.http;
+
+                public class None {
+                    /**
+                     * Creates the empty value.
+                     *
+                     * @param message Why it is empty
+                     */
+                    public None(String message) {
+                    }
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-keyword-constructor");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        String httpStub = Files.readString(project.resolve("__pyronaut__/ide-stubs/micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        // the source declares the constructor as None, not as the stub's None_
+        assertTrue(httpStub.contains("class None_:"), httpStub);
+        assertTrue(httpStub.contains("def __init__(self, message: str) -> None"), httpStub);
+        assertTrue(httpStub.contains("Creates the empty value."), httpStub);
+        assertFalse(httpStub.contains("arg0"), httpStub);
+    }
+
+    @Test
     void sourceMetadataDisambiguatesSameArityOverloads() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-overload-signatures");
         writeCompiledArtifactWithoutParameterMetadata(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
