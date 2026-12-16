@@ -922,7 +922,8 @@ final class PythonIdeStubGenerator {
         boolean members = !nested.isEmpty();
         members |= appendFields(stub, model, declaredNames, classTypeVariables, documentation);
         if (!model.flags().has(AccessFlag.INTERFACE)) {
-            members |= appendConstructors(stub, model, classTypeVariables, documentation, simpleName);
+            // the source declares the constructor by the Java name, not the escaped one (None, not None_)
+            members |= appendConstructors(stub, model, classTypeVariables, documentation, simpleName(type.className()));
         }
         for (Map.Entry<MethodGroupKey, List<MethodModel>> entry : methodGroups(model, declaredNames).entrySet()) {
             appendMethodGroup(stub, entry.getKey(), entry.getValue(), classTypeVariables, typeVarBindings, documentation, simpleName);
