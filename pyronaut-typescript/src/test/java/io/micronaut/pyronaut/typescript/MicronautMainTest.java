@@ -352,6 +352,34 @@ class MicronautMainTest {
         String npm5 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
         Files.writeString(ownModules.resolve(".package-lock.json"), "{}");
         assertNotEquals(npm5, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        // a node_modules of it that is a link, by where it leads, though no package manager wrote in either
+        Files.delete(ownModules.resolve(".package-lock.json"));
+        Files.delete(ownModules);
+        Path modulesA = Files.createDirectories(directory.resolve("modules-a"));
+        Path modulesB = Files.createDirectories(directory.resolve("modules-b"));
+        Files.createSymbolicLink(ownModules, modulesA);
+        String npm6 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
+        Files.delete(ownModules);
+        Files.createSymbolicLink(ownModules, modulesB);
+        assertNotEquals(npm6, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        // a link that leads nowhere, by where it was to lead
+        Path dangling = Files.createSymbolicLink(workedTarget.resolve("gone.js"), directory.resolve("gone-1.js"));
+        String npm7 = NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg"));
+        Files.delete(dangling);
+        Files.createSymbolicLink(dangling, directory.resolve("gone-2.js"));
+        assertNotEquals(npm7, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        Files.delete(dangling);
+        // and a directory of it that cannot be read fails the fingerprint, which would be of less than the package
+        Path closed = Files.createDirectories(workedTarget.resolve("closed"));
+        Files.writeString(closed.resolve("secret.js"), "x");
+        Files.setPosixFilePermissions(closed, java.util.Set.of());
+        try {
+            assertThrows(IOException.class, () -> NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
+        } finally {
+            Files.setPosixFilePermissions(closed, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+            Files.delete(closed.resolve("secret.js"));
+            Files.delete(closed);
+        }
         // what the package manager wrote is read in each node_modules it installed in, not in the joined one
         Path libraryModules = Files.createDirectories(directory.resolve("library/node_modules"));
         Path joined = Files.createDirectories(directory.resolve(".micronaut/npm/main-node_modules"));
