@@ -1249,15 +1249,19 @@ public final class MicronautMain {
         return String.join(".", group) + ":" + relative.getName(names - 3) + ":" + relative.getName(names - 2);
     }
 
-    // The directories of resources of the application: its own, and after them, where the project has no logging
-    // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
+    // The directories of resources of the application: the bundles of its front end, then its own, and after them,
+    // where the project has no logging configuration and runs with Logback, one of the command's with a
+    // configuration that logs at INFO
     private List<Path> resourceRoots(boolean development) throws IOException {
-        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        List<Path> roots = new ArrayList<>();
         Path bundles = project.webOutput(development);
         if (project.web() != null && Files.isDirectory(bundles)) {
-            // the bundles of the front end, which the command wrote: those of a build, or those of the tests
+            // the bundles of the front end, which the command wrote: those of a build, or those of the tests. They
+            // come first, as the first resource of a name is the one the application loads: a file of the project's
+            // resources by the name of a bundle does not stand in for the bundle the command just wrote.
             roots.add(bundles);
         }
+        roots.addAll(project.resourceRoots());
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         if (!configured && Files.isRegularFile(project.classpathFile(RUNTIME)) && classpath(RUNTIME).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
             roots.add(defaultLogging(project));
@@ -1981,12 +1985,14 @@ public final class MicronautMain {
             configured.processorOptions());
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        List<Path> resources = new ArrayList<>(project.resourceRoots());
+        List<Path> resources = new ArrayList<>();
         if (project.web() != null) {
             // the bundles of the front end in development mode, which the command wrote and writes again as the pages
-            // change: made where the first bundle failed, so that the application has the bundle once the page is fixed
+            // change: made where the first bundle failed, so that the application has the bundle once the page is
+            // fixed. Before the project's own resources, as at run time: the first resource of a name is the one loaded
             resources.add(Files.createDirectories(project.webOutput(true)));
         }
+        resources.addAll(project.resourceRoots());
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath(BUILD)))

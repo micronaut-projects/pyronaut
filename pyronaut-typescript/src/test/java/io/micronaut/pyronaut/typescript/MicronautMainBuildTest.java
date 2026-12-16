@@ -27,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.Reader;
 import java.net.URISyntaxException;
@@ -36,6 +37,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
@@ -453,6 +455,20 @@ class MicronautMainBuildTest {
             assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.SERVER_BUNDLE)), entries::toString);
             assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.BROWSER_BUNDLE)), entries::toString);
         }
+        // a file of the project's resources by the name of a bundle does not stand in for the bundle: the bundles
+        // are the first of the resources, and the first resource of a name is the one the application loads
+        Path stale = project.resolve("resources").resolve(FrontEnd.BROWSER_BUNDLE);
+        Files.createDirectories(stale.getParent());
+        Files.writeString(stale, "stale\n");
+        assertEquals(0, command("build"), this::err);
+        try (JarFile jar = new JarFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            JarEntry first = jar.stream().filter(entry -> entry.getName().endsWith("/" + FrontEnd.BROWSER_BUNDLE))
+                .min(Comparator.comparing(JarEntry::getName)).orElseThrow();
+            try (InputStream in = jar.getInputStream(first)) {
+                assertTrue(new String(in.readAllBytes(), StandardCharsets.UTF_8).contains(web.resolve("client.tsx").toString()), first::getName);
+            }
+        }
+        Files.delete(stale);
 
         // the stylesheet of the CSS the entry of the browser imports is a resource as well, and goes with the import
         Files.writeString(web.resolve("client.tsx"), "import './shelf.css';\n");
@@ -520,6 +536,10 @@ class MicronautMainBuildTest {
         assertFalse(Files.exists(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
         assertTrue(Files.isDirectory(bundles));
         assertTrue(Files.readString(project.resolve(".micronaut/dev/resources-other.argfile")).contains(bundles.toString()), this::err);
+        // and on the class path before the project's own resources, as at run time
+        List<String> reloadable = Files.readAllLines(project.resolve(".micronaut/dev/reloadable.argfile"));
+        assertTrue(reloadable.indexOf(bundles.toString()) >= 0, reloadable::toString);
+        assertTrue(reloadable.indexOf(bundles.toString()) < reloadable.indexOf(project.resolve("resources").toString()), reloadable::toString);
         Files.delete(web.resolve("esbuild-fails"));
 
         // the launcher cannot start without the development runtime, and the command ends with it
