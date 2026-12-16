@@ -236,9 +236,10 @@ public final class MicronautMain {
      * @param options         what the command was asked
      * @param lock            the lock of the project, which may not be there
      * @param localRepository the local Maven repository
-     * @return the digest of what a resolution depends on: the project file, the lock, the local repository, the
-     *     Maven settings of the user and the options
-     * @throws IOException if the project file or the lock cannot be read
+     * @return the digest of what a resolution depends on: the project as it was read, which is what was resolved
+     *     even where its file has changed since, the lock, the local repository, the Maven settings of the user and
+     *     the options
+     * @throws IOException if the lock cannot be read
      */
     static String syncInputs(Project project, Options options, Path lock, Path localRepository) throws IOException {
         return syncInputs(project, options, lock, localRepository, ProjectDependencies.mavenSettingsFingerprint());
@@ -246,7 +247,7 @@ public final class MicronautMain {
 
     // with the fingerprint of the Maven settings the resolution read
     private static String syncInputs(Project project, Options options, Path lock, Path localRepository, String settings) throws IOException {
-        return digest(Files.readString(project.directory().resolve(Project.FILE_NAME)) + "\n"
+        return digest(project.described() + "\n"
             + (Files.isRegularFile(lock) ? Files.readString(lock) : "") + "\n" + localRepository + "\n" + options.offline() + options.locked() + "\n" + GuestLanguage.TYPESCRIPT
             + "\n" + settings);
     }
