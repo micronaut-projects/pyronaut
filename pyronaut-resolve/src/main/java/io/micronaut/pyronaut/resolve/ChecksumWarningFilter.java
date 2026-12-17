@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.resolve;
 
+import io.micronaut.core.annotation.Internal;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -28,6 +29,7 @@ import java.util.Objects;
  * <p>{@code System.err} is the process's: resolutions that overlap share one filter, which is put in place by the
  * first and taken away by the last, so that the stream there was before the first is the one left.</p>
  */
+@Internal
 public final class ChecksumWarningFilter implements AutoCloseable {
     private static final Object LOCK = new Object();
     private static int installed;

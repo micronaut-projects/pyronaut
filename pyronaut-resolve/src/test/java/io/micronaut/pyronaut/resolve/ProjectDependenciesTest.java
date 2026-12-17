@@ -243,6 +243,10 @@ class ProjectDependenciesTest {
         ProjectModelException badUrlError = assertThrows(ProjectModelException.class, badUrl::load);
         assertFalse(badUrlError.getMessage().contains("topsecret"), badUrlError.getMessage());
         assertTrue(badUrlError.getMessage().contains("***@"), badUrlError.getMessage());
+        // a password with an @ of its own, which a malformed address has not encoded, is hidden whole
+        ProjectModelException atInPassword = assertThrows(ProjectModelException.class, new ProxyConfigurationLoader(
+            Map.of("HTTP_PROXY", "http://alice:p@ss@proxy:3128"), tempDir.resolve("missing.toml"), tempDir.resolve("missing.xml"))::load);
+        assertTrue(atInPassword.getMessage().endsWith("http://***@proxy:3128"), atInPassword.getMessage());
 
         ProxyConfigurationLoader badPort = new ProxyConfigurationLoader(
             Map.of("HTTPS_PROXY", "https://proxy.example:70000"),

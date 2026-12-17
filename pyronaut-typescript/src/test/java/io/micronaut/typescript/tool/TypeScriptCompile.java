@@ -42,6 +42,11 @@ public final class TypeScriptCompile {
         Files.createDirectories(work);
         Files.write(work.resolve("arguments.txt"), arguments);
         Files.writeString(work.resolve("tsconfig.editor.json"), "{}\n");
+        // what it reports, as the compile tool reports an error of the sources or an exception that ended it
+        Path said = sources.resolve("said");
+        if (Files.isRegularFile(said)) {
+            System.err.print(Files.readString(said));
+        }
         Path status = sources.resolve("exit-status");
         if (Files.isRegularFile(status)) {
             System.exit(Integer.parseInt(Files.readString(status).trim()));

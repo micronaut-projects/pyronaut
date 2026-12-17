@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.resolve;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.repository.Authentication;
@@ -30,7 +31,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 /** Credentials scoped to one effective HTTP(S) repository URL, including its path. */
-final class MavenRepositoryCredentials {
+@Internal
+public final class MavenRepositoryCredentials {
     private static final String CONFIGURATION = "[maven].credentials";
 
     private final URI url;
