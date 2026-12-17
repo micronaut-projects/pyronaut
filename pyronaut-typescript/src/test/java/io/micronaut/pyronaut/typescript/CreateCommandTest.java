@@ -671,6 +671,15 @@ class CreateCommandTest {
         String pinnedRange = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli@*\": \"0.0.1\"}}";
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"$@micronaut-projects/cli\"}}",
             CreateCommand.align(pinnedRange, "0.3.0", null));
+        // an override whose key selects versions the new one is not in is of what other packages depend on, and
+        // what it gives them stays
+        String transitive = "{\"devDependencies\": {\"@micronaut/cli\": \"2.0.0\"}, \"overrides\": {\"@micronaut/cli@^1\": \"1.9.9\", \"@micronaut/cli@^3\": \"2.0.0\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"3.0.0\"}, \"overrides\": {\"@micronaut-projects/cli@^1\": \"1.9.9\", \"@micronaut-projects/cli@^3\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(transitive, "3.0.0", null));
+        // a project that depends on the command by its name now has its override of it aligned too
+        String current = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"0.2.0\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}",
+            CreateCommand.align(current, "0.3.0", null));
         // where the project keeps the older name beside the newer one, what refers to it stays
         String both = "{\"overrides\": {\"x\": \"$@micronaut/cli\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}";
         assertEquals(both.replace("0.0.2", "0.3.0"), CreateCommand.align(both, "0.3.0", null));

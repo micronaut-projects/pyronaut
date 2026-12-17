@@ -715,7 +715,7 @@ final class CreateCommand {
             return text;
         }
         if (!chosen.group(1).startsWith(LEGACY_CLI_KEY)) {
-            return text.substring(0, chosen.start(2)) + version + text.substring(chosen.end(2));
+            return withRenamedReferences(text.substring(0, chosen.start(2)) + version + text.substring(chosen.end(2)), version, false);
         }
         // from the last, so that the offsets of those before it stand
         older.sort(Comparator.comparingInt((MatchResult entry) -> entry.start(1)).reversed());
@@ -724,7 +724,7 @@ final class CreateCommand {
             String renamed = CLI_KEY + entry.group(1).substring(LEGACY_CLI_KEY.length());
             aligned = aligned.substring(0, entry.start(1)) + renamed + version + aligned.substring(entry.end(2));
         }
-        return withRenamedReferences(aligned);
+        return withRenamedReferences(aligned, version, true);
     }
 
     // The text with what refers in overrides to the version of the command under its older name, at any depth,
@@ -735,8 +735,11 @@ final class CreateCommand {
     // is. A key below another package's stays: it is of what that package depends on. What such a renamed override
     // gives the command itself, as its value or as the "." of its object, with a version range or without, is the
     // version the project depended on, which npm requires an override of a direct dependency to be: a version written
-    // out is replaced by the reference to the dependency, which then follows its new version.
-    private static String withRenamedReferences(String text) {
+    // out is replaced by the reference to the dependency, which then follows its new version, as it is in an override
+    // the project has of the command under the name it depends on it by. An override whose key selects versions the
+    // version given is not in is of what other packages depend on, and what it gives stays. Without renaming, where
+    // the project depended on the command by the name it has now, nothing is renamed and only that is aligned.
+    private static String withRenamedReferences(String text, String version, boolean renaming) {
         int[] span = objectOfKey(text, "overrides");
         if (span.length == 0) {
             return text;
@@ -773,22 +776,38 @@ final class CreateCommand {
             int next = skipWhitespace(text, end + 1);
             boolean value = next >= text.length() || text.charAt(next) != ':';
             String decoded = decoded(token);
-            if (value && LEGACY_CLI_REFERENCE.equals(decoded)) {
+            if (renaming && value && LEGACY_CLI_REFERENCE.equals(decoded)) {
                 out.append(CLI_REFERENCE);
             } else if (value && ofTheCommand && decoded != null && !decoded.startsWith("$")) {
                 out.append(CLI_REFERENCE);
-            } else if (!value && renameKeys && depth == 1 && decoded != null && (decoded.equals(legacyName) || decoded.startsWith(legacyName + "@"))) {
+            } else if (renaming && !value && renameKeys && depth == 1 && overrideKeyOf(decoded, legacyName)) {
                 out.append(Json.write(name + decoded.substring(legacyName.length())).strip());
-                ofTheCommand = true;
+                ofTheCommand = selects(decoded.substring(legacyName.length()), version);
                 at = end + 1;
                 continue;
             } else {
                 out.append(token);
             }
-            ofTheCommand = !value && commandObject > 0 && depth == commandObject && ".".equals(decoded);
+            ofTheCommand = !value && (depth == 1 && overrideKeyOf(decoded, name) && selects(decoded.substring(name.length()), version)
+                || commandObject > 0 && depth == commandObject && ".".equals(decoded));
             at = end + 1;
         }
         return out.append(text.substring(span[1])).toString();
+    }
+
+    // Whether a key of overrides is one of the package named, with or without the versions it selects
+    private static boolean overrideKeyOf(String key, String name) {
+        return key != null && (key.equals(name) || key.startsWith(name + "@"));
+    }
+
+    // Whether what follows the name of a package in a key of overrides selects the version given: nothing, or "@"
+    // and a range it is in. A range npm does not read, or a version that is none, is taken to select it, as npm then
+    // requires the override to agree with the dependency.
+    private static boolean selects(String selector, String version) {
+        if (selector.isEmpty()) {
+            return true;
+        }
+        return NpmRange.parse(selector.substring(1)).flatMap(range -> range.includes(version)).orElse(true);
     }
 
     // Whether an overrides object has a key of its own for the package named, with or without a version; an object
