@@ -55,6 +55,7 @@ final class DevAndTestRunner {
     private static final String TEST_SUFFIX = ".test.ts";
     private static final String SPEC_SUFFIX = ".spec.ts";
     private static final String LOG_PREFIX = "[micronaut] ";
+    private static final String RESTARTING = " changed: resolving the dependencies and starting again";
     private static final Pattern TEST_EXTENSION = Pattern.compile(".*\\.(test|spec)\\.(ts|tsx|mts|cts)$");
 
     private DevAndTestRunner() {
@@ -364,7 +365,7 @@ final class DevAndTestRunner {
         while (true) {
             // seen before a process starts, which may end before the file is looked at while it runs
             if (editedSince(project, watched.projectWritten)) {
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 return RESTART;
             }
             watched.started(libraries);
@@ -433,7 +434,7 @@ final class DevAndTestRunner {
         boolean edited = now != watched.projectWritten;
         watched.projectWritten = now;
         if (edited && restartFor(watching.project())) {
-            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
             return Ended.RESTART;
         }
         return Ended.EXITED;
@@ -468,7 +469,7 @@ final class DevAndTestRunner {
         boolean edited = now != watched.projectWritten;
         watched.projectWritten = now;
         if (edited && restartFor(watching.project())) {
-            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
             return Ended.RESTART;
         }
         long envNow = modifiedMillis(watched.envFile);
