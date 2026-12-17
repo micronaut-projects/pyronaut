@@ -132,7 +132,7 @@ See <<incrementalProcessing,Incremental processing>> before enabling incremental
 
 == Control panel
 
-When `pyronaut dev` reloads a project in process, the default (see `tool.pyronaut.dev.reload`), it runs the development Control Panel. At startup, the launcher logs a link to it:
+When `pyronaut dev` reloads a project in process, the default (see `tool.pyronaut.dev.reload`), it runs the development Control Panel. On the JVM toolchain this needs micronaut-dev 5.3.0 or later on the development runtime, whose access token guards the development pages. At startup, the launcher logs a link to it:
 
 [source,text]
 ----

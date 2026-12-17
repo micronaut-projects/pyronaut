@@ -8099,14 +8099,17 @@ def _build_dev_delegate_invocation(
     delegate_args, dev_jvm_args = _split_dev_delegate_options(args)
     # The development runtime, which guards the development pages, runs only
     # when the launch reloads in process. The options that set the Control
-    # Panel's property give way to the effective setting, passed once.
-    control_panel = _control_panel_enabled(project_dir, args, guarded=reload_in_process)
-    dev_jvm_args = [
-        value for value in dev_jvm_args if not value.startswith(f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=")
-    ]
-    dev_jvm_args.extend(
-        _control_panel_jvm_properties(project_dir) if control_panel else [f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=false"]
+    # Panel's property give way to the effective setting, passed once, ahead
+    # of the other options, so that one setting its path or access wins.
+    control_panel = _control_panel_enabled(
+        project_dir,
+        args,
+        guarded=reload_in_process and _dev_runtime_guards_development_pages(project_dir, args, debug_vm=debug_vm),
     )
+    dev_jvm_args = [
+        *(_control_panel_jvm_properties(project_dir) if control_panel else [f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=false"]),
+        *(value for value in dev_jvm_args if not value.startswith(f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=")),
+    ]
     # Convenience options are consumed by the Python orchestrator and must not
     # leak into the native pyronaut-dev command line.
     # Keep the original arguments for toolchain selection so --jvm/--native
@@ -8464,6 +8467,37 @@ def _dev_reload_in_process(
     except RuntimeError:
         return False
     return any(_MICRONAUT_DEV_JAR.match(Path(entry).name) for entry in entries)
+
+
+# The first release of micronaut-dev whose runtime guards the development pages
+# with the access token of the launch; a pre-release of it may not.
+_DEV_ACCESS_GUARD_VERSION = (5, 3, 0)
+_MICRONAUT_DEV_VERSION = re.compile(r"^micronaut-dev-(\d+)\.(\d+)\.(\d+)([^/\\]*)\.jar$")
+
+
+def _dev_runtime_guards_development_pages(project_dir: Path, args: Sequence[str], *, debug_vm: bool = False) -> bool:
+    """
+    Whether the development runtime of a dev launch that reloads in process
+    guards the development pages with the access token of the launch. The
+    pyronaut-dev image holds a micronaut-dev of Pyronaut's own Micronaut
+    version, which does; on the JVM toolchain the micronaut-dev is the one the
+    project's development runtime resolves, which must be 5.3.0 or later.
+    """
+    try:
+        if _use_pyronaut_dev_native_toolchain("dev", project_dir, debug_vm=debug_vm, args=args):
+            return True
+    except ValueError:
+        return False
+    try:
+        entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-development-runtime-dependencies")
+    except RuntimeError:
+        return False
+    for entry in entries:
+        match = _MICRONAUT_DEV_VERSION.match(Path(entry).name)
+        if match is not None:
+            version = tuple(int(part) for part in match.groups()[:3])
+            return version > _DEV_ACCESS_GUARD_VERSION or (version == _DEV_ACCESS_GUARD_VERSION and not match.group(4))
+    return False
 
 
 _DEV_COMPILER_JAR = re.compile(

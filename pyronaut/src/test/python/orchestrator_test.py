@@ -6992,6 +6992,44 @@ additional-test-resources = ["test-fixtures"]
             "-Dmicronaut.control-panel.security.access=ANONYMOUS",
         ], requested)
 
+    def test_dev_runtime_guards_development_pages_from_micronaut_dev_5_3_0(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            manifest = project_dir / "__pyronaut__" / "resolved-development-runtime-dependencies"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            guards = {}
+            for version in ("5.3.0", "5.3.2", "5.4.0-SNAPSHOT", "5.3.0-M2", "5.3.0-SNAPSHOT"):
+                manifest.write_text(f"/m2/micronaut-dev-{version}.jar\n/m2/micronaut-http-{version}.jar\n", encoding="utf-8")
+                guards[version] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+            manifest.write_text("/m2/micronaut-http-5.2.6.jar\n", encoding="utf-8")
+            guards["none"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+
+        self.assertEqual({
+            "5.3.0": True, "5.3.2": True, "5.4.0-SNAPSHOT": True,
+            # a pre-release of 5.3.0 may predate the access token
+            "5.3.0-M2": False, "5.3.0-SNAPSHOT": False,
+            "none": False,
+        }, guards)
+
+    def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                [
+                    "--project-dir", str(project_dir),
+                    "-Dmicronaut.control-panel.enabled=true", "-Dmicronaut.control-panel.path=/panel",
+                ],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+
+        paths = [value for value in command_line[: command_line.index("-cp")] if value.startswith("-Dmicronaut.control-panel.path=")]
+        # the JVM keeps the last value
+        self.assertEqual("-Dmicronaut.control-panel.path=/panel", paths[-1])
+
     def test_dev_delegate_runs_control_panel_by_default_when_reloading_in_process(self):
         captured = {}
 
