@@ -668,6 +668,9 @@ class CreateCommandTest {
         String pinnedObject = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli\": {\".\": \"0.0.1\", \"semver\": \"7\", \"ws\": {\".\": \"8\"}}, \"other\": \"1\"}}";
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": {\".\": \"$@micronaut-projects/cli\", \"semver\": \"7\", \"ws\": {\".\": \"8\"}}, \"other\": \"1\"}}",
             CreateCommand.align(pinnedObject, "0.3.0", null));
+        String pinnedRange = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli@*\": \"0.0.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(pinnedRange, "0.3.0", null));
         // where the project keeps the older name beside the newer one, what refers to it stays
         String both = "{\"overrides\": {\"x\": \"$@micronaut/cli\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}";
         assertEquals(both.replace("0.0.2", "0.3.0"), CreateCommand.align(both, "0.3.0", null));

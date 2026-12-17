@@ -733,9 +733,9 @@ final class CreateCommand {
     // a key of the overrides object under the older name, is renamed with the dependency, so that what it says of the
     // command and of what the command depends on still applies; one the overrides have under both names stays as it
     // is. A key below another package's stays: it is of what that package depends on. What such a renamed override
-    // gives the command itself, as its value or as the "." of its object, is the version the project depended on,
-    // which npm requires an override of a direct dependency to be: a version written out is replaced by the reference
-    // to the dependency, which then follows its new version.
+    // gives the command itself, as its value or as the "." of its object, with a version range or without, is the
+    // version the project depended on, which npm requires an override of a direct dependency to be: a version written
+    // out is replaced by the reference to the dependency, which then follows its new version.
     private static String withRenamedReferences(String text) {
         int[] span = objectOfKey(text, "overrides");
         if (span.length == 0) {
@@ -779,7 +779,7 @@ final class CreateCommand {
                 out.append(CLI_REFERENCE);
             } else if (!value && renameKeys && depth == 1 && decoded != null && (decoded.equals(legacyName) || decoded.startsWith(legacyName + "@"))) {
                 out.append(Json.write(name + decoded.substring(legacyName.length())).strip());
-                ofTheCommand = decoded.equals(legacyName);
+                ofTheCommand = true;
                 at = end + 1;
                 continue;
             } else {
