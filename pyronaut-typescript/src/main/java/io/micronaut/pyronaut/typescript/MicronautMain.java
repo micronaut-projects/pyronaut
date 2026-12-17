@@ -2445,7 +2445,8 @@ public final class MicronautMain {
     }
 
     // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages,
-    // the project file says other dependencies or settings, or a library of the project changed and compiled
+    // the project file says other dependencies or settings, as it may by the time the launcher ends, or a library of
+    // the project changed and compiled
     private Ended endedFor(Process process, Path projectFile, long written, String libraryFiles, Step whileRunning)
         throws IOException, InterruptedException {
         long seen = written;
@@ -2471,6 +2472,11 @@ public final class MicronautMain {
                 stop(process);
                 return Ended.RESTART;
             }
+        }
+        // a file written as the launcher ended, after the last look while it ran
+        if (lastModified(projectFile, seen) != seen && restartFor()) {
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            return Ended.RESTART;
         }
         return Ended.EXITED;
     }
