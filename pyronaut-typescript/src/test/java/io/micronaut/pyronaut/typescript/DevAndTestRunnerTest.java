@@ -74,6 +74,15 @@ class DevAndTestRunnerTest {
     }
 
     @Test
+    void theProjectFileIsLookedAtOnceMoreAsTheLauncherEnds() throws IOException {
+        assertEquals(Ended.EXITED, DevAndTestRunner.endedAtExit(watching, watched));
+        // written after the last look while the launcher ran, as it ended
+        touch(directory.resolve(Project.FILE_NAME), DESCRIPTION.replace("\"zod\"", "\"valibot\""), 30);
+        assertEquals(Ended.RESTART, DevAndTestRunner.endedAtExit(watching, watched));
+        assertTrue(err().contains("[micronaut] package.json changed: resolving the dependencies and starting again"), this::err);
+    }
+
+    @Test
     void theLauncherRunsOnWhereNothingItIsWatchedForChanged() throws IOException, InterruptedException {
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, () -> null));
