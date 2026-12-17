@@ -589,7 +589,6 @@ Common options:
 - `--debug-vm`: enables JDWP JVM debug flags (port 5005)
 - `--no-install`: does not install changed dependencies first; prints a warning instead (see <<autoInstall,Automatic install>> for the persistent settings)
 - `--no-validate`: explicitly bypasses lifecycle config validation
-- `--control-panel`: enables the development Control Panel, overriding project configuration
 - `--disable-test-resources`: disables configured project orchestration and conditional direct-source Test Resources inference
 
 Behavior:
