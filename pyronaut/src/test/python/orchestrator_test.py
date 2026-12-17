@@ -7103,11 +7103,14 @@ additional-test-resources = ["test-fixtures"]
         project = ["/m2/micronaut-control-panel-core-2.1.0.jar", "/m2/micronaut-http-5.3.2.jar"]
         with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled):
             classpath = cli._with_bundled_control_panel(  # noqa: SLF001
-                os.pathsep.join(project), lambda name: "/tools/bin/pyronaut-dev"
+                # pyronaut-dev's own micronaut-jdbc selects no datasource panel
+                os.pathsep.join([*project, "/tools/lib/micronaut-jdbc-7.0.0.jar"]),
+                lambda name: "/tools/bin/pyronaut-dev",
+                project,
             ).split(os.pathsep)
 
         # the project's own core keeps its version, and the UI it lacks is added
-        self.assertEqual([*project, bundled[1]], classpath)
+        self.assertEqual([*project, "/tools/lib/micronaut-jdbc-7.0.0.jar", bundled[1]], classpath)
 
     def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):

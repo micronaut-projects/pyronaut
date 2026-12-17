@@ -8184,8 +8184,9 @@ def _build_dev_delegate_invocation(
     runner_name = PYTHON_RUN_EXECUTABLE if _is_python_runtime_project(project_dir) else COMMAND_TO_EXECUTABLE["run"]
     runner_executable = resolver(runner_name)
     if control_panel:
-        # before the runner's libraries, whose own modules select no panel
-        classpath = _with_bundled_control_panel(classpath, resolver)
+        # optional panels follow the project's own development dependencies,
+        # not the libraries of pyronaut-dev or of the runner
+        classpath = _with_bundled_control_panel(classpath, resolver, _control_panel_application_entries(project_dir))
     if runner_executable is not None:
         classpath = os.pathsep.join([classpath, *_delegate_lib_entries(runner_executable)])
     command_line[classpath_index] = classpath
@@ -8239,14 +8240,19 @@ def _build_dev_delegate_invocation(
     return command_line, env
 
 
-def _with_bundled_control_panel(classpath: str, resolver: Callable[[str], str | None]) -> str:
+def _with_bundled_control_panel(
+    classpath: str,
+    resolver: Callable[[str], str | None],
+    project_entries: Sequence[str],
+) -> str:
     """
     A project's JVM dev classpath with the Control Panel a launch turns on. Its
     modules come from the development runtime the install resolved; when the
     project turned the Control Panel off there and an option turns it on for
     the launch, those it lacks come from the pyronaut-dev bundles: the ones it
     declares keep their versions, and the optional panels are only for the
-    libraries the project uses.
+    libraries the project's development dependencies, ``project_entries``,
+    hold.
     """
     entries = [entry for entry in classpath.split(os.pathsep) if entry]
     dev_executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
@@ -8255,7 +8261,7 @@ def _with_bundled_control_panel(classpath: str, resolver: Callable[[str], str | 
     present = _versioned_jar_artifact_ids(Path(entry).name for entry in entries)
     panels = [
         entry
-        for entry in _select_control_panel_entries(_direct_control_panel_classpath_entries(dev_executable), entries)
+        for entry in _select_control_panel_entries(_direct_control_panel_classpath_entries(dev_executable), project_entries)
         if _versioned_jar_artifact_id(Path(entry).name) not in present
     ]
     return os.pathsep.join([*entries, *panels]) if panels else classpath
