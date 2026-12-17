@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.resolve;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
@@ -37,6 +38,7 @@ import java.util.concurrent.ConcurrentSkipListSet;
 /**
  * Verifies selected groups against a trusted bundle lock, independently of a project's lock.
  */
+@Internal
 public final class MavenArtifactVerification {
     public static final String REPORT_FILE = "verified-maven-artifacts.json";
     private static final MavenArtifactVerification OFF = new MavenArtifactVerification(null, List.of(), Map.of(), new byte[0]);

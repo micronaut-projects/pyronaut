@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.resolve;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
@@ -41,6 +42,7 @@ import java.util.function.Function;
 /**
  * Loads proxy settings from environment variables, Pyronaut settings, or Maven settings.
  */
+@Internal
 public final class ProxyConfigurationLoader {
     private static final String SOURCE_ENV = "environment";
     private static final String SOURCE_PYRONAUT = "~/.pyronaut/settings.toml";
@@ -309,15 +311,14 @@ public final class ProxyConfigurationLoader {
         );
     }
 
-    private static String redactCredentials(String value) {
+    // The address with what is before its last @ hidden: a password may hold an @ of its own, which a malformed
+    // address, the one that is told, has not encoded. An @ of the path is taken for one of the password as well,
+    // which hides more of an address than there is to hide and nothing that should be seen.
+    static String redactCredentials(String value) {
         int schemeEnd = value.indexOf("://");
         int start = schemeEnd >= 0 ? schemeEnd + 3 : 0;
-        int at = value.indexOf('@', start);
-        if (at < 0) {
-            return value;
-        }
-        int slash = value.indexOf('/', start);
-        if (slash >= 0 && at > slash) {
+        int at = value.lastIndexOf('@');
+        if (at < start) {
             return value;
         }
         return value.substring(0, start) + "***@" + value.substring(at + 1);
