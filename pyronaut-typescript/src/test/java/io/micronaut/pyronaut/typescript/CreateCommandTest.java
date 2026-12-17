@@ -676,6 +676,10 @@ class CreateCommandTest {
         String transitive = "{\"devDependencies\": {\"@micronaut/cli\": \"2.0.0\"}, \"overrides\": {\"@micronaut/cli@^1\": \"1.9.9\", \"@micronaut/cli@^3\": \"2.0.0\"}}";
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"3.0.0\"}, \"overrides\": {\"@micronaut-projects/cli@^1\": \"1.9.9\", \"@micronaut-projects/cli@^3\": \"$@micronaut-projects/cli\"}}",
             CreateCommand.align(transitive, "3.0.0", null));
+        // a prerelease is selected by a range it is in as any other version is
+        String prerelease = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"0.2.0\", \"@micronaut-projects/cli@^0.3.0-0\": \"0.2.0\", \"@micronaut-projects/cli@^0.2\": \"0.2.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0-RC1\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.3.0-0\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.2\": \"0.2.1\"}}",
+            CreateCommand.align(prerelease, "0.3.0-RC1", null));
         // a project that depends on the command by its name now has its override of it aligned too
         String current = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"0.2.0\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}";
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}",

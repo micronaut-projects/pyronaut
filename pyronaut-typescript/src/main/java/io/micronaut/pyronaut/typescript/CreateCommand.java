@@ -801,13 +801,14 @@ final class CreateCommand {
     }
 
     // Whether what follows the name of a package in a key of overrides selects the version given: nothing, or "@"
-    // and a range it is in. A range npm does not read, or a version that is none, is taken to select it, as npm then
-    // requires the override to agree with the dependency.
+    // and a range it is in, a prerelease as any other version, as npm applies "@*" to a prerelease too. A range npm
+    // does not read, or a version that is none, is taken to select it, as npm then requires the override to agree
+    // with the dependency.
     private static boolean selects(String selector, String version) {
         if (selector.isEmpty()) {
             return true;
         }
-        return NpmRange.parse(selector.substring(1)).flatMap(range -> range.includes(version)).orElse(true);
+        return NpmRange.parse(selector.substring(1)).flatMap(range -> range.includesWithPrereleases(version)).orElse(true);
     }
 
     // Whether an overrides object has a key of its own for the package named, with or without a version; an object
