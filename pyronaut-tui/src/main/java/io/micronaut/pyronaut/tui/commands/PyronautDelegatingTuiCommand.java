@@ -68,9 +68,6 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     @Option(names = "--mode", defaultValue = "run", description = "Initial mode: run|test")
     String mode;
 
-    @Option(names = "--control-panel", description = "Enable the development control panel")
-    boolean controlPanel;
-
     @Option(names = "--report-dir", description = "Path to pyronaut-test report directory")
     Path reportDir;
 
@@ -483,7 +480,11 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private List<String> buildDirectSourceCommand(Mode targetMode, Path reports) {
         return TuiCommandBuilder.buildDirectSourceCommand(
-            targetMode, reports, directDevExecutable, javaHome, toolchainType, controlPanel, directArgs
+            targetMode, reports, directDevExecutable, javaHome, toolchainType,
+            targetMode == Mode.RUN
+                ? TuiCommandBuilder.controlPanelSettings(projectDir, modelReader, this::appendLog)
+                : TuiCommandBuilder.ControlPanelSettings.disabled(),
+            directArgs
         );
     }
 
@@ -546,7 +547,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         Optional<TuiTestResourcesMonitor.Connection> connection = resolveTestResourcesConnection(project);
         return switch (target) {
             case RUN -> TuiCommandBuilder.buildManagedRunCommand(
-                project, runExecutable, nativeDevExecutable, nativeCommands, javaHome, controlPanel, modelReader, this::appendLog, connection
+                project, runExecutable, nativeDevExecutable, nativeCommands, javaHome, modelReader, this::appendLog, connection
             );
             case TEST -> new TuiCommandBuilder.ManagedCommand(
                 TuiCommandBuilder.buildManagedTestCommand(project, testExecutable, nativeDevExecutable, nativeCommands, javaHome, connection),
@@ -615,7 +616,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private boolean refreshApplicationEndpoints(String applicationServerUri, String endpointsServerUri) throws IOException, InterruptedException {
         TuiCommandBuilder.ControlPanelSettings settings =
-            TuiCommandBuilder.controlPanelSettings(currentProject, controlPanel, modelReader, this::appendLog);
+            TuiCommandBuilder.controlPanelSettings(currentProject, modelReader, this::appendLog);
         String healthLink = settings.enabled() ? appendUrlPath(applicationServerUri, settings.path()) : endpointsServerUri + "/health";
         return testResourcesMonitor.refreshApplicationEndpoints(applicationServerUri, endpointsServerUri, healthLink, controller, this::appendLog);
     }

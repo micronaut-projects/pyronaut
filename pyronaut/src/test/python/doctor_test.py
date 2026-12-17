@@ -1108,7 +1108,6 @@ class DoctorChecksTest(unittest.TestCase):
                 cli._run_tamboui_tui(  # noqa: SLF001
                     project_dir=project_dir,
                     initial_mode="dev",
-                    control_panel=False,
                     report_dir=project_dir / "reports",
                     trace_delegation=False,
                     runner=lambda command_line, env: launched.append(command_line) or 0,
@@ -1138,7 +1137,6 @@ class DoctorChecksTest(unittest.TestCase):
                 code = cli._run_tamboui_tui(  # noqa: SLF001
                     project_dir=project_dir,
                     initial_mode="dev",
-                    control_panel=False,
                     report_dir=project_dir / "reports",
                     trace_delegation=False,
                     runner=lambda command_line, env: launched.append(command_line) or 0,

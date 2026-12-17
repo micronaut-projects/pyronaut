@@ -766,6 +766,9 @@ final class MavenClasspathResolver {
         return List.copyOf(runtime);
     }
 
+    /**
+     * The coordinates of the development runtime: the runtime's, with what pyronaut dev adds to it.
+     */
     private List<String> developmentRuntimeCoordinates(PyprojectModel model,
                                                        PyprojectModel.Dependencies dependencies,
                                                        Map<String, String> managedVersions) {
@@ -780,7 +783,7 @@ final class MavenClasspathResolver {
         }
         addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
         addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-        if (!model.pyronaut().controlPanelConfigured() || controlPanelEnabled(model)) {
+        if (controlPanelEnabled(model)) {
             runtime.add(controlPanelManagementCoordinate());
             runtime.add(controlPanelUiCoordinate());
         }
@@ -1056,10 +1059,13 @@ final class MavenClasspathResolver {
         return dependency.getGroup() + ":" + dependency.getArtifact();
     }
 
+    /**
+     * Whether the development runtime carries the Control Panel: unless the project turns it off.
+     */
     private static boolean controlPanelEnabled(PyprojectModel model) {
-        return model.pyronaut() != null
-            && model.pyronaut().controlPanel() != null
-            && Boolean.TRUE.equals(model.pyronaut().controlPanel().enabled());
+        return model.pyronaut() == null
+            || model.pyronaut().controlPanel() == null
+            || !Boolean.FALSE.equals(model.pyronaut().controlPanel().enabled());
     }
 
     private static boolean controlPanelProductionEnabled(PyprojectModel model) {

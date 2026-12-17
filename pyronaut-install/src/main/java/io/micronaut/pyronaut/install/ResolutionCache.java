@@ -33,7 +33,11 @@ import java.util.Objects;
  */
 final class ResolutionCache {
     private static final String HASH_FILE = "pyproject.sha256";
-    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-context-python-netty-test-resources-client-off-runtime-v7";
+    /**
+     * The opt-in to the Control Panel of a Maven or Gradle project, whose development classpath then carries it.
+     */
+    private static final String CONTROL_PANEL_ENABLED_ENV = "PYRONAUT_CONTROL_PANEL_ENABLED";
+    private static final String INSTALL_CACHE_VERSION = "problem-json-5.2-context-python-netty-test-resources-client-off-control-panel-default-runtime-v8";
 
     private ResolutionCache() {
     }
@@ -94,6 +98,18 @@ final class ResolutionCache {
      * installed by an earlier Pyronaut resolves again.
      */
     static String externalInstallHash(Path projectRoot, Path localRepositoryPath, String installCacheVersion) throws IOException {
+        return externalInstallHash(projectRoot, localRepositoryPath, installCacheVersion,
+            "true".equalsIgnoreCase(System.getenv(CONTROL_PANEL_ENABLED_ENV)));
+    }
+
+    /**
+     * The external install cache key, for a development classpath with or without the Control Panel a Maven or Gradle
+     * project opts into with {@value #CONTROL_PANEL_ENABLED_ENV}: turning it on or off resolves again.
+     */
+    static String externalInstallHash(Path projectRoot,
+                                      Path localRepositoryPath,
+                                      String installCacheVersion,
+                                      boolean controlPanel) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update("external-install-v5-sdk-versions".getBytes(StandardCharsets.UTF_8));
@@ -132,6 +148,8 @@ final class ResolutionCache {
             digest.update((byte) 0);
             digest.update("micronautControlPanelVersion=".getBytes(StandardCharsets.UTF_8));
             digest.update(PyronautManagedVersions.micronautControlPanelVersion().getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(("controlPanel=" + controlPanel).getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable", e);
