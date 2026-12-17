@@ -7049,6 +7049,40 @@ additional-test-resources = ["test-fixtures"]
             )
             self.assertEqual("5.3.2", cli._native_launcher_micronaut_core_version(str(launcher)))  # noqa: SLF001
 
+    def test_jvm_dev_delegate_adds_bundled_control_panel_when_an_option_overrides_the_configuration(self):
+        bundled = [
+            "/tools/lib/control-panel/micronaut-control-panel-ui-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-kafka-2.2.0.jar",
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            pyproject = project_dir / "pyproject.toml"
+            # install leaves the Control Panel out of the development runtime
+            pyproject.write_text(
+                pyproject.read_text(encoding="utf-8") + "\n[tool.pyronaut.control-panel]\nenabled = false\n",
+                encoding="utf-8",
+            )
+
+            def classpath(*extra: str) -> list[str]:
+                command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    ["--project-dir", str(project_dir), *extra],
+                    self._resolver(),
+                    debug_vm=False,
+                    env_overrides=None,
+                    java_home_provider=None,
+                )
+                return command_line[command_line.index("-cp") + 1].split(os.pathsep)
+
+            with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled):
+                requested = classpath("-Dmicronaut.control-panel.enabled=true")
+                disabled = classpath()
+
+        self.assertIn(bundled[0], requested)
+        # an optional panel only for a library the application uses
+        self.assertNotIn(bundled[1], requested)
+        self.assertFalse(any("micronaut-control-panel-" in entry for entry in disabled))
+
     def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)

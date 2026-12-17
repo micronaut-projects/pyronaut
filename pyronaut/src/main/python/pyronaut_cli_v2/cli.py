@@ -8185,6 +8185,8 @@ def _build_dev_delegate_invocation(
     runner_executable = resolver(runner_name)
     if runner_executable is not None:
         classpath = os.pathsep.join([classpath, *_delegate_lib_entries(runner_executable)])
+    if control_panel:
+        classpath = _with_bundled_control_panel(classpath, resolver)
     command_line[classpath_index] = classpath
     test_resources_client_classpath = _build_native_test_resources_client_classpath(project_dir, env_overrides)
     if test_resources_client_classpath:
@@ -8234,6 +8236,24 @@ def _build_dev_delegate_invocation(
             command_line.insert(command_line.index("-cp"), f"-javaagent:{agent}")
         command_line.insert(command_line.index("-cp"), f"-D{DEV_RELOAD_PROPERTY}=true")
     return command_line, env
+
+
+def _with_bundled_control_panel(classpath: str, resolver: Callable[[str], str | None]) -> str:
+    """
+    A JVM dev classpath with the Control Panel a launch turns on. Its modules
+    come from the development runtime the install resolved, unless the project
+    turned the Control Panel off there and an option turns it on for the
+    launch: then from those pyronaut-dev bundles, its optional panels only for
+    the libraries the application uses.
+    """
+    entries = [entry for entry in classpath.split(os.pathsep) if entry]
+    if any(_is_control_panel_artifact(Path(entry).name) for entry in entries):
+        return classpath
+    dev_executable = resolver(COMMAND_TO_EXECUTABLE["dev"])
+    if dev_executable is None:
+        return classpath
+    panels = _select_control_panel_entries(_direct_control_panel_classpath_entries(dev_executable), entries)
+    return os.pathsep.join([*entries, *panels])
 
 
 def _split_dev_delegate_options(args: Sequence[str]) -> tuple[list[str], list[str]]:
