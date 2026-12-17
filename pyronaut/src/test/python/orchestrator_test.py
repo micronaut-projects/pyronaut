@@ -7074,14 +7074,40 @@ additional-test-resources = ["test-fixtures"]
                 )
                 return command_line[command_line.index("-cp") + 1].split(os.pathsep)
 
-            with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled):
+            # only the runner supplies JDBC: no datasource panel
+            delegate_lib_entries = cli._delegate_lib_entries  # noqa: SLF001
+
+            def runner_libraries(executable, **kwargs):
+                if Path(executable).name.startswith("pyronaut-run"):
+                    return ["/tools/lib/micronaut-jdbc-7.0.0.jar"]
+                return delegate_lib_entries(executable, **kwargs)
+
+            bundled.append("/tools/lib/control-panel/micronaut-control-panel-datasource-2.2.0.jar")
+            with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled), \
+                    patch.object(cli, "_delegate_lib_entries", side_effect=runner_libraries):
                 requested = classpath("-Dmicronaut.control-panel.enabled=true")
                 disabled = classpath()
 
         self.assertIn(bundled[0], requested)
         # an optional panel only for a library the application uses
         self.assertNotIn(bundled[1], requested)
+        self.assertNotIn(bundled[2], requested)
         self.assertFalse(any("micronaut-control-panel-" in entry for entry in disabled))
+
+    def test_jvm_dev_control_panel_fills_in_missing_modules_from_the_project_classpath_only(self):
+        bundled = [
+            "/tools/lib/control-panel/micronaut-control-panel-core-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-ui-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-datasource-2.2.0.jar",
+        ]
+        project = ["/m2/micronaut-control-panel-core-2.1.0.jar", "/m2/micronaut-http-5.3.2.jar"]
+        with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled):
+            classpath = cli._with_bundled_control_panel(  # noqa: SLF001
+                os.pathsep.join(project), lambda name: "/tools/bin/pyronaut-dev"
+            ).split(os.pathsep)
+
+        # the project's own core keeps its version, and the UI it lacks is added
+        self.assertEqual([*project, bundled[1]], classpath)
 
     def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
