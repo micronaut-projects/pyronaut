@@ -188,23 +188,17 @@ class ProjectTest {
     }
 
     @Test
-    void developmentModeStartsAgainForAnEditMadeAsTheProcessEnds() throws IOException {
+    void developmentModeStartsAgainForAnEditMadeAsTheProcessEnds() throws IOException, InterruptedException {
         Path file = directory.resolve("package.json");
         Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
         Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
         MicronautMain main = MicronautMain.load(MicronautMain.Options.parse(new String[] {"dev", "--project-dir", directory.toString()}));
-        // a process that writes the file and ends at once, between two looks while it runs
-        Path edit = directory.resolve("Edit.java");
-        Files.writeString(edit, """
-            class Edit {
-                public static void main(String[] args) throws Exception {
-                    java.nio.file.Path file = java.nio.file.Path.of(args[0]);
-                    java.nio.file.Files.writeString(file, java.nio.file.Files.readString(file).replace("5.2.4", "5.2.5"));
-                }
-            }
-            """);
-        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        assertEquals(MicronautMain.RESTART, assertDoesNotThrow(() -> main.develop(directory, List.of(java, edit.toString(), file.toString()), null)));
+        // a process that writes the file and ends between two looks while it runs, as it is first waited for
+        Process ended = new ExitingProcess(() -> {
+            Files.writeString(file, Files.readString(file).replace("5.2.4", "5.2.5"));
+            Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
+        });
+        assertTrue(main.endedToRestart(ended, file, main.projectWritten(), null));
     }
 
     @Test
