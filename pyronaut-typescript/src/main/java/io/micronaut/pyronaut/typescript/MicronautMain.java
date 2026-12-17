@@ -83,6 +83,8 @@ public final class MicronautMain {
 
     // what is kept of what a tool says, which is told as it is said in any case
     static final int MAX_HEARD_LINES = 10_000;
+    // not a status of a process: the project file changed under a running launcher
+    static final int RESTART = -2;
     private static final String NODE_MODULES = "node_modules";
     private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String LOCK_FILE = "micronaut.lock";
@@ -93,8 +95,6 @@ public final class MicronautMain {
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
-    // not a status of a process: the project file changed under a running launcher
-    private static final int RESTART = -2;
     // nor this: a library the project depends on was compiled again under a running launcher
     private static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
@@ -2407,12 +2407,17 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(Path directory, List<String> command, Step whileRunning) throws IOException, InterruptedException {
+    int develop(Path directory, List<String> command, Step whileRunning) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         // the file as it was read: one written since, while the dependencies were resolved, is no file the
         // process starts with
         long written = projectWritten;
         while (true) {
+            // seen before a process starts, which may end before the file is looked at while it runs
+            if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written && restartFor()) {
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                return RESTART;
+            }
             // the sources of the libraries that are projects beside this one: the launcher watches the project's own
             String libraryFiles = libraries().written();
             trace(command);
