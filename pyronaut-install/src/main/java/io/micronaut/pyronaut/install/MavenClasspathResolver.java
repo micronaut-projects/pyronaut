@@ -729,25 +729,34 @@ final class MavenClasspathResolver {
             return List.copyOf(runtime);
         }
         if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
-            LinkedHashSet<String> runtime = inheritRuntime(model, dependencies, dependencies.developmentRuntime(), managedVersions);
-            addTestResourcesClient(runtime, model, managedVersions);
-            addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
-            if (isMacOs()) {
-                addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
-            }
-            addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
-            addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-            if (!model.pyronaut().controlPanelConfigured() || controlPanelEnabled(model)) {
-                runtime.add(controlPanelManagementCoordinate());
-                runtime.add(controlPanelUiCoordinate());
-            }
-            return List.copyOf(runtime);
+            return developmentRuntimeCoordinates(model, dependencies, managedVersions);
         }
         LinkedHashSet<String> merged = inheritRuntime(model, dependencies, dependencies.test(), managedVersions);
         addTestResourcesClient(merged, model, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
         return List.copyOf(merged);
+    }
+
+    /**
+     * The coordinates of the development runtime: the runtime's, with what pyronaut dev adds to it.
+     */
+    private List<String> developmentRuntimeCoordinates(PyprojectModel model,
+                                                       PyprojectModel.Dependencies dependencies,
+                                                       Map<String, String> managedVersions) {
+        LinkedHashSet<String> runtime = inheritRuntime(model, dependencies, dependencies.developmentRuntime(), managedVersions);
+        addTestResourcesClient(runtime, model, managedVersions);
+        addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
+        if (isMacOs()) {
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
+        }
+        addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
+        addDefaultCacheImplementationIfMissing(runtime, managedVersions);
+        if (controlPanelEnabled(model)) {
+            runtime.add(controlPanelManagementCoordinate());
+            runtime.add(controlPanelUiCoordinate());
+        }
+        return List.copyOf(runtime);
     }
 
     /**
@@ -1021,10 +1030,13 @@ final class MavenClasspathResolver {
         return dependency.getGroup() + ":" + dependency.getArtifact();
     }
 
+    /**
+     * Whether the development runtime carries the Control Panel: unless the project turns it off.
+     */
     private static boolean controlPanelEnabled(PyprojectModel model) {
-        return model.pyronaut() != null
-            && model.pyronaut().controlPanel() != null
-            && Boolean.TRUE.equals(model.pyronaut().controlPanel().enabled());
+        return model.pyronaut() == null
+            || model.pyronaut().controlPanel() == null
+            || !Boolean.FALSE.equals(model.pyronaut().controlPanel().enabled());
     }
 
     private static boolean controlPanelProductionEnabled(PyprojectModel model) {

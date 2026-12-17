@@ -57,6 +57,38 @@ class PyronautDelegatingTuiCommandTest {
     }
 
     @Test
+    void buildDirectSourceRunCommandLeavesControlPanelOffWhenTheProjectTurnsItOff() throws Exception {
+        Path project = tempDir.resolve("direct-control-panel-disabled");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "direct-control-panel-disabled"
+
+            [tool.pyronaut.control-panel]
+            enabled = false
+            """, StandardCharsets.UTF_8);
+        Path source = project.resolve("App.java");
+        Files.writeString(source, "class App {}\n", StandardCharsets.UTF_8);
+
+        PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
+        setField(command, "directDevExecutable", tempDir.resolve("pyronaut-dev"));
+        setField(command, "directArgs", List.of(source.toString()));
+        setField(command, "projectDir", project);
+
+        @SuppressWarnings("unchecked")
+        List<String> commandLine = (List<String>) invoke(
+            command,
+            "buildDirectSourceCommand",
+            new Class<?>[]{Mode.class, Path.class},
+            Mode.RUN,
+            null
+        );
+
+        assertTrue(commandLine.contains("-Dmicronaut.control-panel.enabled=false"));
+        assertTrue(commandLine.stream().noneMatch(arg -> arg.startsWith("-Dmicronaut.control-panel.path=")));
+    }
+
+    @Test
     void startProcessUsesOrchestratorSelectedJavaHome() throws Exception {
         Path project = tempDir.resolve("java-home");
         Files.createDirectories(project);
@@ -647,6 +679,52 @@ class PyronautDelegatingTuiCommandTest {
         assertTrue(classpath.contains(project.resolve("__pyronaut__/classes").toAbsolutePath().normalize().toString()));
         // run never loads the Test Resources client, which serves the server a dev or test session owns
         assertTrue(commandLine.stream().noneMatch(arg -> arg.startsWith("-Dpyronaut.dev.test.resources.client.classpath=")), commandLine::toString);
+        // nothing guards the Control Panel of a TUI launch, so it runs only when the project turns it on
+        assertTrue(commandLine.contains("-Dmicronaut.control-panel.enabled=false"), commandLine::toString);
+        assertTrue(commandLine.indexOf("-Dmicronaut.control-panel.enabled=false") < commandLine.indexOf("run"));
+    }
+
+    @Test
+    void buildManagedNativeRunCommandRunsControlPanelAtTheConfiguredPathWhenTurnedOn() throws Exception {
+        Path project = tempDir.resolve("managed-run-native-control-panel");
+        Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "managed-run-native-control-panel"
+
+            [tool.pyronaut.control-panel]
+            enabled = true
+            path = "/panel"
+            """, StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("__pyronaut__/resolved-development-runtime-dependencies"), "", StandardCharsets.UTF_8);
+        Path nativeExecutable = tempDir.resolve("tool/pyronaut-dev-control-panel/native/pyronaut-dev");
+        Files.createDirectories(nativeExecutable.getParent());
+        Files.writeString(nativeExecutable, "#!/bin/sh\n", StandardCharsets.UTF_8);
+        nativeExecutable.toFile().setExecutable(true);
+
+        PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
+        setField(command, "nativeDevExecutable", nativeExecutable);
+        setField(command, "nativeCommands", Set.of("run"));
+
+        Object target = enumConstant(command, "ManagedCommandTarget", "RUN");
+        Object managedCommand = invoke(
+            command,
+            "buildManagedCommand",
+            new Class<?>[]{Path.class, target.getClass()},
+            project,
+            target
+        );
+        @SuppressWarnings("unchecked")
+        List<String> commandLine = (List<String>) invoke(managedCommand, "command", new Class<?>[]{});
+
+        int run = commandLine.indexOf("run");
+        for (String property : List.of(
+            "-Dmicronaut.control-panel.enabled=true",
+            "-Dmicronaut.control-panel.path=/panel",
+            "-Dmicronaut.control-panel.security.access=ANONYMOUS")) {
+            assertTrue(commandLine.contains(property), commandLine::toString);
+            assertTrue(commandLine.indexOf(property) < run, commandLine::toString);
+        }
     }
 
     @Test
