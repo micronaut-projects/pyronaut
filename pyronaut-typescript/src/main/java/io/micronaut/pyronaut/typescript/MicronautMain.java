@@ -87,6 +87,8 @@ import java.util.zip.ZipFile;
  */
 public final class MicronautMain {
 
+    // what is kept of what a tool says, which is told as it is said in any case
+    static final int MAX_HEARD_LINES = 10_000;
     private static final String NODE_MODULES = "node_modules";
     private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String LOCK_FILE = "micronaut.lock";
@@ -95,8 +97,6 @@ public final class MicronautMain {
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     // the start of an error of the sources, as the compile tool reports one
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
-    // what is kept of what a tool says, which is told as it is said in any case
-    private static final int MAX_HEARD_LINES = 10_000;
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
@@ -194,20 +194,44 @@ public final class MicronautMain {
     private final Options options;
     // whether the project is compiled for another that depends on it, which has compiled what this one depends on
     private final boolean forAnother;
+    // when the project file was written as it was read: development mode starts again for an edit after it
+    private final long projectWritten;
     private Jdk jdk;
     private Libraries libraries;
     // whether the last compilation that failed reported errors of the sources and nothing else
     private boolean compiledWithSourceErrors;
 
-    private MicronautMain(Project project, Options options) {
-        this(project, options, false);
+    private MicronautMain(Project project, Options options, long projectWritten) {
+        this(project, options, projectWritten, false);
     }
 
-    private MicronautMain(Project project, Options options, boolean forAnother) {
+    private MicronautMain(Project project, Options options, long projectWritten, boolean forAnother) {
         this.project = project;
         this.options = options;
+        this.projectWritten = projectWritten;
         this.forAnother = forAnother;
     }
+
+    /**
+     * @param options the options of the command
+     * @return the command of the project as its file is now. The time the file was written is taken before it is
+     *     read, so that an edit while it is read and its dependencies resolved is one development mode starts again
+     *     for.
+     * @throws IOException if the project cannot be read
+     */
+    static MicronautMain load(Options options) throws IOException {
+        Path file = options.projectDirectory().resolve(Project.FILE_NAME);
+        long written = Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1;
+        return new MicronautMain(Project.load(options.projectDirectory()), options, written);
+    }
+
+    /**
+     * @return when the project file was written as it was read
+     */
+    long projectWritten() {
+        return projectWritten;
+    }
+
 
     // The libraries of Micronaut among the npm packages of the project, read once for a run of the command
     private Libraries libraries() throws IOException {
@@ -225,7 +249,7 @@ public final class MicronautMain {
                 continue;
             }
             long started = System.nanoTime();
-            MicronautMain compiled = new MicronautMain(library.project(), options, true);
+            MicronautMain compiled = new MicronautMain(library.project(), options, -1, true);
             int status = compiled.sync(false);
             if (status == 0) {
                 status = compiled.compile("main", library.project().sources(), compiled.classpath(RUNTIME), true);
@@ -272,7 +296,7 @@ public final class MicronautMain {
             return 0;
         }
         try {
-            MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
+            MicronautMain main = load(options);
             return switch (options.command()) {
                 case "sync" -> main.sync(true);
                 case BUILD -> main.build();
@@ -312,7 +336,7 @@ public final class MicronautMain {
     private static int again(int ended, Options options, boolean dev) throws IOException, InterruptedException {
         int status = ended;
         while (status == RESTART || status == RELAUNCH) {
-            MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
+            MicronautMain main = load(options);
             status = dev ? main.dev(status == RESTART) : main.test(status == RESTART);
         }
         return status;
@@ -2307,12 +2331,30 @@ public final class MicronautMain {
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
         for (String line : said) {
-            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+            if (toolFailure(line)) {
                 return false;
             }
             diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
         }
         return diagnosed;
+    }
+
+    // Whether a line the compile tool wrote says the tool itself failed: it ended with an exception, or did not start
+    private static boolean toolFailure(String line) {
+        return line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError");
+    }
+
+    /**
+     * Keeps a line the compile tool wrote, as many as are kept: past them, one that says the tool failed is kept
+     * still, as what tells the failure apart.
+     *
+     * @param said what was kept
+     * @param line the line
+     */
+    static void hear(List<String> said, String line) {
+        if (said.size() < MAX_HEARD_LINES || said.size() == MAX_HEARD_LINES && toolFailure(line)) {
+            said.add(line);
+        }
     }
 
     // Runs a command as execute does, its error stream copied to the command's and kept, a line each
@@ -2324,9 +2366,7 @@ public final class MicronautMain {
             String line;
             while ((line = err.readLine()) != null) {
                 System.err.println(line);
-                if (said.size() < MAX_HEARD_LINES) {
-                    said.add(line);
-                }
+                hear(said, line);
             }
             return process.waitFor();
         } finally {
@@ -3077,8 +3117,10 @@ public final class MicronautMain {
         // what the sources are compiled with of the configuration, options of the processors in no reload: those the
         // manifest was written with, for every start of the launcher, which compiles with them
         Watched watched = new Watched(snapshot.written(), snapshot.processorOptions());
+        // the file as it was read: one written since, while the dependencies were resolved, is no file the
+        // process starts with; the watch of the launcher moves it on for what it saw
+        watched.projectWritten = projectWritten;
         while (true) {
-            watched.projectWritten = Files.getLastModifiedTime(projectFile).toMillis();
             // the sources of the libraries that are projects beside this one: the launcher watches the project's own
             watched.libraryFiles = libraries().written();
             // an edit since the options were read switches others on before the launcher starts
