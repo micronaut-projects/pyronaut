@@ -106,6 +106,16 @@ class MicronautMainTest {
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
             "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Error: Could not find or load main class io.micronaut.typescript.tool.TypeScriptCompile")));
+
+        // a failure of the tool after as many errors of the sources as are kept is kept still
+        List<String> said = new java.util.ArrayList<>();
+        for (int i = 0; i < TypeScriptCompiler.MAX_HEARD_LINES + 5; i++) {
+            TypeScriptCompiler.hear(said, "src/app/books.ts(" + i + ",5): error TS2304: Cannot find name 'shelf'.");
+        }
+        TypeScriptCompiler.hear(said, "Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space");
+        TypeScriptCompiler.hear(said, "src/app/books.ts(1,1): error TS2304: Cannot find name 'late'.");
+        assertEquals(TypeScriptCompiler.MAX_HEARD_LINES + 1, said.size());
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(said));
     }
 
     @Test

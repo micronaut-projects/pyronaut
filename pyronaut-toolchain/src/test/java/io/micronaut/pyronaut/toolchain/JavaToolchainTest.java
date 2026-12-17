@@ -21,11 +21,15 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -515,6 +519,25 @@ class JavaToolchainTest {
         assertEquals(java.net.Proxy.NO_PROXY, each.select(URI.create("https://mirror.internal.example/jdk.tar.gz")).get(0));
         assertEquals(3128, ((InetSocketAddress) each.select(download).get(0).address()).getPort());
         assertEquals(3128, ((InetSocketAddress) each.select(URI.create("https://other.example/jdk.tar.gz.sha256")).get(0).address()).getPort());
+    }
+
+    @Test
+    void aReadThatEndsAsItIsGivenUpLeavesWhoCalledUninterrupted() throws IOException {
+        InputStream body = new ByteArrayInputStream(new byte[0]);
+        @SuppressWarnings("unchecked")
+        HttpResponse<InputStream> response = (HttpResponse<InputStream>) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {HttpResponse.class}, (proxy, method, arguments) -> method.getName().equals("body") ? body : null);
+        JavaToolchain toolchain = new JavaToolchain(name -> null, directory.resolve("sdks"), line -> { }).givingUpAfter(Duration.ofMillis(40));
+        // a read that is busy past the time given, with nothing the interrupt of the watch stops, ends as it is given up
+        String read = toolchain.readGivingUp(response, URI.create("https://example.com/jdk.tar.gz"), (in, progressed) -> {
+            long until = System.nanoTime() + 400_000_000L;
+            while (System.nanoTime() < until) {
+                Thread.onSpinWait();
+            }
+            return "read";
+        });
+        assertEquals("read", read);
+        assertFalse(Thread.interrupted());
     }
 
     @Test

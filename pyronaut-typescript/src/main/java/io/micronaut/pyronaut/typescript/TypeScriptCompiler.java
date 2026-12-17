@@ -33,13 +33,13 @@ import java.util.regex.Pattern;
  */
 final class TypeScriptCompiler {
 
+    // how much of what the compile tool says is kept to tell what failed
+    static final int MAX_HEARD_LINES = 10_000;
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
 
     // what the compile tool reports of a source: src/app/books.ts(3,5): of the TypeScript compiler, error: of the Java
     // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
-    // how much of what the compile tool says is kept to tell what failed
-    private static final int MAX_HEARD_LINES = 10_000;
 
     private TypeScriptCompiler() {
     }
@@ -54,12 +54,30 @@ final class TypeScriptCompiler {
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
         for (String line : said) {
-            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+            if (toolFailure(line)) {
                 return false;
             }
             diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
         }
         return diagnosed;
+    }
+
+    // Whether a line the compile tool wrote says the tool itself failed: it ended with an exception, or did not start
+    private static boolean toolFailure(String line) {
+        return line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError");
+    }
+
+    /**
+     * Keeps a line the compile tool wrote, as many as are kept: past them, one that says the tool failed is kept
+     * still, as what tells the failure apart.
+     *
+     * @param said what was kept
+     * @param line the line
+     */
+    static void hear(List<String> said, String line) {
+        if (said.size() < MAX_HEARD_LINES || said.size() == MAX_HEARD_LINES && toolFailure(line)) {
+            said.add(line);
+        }
     }
 
     // Runs the compile tool as a command is run, its error stream copied to the command's and kept, a line each
@@ -73,9 +91,7 @@ final class TypeScriptCompiler {
             String line;
             while ((line = err.readLine()) != null) {
                 System.err.println(line);
-                if (said.size() < MAX_HEARD_LINES) {
-                    said.add(line);
-                }
+                hear(said, line);
             }
         } catch (IOException | RuntimeException e) {
             child.stop();
