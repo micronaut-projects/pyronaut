@@ -127,6 +127,7 @@ public final class MicronautMain {
     private static final String ERROR_PREFIX = "micronaut: ";
     private static final String TRACE_ENV = "MICRONAUT_TRACE";
     private static final String LOG_PREFIX = "[micronaut] ";
+    private static final String RESTARTING = " changed: resolving the dependencies and starting again";
     private static final String CHILD_THREAD = "micronaut-child";
     private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
     private static final String VITEST = "vitest";
@@ -3122,7 +3123,7 @@ public final class MicronautMain {
         while (true) {
             // seen before a process starts, which may end before the file is looked at while it runs
             if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != watched.projectWritten && restartFor()) {
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 return RESTART;
             }
             // the sources of the libraries that are projects beside this one: the launcher watches the project's own
@@ -3201,7 +3202,7 @@ public final class MicronautMain {
             boolean edited = now != watched.projectWritten;
             watched.projectWritten = now;
             if (edited && restartFor()) {
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 stop(process);
                 return Ended.RESTART;
             }
@@ -3211,7 +3212,7 @@ public final class MicronautMain {
         boolean edited = last != watched.projectWritten;
         watched.projectWritten = last;
         if (edited && restartFor()) {
-            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
             return Ended.RESTART;
         }
         return Ended.EXITED;
