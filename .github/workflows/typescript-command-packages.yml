@@ -88,6 +88,43 @@ jobs:
           fi
           ./gradlew :micronaut-pyronaut-typescript:npmPack "-Pnpm.platform=${PLATFORM}" ${versioned[@]+"${versioned[@]}"} --no-daemon
           ls -l pyronaut-typescript/build/npm-dist
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      # the archives of this runner, served by a local npm registry and installed as a developer gets them, so that
+      # no archive whose executable does not start on its platform is uploaded
+      - name: Run the packed command
+        shell: bash
+        env:
+          REGISTRY: http://127.0.0.1:4873
+        run: |
+          set -euo pipefail
+          dist="${PWD}/pyronaut-typescript/build/npm-dist"
+          node pyronaut-typescript/src/npm/registry.mjs "${dist}" 4873 127.0.0.1 > "${RUNNER_TEMP}/registry.log" 2>&1 &
+          REG_PID=$!
+          trap 'kill "${REG_PID}" 2>/dev/null || true' EXIT
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -sf "${REGISTRY}/@micronaut-projects/cli" > /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${ready}" != "true" ]]; then
+            echo "::error::Local npm registry did not become ready"
+            cat "${RUNNER_TEMP}/registry.log" || true
+            exit 1
+          fi
+          archive="$(basename "$(ls "${dist}"/micronaut-projects-cli-[0-9]*.tgz)")"
+          version="${archive#micronaut-projects-cli-}"
+          version="${version%.tgz}"
+          mkdir -p "${RUNNER_TEMP}/command"
+          cd "${RUNNER_TEMP}/command"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "--registry=${REGISTRY}" "@micronaut-projects/cli@${version}"
+          npx micronaut --version
       - name: Upload the platform archive
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
