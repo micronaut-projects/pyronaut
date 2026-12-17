@@ -235,8 +235,9 @@ public final class ProjectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_CONTROL_PANEL_ENABLED = bool(
         "tool.pyronaut.control-panel.enabled",
-        "Whether development control panel support is enabled.",
-        Boolean.FALSE,
+        "Whether pyronaut dev runs the development Control Panel. Unset, it runs when dev mode reloads in process, "
+            + "whose access token guards the development pages.",
+        null,
         List.of(),
         List.of("tool.pyronaut.controlPanel.enabled")
     );
