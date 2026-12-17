@@ -808,7 +808,7 @@ public final class MicronautMain {
     }
 
     // Waits for the process to end, and ends it where the project file is written again while it runs: whether it
-    // was ended so
+    // was ended so, or the file was written by the time it ended
     private static boolean endedToRestart(Process process, Path projectFile, long written)
             throws IOException, InterruptedException {
         boolean changed = false;
@@ -819,6 +819,11 @@ public final class MicronautMain {
                 process.destroy();
                 process.waitFor();
             }
+        }
+        // a file written as the process ended, after the last look while it ran
+        if (!changed && changedSince(projectFile, written)) {
+            changed = true;
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
         }
         return changed;
     }
