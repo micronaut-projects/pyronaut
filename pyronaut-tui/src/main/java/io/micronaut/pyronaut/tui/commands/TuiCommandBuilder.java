@@ -51,6 +51,8 @@ final class TuiCommandBuilder {
     private static final String CONTROL_PANEL_ENABLED_PROPERTY = "micronaut.control-panel.enabled";
     private static final String CONTROL_PANEL_PATH_PROPERTY = "micronaut.control-panel.path";
     private static final String CONTROL_PANEL_SECURITY_ACCESS_PROPERTY = "micronaut.control-panel.security.access";
+    private static final String CONTROL_PANEL_ENABLED_ENV = "PYRONAUT_CONTROL_PANEL_ENABLED";
+    private static final String DEFAULT_CONTROL_PANEL_PATH = "/control-panel";
     private static final String MICRONAUT_ENVIRONMENTS_PROPERTY = "micronaut.environments";
     private static final String MICRONAUT_ENVIRONMENTS_ENV = "MICRONAUT_ENVIRONMENTS";
     private static final String DEVELOPMENT_ENVIRONMENT = "dev";
@@ -74,7 +76,7 @@ final class TuiCommandBuilder {
                                                 Path directDevExecutable,
                                                 String javaHome,
                                                 String toolchainType,
-                                                boolean controlPanel,
+                                                ControlPanelSettings controlPanel,
                                                 List<String> directArgs) {
         List<String> command = new ArrayList<>();
         command.add(directDevExecutable.toString());
@@ -91,13 +93,8 @@ final class TuiCommandBuilder {
         if (directArgs.stream().noneMatch(value -> value.startsWith("-Dmicronaut.environments="))) {
             command.add("-Dmicronaut.environments=" + (mode == Mode.RUN ? "dev" : "test"));
         }
-        if (mode == Mode.RUN && !controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=false");
-        }
-        if (controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=true");
-            command.add("-Dmicronaut.control-panel.path=/control-panel");
-            command.add("-Dmicronaut.control-panel.security.access=ANONYMOUS");
+        if (mode == Mode.RUN) {
+            command.addAll(controlPanelJvmArgs(controlPanel));
         }
         if (mode == Mode.TEST) {
             command.add("test");
@@ -141,21 +138,22 @@ final class TuiCommandBuilder {
                                                 Path nativeDevExecutable,
                                                 Set<String> nativeCommands,
                                                 String javaHome,
-                                                boolean controlPanelFlag,
                                                 ProjectModelReader modelReader,
                                                 Consumer<String> logger,
                                                 Optional<TuiTestResourcesMonitor.Connection> connection) throws IOException {
         if (nativeDevExecutable != null && nativeCommands.contains("run")) {
-            return new ManagedCommand(
-                buildNativeDevCommand(project, "run", List.of(PROJECT_DIR_OPTION, project.toString()), connection, nativeDevExecutable),
-                null
+            List<String> command = new ArrayList<>(
+                buildNativeDevCommand(project, "run", List.of(PROJECT_DIR_OPTION, project.toString()), connection, nativeDevExecutable)
             );
+            // the Control Panel setting first, as the native launch reads its properties ahead of the command
+            command.addAll(1, controlPanelJvmArgs(controlPanelSettings(project, modelReader, logger)));
+            return new ManagedCommand(command, null);
         }
         int managementPort = findAvailablePort();
         String managementServerUri = "http://127.0.0.1:" + managementPort;
         List<String> jvmArgs = new ArrayList<>(DEV_MANAGEMENT_JVM_FLAGS);
         jvmArgs.add("-Dendpoints.all.port=" + managementPort);
-        addDevelopmentControlPanelJvmArgs(project, controlPanelFlag, modelReader, logger, jvmArgs);
+        addDevelopmentControlPanelJvmArgs(project, modelReader, logger, jvmArgs);
         return new ManagedCommand(
             buildJavaDelegateCommand(
                 javaHome,
@@ -191,30 +189,46 @@ final class TuiCommandBuilder {
         return List.of(testExecutable.toString(), PROJECT_DIR_OPTION, project.toString());
     }
 
+    /**
+     * The properties of a launch's Control Panel setting.
+     */
+    static List<String> controlPanelJvmArgs(ControlPanelSettings settings) {
+        if (!settings.enabled()) {
+            return List.of("-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=false");
+        }
+        return List.of(
+            "-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=true",
+            "-D" + CONTROL_PANEL_PATH_PROPERTY + "=" + settings.path(),
+            "-D" + CONTROL_PANEL_SECURITY_ACCESS_PROPERTY + "=ANONYMOUS"
+        );
+    }
+
+    /**
+     * Whether the TUI's launches run the development Control Panel. They do not run the development runtime whose
+     * access token guards the development pages, so the Control Panel, with anonymous access, runs only when turned
+     * on: by {@code PYRONAUT_CONTROL_PANEL_ENABLED}, or else by {@code enabled = true} under
+     * {@code [tool.pyronaut.control-panel]}. A configuration that cannot be read leaves it off.
+     */
     static ControlPanelSettings controlPanelSettings(Path project,
-                                                     boolean controlPanelFlag,
                                                      ProjectModelReader modelReader,
                                                      Consumer<String> logger) {
-        if (controlPanelFlag) {
-            return new ControlPanelSettings(true, "/control-panel");
-        }
-        if (project == null) {
-            return ControlPanelSettings.disabled();
-        }
-        try {
-            ProjectModel model = modelReader.readProjectDirectory(project);
-            if (model.settings() == null || model.settings().controlPanel() == null) {
+        String environment = System.getenv(CONTROL_PANEL_ENABLED_ENV);
+        Boolean enabled = environment == null || environment.isBlank() ? null : Boolean.valueOf(environment.strip());
+        String path = DEFAULT_CONTROL_PANEL_PATH;
+        if (project != null && Files.isRegularFile(project.resolve("pyproject.toml"))) {
+            try {
+                ProjectModel model = modelReader.readProjectDirectory(project);
+                ProjectModel.ControlPanel panel = model.settings() == null ? null : model.settings().controlPanel();
+                if (panel != null) {
+                    enabled = enabled == null ? panel.enabled() : enabled;
+                    path = panel.path();
+                }
+            } catch (Exception e) {
+                logger.accept("[control-panel] failed reading configuration: " + e.getMessage());
                 return ControlPanelSettings.disabled();
             }
-            ProjectModel.ControlPanel panel = model.settings().controlPanel();
-            if (!Boolean.TRUE.equals(panel.enabled())) {
-                return ControlPanelSettings.disabled();
-            }
-            return new ControlPanelSettings(true, panel.path());
-        } catch (Exception e) {
-            logger.accept("[control-panel] failed reading configuration: " + e.getMessage());
-            return ControlPanelSettings.disabled();
         }
+        return Boolean.TRUE.equals(enabled) ? new ControlPanelSettings(true, path) : ControlPanelSettings.disabled();
     }
 
     static String resolveJavaExecutable(String configuredJavaHome) {
@@ -283,11 +297,10 @@ final class TuiCommandBuilder {
     }
 
     private static void addDevelopmentControlPanelJvmArgs(Path project,
-                                                          boolean controlPanelFlag,
                                                           ProjectModelReader modelReader,
                                                           Consumer<String> logger,
                                                           List<String> jvmArgs) {
-        ControlPanelSettings settings = controlPanelSettings(project, controlPanelFlag, modelReader, logger);
+        ControlPanelSettings settings = controlPanelSettings(project, modelReader, logger);
         if (!settings.enabled()) {
             return;
         }
@@ -596,7 +609,7 @@ final class TuiCommandBuilder {
 
     record ControlPanelSettings(boolean enabled, String path) {
         static ControlPanelSettings disabled() {
-            return new ControlPanelSettings(false, "/control-panel");
+            return new ControlPanelSettings(false, DEFAULT_CONTROL_PANEL_PATH);
         }
     }
 }

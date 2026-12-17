@@ -101,7 +101,7 @@ dependencies {
 
     implementation(mnPicocli.picocli)
 
-    // Bundled only for --control-panel direct development launches. These
+    // Bundled for the Control Panel of direct development launches. These
     // artifacts are intentionally outside the normal launcher runtime graph.
     "controlPanelRuntime"("io.micronaut.controlpanel:micronaut-control-panel-core:${libs.versions.micronaut.control.panel.get()}") {
         exclude(group = "io.projectreactor", module = "reactor-core")
@@ -138,7 +138,7 @@ dependencies {
         exclude(group = "io.micronaut", module = "micronaut-management")
         exclude(group = "io.micronaut.reactor", module = "micronaut-reactor")
     }
-    // Optional panels added to a --control-panel launch only when the
+    // Optional panels added to a Control Panel launch only when the
     // application depends on the library they inspect (see
     // ControlPanelFeature). Their remaining runtime dependencies are part of
     // pyronaut-dev's own runtime, so bundle the panel modules only.
@@ -220,7 +220,7 @@ configurations.named("runtimeClasspath") {
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-control-panel")
     // Control Panel is an optional development distribution.  It must not be
     // part of pyronaut-dev's native image runtime graph; the jars are bundled
-    // separately and added only for an explicit --control-panel launch.
+    // separately and added only to a launch that runs the Control Panel.
     exclude(group = "io.micronaut.controlpanel")
 }
 
