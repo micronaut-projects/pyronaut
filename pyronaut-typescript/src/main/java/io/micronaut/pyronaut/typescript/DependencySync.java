@@ -32,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -69,7 +70,8 @@ final class DependencySync {
     // are said, and leave what the editor reads written
     private static int compileDeclarations(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
         List<Path> runtimeClasspath = classpath(project, libraries, RUNTIME);
-        int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true);
+        AtomicBoolean sourceErrors = new AtomicBoolean();
+        int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true, sourceErrors);
         if (compiled == 0 && Files.isDirectory(project.tests())) {
             if (NodeModules.resolvePackage(project.directory(), "vitest") == null) {
                 System.err.println(JvmCommand.LOG_PREFIX + "The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of "
@@ -81,7 +83,9 @@ final class DependencySync {
             }
         }
         EditorConfiguration.write(project, runtimeClasspath);
-        if (compiled != 0 && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
+        // what does not compile is the sources' only where the compiler said so of them: a compiler that failed of
+        // itself, or could not start, wrote no declarations, and those of an earlier run would stand for them
+        if (compiled != 0 && sourceErrors.get() && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
             System.err.println(JvmCommand.LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
             return 0;
         }

@@ -390,7 +390,8 @@ final class ToolClasspathInstaller {
             return false;
         }
         try {
-            Process process = new ProcessBuilder(windowsCommandProcessor(), "/c", "mklink", "/J", link.toString(), target.toString())
+            // /d: no AutoRun command of the registry runs first, which could say something, change what is run, or fail
+            Process process = new ProcessBuilder(windowsCommandProcessor(), "/d", "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true)
                 .start();
             try (InputStream in = process.getInputStream()) {
@@ -449,6 +450,19 @@ final class ToolClasspathInstaller {
             throw e;
         }
         deleteDirectory(backup);
+    }
+
+    /**
+     * @param path a directory
+     * @return whether it is a link or, on Windows, a junction, which Java reads as a directory: either leads elsewhere
+     * @throws IOException if where it leads cannot be read
+     */
+    static boolean isLinkOrJunction(Path path) throws IOException {
+        if (Files.isSymbolicLink(path)) {
+            return true;
+        }
+        Path parent = path.toAbsolutePath().getParent();
+        return parent != null && !path.toRealPath().equals(parent.toRealPath().resolve(path.getFileName()));
     }
 
     static boolean isWindows() {
@@ -638,8 +652,19 @@ final class ToolClasspathInstaller {
         }
     }
 
-    private static void deleteDirectory(Path directory) throws IOException {
+    // Deletes a directory and what is in it, and of a link or a junction in it only the link: on Windows `current` is a
+    // junction to a layout, which a walk would otherwise enter, deleting the layout it leads to
+    static void deleteDirectory(Path directory) throws IOException {
         Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                if (!dir.equals(directory) && isLinkOrJunction(dir)) {
+                    Files.delete(dir);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 Files.deleteIfExists(file);

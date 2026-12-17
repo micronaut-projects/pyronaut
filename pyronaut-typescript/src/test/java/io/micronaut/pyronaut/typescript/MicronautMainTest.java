@@ -85,6 +85,27 @@ class MicronautMainTest {
         Files.writeString(tests.resolve("second.test.ts"), "import dayjs from 'dayjs';\n");
 
         assertNotEquals(before, DevAndTestRunner.sourcesState(java.util.Set.of(tests)));
+
+        // an edit of a file older than another, whose time is ahead of the clock, is a change as well
+        Path ahead = tests.resolve("second.test.ts");
+        Files.setLastModifiedTime(ahead, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 86_400_000L));
+        Path first = tests.resolve("first.test.ts");
+        Files.setLastModifiedTime(first, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 60_000L));
+        long edited = DevAndTestRunner.sourcesState(java.util.Set.of(tests));
+        Files.writeString(first, "import { expect } from 'vitest';\nimport kit from 'test-kit';\n");
+        assertNotEquals(edited, DevAndTestRunner.sourcesState(java.util.Set.of(tests)));
+        assertEquals(DevAndTestRunner.sourcesState(java.util.Set.of(tests)), DevAndTestRunner.sourcesState(java.util.Set.of(tests)));
+    }
+
+    @Test
+    void aCompilationThatFailedOfItselfReportedNoErrorOfTheSources() {
+        assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
+        assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("error: The bean has no constructor")));
+        assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of()));
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
+            "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Error: Could not find or load main class io.micronaut.typescript.tool.TypeScriptCompile")));
     }
 
     @Test
