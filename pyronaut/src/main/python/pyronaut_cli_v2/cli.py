@@ -144,6 +144,15 @@ _SHORT_LIVED_JVM_FLAGS = (
 )
 _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
 DEBUG_PYTHON_FLAG = "--debug-python"
+# pyronaut dev runs the Control Panel by default, as the access token of the launch guards it: the flag that enabled it
+# is gone
+REMOVED_CONTROL_PANEL_FLAG = "--control-panel"
+REMOVED_CONTROL_PANEL_MESSAGE = (
+    f"{REMOVED_CONTROL_PANEL_FLAG} was removed: pyronaut dev runs the Control Panel by default. "
+    "To turn it off, set enabled = false under [tool.pyronaut.control-panel] in pyproject.toml"
+)
+CONTROL_PANEL_ENABLED_PROPERTY = "micronaut.control-panel.enabled"
+DEFAULT_CONTROL_PANEL_PATH = "/control-panel"
 # The port of GraalPy's Debug Adapter Protocol server, as in the GraalVM documentation.
 DEFAULT_DEBUG_PYTHON_PORT = 4711
 # Names the project's Python modules after their files on disk.
@@ -482,6 +491,8 @@ def run(
                 f"{DEBUG_PYTHON_FLAG} runs the application on the JVM, whose launcher holds GraalPy's debug adapter; "
                 "remove --native"
             )
+    if command in {"dev", "run"} and _extract_flag(forwarded_args, REMOVED_CONTROL_PANEL_FLAG):
+        return _usage_error(REMOVED_CONTROL_PANEL_MESSAGE)
     # --type-check and --compile-static (and their negations) are processor
     # settings: they reach processing, not the application, the test runner or
     # the packager. Take them out before anything reads the arguments, so a
@@ -1241,8 +1252,8 @@ def _delegate_direct_source(
             command=command,
             environment=_default_environment(command, forwarded_args),
             # Keep orchestration flags available while constructing JVM
-            # properties. In particular, --control-panel is stripped from the
-            # delegated argument list below but must still enable its classpath.
+            # properties. In particular, a micronaut.control-panel.enabled
+            # property among them decides whether the Control Panel runs.
             args=args,
         )
     except RuntimeError as exc:
@@ -1589,8 +1600,7 @@ def _run_direct_source_with_auto_restart(
                 env,
                 command=command,
                 environment=_default_environment(command, direct_args),
-                # --control-panel is removed from direct_args before delegation;
-                # retain the original flags for JVM-property construction.
+                # Retain the original flags for JVM-property construction.
                 args=args,
             ),
             forwarded_args,
@@ -1680,9 +1690,10 @@ def _build_direct_source_native_jvm_args(
         jvm_args.append(f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}")
     if environment is not None and not _has_micronaut_environments_property(args):
         jvm_args.append(f"-Dmicronaut.environments={environment}")
+    control_panel = command == "dev" and _control_panel_enabled(Path.cwd().resolve(), args)
     if command == "dev":
         jvm_args.append("-Dpyronaut.dev.direct.command=dev")
-        if not _control_panel_requested(Path.cwd().resolve(), args):
+        if not control_panel:
             jvm_args.append("-Dmicronaut.control-panel.enabled=false")
     elif command == "run":
         jvm_args.append("-Dmicronaut.control-panel.enabled=false")
@@ -1696,10 +1707,8 @@ def _build_direct_source_native_jvm_args(
         # The launcher restarts on changes, but this command lives as long as the session: the test resources
         # server the launcher starts stops once this process is gone, even when it is killed (#515).
         jvm_args.append(f"-Dpyronaut.dev.owner-pid={os.getpid()}")
-    if "--control-panel" in args or any(value == "-Dmicronaut.control-panel.enabled=true" for value in args):
-        jvm_args.append("-Dmicronaut.control-panel.enabled=true")
-        jvm_args.append("-Dmicronaut.control-panel.path=/control-panel")
-        jvm_args.append("-Dmicronaut.control-panel.security.access=ANONYMOUS")
+    if control_panel:
+        jvm_args.extend(_control_panel_jvm_properties(Path.cwd().resolve()))
     compiler_classpath = os.pathsep.join(_native_launcher_compile_classpath_entries(executable_path))
     if compiler_classpath:
         jvm_args.append(f"-Dpyronaut.dev.compiler.class.path={compiler_classpath}")
@@ -1722,7 +1731,7 @@ def _build_direct_source_native_jvm_args(
                 pass
             else:
                 jvm_args.append(f"-Dpyronaut.dev.application.class.path={classpath}")
-        if "--control-panel" in args or any(value == "-Dmicronaut.control-panel.enabled=true" for value in args):
+        if control_panel:
             # Resolve Control Panel artifacts bundled with the launcher wheel;
             # do not resolve them from project manifests or Maven local.
             # pyronaut-dev adds them to the direct-source runtime classloader,
@@ -2063,7 +2072,7 @@ def _build_native_application_classpath(command: str, project_dir: Path, launche
     entries = _build_native_application_classpath_entries(command, project_dir)
     if launcher_executable and "pyronaut-run-python" in Path(launcher_executable).name:
         entries = _replace_embedded_python_vfs_classes(entries, project_dir, launcher_executable)
-    if ((command == "dev" and not _control_panel_enabled_for_project(project_dir))
+    if ((command == "dev" and not _control_panel_enabled(project_dir))
             or (command == "run" and not _control_panel_dependency_declared(project_dir))):
         entries = [entry for entry in entries if not _is_control_panel_artifact(Path(entry).name)]
     filtered = _dedupe_classpath_entries(
@@ -2073,7 +2082,7 @@ def _build_native_application_classpath(command: str, project_dir: Path, launche
                 command,
             )
         )
-    if ((command == "dev" and not _control_panel_enabled_for_project(project_dir))
+    if ((command == "dev" and not _control_panel_enabled(project_dir))
             or (command == "run" and not _control_panel_dependency_declared(project_dir))):
         filtered = [entry for entry in filtered if not _is_control_panel_artifact(Path(entry).name)]
     return os.pathsep.join(filtered)
@@ -2223,7 +2232,7 @@ def _build_native_application_classpath_entries(command: str, project_dir: Path)
             ]
         key = "developmentRuntimeClasspath" if command == "dev" else "runtimeClasspath" if command == "run" else "testClasspath"
         entries.extend(external.get(key, []))
-        if ((command == "dev" and not _control_panel_enabled_for_project(project_dir))
+        if ((command == "dev" and not _control_panel_enabled(project_dir))
                 or (command == "run" and not _control_panel_dependency_declared(project_dir))):
             entries = [entry for entry in entries if not _is_control_panel_artifact(Path(entry).name)]
         classes_dir = cache_dir / "classes"
@@ -8071,8 +8080,9 @@ def _build_dev_delegate_invocation(
 ) -> tuple[list[str], dict[str, str]]:
     project_dir = Path(_extract_project_dir(args)).resolve()
     delegate_args, dev_jvm_args = _split_dev_delegate_options(args)
-    if _control_panel_requested(project_dir, args) or _control_panel_dependency_declared(project_dir):
-        dev_jvm_args.append("-Dmicronaut.control-panel.enabled=true")
+    control_panel = _control_panel_enabled(project_dir, args)
+    if control_panel:
+        dev_jvm_args.extend(_control_panel_jvm_properties(project_dir))
     # Convenience options are consumed by the Python orchestrator and must not
     # leak into the native pyronaut-dev command line.
     # Keep the original arguments for toolchain selection so --jvm/--native
@@ -8155,18 +8165,14 @@ def _build_dev_delegate_invocation(
     ]):
         if jvm_arg not in command_line:
             command_line.insert(command_line.index("-cp"), jvm_arg)
-    # Control Panel is opt-in for the JVM fallback. Explicit enablement below
-    # is inserted after this default and therefore takes precedence.
+    # The Control Panel runs unless the project turns it off. The properties
+    # that enable it are inserted after this default and take precedence.
     command_line.insert(command_line.index("-cp"), "-Dmicronaut.control-panel.enabled=false")
     if not _has_micronaut_environments_property(args):
         command_line.insert(command_line.index("-cp"), "-Dmicronaut.environments=dev")
-    if _control_panel_requested(project_dir, args) or _control_panel_dependency_declared(project_dir):
-        for property_name, value in reversed((
-            ("micronaut.control-panel.enabled", "true"),
-            ("micronaut.control-panel.path", "/control-panel"),
-            ("micronaut.control-panel.security.access", "ANONYMOUS"),
-        )):
-            command_line.insert(command_line.index("-cp"), f"-D{property_name}={value}")
+    if control_panel:
+        for jvm_arg in _control_panel_jvm_properties(project_dir):
+            command_line.insert(command_line.index("-cp"), jvm_arg)
     for jvm_arg in reversed(dev_jvm_args):
         command_line.insert(command_line.index("-cp"), jvm_arg)
     command_line.insert(command_line.index("-cp"), "-Dpyronaut.external.development=true")
@@ -8214,12 +8220,6 @@ def _split_dev_delegate_options(args: Sequence[str]) -> tuple[list[str], list[st
             jvm_args.append(f"-Dmicronaut.server.port={args[index + 1]}")
             index += 2
             continue
-        if value == "--control-panel":
-            jvm_args.append("-Dmicronaut.control-panel.enabled=true")
-            jvm_args.append("-Dmicronaut.control-panel.path=/control-panel")
-            jvm_args.append("-Dmicronaut.control-panel.security.access=ANONYMOUS")
-            index += 1
-            continue
         if value.startswith("--port="):
             jvm_args.append(f"-Dmicronaut.server.port={value.removeprefix('--port=')}")
             index += 1
@@ -8241,22 +8241,62 @@ def _split_dev_delegate_options(args: Sequence[str]) -> tuple[list[str], list[st
     return delegated, jvm_args
 
 
-def _control_panel_requested(project_dir: Path, args: Sequence[str]) -> bool:
-    if "--control-panel" in args:
-        return True
+def _control_panel_table(project_dir: Path) -> dict[str, object]:
     table = _read_pyproject_pyronaut_table(project_dir)
-    control_panel = table.get("control-panel") if isinstance(table, dict) else None
-    if not isinstance(control_panel, dict):
-        return False
-    return control_panel.get("enabled") is True
+    if not isinstance(table, dict):
+        return {}
+    for key in ("control-panel", "controlPanel"):
+        control_panel = table.get(key)
+        if isinstance(control_panel, dict):
+            return control_panel
+    return {}
 
 
-def _control_panel_enabled_for_project(project_dir: Path) -> bool:
-    if os.environ.get("PYRONAUT_CONTROL_PANEL_ENABLED", "").lower() == "true":
-        return True
-    if _control_panel_requested(project_dir, ()):
-        return True
-    return _control_panel_dependency_declared(project_dir)
+def _control_panel_property(args: Sequence[str]) -> bool | None:
+    """The value of ``micronaut.control-panel.enabled`` the options set, as ``-D`` or ``--property``, if any: the last
+    one wins, as it does on the launcher's command line."""
+    option_args, _ = _split_application_args(args)
+    value: bool | None = None
+    index = 0
+    while index < len(option_args):
+        token = option_args[index]
+        if token == "--property" and index + 1 < len(option_args):
+            token = f"-D{option_args[index + 1]}"
+            index += 1
+        elif token.startswith("--property="):
+            token = f"-D{token.removeprefix('--property=')}"
+        if token.startswith(f"-D{CONTROL_PANEL_ENABLED_PROPERTY}="):
+            value = token.split("=", 1)[1].strip().lower() == "true"
+        index += 1
+    return value
+
+
+def _control_panel_enabled(project_dir: Path, args: Sequence[str] = ()) -> bool:
+    """Whether ``pyronaut dev`` runs the development Control Panel. It does unless something turns it off: a
+    ``micronaut.control-panel.enabled`` property among the options, then ``PYRONAUT_CONTROL_PANEL_ENABLED``, then
+    ``enabled`` under ``[tool.pyronaut.control-panel]``. The access token the launcher logs at startup guards it."""
+    requested = _control_panel_property(args)
+    if requested is not None:
+        return requested
+    environment = os.environ.get("PYRONAUT_CONTROL_PANEL_ENABLED", "").strip().lower()
+    if environment in {"true", "false"}:
+        return environment == "true"
+    return _control_panel_table(project_dir).get("enabled") is not False
+
+
+def _control_panel_path(project_dir: Path) -> str:
+    path = _control_panel_table(project_dir).get("path")
+    return path if isinstance(path, str) and path.startswith("/") else DEFAULT_CONTROL_PANEL_PATH
+
+
+def _control_panel_jvm_properties(project_dir: Path) -> list[str]:
+    """The properties that run the development Control Panel: its path, and anonymous access, since the access token
+    of the launch guards the development pages instead."""
+    return [
+        f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=true",
+        f"-Dmicronaut.control-panel.path={_control_panel_path(project_dir)}",
+        "-Dmicronaut.control-panel.security.access=ANONYMOUS",
+    ]
 
 
 def _control_panel_dependency_declared(project_dir: Path) -> bool:
@@ -11263,13 +11303,9 @@ def _without_mode_flags(args: Sequence[str]) -> list[str]:
 
 
 def _direct_source_forwarded_args(args: Sequence[str]) -> list[str]:
-    """The launcher arguments of a direct-source run: toolchain flags removed and ``--control-panel`` as its
-    property, both only among the options, so the application's arguments after ``--`` reach it unchanged."""
-    option_args, application_args = _split_application_args(_without_mode_flags(args))
-    return [
-        "-Dmicronaut.control-panel.enabled=true" if value == "--control-panel" else value
-        for value in option_args
-    ] + application_args
+    """The launcher arguments of a direct-source run: toolchain flags removed, only among the options, so the
+    application's arguments after ``--`` reach it unchanged."""
+    return _without_mode_flags(args)
 
 
 def _usage_error(message: str) -> int:
@@ -12522,7 +12558,7 @@ def _pyronaut_dev_native_command_line(
         # dependency classpath even though it does not launch the app.
         classpath_command = "run" if effective_classpath_command == "validate-config" else effective_classpath_command
         classpath = _build_native_application_classpath(classpath_command, project_dir, executable_path)
-        if effective_classpath_command == "dev" and _control_panel_requested(project_dir, args):
+        if effective_classpath_command == "dev" and _control_panel_enabled(project_dir, args):
             # Optional panels (object storage, Kafka, ...) fail to load their
             # bean definitions when the library they inspect is absent.
             control_panel = _select_control_panel_entries(
@@ -12532,9 +12568,7 @@ def _pyronaut_dev_native_command_line(
             if control_panel:
                 classpath = os.pathsep.join(dict.fromkeys([classpath, *control_panel]))
                 jvm_args.extend((
-                    "-Dmicronaut.control-panel.enabled=true",
-                    "-Dmicronaut.control-panel.path=/control-panel",
-                    "-Dmicronaut.control-panel.security.access=ANONYMOUS",
+                    *_control_panel_jvm_properties(project_dir),
                     f"-Dpyronaut.dev.control.panel.class.path={os.pathsep.join(control_panel)}",
                 ))
         elif effective_classpath_command == "run":
@@ -12707,7 +12741,7 @@ def _looks_like_direct_source_invocation(argv: Sequence[str]) -> bool:
         return False
     direct_options = {
         "--port", "--property", "-D", "--config", "--setup", "--report",
-        "--disable-test-resources", "--control-panel", "--verbose", "--test",
+        "--disable-test-resources", "--verbose", "--test",
         "--smoke", "--non-interactive", "--trace-delegation", "--progress",
         "--color", "--local-repository", "--local-repo", "--offline", "--refresh",
         "--no-cache",
@@ -17000,7 +17034,7 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
         stream,
         usage_lines=[
             f"Usage: pyronaut {command} [-hV] [--debug-vm] [--no-cache] [--no-install] [--no-validate]"
-            + (" [--control-panel] [--debug-python[=<port>]]" if command == "dev" else ""),
+            + (" [--debug-python[=<port>]]" if command == "dev" else ""),
             "                    [--classes-dir=<classesDir>]",
             "                    [--config-dir=<configDir>]",
             "                    [--main-class=<mainClass>]",
@@ -17029,7 +17063,6 @@ def _print_run_usage(stream=None, command: str = "run") -> None:
             ),
             ("-D<name=value>", "Set a Micronaut/system property for direct source execution"),
             ("--classes-dir=<classesDir>", "Processed classes directory"),
-            *( [("--control-panel", "Enable the development Control Panel")] if command == "dev" else [] ),
             ("--config=<file-or-dir>", "Configuration file or directory for direct source execution"),
             ("--config-dir=<configDir>", "Processed application configuration directory"),
             *(
@@ -17157,6 +17190,8 @@ def _run_tui(
         return _delegate_to_tui_binary(["--help"], runner_with_env, resolver)
     if _extract_flag(args, "--version") or _extract_flag(args, "-V"):
         return _delegate_to_tui_binary(["--version"], runner_with_env, resolver)
+    if _extract_flag(args, REMOVED_CONTROL_PANEL_FLAG):
+        return _usage_error(REMOVED_CONTROL_PANEL_MESSAGE)
 
     direct_source = _looks_like_direct_source_invocation(args)
     project_dir = Path.cwd().resolve() if direct_source else Path(_extract_project_dir(args)).resolve()
@@ -17206,7 +17241,6 @@ def _run_tui(
         return _run_tamboui_tui(
             project_dir=project_dir,
             initial_mode=initial_mode,
-            control_panel=_extract_flag(args, "--control-panel"),
             report_dir=report_dir,
             trace_delegation=trace_delegation,
             runner=runner_with_env,
@@ -17594,7 +17628,7 @@ def _direct_tui_arguments(args: Sequence[str]) -> list[str]:
     index = 0
     while index < len(args):
         token = args[index]
-        if token in {"--test", "--smoke", "--non-interactive", "--control-panel", "--trace-delegation"}:
+        if token in {"--test", "--smoke", "--non-interactive", "--trace-delegation"}:
             index += 1
             continue
         if token == "--project-dir":
@@ -17642,7 +17676,6 @@ def _run_tamboui_tui(
     *,
     project_dir: Path,
     initial_mode: str,
-    control_panel: bool,
     report_dir: Path,
     trace_delegation: bool,
     runner: RunnerWithEnv,
@@ -17778,8 +17811,6 @@ def _run_tamboui_tui(
         command_line.extend(["--native-dev-executable", native_dev_executable])
         for command in native_commands:
             command_line.extend(["--native-command", command])
-    if control_panel:
-        command_line.append("--control-panel")
     if trace_delegation:
         command_line.append("--trace-delegation")
     if _delegation_trace_enabled():

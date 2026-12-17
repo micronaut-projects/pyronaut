@@ -132,18 +132,27 @@ See <<incrementalProcessing,Incremental processing>> before enabling incremental
 
 == Control panel
 
-The development/TUI Control Panel is opt-in, and Pyronaut disables it by default. Enable it for `pyronaut dev` and `pyronaut --tui` with:
+`pyronaut dev` and `pyronaut --tui` run the development Control Panel, for projects and for direct-source execution alike. At startup, the launcher logs a link to it:
+
+[source,text]
+----
+Development pages: http://localhost:8080/control-panel?token=...
+----
+
+The token is generated for each launch, and every request for the Control Panel or the `/dev` endpoint needs it. Opening the link stores it in a cookie, so the browser reaches the development pages from then on. A client that is not a browser, such as curl, sends it in the `X-Micronaut-Dev-Token` header.
+
+To turn the Control Panel off, or to serve it at another path:
 
 [source,toml]
 ----
 [tool.pyronaut.control-panel]
-enabled = true
+enabled = false
 path = "/control-panel"
 production-enabled = false
 ----
 
-The command-line option `--control-panel` enables it for that invocation and overrides this setting. `pyronaut dev --control-panel` also works for direct-source execution.
-When you enable development Control Panel support, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
+The `PYRONAUT_CONTROL_PANEL_ENABLED` environment variable (`true` or `false`) overrides `enabled`, and `-Dmicronaut.control-panel.enabled=...` on the `pyronaut dev` command line overrides both for that launch.
+With the Control Panel, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
 Pyronaut also adds the optional Control Panel modules that match the application's dependencies. It adds a module only when the application uses the library that the panel inspects:
 
 [cols="1,1"]

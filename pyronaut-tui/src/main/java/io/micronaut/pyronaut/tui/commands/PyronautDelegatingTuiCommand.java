@@ -90,6 +90,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private static final String CONTROL_PANEL_ENABLED_PROPERTY = "micronaut.control-panel.enabled";
     private static final String CONTROL_PANEL_PATH_PROPERTY = "micronaut.control-panel.path";
     private static final String CONTROL_PANEL_SECURITY_ACCESS_PROPERTY = "micronaut.control-panel.security.access";
+    private static final String CONTROL_PANEL_ENABLED_ENV = "PYRONAUT_CONTROL_PANEL_ENABLED";
+    private static final String DEFAULT_CONTROL_PANEL_PATH = "/control-panel";
     private static final String MICRONAUT_ENVIRONMENTS_PROPERTY = "micronaut.environments";
     private static final String MICRONAUT_ENVIRONMENTS_ENV = "MICRONAUT_ENVIRONMENTS";
     private static final String DEVELOPMENT_ENVIRONMENT = "dev";
@@ -118,9 +120,6 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     @Option(names = "--mode", defaultValue = "run", description = "Initial mode: run|test")
     String mode;
-
-    @Option(names = "--control-panel", description = "Enable the development control panel")
-    boolean controlPanel;
 
     @Option(names = "--report-dir", description = "Path to pyronaut-test report directory")
     Path reportDir;
@@ -497,13 +496,15 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         if (directArgs.stream().noneMatch(value -> value.startsWith("-Dmicronaut.environments="))) {
             command.add("-Dmicronaut.environments=" + (mode == Mode.RUN ? "dev" : "test"));
         }
-        if (mode == Mode.RUN && !controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=false");
-        }
-        if (controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=true");
-            command.add("-Dmicronaut.control-panel.path=/control-panel");
-            command.add("-Dmicronaut.control-panel.security.access=ANONYMOUS");
+        if (mode == Mode.RUN) {
+            ControlPanelSettings controlPanel = controlPanelSettings(projectDir);
+            if (controlPanel.enabled()) {
+                command.add("-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=true");
+                command.add("-D" + CONTROL_PANEL_PATH_PROPERTY + "=" + controlPanel.path());
+                command.add("-D" + CONTROL_PANEL_SECURITY_ACCESS_PROPERTY + "=ANONYMOUS");
+            } else {
+                command.add("-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=false");
+            }
         }
         if (mode == Mode.TEST) {
             command.add("test");
@@ -725,26 +726,32 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         return String.join(",", environments);
     }
 
+    /**
+     * The development Control Panel runs unless something turns it off: {@code PYRONAUT_CONTROL_PANEL_ENABLED}, then
+     * {@code enabled} under {@code [tool.pyronaut.control-panel]}. The access token of the launch guards it.
+     */
     private ControlPanelSettings controlPanelSettings(Path project) {
-        if (controlPanel) {
-            return new ControlPanelSettings(true, "/control-panel");
-        }
-        if (project == null) {
+        String environment = System.getenv(CONTROL_PANEL_ENABLED_ENV);
+        if (environment != null && environment.strip().equalsIgnoreCase("false")) {
             return ControlPanelSettings.disabled();
+        }
+        if (project == null || !Files.isRegularFile(project.resolve("pyproject.toml"))) {
+            return ControlPanelSettings.enabledByDefault();
         }
         try {
             PyprojectModel model = modelReader.readProjectDirectory(project);
             if (model.pyronaut() == null || model.pyronaut().controlPanel() == null) {
-                return ControlPanelSettings.disabled();
+                return ControlPanelSettings.enabledByDefault();
             }
             PyprojectModel.ControlPanel controlPanel = model.pyronaut().controlPanel();
-            if (!Boolean.TRUE.equals(controlPanel.enabled())) {
+            if (Boolean.FALSE.equals(controlPanel.enabled())
+                && (environment == null || !environment.strip().equalsIgnoreCase("true"))) {
                 return ControlPanelSettings.disabled();
             }
             return new ControlPanelSettings(true, controlPanel.path());
         } catch (Exception e) {
             appendLog("[control-panel] failed reading configuration: " + e.getMessage());
-            return ControlPanelSettings.disabled();
+            return ControlPanelSettings.enabledByDefault();
         }
     }
 
@@ -2803,7 +2810,11 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private record ControlPanelSettings(boolean enabled, String path) {
         private static ControlPanelSettings disabled() {
-            return new ControlPanelSettings(false, "/control-panel");
+            return new ControlPanelSettings(false, DEFAULT_CONTROL_PANEL_PATH);
+        }
+
+        private static ControlPanelSettings enabledByDefault() {
+            return new ControlPanelSettings(true, DEFAULT_CONTROL_PANEL_PATH);
         }
     }
 

@@ -51,9 +51,43 @@ class PyronautDelegatingTuiCommandTest {
             "-Djava.home=/tmp/selected-graalvm",
             "-Dpyronaut.dev.direct.command=dev",
             "-Dmicronaut.environments=dev",
-            "-Dmicronaut.control-panel.enabled=false",
+            "-Dmicronaut.control-panel.enabled=true",
+            "-Dmicronaut.control-panel.path=/control-panel",
+            "-Dmicronaut.control-panel.security.access=ANONYMOUS",
             source.toString()
         ), commandLine);
+    }
+
+    @Test
+    void buildDirectSourceRunCommandLeavesControlPanelOffWhenTheProjectTurnsItOff() throws Exception {
+        Path project = tempDir.resolve("direct-control-panel-disabled");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "direct-control-panel-disabled"
+
+            [tool.pyronaut.control-panel]
+            enabled = false
+            """, StandardCharsets.UTF_8);
+        Path source = project.resolve("App.java");
+        Files.writeString(source, "class App {}\n", StandardCharsets.UTF_8);
+
+        PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
+        setField(command, "directDevExecutable", tempDir.resolve("pyronaut-dev"));
+        setField(command, "directArgs", List.of(source.toString()));
+        setField(command, "projectDir", project);
+
+        @SuppressWarnings("unchecked")
+        List<String> commandLine = (List<String>) invoke(
+            command,
+            "buildDirectSourceCommand",
+            new Class<?>[]{Mode.class, Path.class},
+            Mode.RUN,
+            null
+        );
+
+        assertTrue(commandLine.contains("-Dmicronaut.control-panel.enabled=false"));
+        assertTrue(commandLine.stream().noneMatch(arg -> arg.startsWith("-Dmicronaut.control-panel.path=")));
     }
 
     @Test

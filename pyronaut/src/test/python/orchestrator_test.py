@@ -1162,23 +1162,66 @@ class OrchestratorTest(unittest.TestCase):
         )
         self.assertEqual(str(compiler_jar.resolve()), captured["env"]["PYRONAUT_DIRECT_CLASSPATH"])
 
-    def test_control_panel_option_without_source_uses_project_development(self):
-        self.assertFalse(cli._looks_like_direct_source_invocation(["--control-panel"]))
+    def test_options_without_source_use_project_development(self):
         self.assertFalse(cli._looks_like_direct_source_invocation(["--port", "8080"]))
         self.assertFalse(cli._looks_like_direct_source_invocation(["-Dmicronaut.server.port=8080"]))
-        self.assertTrue(cli._looks_like_direct_source_invocation(["--control-panel", "app.py"]))
-        jvm_args = cli._build_direct_source_native_jvm_args(
-            "/tmp/pyronaut-dev",
-            {"JAVA_HOME": "/tmp/java-home"},
-            command="dev",
-            environment="dev",
-            args=["--control-panel", "app.py"],
-        )
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--port", "8080", "app.py"]))
+
+    def _direct_dev_jvm_args(self, project_dir: Path, args: list[str]) -> list[str]:
+        previous_cwd = Path.cwd()
+        try:
+            os.chdir(project_dir)
+            return cli._build_direct_source_native_jvm_args(
+                "/tmp/pyronaut-dev",
+                {"JAVA_HOME": "/tmp/java-home"},
+                command="dev",
+                environment="dev",
+                args=args,
+            )
+        finally:
+            os.chdir(previous_cwd)
+
+    def test_direct_source_dev_runs_control_panel_by_default(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            jvm_args = self._direct_dev_jvm_args(Path(temp_dir), ["app.py"])
+
         self.assertIn("-Dmicronaut.control-panel.enabled=true", jvm_args)
+        self.assertNotIn("-Dmicronaut.control-panel.enabled=false", jvm_args)
         self.assertIn("-Dmicronaut.control-panel.path=/control-panel", jvm_args)
         self.assertIn("-Dmicronaut.control-panel.security.access=ANONYMOUS", jvm_args)
 
-    def test_direct_control_panel_flag_is_preserved_for_native_jvm_properties(self):
+    def test_direct_source_dev_leaves_control_panel_off_when_the_project_turns_it_off(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = Path(temp_dir)
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.control-panel]\nenabled = false\n",
+                encoding="utf-8",
+            )
+            jvm_args = self._direct_dev_jvm_args(project_dir, ["app.py"])
+
+        self.assertIn("-Dmicronaut.control-panel.enabled=false", jvm_args)
+        self.assertNotIn("-Dmicronaut.control-panel.enabled=true", jvm_args)
+        self.assertFalse(any(value.startswith("-Dmicronaut.control-panel.path=") for value in jvm_args))
+        self.assertFalse(any(value.startswith("-Dpyronaut.dev.control.panel.class.path=") for value in jvm_args))
+
+    def test_dev_rejects_the_removed_control_panel_option(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            exit_code = cli.run(
+                ["dev", "--control-panel"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/java-home",
+            )
+
+        self.assertNotEqual(0, exit_code)
+        self.assertIn("--control-panel was removed", stderr.getvalue())
+        self.assertIn("enabled = false under [tool.pyronaut.control-panel]", stderr.getvalue())
+
+    def test_direct_dev_passes_the_bundled_control_panel_to_the_launcher(self):
         captured = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             previous_cwd = Path.cwd()
@@ -1192,7 +1235,7 @@ class OrchestratorTest(unittest.TestCase):
                     with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=["/tmp/control-panel.jar"]):
                         exit_code = cli._delegate_direct_source(
                             "dev",
-                            ["--control-panel", "app.py"],
+                            ["app.py"],
                             capture,
                             lambda _: "/tmp/pyronaut-dev",
                             java_home_provider=lambda: "/tmp/java-home",
@@ -1253,7 +1296,7 @@ class OrchestratorTest(unittest.TestCase):
             (project_dir / "__pyronaut__").mkdir()
             with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
                     patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
-                    patch.object(cli, "_control_panel_requested", return_value=True), \
+                    patch.object(cli, "_control_panel_enabled", return_value=True), \
                     patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled), \
                     patch.object(cli, "_control_panel_application_entries", return_value=application), \
                     patch.object(cli, "_build_native_application_classpath", return_value=application[0]):
@@ -1302,7 +1345,7 @@ class OrchestratorTest(unittest.TestCase):
                         patch.object(cli, "_build_native_application_classpath", return_value=application):
                     exit_code = cli._delegate_direct_source(
                         "dev",
-                        ["--control-panel", "app.py"],
+                        ["app.py"],
                         capture,
                         lambda _: "/tmp/pyronaut-dev",
                         java_home_provider=lambda: "/tmp/java-home",
@@ -1320,23 +1363,47 @@ class OrchestratorTest(unittest.TestCase):
             captured["command"],
         )
 
-    def test_control_panel_is_not_enabled_by_generated_schema_or_development_manifest(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
+    def test_control_panel_is_enabled_unless_turned_off(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
             project_dir = Path(temp_dir)
+            self.assertTrue(cli._control_panel_enabled(project_dir))
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut]\n[tool.pyronaut.dependencies]\nruntime = []\n",
                 encoding="utf-8",
             )
-            self.assertFalse(cli._control_panel_enabled_for_project(project_dir))
-
-    def test_control_panel_dependency_is_an_explicit_opt_in(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_dir = Path(temp_dir)
+            self.assertTrue(cli._control_panel_enabled(project_dir))
             (project_dir / "pyproject.toml").write_text(
-                "[tool.pyronaut.dependencies]\ndevelopment-runtime = [\"io.micronaut.controlpanel:micronaut-control-panel-ui\"]\n",
+                "[tool.pyronaut.control-panel]\npath = \"/panel\"\n",
                 encoding="utf-8",
             )
-            self.assertTrue(cli._control_panel_enabled_for_project(project_dir))
+            self.assertTrue(cli._control_panel_enabled(project_dir))
+            self.assertEqual("/panel", cli._control_panel_path(project_dir))
+            self.assertIn("-Dmicronaut.control-panel.path=/panel", cli._control_panel_jvm_properties(project_dir))
+
+    def test_control_panel_is_turned_off_by_configuration_environment_or_property(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = Path(temp_dir)
+            for table in ("control-panel", "controlPanel"):
+                with self.subTest(table=table):
+                    (project_dir / "pyproject.toml").write_text(
+                        f"[tool.pyronaut.{table}]\nenabled = false\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(cli._control_panel_enabled(project_dir))
+            # an option given for one launch wins over the configuration, the last one over the others
+            self.assertTrue(cli._control_panel_enabled(project_dir, ["-Dmicronaut.control-panel.enabled=true"]))
+            self.assertTrue(cli._control_panel_enabled(project_dir, ["--property", "micronaut.control-panel.enabled=true"]))
+            self.assertFalse(cli._control_panel_enabled(project_dir, [
+                "--property=micronaut.control-panel.enabled=true", "-Dmicronaut.control-panel.enabled=false",
+            ]))
+            # the application's arguments after -- are not options
+            self.assertFalse(cli._control_panel_enabled(project_dir, ["--", "-Dmicronaut.control-panel.enabled=true"]))
+            (project_dir / "pyproject.toml").unlink()
+            os.environ["PYRONAUT_CONTROL_PANEL_ENABLED"] = "false"
+            self.assertFalse(cli._control_panel_enabled(project_dir))
+            self.assertTrue(cli._control_panel_enabled(project_dir, ["-Dmicronaut.control-panel.enabled=true"]))
 
     def test_dev_detects_standalone_main_python_source(self):
         previous_cwd = Path.cwd()
@@ -1353,7 +1420,6 @@ class OrchestratorTest(unittest.TestCase):
                             "8181",
                             "--property",
                             "example.enabled=true",
-                            "--control-panel",
                         ],
                         runner=self._runner_ok(),
                         resolver=self._resolver(),
@@ -1371,7 +1437,6 @@ class OrchestratorTest(unittest.TestCase):
                 "8181",
                 "--property",
                 "example.enabled=true",
-                "--control-panel",
                 "main.py",
             ],
             direct_source.call_args.args[1],
@@ -1704,7 +1769,9 @@ class OrchestratorTest(unittest.TestCase):
                 if ticks["count"] > 50:
                     raise TimeoutError("Test did not trigger direct-source restart within expected ticks")
 
-            with patch.object(cli, "_bundled_native_executable", side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None):
+            # the Control Panel the launcher's distribution bundles, none here
+            with patch.object(cli, "_bundled_native_executable", side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None), \
+                    patch.object(cli, "_direct_control_panel_classpath_entries", return_value=[]):
                 exit_code = cli.run(
                     ["dev", str(source)],
                     process_runner=process_runner,
@@ -1726,10 +1793,12 @@ class OrchestratorTest(unittest.TestCase):
                 f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}",
                 "-Dmicronaut.environments=dev",
                 "-Dpyronaut.dev.direct.command=dev",
-                "-Dmicronaut.control-panel.enabled=false",
                 "-Dmicronaut.graalvm.imagesingletons.enabled=false",
                 "-Dpyronaut.dev.direct.restartable=true",
                 f"-Dpyronaut.dev.owner-pid={os.getpid()}",
+                "-Dmicronaut.control-panel.enabled=true",
+                "-Dmicronaut.control-panel.path=/control-panel",
+                "-Dmicronaut.control-panel.security.access=ANONYMOUS",
                 str(source),
             ],
             started[0],
@@ -6868,6 +6937,38 @@ additional-test-resources = ["test-fixtures"]
         jvm_args = command_line[: command_line.index("-cp")]
         for flag in cli._SHORT_LIVED_JVM_FLAGS:  # noqa: SLF001
             self.assertIn(flag, jvm_args)
+
+    def test_jvm_dev_delegate_runs_control_panel_unless_the_project_turns_it_off(self):
+        def jvm_args(project_dir: Path) -> list[str]:
+            command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                ["--project-dir", str(project_dir)],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+            return command_line[: command_line.index("-cp")]
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            enabled = jvm_args(project_dir)
+            pyproject = project_dir / "pyproject.toml"
+            pyproject.write_text(
+                pyproject.read_text(encoding="utf-8") + "\n[tool.pyronaut.control-panel]\nenabled = false\n",
+                encoding="utf-8",
+            )
+            disabled = jvm_args(project_dir)
+
+        # the last value of the property is the one the JVM keeps
+        self.assertEqual(
+            "-Dmicronaut.control-panel.enabled=true",
+            [value for value in enabled if value.startswith("-Dmicronaut.control-panel.enabled=")][-1],
+        )
+        self.assertIn("-Dmicronaut.control-panel.path=/control-panel", enabled)
+        self.assertIn("-Dmicronaut.control-panel.security.access=ANONYMOUS", enabled)
+        self.assertNotIn("-Dmicronaut.control-panel.enabled=true", disabled)
+        self.assertIn("-Dmicronaut.control-panel.enabled=false", disabled)
 
     def test_aot_cache_is_opt_in_through_the_toolchain_table(self):
         with tempfile.TemporaryDirectory() as temp_dir:
