@@ -67,6 +67,10 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     // an import or an export of types, which loads nothing when the application runs
     private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
     private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
+    // what comes before the name a call of import() or require() loads
+    private static final Pattern CALLED_WITH = Pattern.compile("(?:\\bimport|\\brequire)\\s*\\(\\s*$");
+    // how much of what is copied before a template is enough to tell that it is such a call's argument
+    private static final int CALL_LOOKBEHIND = 64;
 
     /**
      * @param directory the directory of a project
@@ -231,6 +235,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
     // Copies a template: its text as spaces, as nothing it says is imported, and what it interpolates as code; returns
     // where it ends, past its closing quote or at the end of the source
     private static int template(String source, int at, StringBuilder text) {
+        // a template with nothing interpolated that is what import() or require() is called with names a module, as
+        // a string does: it is copied as one
+        int plainEnd = plainTemplateEnd(source, at);
+        if (plainEnd > 0 && CALLED_WITH.matcher(text.subSequence(Math.max(0, text.length() - CALL_LOOKBEHIND), text.length())).find()) {
+            text.append('"').append(source, at + 1, plainEnd).append('"');
+            return plainEnd + 1;
+        }
         text.append('`');
         int length = source.length();
         int end = at + 1;
@@ -251,6 +262,21 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             text.append('`');
         }
         return Math.min(end + 1, length);
+    }
+
+    // Where the template that starts at the position closes, where it holds text alone, on one line, with nothing a
+    // string of double quotes would read otherwise; -1 where it holds more
+    private static int plainTemplateEnd(String source, int at) {
+        for (int end = at + 1; end < source.length(); end++) {
+            char c = source.charAt(end);
+            if (c == '`') {
+                return end > at + 1 ? end : -1;
+            }
+            if (c == '\\' || c == '"' || c == '\'' || c == '\n' || c == '\r' || c == '$' && source.startsWith("${", end)) {
+                return -1;
+            }
+        }
+        return -1;
     }
 
     // Where the comment that starts at the position ends: at the end of its line for a line comment, past its close
