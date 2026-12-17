@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -498,6 +499,80 @@ class JavaToolchainTest {
         JavaToolchain badCreds = new JavaToolchain(Map.of("HTTPS_PROXY", "https://alice:s3cr3t@bad host:notaport")::get, sdks, warned::add);
         assertTrue(badCreds.proxy(download).isEmpty());
         assertTrue(warned.stream().anyMatch(line -> line.contains("***@") && !line.contains("s3cr3t")), warned.toString());
+        // a password with an @ of its own is hidden whole, and the warning is said once however often it is read
+        warned.clear();
+        JavaToolchain atInPassword = new JavaToolchain(Map.of("HTTPS_PROXY", "https://alice:p@ssw0rd@bad host:80")::get, sdks, warned::add);
+        assertTrue(atInPassword.proxy(download).isEmpty());
+        assertTrue(atInPassword.proxySelector().select(download).equals(List.of(java.net.Proxy.NO_PROXY)));
+        assertEquals(1, warned.size(), warned.toString());
+        assertTrue(warned.get(0).contains("https://***@bad host:80") && !warned.get(0).contains("ssw0rd"), warned.toString());
+        assertEquals("http://***@proxy:3128", JavaToolchain.redactCredentials("http://alice:p@ss@proxy:3128"));
+        assertEquals("proxy.example:3128", JavaToolchain.redactCredentials("proxy.example:3128"));
+
+        // the proxy is chosen for each address a request goes to: a redirect to a host NO_PROXY names goes direct,
+        // and one from such a host to another goes through the proxy
+        java.net.ProxySelector each = named.proxySelector();
+        assertEquals(java.net.Proxy.NO_PROXY, each.select(URI.create("https://mirror.internal.example/jdk.tar.gz")).get(0));
+        assertEquals(3128, ((InetSocketAddress) each.select(download).get(0).address()).getPort());
+        assertEquals(3128, ((InetSocketAddress) each.select(URI.create("https://other.example/jdk.tar.gz.sha256")).get(0).address()).getPort());
+    }
+
+    @Test
+    void aDownloadThatBringsNothingForAWhileIsGivenUpAndLeavesNothing() throws Exception {
+        byte[] some = new byte[100];
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/stalls/", exchange -> {
+            // the headers, a part of the body, and then nothing
+            exchange.sendResponseHeaders(200, 1000);
+            OutputStream body = exchange.getResponseBody();
+            body.write(some);
+            body.flush();
+            try {
+                done.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.createContext("/sha-stalls/jdk.tar.gz", exchange -> {
+            exchange.sendResponseHeaders(200, some.length);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(some);
+            }
+        });
+        server.createContext("/sha-stalls/jdk.tar.gz.sha256", exchange -> {
+            exchange.sendResponseHeaders(200, 64);
+            OutputStream body = exchange.getResponseBody();
+            body.write("0123".getBytes(StandardCharsets.UTF_8));
+            body.flush();
+            try {
+                done.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.start();
+        Path sdks = directory.resolve("stalled-sdks");
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            for (String url : List.of(base + "/stalls/jdk.tar.gz", base + "/sha-stalls/jdk.tar.gz")) {
+                JavaToolchain toolchain = new JavaToolchain(name -> null, sdks, line -> { }).givingUpAfter(Duration.ofMillis(500));
+                long started = System.nanoTime();
+                IOException stalled = assertThrows(IOException.class, () -> toolchain.require(25, url, null, false));
+                assertTrue(stalled.getMessage().contains("brought nothing for"), stalled.getMessage());
+                assertTrue(System.nanoTime() - started < java.util.concurrent.TimeUnit.SECONDS.toNanos(20), url);
+                assertFalse(Thread.currentThread().isInterrupted());
+                try (Stream<Path> kept = Files.list(sdks)) {
+                    assertEquals(List.of(".lock"), kept.map(file -> file.getFileName().toString()).toList());
+                }
+            }
+        } finally {
+            done.countDown();
+            server.stop(0);
+        }
     }
 
     private Path jdk(String path, String javaVersion, String graalVmVersion) throws IOException {

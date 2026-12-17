@@ -324,10 +324,19 @@ class MicronautMainBuildTest {
     @Test
     void aCompilationThatFailsEndsTheCommandWithItsStatus() throws IOException {
         Files.writeString(project.resolve("src/exit-status"), "3");
+        Files.writeString(project.resolve("src/said"), "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.\n");
 
         // sync says the sources do not compile and does not fail: npm runs it when the project is installed
         assertEquals(0, command("sync"));
         assertTrue(err().contains("The sources do not compile."), this::err);
+        assertTrue(err().contains("Cannot find name 'shelf'"), this::err);
+        // a compiler that failed of itself is no error of the sources, and fails sync, declarations of an earlier
+        // run or not
+        Files.writeString(project.resolve("src/said"), "Exception in thread \"main\" java.lang.IllegalStateException: no compiler service\n");
+        assertEquals(3, command("sync"));
+        assertFalse(err().contains("The sources do not compile."), this::err);
+        Files.delete(project.resolve("src/said"));
+        assertEquals(3, command("sync"));
         assertEquals(3, command("build"));
         assertEquals(3, command("run"));
         assertFalse(Files.exists(project.resolve("dist")));

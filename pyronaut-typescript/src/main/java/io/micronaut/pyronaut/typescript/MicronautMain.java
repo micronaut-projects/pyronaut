@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -52,6 +53,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumSet;
@@ -65,8 +67,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.jar.JarFile;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -89,6 +93,10 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
+    // the start of an error of the sources, as the compile tool reports one
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
+    // what is kept of what a tool says, which is told as it is said in any case
+    private static final int MAX_HEARD_LINES = 10_000;
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
@@ -188,6 +196,8 @@ public final class MicronautMain {
     private final boolean forAnother;
     private Jdk jdk;
     private Libraries libraries;
+    // whether the last compilation that failed reported errors of the sources and nothing else
+    private boolean compiledWithSourceErrors;
 
     private MicronautMain(Project project, Options options) {
         this(project, options, false);
@@ -405,7 +415,9 @@ public final class MicronautMain {
             return 0;
         }
         writeEditorConfiguration();
-        if (compiled != 0 && Files.isRegularFile(project.work("main").resolve(EDITOR_CONFIGURATION))) {
+        // what does not compile is the sources' only where the compiler said so of them: a compiler that failed of
+        // itself, or could not start, wrote no declarations, and those of an earlier run would stand for them
+        if (compiled != 0 && compiledWithSourceErrors && Files.isRegularFile(project.work("main").resolve(EDITOR_CONFIGURATION))) {
             System.err.println(LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
             return 0;
         }
@@ -2241,7 +2253,9 @@ public final class MicronautMain {
             command.add("--documentation");
             command.add(String.join(File.pathSeparator, documented));
         }
-        int status = execute(command);
+        List<String> said = new ArrayList<>();
+        int status = executeHearing(command, said);
+        compiledWithSourceErrors = status != 0 && sourceErrorsOnly(said);
         if (status == 0 && application && "main".equals(kind) && project.web() != null && writesClient()) {
             FrontEnd.recordClientInputs(project, libraries());
         }
@@ -2281,6 +2295,43 @@ public final class MicronautMain {
             written.append(Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1).append(' ');
         }
         return written.toString();
+    }
+
+    /**
+     * @param said what the compile tool wrote to its error stream, a line each
+     * @return whether a compilation that failed reported errors of the sources and nothing else: an error of the
+     *     TypeScript compiler starts with the file and the place, {@code src/app/books.ts(3,5): }, and one of the Java
+     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }; an
+     *     exception that ended the tool is no error of the sources
+     */
+    static boolean sourceErrorsOnly(List<String> said) {
+        boolean diagnosed = false;
+        for (String line : said) {
+            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+                return false;
+            }
+            diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
+        }
+        return diagnosed;
+    }
+
+    // Runs a command as execute does, its error stream copied to the command's and kept, a line each
+    private int executeHearing(List<String> command, List<String> said) throws IOException, InterruptedException {
+        trace(command);
+        Process process = process(command).redirectInput(ProcessBuilder.Redirect.INHERIT).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+        Thread ending = endingWithCommand(process);
+        try (BufferedReader err = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = err.readLine()) != null) {
+                System.err.println(line);
+                if (said.size() < MAX_HEARD_LINES) {
+                    said.add(line);
+                }
+            }
+            return process.waitFor();
+        } finally {
+            forget(ending);
+        }
     }
 
     // Writes the modules of npm packages where the run time loads them from
@@ -2367,6 +2418,36 @@ public final class MicronautMain {
     }
 
     /**
+     * Puts a layout written whole in the place of the one there, which is moved aside first. Where the layout cannot
+     * be put in place, the one moved aside is put back: development mode beside this command loads its modules from
+     * there.
+     *
+     * @param staged   the layout written whole
+     * @param output   where it goes
+     * @param replaced where the one there is moved aside to
+     * @throws IOException if the layout cannot be put in place
+     */
+    static void swapInto(Path staged, Path output, Path replaced) throws IOException {
+        boolean moved = false;
+        if (Files.exists(output)) {
+            Files.move(output, replaced);
+            moved = true;
+        }
+        try {
+            Files.move(staged, output);
+        } catch (IOException | RuntimeException e) {
+            if (moved) {
+                try {
+                    Files.move(replaced, output);
+                } catch (IOException | RuntimeException restore) {
+                    e.addSuppressed(restore);
+                }
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Tidies what a command that ended before it was done left beside the modules, which no command is at work on
      * while the lock is held: a layout it had not written whole, and the one it had moved aside to put the new one
      * in its place. Where it ended between the two renames, the one it moved aside is the only whole layout, and is
@@ -2447,10 +2528,7 @@ public final class MicronautMain {
             forget(ending);
         }
         if (status == 0) {
-            if (Files.exists(output)) {
-                Files.move(output, replaced);
-            }
-            Files.move(staged, output);
+            swapInto(staged, output, replaced);
             deleteRecursively(replaced);
             write(stamp, inputs);
         } else {
@@ -3016,7 +3094,7 @@ public final class MicronautMain {
             Thread ending = endingWithCommand(process);
             Ended ended;
             try {
-                ended = endedFor(process, projectFile, watched, whileRunning);
+                ended = stoppingOnFailure(process, () -> endedFor(process, projectFile, watched, whileRunning));
             } finally {
                 forget(ending);
             }
@@ -3135,6 +3213,43 @@ public final class MicronautMain {
         }
     }
 
+    /**
+     * Does what the command does while a child runs, and stops the child where that fails: its hook is taken away
+     * after, and the child would otherwise run on with no command to end it.
+     *
+     * @param child the child
+     * @param work  what is done while it runs
+     * @param <T>   what that gives
+     * @return what it gives
+     * @throws IOException          as it does
+     * @throws InterruptedException as it does
+     */
+    static <T> T stoppingOnFailure(Process child, ChildWork<T> work) throws IOException, InterruptedException {
+        try {
+            return work.run();
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            stopWithDescendants(child);
+            throw e;
+        }
+    }
+
+    // Stops a child and what it started: asked first, then killed
+    private static void stopWithDescendants(Process child) {
+        List<ProcessHandle> descendants = child.descendants().toList();
+        descendants.forEach(ProcessHandle::destroy);
+        child.destroy();
+        try {
+            if (!child.waitFor(5, TimeUnit.SECONDS)) {
+                child.destroyForcibly();
+                child.waitFor(2, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException _) {
+            child.destroyForcibly();
+            Thread.currentThread().interrupt();
+        }
+        descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+    }
+
     // The child ends with the command: a signal that ends one ends the other
     private static Thread endingWithCommand(Process process) {
         Thread ending = new Thread(process::destroy, CHILD_THREAD);
@@ -3181,24 +3296,33 @@ public final class MicronautMain {
 
     /**
      * @param roots directories of sources
-     * @return what changes when a source file is added, removed or written: their number and the time the last was
-     *     written
+     * @return what changes when a source file is added, removed or written: each file by its path and the time it
+     *     was written, so that an edit of one file is a change whatever time another has
      */
     static long sourcesState(Set<Path> roots) throws IOException {
-        long count = 0;
-        long latest = 0;
+        List<String> files = new ArrayList<>();
         for (Path root : roots) {
             if (!Files.isDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> files = Files.walk(root)) {
-                for (Path file : files.filter(Files::isRegularFile).toList()) {
-                    count++;
-                    latest = Math.max(latest, Files.getLastModifiedTime(file).toMillis());
+            try (Stream<Path> walked = Files.walk(root)) {
+                for (Path file : walked.filter(Files::isRegularFile).toList()) {
+                    files.add(file + " " + Files.getLastModifiedTime(file).toMillis());
                 }
             }
         }
-        return count * 31 + latest;
+        Collections.sort(files);
+        return ByteBuffer.wrap(HexFormat.of().parseHex(digest(String.join("\n", files)).substring(0, 16))).getLong();
+    }
+
+    /**
+     * What a command does while a child runs.
+     *
+     * @param <T> what it gives
+     */
+    @FunctionalInterface
+    interface ChildWork<T> {
+        T run() throws IOException, InterruptedException;
     }
 
     // What is done every half second while the launcher runs

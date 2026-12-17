@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,6 +74,46 @@ class MicronautMainTest {
         Files.writeString(tests.resolve("second.test.ts"), "import dayjs from 'dayjs';\n");
 
         assertNotEquals(before, MicronautMain.sourcesState(java.util.Set.of(tests)));
+
+        // an edit of a file older than another, whose time is ahead of the clock, is a change as well
+        Path ahead = tests.resolve("second.test.ts");
+        Files.setLastModifiedTime(ahead, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 86_400_000L));
+        Path first = tests.resolve("first.test.ts");
+        Files.setLastModifiedTime(first, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 60_000L));
+        long edited = MicronautMain.sourcesState(java.util.Set.of(tests));
+        Files.writeString(first, "import { expect } from 'vitest';\nimport kit from 'test-kit';\n");
+        assertNotEquals(edited, MicronautMain.sourcesState(java.util.Set.of(tests)));
+        assertEquals(MicronautMain.sourcesState(java.util.Set.of(tests)), MicronautMain.sourcesState(java.util.Set.of(tests)));
+    }
+
+    @Test
+    void aCompilationThatFailedOfItselfReportedNoErrorOfTheSources() {
+        assertTrue(MicronautMain.sourceErrorsOnly(List.of("src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
+        assertTrue(MicronautMain.sourceErrorsOnly(List.of("error: The bean has no constructor")));
+        assertTrue(MicronautMain.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of()));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
+            "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("Error: Could not find or load main class io.micronaut.typescript.tool.TypeScriptCompile")));
+    }
+
+    @Test
+    void aChildIsStoppedWhereWhatIsDoneWhileItRunsFails() throws IOException, InterruptedException {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win"), "the child is sleep");
+        Process child = new ProcessBuilder("sleep", "60").start();
+        IOException failed = new IOException("a test file was deleted as its imports were read");
+        assertSame(failed, assertThrows(IOException.class, () -> MicronautMain.stoppingOnFailure(child, () -> {
+            throw failed;
+        })));
+        assertFalse(child.isAlive());
+        // and where it does not fail, the child runs on
+        Process running = new ProcessBuilder("sleep", "60").start();
+        try {
+            assertEquals("done", MicronautMain.stoppingOnFailure(running, () -> "done"));
+            assertTrue(running.isAlive());
+        } finally {
+            running.destroyForcibly();
+        }
     }
 
     @Test
@@ -882,6 +923,23 @@ class MicronautMainTest {
 
         IOException refused = assertThrows(IOException.class, () -> MicronautMain.logged(List.of(resources, jar), project));
         assertTrue(refused.getMessage().contains("logging/large.xml"), refused.getMessage());
+    }
+
+    @Test
+    void theLayoutThatWasInPlaceIsPutBackWhereTheNewOneCannotBe(@TempDir Path directory) throws IOException {
+        Path output = Files.createDirectories(directory.resolve("npm-modules-main"));
+        Files.writeString(output.resolve("module.js"), "in use");
+        Path replaced = directory.resolve("npm-modules-main.old-7");
+        // a staged layout that is not there cannot be moved into place
+        assertThrows(IOException.class, () -> MicronautMain.swapInto(directory.resolve("npm-modules-main.new-7"), output, replaced));
+        assertEquals("in use", Files.readString(output.resolve("module.js")));
+        assertFalse(Files.exists(replaced));
+
+        Path staged = Files.createDirectories(directory.resolve("npm-modules-main.new-8"));
+        Files.writeString(staged.resolve("module.js"), "new");
+        MicronautMain.swapInto(staged, output, directory.resolve("npm-modules-main.old-8"));
+        assertEquals("new", Files.readString(output.resolve("module.js")));
+        assertEquals("in use", Files.readString(directory.resolve("npm-modules-main.old-8/module.js")));
     }
 
     @Test
