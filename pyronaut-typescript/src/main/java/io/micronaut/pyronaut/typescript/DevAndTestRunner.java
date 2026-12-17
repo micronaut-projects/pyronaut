@@ -418,6 +418,24 @@ final class DevAndTestRunner {
                 System.err.println("[micronaut] Watch iteration error (continuing): " + transientFailure.getMessage());
             }
         }
+        try {
+            return endedAtExit(watching, watched);
+        } catch (IOException | RuntimeException failure) {
+            System.err.println("[micronaut] Watch iteration error (continuing): " + failure.getMessage());
+            return Ended.EXITED;
+        }
+    }
+
+    // A look, as the launcher ended, at the project file, which may have been written after the last look while it
+    // ran: whether it is to start again
+    static Ended endedAtExit(Watching watching, Watched watched) throws IOException {
+        long now = modifiedMillis(watched.projectFile);
+        boolean edited = now != watched.projectWritten;
+        watched.projectWritten = now;
+        if (edited && restartFor(watching.project())) {
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            return Ended.RESTART;
+        }
         return Ended.EXITED;
     }
 
