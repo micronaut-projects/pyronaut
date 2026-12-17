@@ -703,7 +703,7 @@ final class CreateCommand {
             }
             Matcher found = CLI_VERSION.matcher(text).region(span[0], span[1]);
             while (found.find()) {
-                if (chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY)) {
+                if (preferred(chosen, found)) {
                     chosen = found.toMatchResult();
                 }
                 if (found.group(1).startsWith(LEGACY_CLI_KEY)) {
@@ -727,6 +727,12 @@ final class CreateCommand {
         return withRenamedReferences(aligned, version, true);
     }
 
+    // Whether a dependency on the command found is the one to align rather than the one chosen so far: where none is
+    // chosen yet, or where it is under the name the command has now and the one chosen is not
+    private static boolean preferred(MatchResult chosen, Matcher found) {
+        return chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY);
+    }
+
     // The text with what refers in overrides to the version of the command under its older name, at any depth,
     // referring to it under the name it was renamed to: npm resolves "$@micronaut/cli" to the version the project
     // depends on under that name, and with none it cannot apply the override. And an override of the command itself,
@@ -744,53 +750,23 @@ final class CreateCommand {
         if (span.length == 0) {
             return text;
         }
-        String legacyName = decoded(LEGACY_CLI_KEY);
-        String name = decoded(CLI_KEY);
-        boolean renameKeys = !overridesTheCommand(text.substring(span[0], span[1]), name);
+        OverridesRewrite rewrite = new OverridesRewrite(version, renaming,
+            !overridesTheCommand(text.substring(span[0], span[1]), decoded(CLI_KEY)));
         StringBuilder out = new StringBuilder(text.substring(0, span[0]));
         int at = span[0];
-        int depth = 0;
-        // where the value that follows is what a renamed override gives the command itself
-        boolean ofTheCommand = false;
-        // the depth of the object of a renamed override of the command, or 0 outside of one
-        int commandObject = 0;
         while (at < span[1]) {
             char c = text.charAt(at);
             int end = c == '"' ? stringEnd(text, at) : -1;
             if (end < 0 || end >= span[1]) {
-                depth += depthChange(c);
-                if (ofTheCommand && c == '{') {
-                    commandObject = depth;
-                    ofTheCommand = false;
-                } else if (ofTheCommand && !Character.isWhitespace(c) && c != ':') {
-                    ofTheCommand = false;
-                }
-                if (depth < commandObject) {
-                    commandObject = 0;
-                }
+                rewrite.punctuation(c);
                 out.append(c);
                 at++;
-                continue;
-            }
-            String token = text.substring(at, end + 1);
-            int next = skipWhitespace(text, end + 1);
-            boolean value = next >= text.length() || text.charAt(next) != ':';
-            String decoded = decoded(token);
-            if (renaming && value && LEGACY_CLI_REFERENCE.equals(decoded)) {
-                out.append(CLI_REFERENCE);
-            } else if (value && ofTheCommand && decoded != null && !decoded.startsWith("$")) {
-                out.append(CLI_REFERENCE);
-            } else if (renaming && !value && renameKeys && depth == 1 && overrideKeyOf(decoded, legacyName)) {
-                out.append(Json.write(name + decoded.substring(legacyName.length())).strip());
-                ofTheCommand = selects(decoded.substring(legacyName.length()), version);
-                at = end + 1;
-                continue;
             } else {
-                out.append(token);
+                int next = skipWhitespace(text, end + 1);
+                boolean value = next >= text.length() || text.charAt(next) != ':';
+                out.append(rewrite.token(text.substring(at, end + 1), value));
+                at = end + 1;
             }
-            ofTheCommand = !value && (depth == 1 && overrideKeyOf(decoded, name) && selects(decoded.substring(name.length()), version)
-                || commandObject > 0 && depth == commandObject && ".".equals(decoded));
-            at = end + 1;
         }
         return out.append(text.substring(span[1])).toString();
     }
@@ -1333,6 +1309,55 @@ final class CreateCommand {
                 throw new IllegalArgumentException("No name for the project");
             }
             return new Request(name, parent, List.copyOf(features), list, help);
+        }
+    }
+
+    // Where a walk through the overrides object of withRenamedReferences is, and what it writes for each string of it
+    private static final class OverridesRewrite {
+        private final String version;
+        private final boolean renaming;
+        private final boolean renameKeys;
+        private final String legacyName = decoded(LEGACY_CLI_KEY);
+        private final String name = decoded(CLI_KEY);
+        private int depth;
+        // where the value that follows is what a renamed override gives the command itself
+        private boolean ofTheCommand;
+        // the depth of the object of a renamed override of the command, or 0 outside of one
+        private int commandObject;
+
+        OverridesRewrite(String version, boolean renaming, boolean renameKeys) {
+            this.version = version;
+            this.renaming = renaming;
+            this.renameKeys = renameKeys;
+        }
+
+        // A character outside of a string: what follows a key of the command is its value no longer once anything
+        // else comes, and an object that follows it is the command's own
+        void punctuation(char c) {
+            depth += depthChange(c);
+            if (ofTheCommand && c == '{') {
+                commandObject = depth;
+                ofTheCommand = false;
+            } else if (ofTheCommand && !Character.isWhitespace(c) && c != ':') {
+                ofTheCommand = false;
+            }
+            if (depth < commandObject) {
+                commandObject = 0;
+            }
+        }
+
+        // What to write for a string, quotes included, a value or a key
+        String token(String token, boolean value) {
+            String decoded = decoded(token);
+            if (!value && renaming && renameKeys && depth == 1 && overrideKeyOf(decoded, legacyName)) {
+                ofTheCommand = selects(decoded.substring(legacyName.length()), version);
+                return Json.write(name + decoded.substring(legacyName.length())).strip();
+            }
+            boolean reference = value && (renaming && LEGACY_CLI_REFERENCE.equals(decoded)
+                || ofTheCommand && decoded != null && !decoded.startsWith("$"));
+            ofTheCommand = !value && (depth == 1 && overrideKeyOf(decoded, name) && selects(decoded.substring(name.length()), version)
+                || commandObject > 0 && depth == commandObject && ".".equals(decoded));
+            return reference ? CLI_REFERENCE : token;
         }
     }
 }
