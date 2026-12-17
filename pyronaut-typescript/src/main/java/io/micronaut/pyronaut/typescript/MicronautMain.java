@@ -3161,8 +3161,8 @@ public final class MicronautMain {
     }
 
     // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages,
-    // the project file says other dependencies or settings, a library of the project changed and compiled, or the
-    // configuration switches other options of the processors on
+    // the project file says other dependencies or settings, as it may by the time the launcher ends, a library of the
+    // project changed and compiled, or the configuration switches other options of the processors on
     private Ended endedFor(Process process, Path projectFile, Watched watched, Step whileRunning)
         throws IOException, InterruptedException {
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
@@ -3198,6 +3198,14 @@ public final class MicronautMain {
                 stop(process);
                 return Ended.RESTART;
             }
+        }
+        // a file written as the launcher ended, after the last look while it ran
+        long last = lastModified(projectFile, watched.projectWritten);
+        boolean edited = last != watched.projectWritten;
+        watched.projectWritten = last;
+        if (edited && restartFor()) {
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            return Ended.RESTART;
         }
         return Ended.EXITED;
     }
