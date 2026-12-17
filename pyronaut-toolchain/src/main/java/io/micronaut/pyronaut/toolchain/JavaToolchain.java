@@ -23,7 +23,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -46,6 +48,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -119,6 +122,11 @@ public final class JavaToolchain {
      * @param sdks        the directory downloaded JDKs are kept in
      * @param messages    receives what the user is told while a JDK is downloaded
      */
+    // the proxies the environment names that are no address, which are said once
+    private final Set<String> warnedProxies = ConcurrentHashMap.newKeySet();
+    // how long a download may bring nothing before it is given up
+    private Duration stalled = STALLED;
+
     public JavaToolchain(Function<String, String> environment, Path sdks, Consumer<String> messages) {
         this.environment = environment;
         this.sdks = sdks;
@@ -407,14 +415,20 @@ public final class JavaToolchain {
                 + ": " + checksumUri + " answered " + status
                 + ". Set " + SKIP_CHECKSUM_ENV + "=true to bypass checksum verification.");
         }
-        String text;
-        try (InputStream in = response.body()) {
-            byte[] bytes = in.readNBytes(MAX_CHECKSUM_BYTES + 1);
-            if (bytes.length > MAX_CHECKSUM_BYTES) {
-                throw new IOException("Checksum response from " + checksumUri + " exceeds " + MAX_CHECKSUM_BYTES + " bytes");
+        byte[] bytes = readGivingUp(response, checksumUri, (in, progressed) -> {
+            byte[] read = new byte[MAX_CHECKSUM_BYTES + 1];
+            int length = 0;
+            int count;
+            while (length < read.length && (count = in.read(read, length, read.length - length)) >= 0) {
+                length += count;
+                progressed.set(System.nanoTime());
             }
-            text = new String(bytes, StandardCharsets.UTF_8).strip();
+            return Arrays.copyOf(read, length);
+        });
+        if (bytes.length > MAX_CHECKSUM_BYTES) {
+            throw new IOException("Checksum response from " + checksumUri + " exceeds " + MAX_CHECKSUM_BYTES + " bytes");
         }
+        String text = new String(bytes, StandardCharsets.UTF_8).strip();
         String token = text.isEmpty() ? "" : text.split("\\s+")[0];
         if (!SHA256_PATTERN.matcher(token).matches()) {
             throw new IOException("Invalid SHA-256 checksum content from " + checksumUri + ": " + text);
@@ -448,6 +462,26 @@ public final class JavaToolchain {
     // The proxy the environment names for an address, as the tools of the command line read it: HTTPS_PROXY or
     // HTTP_PROXY by the scheme, unless NO_PROXY names the host. A proxy that asks for a password is not served.
     Optional<ProxySelector> proxy(URI url) {
+        return proxyFor(url).map(proxy -> ProxySelector.of((InetSocketAddress) proxy.address()));
+    }
+
+    // The proxies of the environment chosen for each address a request goes to, as curl chooses them: a redirect to
+    // another host, and the .sha256 file beside the archive, are each sent as NO_PROXY and the scheme say for theirs
+    ProxySelector proxySelector() {
+        return new ProxySelector() {
+            @Override
+            public List<Proxy> select(URI uri) {
+                return List.of(proxyFor(uri).orElse(Proxy.NO_PROXY));
+            }
+
+            @Override
+            public void connectFailed(URI uri, SocketAddress address, IOException e) {
+                // the request fails with the error, which is reported
+            }
+        };
+    }
+
+    private Optional<Proxy> proxyFor(URI url) {
         String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
         if (excludedFromProxy(url, host)) {
             return Optional.empty();
@@ -461,9 +495,12 @@ public final class JavaToolchain {
             if (address.getHost() == null) {
                 return Optional.empty();
             }
-            return Optional.of(ProxySelector.of(new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort())));
+            return Optional.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort())));
         } catch (IllegalArgumentException _) {
-            messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
+            // said once, though it is read for each request
+            if (warnedProxies.add(proxy)) {
+                messages.accept("The proxy the environment names is no address and is not used: " + redactCredentials(proxy));
+            }
             return Optional.empty();
         }
     }
@@ -515,15 +552,14 @@ public final class JavaToolchain {
         }
     }
 
-    private static String redactCredentials(String value) {
+    // The address with what is before its last @ hidden: a password may hold an @ of its own, which a malformed
+    // address, the one that is told, has not encoded. An @ of the path is taken for one of the password as well,
+    // which hides more of an address than there is to hide and nothing that should be seen.
+    static String redactCredentials(String value) {
         int schemeEnd = value.indexOf("://");
         int start = schemeEnd >= 0 ? schemeEnd + 3 : 0;
-        int at = value.indexOf('@', start);
-        if (at < 0) {
-            return value;
-        }
-        int slash = value.indexOf('/', start);
-        if (slash >= 0 && at > slash) {
+        int at = value.lastIndexOf('@');
+        if (at < start) {
             return value;
         }
         return value.substring(0, start) + "***@" + value.substring(at + 1);
@@ -535,6 +571,15 @@ public final class JavaToolchain {
             value = environment.apply(variable.toLowerCase(Locale.ROOT));
         }
         return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    /**
+     * @param giveUp how long a download may bring nothing before it is given up, which a test shortens
+     * @return this toolchain
+     */
+    JavaToolchain givingUpAfter(Duration giveUp) {
+        this.stalled = giveUp;
+        return this;
     }
 
     // The name of the archive a download is told to the user by: the last part of its address, where that is a name
@@ -553,9 +598,9 @@ public final class JavaToolchain {
         HttpClient.Builder building = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(30));
-        proxy(url).ifPresent(building::proxy);
+        building.proxy(proxySelector());
         try (HttpClient client = building.build()) {
-            HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, STALLED);
+            HttpResponse<InputStream> response = sendWithValidatedRedirects(client, url, stalled);
             if (response.statusCode() != 200) {
                 response.body().close();
                 throw new IOException(url + " answered " + response.statusCode());
@@ -575,14 +620,26 @@ public final class JavaToolchain {
     // Saves the body of the response as the archive. A download that stops without ending would hold the lock on the
     // kept JDKs for good, and every other command of the machine with it: one that brings nothing for a while is given up.
     private void receive(HttpResponse<InputStream> response, Path archive, MessageDigest digest, long size, URI url) throws IOException {
+        readGivingUp(response, url, (in, progressed) -> {
+            try (OutputStream out = Files.newOutputStream(archive)) {
+                copyArchive(in, out, digest, size, url, progressed);
+            }
+            return null;
+        });
+    }
+
+    // Reads the body of a response, and gives up on one that brings nothing for a while: the archive, and the
+    // checksum beside it, whose headers alone the timeout of the request bounds
+    private <T> T readGivingUp(HttpResponse<InputStream> response, URI url, BodyRead<T> read) throws IOException {
         AtomicLong progressed = new AtomicLong(System.nanoTime());
-        Thread watch = watchForStall(progressed, Thread.currentThread(), response);
-        try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(archive)) {
-            copyArchive(in, out, digest, size, url, progressed);
+        Duration giveUp = stalled;
+        Thread watch = watchForStall(progressed, Thread.currentThread(), response, giveUp);
+        try (InputStream in = response.body()) {
+            return read.read(in, progressed);
         } catch (IOException e) {
-            if (System.nanoTime() - progressed.get() >= STALLED.toNanos()) {
+            if (System.nanoTime() - progressed.get() >= giveUp.toNanos()) {
                 Thread.interrupted();
-                throw new IOException("The download of " + url + " brought nothing for " + STALLED.toSeconds() + " seconds and was given up", e);
+                throw new IOException("The download of " + url + " brought nothing for " + giveUp.toSeconds() + " seconds and was given up", e);
             }
             throw e;
         } finally {
@@ -590,12 +647,13 @@ public final class JavaToolchain {
         }
     }
 
-    // A thread that interrupts the reading thread and closes the body once nothing was read for STALLED
-    private static Thread watchForStall(AtomicLong progressed, Thread reading, HttpResponse<InputStream> response) {
+    // A thread that interrupts the reading thread and closes the body once nothing was read for the time given
+    private static Thread watchForStall(AtomicLong progressed, Thread reading, HttpResponse<InputStream> response, Duration giveUp) {
+        long checked = Math.max(10, Math.min(1000, giveUp.toMillis() / 4));
         return Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
             try {
-                while (System.nanoTime() - progressed.get() < STALLED.toNanos()) {
-                    Thread.sleep(1000);
+                while (System.nanoTime() - progressed.get() < giveUp.toNanos()) {
+                    Thread.sleep(checked);
                 }
                 reading.interrupt();
                 response.body().close();
@@ -1141,6 +1199,12 @@ public final class JavaToolchain {
         } catch (NumberFormatException _) {
             return -1;
         }
+    }
+
+    // What is read of a body, which notes the time it last read something
+    @FunctionalInterface
+    private interface BodyRead<T> {
+        T read(InputStream in, AtomicLong progressed) throws IOException;
     }
 
     /**

@@ -15,13 +15,17 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * Invokes {@code TypeScriptCompile} (via a JDK {@code @argfile} so long classpaths and documentation lists do not
@@ -31,11 +35,67 @@ final class TypeScriptCompiler {
 
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
 
+    // what the compile tool reports of a source: src/app/books.ts(3,5): of the TypeScript compiler, error: of the Java
+    // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
+    // how much of what the compile tool says is kept to tell what failed
+    private static final int MAX_HEARD_LINES = 10_000;
+
     private TypeScriptCompiler() {
+    }
+
+    /**
+     * @param said what the compile tool wrote to its error stream, a line each
+     * @return whether a compilation that failed reported errors of the sources and nothing else: an error of the
+     *     TypeScript compiler starts with the file and the place, {@code src/app/books.ts(3,5): }, and one of the Java
+     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }; an
+     *     exception that ended the tool is no error of the sources
+     */
+    static boolean sourceErrorsOnly(List<String> said) {
+        boolean diagnosed = false;
+        for (String line : said) {
+            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+                return false;
+            }
+            diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
+        }
+        return diagnosed;
+    }
+
+    // Runs the compile tool as a command is run, its error stream copied to the command's and kept, a line each
+    private static int executeHearing(Project project, JvmCommand jvm, List<String> command, List<String> said) throws IOException, InterruptedException {
+        if (System.getenv("MICRONAUT_TRACE") != null) {
+            System.err.println(JvmCommand.LOG_PREFIX + TestResourcesSession.redactSensitiveArgs(command));
+        }
+        ManagedProcess child = ManagedProcess.start(jvm.process(project, command).redirectInput(ProcessBuilder.Redirect.INHERIT)
+            .redirectOutput(ProcessBuilder.Redirect.INHERIT), "micronaut-child");
+        try (BufferedReader err = new BufferedReader(new InputStreamReader(child.process().getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = err.readLine()) != null) {
+                System.err.println(line);
+                if (said.size() < MAX_HEARD_LINES) {
+                    said.add(line);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            child.stop();
+            throw e;
+        }
+        return child.waitFor();
     }
 
     static int compile(Project project, Libraries libraries, JvmCommand jvm, String kind, Path sources, List<Path> against, boolean application)
         throws IOException, InterruptedException {
+        return compile(project, libraries, jvm, kind, sources, against, application, new AtomicBoolean());
+    }
+
+    /**
+     * @param sourceErrors set to whether a compilation that failed reported errors of the sources and nothing else
+     * @return the status of the compile tool
+     * @see #compile(Project, Libraries, JvmCommand, String, Path, List, boolean)
+     */
+    static int compile(Project project, Libraries libraries, JvmCommand jvm, String kind, Path sources, List<Path> against, boolean application,
+                       AtomicBoolean sourceErrors) throws IOException, InterruptedException {
         long started = System.nanoTime();
         if (!Files.isDirectory(sources)) {
             throw new IllegalStateException("The project has no sources: " + sources + " is no directory");
@@ -66,7 +126,9 @@ final class TypeScriptCompiler {
             toolArgs.add(String.join(File.pathSeparator, documented));
         }
         List<String> command = jvm.javaWithArgsFile(buildClasspath, toolArgs, project.work(kind).resolve("compile.args"));
-        int status = jvm.execute(project, command);
+        List<String> said = new ArrayList<>();
+        int status = executeHearing(project, jvm, command, said);
+        sourceErrors.set(status != 0 && sourceErrorsOnly(said));
         if (status == 0 && application && "main".equals(kind) && project.web() != null && FrontEndRunner.writesClient(project, libraries)) {
             FrontEnd.recordClientInputs(project, libraries);
         }

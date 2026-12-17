@@ -20,10 +20,13 @@ import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -622,25 +625,24 @@ final class DevAndTestRunner {
 
     /**
      * @param roots directories of sources
-     * @return what changes when a source file is added, removed or written: their number and the time the last was
-     *     written
+     * @return what changes when a source file is added, removed or written: a digest of the files and the times
+     *     each was last written, so that an edit of one is a change wherever the clock had put the others
      * @throws IOException if a directory cannot be read
      */
     static long sourcesState(Set<Path> roots) throws IOException {
-        long count = 0;
-        long latest = 0;
+        List<String> files = new ArrayList<>();
         for (Path root : roots) {
             if (!Files.isDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> files = Files.walk(root)) {
-                for (Path file : files.filter(Files::isRegularFile).toList()) {
-                    count++;
-                    latest = Math.max(latest, Files.getLastModifiedTime(file).toMillis());
+            try (Stream<Path> walked = Files.walk(root)) {
+                for (Path file : walked.filter(Files::isRegularFile).toList()) {
+                    files.add(file + " " + Files.getLastModifiedTime(file).toMillis());
                 }
             }
         }
-        return count * 31 + latest;
+        Collections.sort(files);
+        return ByteBuffer.wrap(HexFormat.of().parseHex(JvmCommand.digest(String.join("\n", files)).substring(0, 16))).getLong();
     }
 
     // A run of the tests in the launcher: its status

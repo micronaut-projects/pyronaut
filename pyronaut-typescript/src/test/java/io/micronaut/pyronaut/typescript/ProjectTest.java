@@ -391,6 +391,10 @@ class ProjectTest {
         assertEquals(Set.of("a"), Project.imports("const s = 'open\n// import \"c\"\nimport \"a\";"));
         // a template runs over lines, and its text is neither a comment nor an import
         assertEquals(Set.of("a"), Project.imports("const t = `open\n// import \"c\"\n`; import \"a\";"));
+        // a template with nothing interpolated names a module where import() or require() is called with it, and
+        // nowhere else; one that interpolates names none that can be known
+        assertEquals(Set.of("test-kit", "@acme/fixtures", "a"), Project.imports(
+            "const kit = await import(`test-kit`); const f = require( `@acme/fixtures` ); const t = `plain`; await import(`kit-${name}`); import \"a\";"));
         // what a template interpolates is code, in a template it interpolates as well, braces and all
         assertEquals(Set.of("d", "e", "a"), Project.imports(
             "const t = `x ${await import(\"d\")} import \"c\" ${`in ${{ k: require(\"e\") }.k} \\` import \"f\"`}`; import \"a\";"));
