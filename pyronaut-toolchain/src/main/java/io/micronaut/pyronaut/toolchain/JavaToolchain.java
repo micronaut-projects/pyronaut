@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.PyronautHome;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -58,7 +59,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -644,57 +649,71 @@ public final class JavaToolchain {
     <T> T readGivingUp(HttpResponse<InputStream> response, URI url, BodyRead<T> read) throws IOException {
         AtomicLong progressed = new AtomicLong(System.nanoTime());
         Duration giveUp = stalled;
-        // set by whichever comes first: the read that ended, or the watch that gives it up
-        AtomicBoolean ended = new AtomicBoolean();
-        Thread watch = watchForStall(progressed, ended, Thread.currentThread(), response, giveUp);
-        try (InputStream in = response.body()) {
-            return read.read(in, progressed);
-        } catch (IOException e) {
-            if (ended.get()) {
-                throw new IOException("The download of " + url + " brought nothing for " + giveUp.toSeconds() + " seconds and was given up", e);
+        long checked = Math.max(10, Math.min(1000, giveUp.toMillis() / 4));
+        FutureTask<T> reading = new FutureTask<>(() -> {
+            try (InputStream in = response.body()) {
+                return read.read(in, progressed);
             }
-            throw e;
-        } finally {
-            boolean givenUp = !ended.compareAndSet(false, true);
-            watch.interrupt();
-            // the watch is waited for, so that it cannot interrupt this thread once the read is over
-            boolean interrupted = false;
-            while (watch.isAlive()) {
+        });
+        // The body is read by a thread of its own, which is what is interrupted where the read is given up: an
+        // interrupt of the thread that called is its own, and is kept
+        Thread reader = Thread.ofVirtual().name("micronaut-jdk-download").start(reading);
+        try {
+            while (true) {
                 try {
-                    watch.join();
-                } catch (InterruptedException _) {
-                    interrupted = true;
+                    return reading.get(checked, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException _) {
+                    if (System.nanoTime() - progressed.get() >= giveUp.toNanos()) {
+                        stop(reader, response);
+                        if (reading.state() == Future.State.SUCCESS) {
+                            // it ended as it was given up
+                            return reading.resultNow();
+                        }
+                        throw new IOException("The download of " + url + " brought nothing for " + giveUp.toSeconds() + " seconds and was given up");
+                    }
                 }
             }
-            // what interrupted the read was the watch, not whoever called
-            if (givenUp) {
-                Thread.interrupted();
-            } else if (interrupted) {
-                Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException failed) {
+                throw failed;
             }
+            if (cause instanceof RuntimeException failed) {
+                throw failed;
+            }
+            if (cause instanceof Error failed) {
+                throw failed;
+            }
+            throw new IOException(cause);
+        } catch (InterruptedException e) {
+            stop(reader, response);
+            Thread.currentThread().interrupt();
+            InterruptedIOException interrupted = new InterruptedIOException("The download of " + url + " was interrupted");
+            interrupted.initCause(e);
+            throw interrupted;
         }
     }
 
-    // A thread that interrupts the reading thread and closes the body once nothing was read for the time given,
-    // unless the read ended first
-    private static Thread watchForStall(AtomicLong progressed, AtomicBoolean ended, Thread reading, HttpResponse<InputStream> response, Duration giveUp) {
-        long checked = Math.max(10, Math.min(1000, giveUp.toMillis() / 4));
-        return Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
+    // Ends the read of a body: its thread is interrupted and the body closed, and the thread is waited for, so that
+    // nothing of the read goes on once the download is over
+    private static void stop(Thread reader, HttpResponse<InputStream> response) {
+        reader.interrupt();
+        try {
+            response.body().close();
+        } catch (IOException _) {
+            // closed already
+        }
+        boolean interrupted = false;
+        while (reader.isAlive()) {
             try {
-                while (System.nanoTime() - progressed.get() < giveUp.toNanos()) {
-                    Thread.sleep(checked);
-                }
-                if (ended.compareAndSet(false, true)) {
-                    reading.interrupt();
-                    response.body().close();
-                }
+                reader.join();
             } catch (InterruptedException _) {
-                // the download ended
-                Thread.currentThread().interrupt();
-            } catch (IOException _) {
-                // the stream was closed already
+                interrupted = true;
             }
-        });
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // Copies what is downloaded, telling the user how far it is every quarter of its size where the size is known
