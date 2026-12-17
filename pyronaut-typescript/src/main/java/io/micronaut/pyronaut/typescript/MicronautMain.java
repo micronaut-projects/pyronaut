@@ -214,7 +214,6 @@ public final class MicronautMain {
         return projectWritten;
     }
 
-
     // The libraries of Micronaut among the npm packages of the project, read once for a run of the command
     private Libraries libraries() throws IOException {
         if (libraries == null) {
