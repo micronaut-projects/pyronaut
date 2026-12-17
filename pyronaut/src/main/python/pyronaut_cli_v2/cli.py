@@ -8489,9 +8489,17 @@ def _guards_development_pages(version: str) -> bool:
 
 def _native_launcher_micronaut_core_version(executable: str | None) -> str | None:
     """The Micronaut core version a native launcher was built with, as its compiler classpath descriptor records it:
-    the micronaut-dev the image holds comes from the same release."""
-    for entry in _native_launcher_manifest_entries(executable, "native-compile-classpath.txt"):
-        fields = entry.split("\t")
+    the micronaut-dev the image holds comes from the same release. Only the descriptor of the launcher's own bundle
+    counts, ``resources/<launcher>/native-compile-classpath.txt`` beside the executable: the fallbacks other lookups
+    use, such as the SDK's packaged descriptor or one in a parent directory, may describe another build."""
+    if not executable:
+        return None
+    executable_path = Path(executable).resolve()
+    descriptor = executable_path.parent / "resources" / executable_path.name / "native-compile-classpath.txt"
+    if not descriptor.is_file():
+        return None
+    for line in descriptor.read_text(encoding="utf-8").splitlines():
+        fields = line.strip().split("\t")
         if len(fields) == 7 and fields[1] == "io.micronaut" and fields[2] == "micronaut-core":
             return fields[3]
     return None

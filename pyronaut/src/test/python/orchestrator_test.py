@@ -7016,7 +7016,8 @@ additional-test-resources = ["test-fixtures"]
             launcher = Path(temp_dir) / "bin" / "pyronaut-dev"
             launcher.parent.mkdir()
             launcher.write_text("", encoding="utf-8")
-            descriptor = launcher.parent / "native-compile-classpath.txt"
+            descriptor = launcher.parent / "resources" / "pyronaut-dev" / "native-compile-classpath.txt"
+            descriptor.parent.mkdir(parents=True)
             project_dir = self._write_disabled_test_resources_project(Path(temp_dir) / "project", toolchain="native")
             guards = {}
             with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
@@ -7028,8 +7029,11 @@ additional-test-resources = ["test-fixtures"]
                     )
                     guards[version] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
                 # a launcher selected on its own that records no Micronaut version
-                descriptor.unlink()
-                guards["unknown"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+                # of its own: a descriptor elsewhere, beside it or packaged with
+                # the SDK, may describe another build
+                descriptor.rename(launcher.parent / "native-compile-classpath.txt")
+                with patch.object(cli, "_native_launcher_manifest_path", return_value=launcher.parent / "native-compile-classpath.txt"):
+                    guards["unknown"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
 
         self.assertEqual({"5.3.2": True, "5.3.0-M2": False, "5.2.6": False, "unknown": False}, guards)
 
