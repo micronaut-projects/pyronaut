@@ -2444,6 +2444,11 @@ public final class MicronautMain {
         }
     }
 
+    // Whether a launcher, for the project file as it was read, is to start again once it ended
+    boolean restartsAfter(Process process) throws IOException, InterruptedException {
+        return endedFor(process, project.directory().resolve(Project.FILE_NAME), projectWritten, libraries().written(), null) == Ended.RESTART;
+    }
+
     // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages,
     // the project file says other dependencies or settings, as it may by the time the launcher ends, or a library of
     // the project changed and compiled
