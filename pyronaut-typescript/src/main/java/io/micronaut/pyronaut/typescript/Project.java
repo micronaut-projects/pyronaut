@@ -65,10 +65,6 @@ final class Project {
     private static final Pattern TYPES_ONLY = Pattern.compile("\\b(?:import|export)\\s+type\\s+(?!from\\b)[^;\"']*?\\bfrom\\s*([\"'])[^\"'\\n]+\\1");
     private static final Pattern INLINE_TYPES = Pattern.compile("\\b(?:import|export)\\s*\\{([^}]*)\\}\\s*from\\s*([\"'])[^\"'\\n]+\\2");
     private static final Pattern SOURCE = Pattern.compile(".*\\.[cm]?[jt]sx?");
-    // what comes before the name a call of import() or require() loads
-    private static final Pattern CALLED_WITH = Pattern.compile("(?:\\bimport|\\brequire)\\s*\\(\\s*$");
-    // how much of what is copied before a template is enough to tell that it is such a call's argument
-    private static final int CALL_LOOKBEHIND = 64;
 
     private final Path directory;
     private final String name;
@@ -79,6 +75,8 @@ final class Project {
     private final Path tests;
     private final ProjectModel model;
     private final AtomicReference<Path> cachedNodeModules = new AtomicReference<>();
+    // when the project file was written as it was read, or -1 for a project that was not read from one
+    private long written = -1;
 
     Project(Path directory, String name, String version, List<String> npmDependencies, List<String> npmDevelopment, Path sources, Path tests, ProjectModel model) {
         this.directory = directory;
@@ -162,6 +160,9 @@ final class Project {
         if (!Files.isRegularFile(file)) {
             throw new IllegalArgumentException("No " + FILE_NAME + " in " + root);
         }
+        // taken before the file is read: an edit while it is read and its dependencies resolved is one development
+        // mode starts again for
+        long writtenAsRead = Files.getLastModifiedTime(file).toMillis();
         Object read;
         try {
             read = Json.parse(Files.readString(file));
@@ -189,8 +190,17 @@ final class Project {
             throw new IllegalArgumentException(file + ": the tests are in a directory of their own, and \"sources\" of the \"" + FIELD + "\" field has \"typescript\": \""
                 + typescript.sources() + "\" and \"typescriptTest\": \"" + typescript.testSources() + "\", of which one is in the other");
         }
-        return new Project(root, text(packageJson.get("name"), root.getFileName() == null ? "application" : root.getFileName().toString()), text(packageJson.get("version"), "0.0.0"),
-            names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")), sources, tests, model);
+        Project project = new Project(root, text(packageJson.get("name"), root.getFileName() == null ? "application" : root.getFileName().toString()),
+            text(packageJson.get("version"), "0.0.0"), names(packageJson.get("dependencies")), names(packageJson.get("devDependencies")), sources, tests, model);
+        project.written = writtenAsRead;
+        return project;
+    }
+
+    /**
+     * @return when the project file was written as it was read, or -1 for a project that was not read from one
+     */
+    long written() {
+        return written;
     }
 
     private static String text(Object value, String otherwise) {
@@ -355,7 +365,7 @@ final class Project {
         // a template with nothing interpolated that is what import() or require() is called with names a module, as
         // a string does: it is copied as one
         int plainEnd = plainTemplateEnd(source, at);
-        if (plainEnd > 0 && CALLED_WITH.matcher(text.subSequence(Math.max(0, text.length() - CALL_LOOKBEHIND), text.length())).find()) {
+        if (plainEnd > 0 && calledWith(text)) {
             text.append('"').append(source, at + 1, plainEnd).append('"');
             return plainEnd + 1;
         }
@@ -379,6 +389,23 @@ final class Project {
             text.append('`');
         }
         return Math.min(end + 1, length);
+    }
+
+    // Whether what was copied ends with a call of import() or require() that is open for its argument, whatever
+    // space is between them
+    private static boolean calledWith(CharSequence text) {
+        int end = text.length();
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        if (end == 0 || text.charAt(end - 1) != '(') {
+            return false;
+        }
+        end--;
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return endsWithKeyword(text, end, "import") || endsWithKeyword(text, end, "require");
     }
 
     private static boolean isImportSpecifierPosition(CharSequence prefix) {

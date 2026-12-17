@@ -358,6 +358,9 @@ final class DevAndTestRunner {
         // manifest was written with, for every start of the launcher, which compiles with them
         Watched watched = new Watched(project.directory().resolve(Project.FILE_NAME), project.directory().resolve(".env"),
             snapshot.written(), snapshot.processorOptions());
+        // the file as it was read: one written since, while the dependencies were resolved, is no file the process
+        // starts with; the watch of the launcher moves it on for what it saw
+        watched.projectWritten = project.written();
         while (true) {
             watched.started(libraries);
             // an edit since the options were read switches others on before the launcher starts
@@ -701,7 +704,8 @@ final class DevAndTestRunner {
         private final Path projectFile;
         private final Path envFile;
         private final List<String> processorOptions;
-        private long projectWritten;
+        // when the project file was written as the launcher saw it last, or -1 where that is to be read as it starts
+        private long projectWritten = -1;
         private long envWritten;
         private String libraryFiles;
         private String configured;
@@ -717,7 +721,9 @@ final class DevAndTestRunner {
 
         // What is watched as the launcher starts
         void started(Libraries libraries) throws IOException {
-            projectWritten = modifiedMillis(projectFile);
+            if (projectWritten == -1) {
+                projectWritten = modifiedMillis(projectFile);
+            }
             envWritten = modifiedMillis(envFile);
             libraryFiles = libraries.written();
         }
