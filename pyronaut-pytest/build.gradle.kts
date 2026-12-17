@@ -41,6 +41,9 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // each test runs pytest in GraalPy contexts of its own, one after another in this JVM: Gradle's default
+    // 512m heap runs out (MemoryError, GC overhead limit exceeded) before the module's tests finish
+    maxHeapSize = "1g"
     val pyEnv = PyenvVersions.provider(project)
     val vEnv = providers.environmentVariable("VIRTUAL_ENV")
     if (pyEnv.isPresent() && vEnv.isPresent()) {

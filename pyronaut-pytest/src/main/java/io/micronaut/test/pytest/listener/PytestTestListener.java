@@ -19,6 +19,8 @@ import io.micronaut.test.pytest.PythonAssertionError;
 import org.graalvm.polyglot.Value;
 import org.junit.platform.engine.TestExecutionResult;
 
+import java.util.ArrayList;
+import java.util.List;
 
 
 /**
@@ -108,6 +110,39 @@ public interface PytestTestListener {
     void onResult(TestExecutionResult result);
 
     /**
+     * Called for each test the pytest arguments, such as {@code -k}, deselect.
+     *
+     * @param testId the pytest node id of the deselected test
+     */
+    default void deselected(String testId) {
+    }
+
+    /**
+     * Called when pytest stopped after a failure, as {@code -x} or {@code --maxfail} make it, before running every
+     * test it collected, whether the option was given on the command line or in the pytest configuration.
+     */
+    default void stoppedEarly() {
+    }
+
+    /**
+     * The tests pytest collected but did not run that {@link #onResult} reported as skipped, so pytest's own JUnit XML
+     * report can skip the same ones.
+     *
+     * @return the pytest node ids of those tests
+     */
+    default java.util.List<String> skippedUnrunTests() {
+        return java.util.List.of();
+    }
+
+    /**
+     * Called, once collection has finished, for each test pytest is to run: those the pytest arguments selected.
+     *
+     * @param testId the pytest node id of the test
+     */
+    default void collected(String testId) {
+    }
+
+    /**
      * Build a successful test execution result without requiring Python-side class lookup.
      *
      * @return A successful result
@@ -134,6 +169,37 @@ public interface PytestTestListener {
      */
     default TestExecutionResult failedAssertionResult(String message) {
         return TestExecutionResult.failed(new PythonAssertionError(message));
+    }
+
+    /**
+     * Build a failed test execution result for an exception Python code raised, backed by a
+     * PythonAssertionError whose stack trace holds the frames of the Python traceback.
+     *
+     * @param message The failure as pytest reports it: for an assertion, the assertion and its explanation
+     * @param frames The frames of the traceback, outermost first, each a sequence of the module, the function,
+     *               the path and the line
+     * @return A failed result
+     * @since 0.2.0
+     */
+    default TestExecutionResult failedPythonResult(String message, Value frames) {
+        List<PythonAssertionError.PythonFrame> pythonFrames = new ArrayList<>();
+        if (frames != null && frames.hasArrayElements()) {
+            for (long i = 0; i < frames.getArraySize(); i++) {
+                Value frame = frames.getArrayElement(i);
+                if (frame == null || !frame.hasArrayElements() || frame.getArraySize() < 4) {
+                    continue;
+                }
+                Value module = frame.getArrayElement(0);
+                Value line = frame.getArrayElement(3);
+                pythonFrames.add(new PythonAssertionError.PythonFrame(
+                    module.isNull() ? null : module.asString(),
+                    frame.getArrayElement(1).asString(),
+                    frame.getArrayElement(2).asString(),
+                    line.fitsInInt() ? line.asInt() : -1
+                ));
+            }
+        }
+        return TestExecutionResult.failed(PythonAssertionError.fromPython(message, pythonFrames));
     }
 
     /**

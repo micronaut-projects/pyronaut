@@ -48,4 +48,13 @@ def test_item_validation(application_context: context.ApplicationContext):
         "/items/5",
         json={"name": "", "price": -1},
     )
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert sorted(violation["field"] for violation in response.json()["violations"]) == ["item.name", "item.price"]
+
+
+def test_item_id_conversion(application_context: context.ApplicationContext):
+    client = requests.with_context(application_context)
+    response = client.get("/items/foo")
+    assert response.status_code == 422
+    assert response.headers["Content-Type"].startswith("application/problem+json")
+    assert [violation["field"] for violation in response.json()["violations"]] == ["item_id"]

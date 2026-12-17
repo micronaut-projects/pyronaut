@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -44,10 +45,11 @@ import java.util.Set;
 public final class DirectSourceDependencyResolver {
     private static final String HASH_FILE = "direct-source-declarations.sha256";
     private static final String LAUNCH_METADATA_FILE = "direct-source-launch.properties";
-    private static final String LAUNCH_CACHE_VERSION = "5-thin-test-resources-server";
+    private static final String LAUNCH_CACHE_VERSION = "9-problem-json-5.2-context-python-netty-test-resources-client-off-runtime";
     /** Micronaut's Python runtime, which Java direct sources never need. */
     private static final List<String> JAVA_SOURCE_EXCLUSIONS = List.of(
         "io.micronaut:micronaut-context-python",
+        "io.micronaut:micronaut-context-python-netty",
         "io.micronaut:micronaut-inject-python"
     );
     private final MavenClasspathResolver resolver;
@@ -317,10 +319,15 @@ public final class DirectSourceDependencyResolver {
         }
 
         PyprojectModel launchModel = baseModel;
+        boolean withTestResourcesClient = required;
         MavenClasspathResolver.ResolvedScopeDetails buildDetails = resolveScope(progress, InstallScope.BUILD, listener ->
             resolver.resolveScopeDetails(launchModel, InstallScope.BUILD, localRepository, false, false, listener));
+        // A direct-source dev or test launches from the runtime classpath, which never carries the Test Resources
+        // client; a launch that needs Test Resources (only dev and test are eligible) adds it.
         MavenClasspathResolver.ResolvedScopeDetails runtimeDetails = resolveScope(progress, InstallScope.RUNTIME, listener ->
-            resolver.resolveScopeDetails(launchModel, InstallScope.RUNTIME, localRepository, false, false, listener));
+            withTestResourcesClient
+                ? resolver.resolveRuntimeWithTestResourcesClientDetails(launchModel, localRepository, listener)
+                : resolver.resolveScopeDetails(launchModel, InstallScope.RUNTIME, localRepository, false, false, listener));
         MavenClasspathResolver.ResolvedScopeDetails testDetails = resolveScope(progress, InstallScope.TEST, listener ->
             resolver.resolveScopeDetails(launchModel, InstallScope.TEST, localRepository, false, false, listener));
         List<String> buildResult = classpathStrings(buildDetails);
@@ -598,6 +605,22 @@ public final class DirectSourceDependencyResolver {
                               List<String> repositories,
                               Path localRepository,
                               List<String> additionalInputs) {
+        return fingerprint(build, runtime, repositories, localRepository, additionalInputs, LAUNCH_CACHE_VERSION);
+    }
+
+    /**
+     * The fingerprint of the given declarations, keyed by the version of what a manifest holds, so that every
+     * resolution path, not only a launch, stops reusing a manifest written before that changed.
+     *
+     * @param cacheVersion the version of what a manifest holds, or {@code null} for the key of a manifest written
+     *                     before the version, and the Problem JSON version, were part of it
+     */
+    static String fingerprint(List<String> build,
+                              List<String> runtime,
+                              List<String> repositories,
+                              Path localRepository,
+                              List<String> additionalInputs,
+                              String cacheVersion) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             update(digest, "build", build);
@@ -608,6 +631,13 @@ public final class DirectSourceDependencyResolver {
                 ? List.of()
                 : List.of(localRepository.toAbsolutePath().normalize().toString()));
             update(digest, "additional", additionalInputs);
+            if (cacheVersion != null) {
+                update(digest, "cache-version", List.of(cacheVersion));
+                // the runtime raises Problem JSON to this version over the platform's (MavenClasspathResolver); like
+                // the cache version, a key written before either was part of it has neither
+                update(digest, "problem-json-version",
+                    List.of(Objects.toString(PyronautManagedVersions.micronautProblemJsonVersion(), "")));
+            }
             // Direct sources inherit the tool's managed versions; a change must
             // not reuse manifests resolved against a different Micronaut Core.
             update(digest, "managed-versions", List.of(

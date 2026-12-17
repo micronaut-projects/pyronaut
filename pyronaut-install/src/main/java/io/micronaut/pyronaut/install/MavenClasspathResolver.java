@@ -32,9 +32,6 @@ import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.collection.CollectRequest;
 import org.eclipse.aether.collection.CollectResult;
-import org.eclipse.aether.collection.DependencyCollectionContext;
-import org.eclipse.aether.collection.DependencyManagement;
-import org.eclipse.aether.collection.DependencyManager;
 import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.graph.DependencyNode;
 import org.eclipse.aether.graph.DependencyVisitor;
@@ -56,8 +53,6 @@ import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.AbstractRepositoryListener;
 import org.eclipse.aether.RepositoryEvent;
-import org.eclipse.aether.transfer.TransferEvent;
-import org.eclipse.aether.transfer.TransferListener;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
 import org.eclipse.aether.spi.connector.transport.TransporterFactory;
@@ -69,6 +64,8 @@ import org.eclipse.aether.util.graph.transformer.ConflictResolver;
 import org.eclipse.aether.util.graph.visitor.FilteringDependencyVisitor;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
 import org.eclipse.aether.util.repository.DefaultProxySelector;
+import org.eclipse.aether.util.version.GenericVersionScheme;
+import org.eclipse.aether.version.InvalidVersionSpecificationException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -92,7 +89,6 @@ import java.util.stream.Collectors;
  */
 @SuppressWarnings({"checkstyle:InnerTypeLast", "checkstyle:NeedBraces"})
 final class MavenClasspathResolver {
-    private static final String TEST_RESOURCES_CLIENT_MODULE = "io.micronaut.testresources:micronaut-test-resources-client";
     private static final String TEST_RESOURCES_GROUP = "io.micronaut.testresources";
     private static final String TEST_RESOURCES_CONTROL_PANEL_MODULE = "io.micronaut.testresources:micronaut-test-resources-control-panel";
     private static final String NASHORN_MODULE = "org.openjdk.nashorn:nashorn-core";
@@ -103,8 +99,10 @@ final class MavenClasspathResolver {
     private static final String MICRONAUT_OPENAPI_PROCESSOR_MODULE = "io.micronaut.openapi:micronaut-openapi";
     private static final String MICRONAUT_OPENAPI_ANNOTATIONS_MODULE = "io.micronaut.openapi:micronaut-openapi-annotations";
     private static final String MICRONAUT_CONTEXT_PYTHON_MODULE = "io.micronaut:micronaut-context-python";
+    private static final String MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE = "io.micronaut:micronaut-context-python-netty";
     private static final String MICRONAUT_INJECT_PYTHON_MODULE = "io.micronaut:micronaut-inject-python";
     private static final String MICRONAUT_MANAGEMENT_MODULE = "io.micronaut:micronaut-management";
+    private static final String MICRONAUT_PROBLEM_JSON_MODULE = "io.micronaut.problem:micronaut-problem-json";
     private static final String MICRONAUT_RUNTIME_OSX_MODULE = "io.micronaut:micronaut-runtime-osx";
     private static final String MICRONAUT_DEV_MODULE = "io.micronaut:micronaut-dev";
     private static final String MICRONAUT_DEV_TEST_REPORT_MODULE = "io.micronaut:micronaut-dev-test-report";
@@ -261,7 +259,23 @@ final class MavenClasspathResolver {
                                              boolean forceUpdates,
                                              DependencyProgressListener progressListener,
                                              Path projectDirectory) {
-        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true);
+        return resolveScopeDetails(model, scope, localRepositoryPath, offline, forceUpdates, progressListener, projectDirectory, true, false);
+    }
+
+    /**
+     * Resolves the runtime scope together with the Test Resources client, for a launch that uses Test Resources
+     * but has no development runtime of its own: a direct-source {@code dev} or {@code test}. The runtime scope
+     * itself never carries the client, which belongs to the development and test scopes only.
+     *
+     * @param model the launch model, with Test Resources enabled
+     * @param localRepositoryPath the local Maven repository
+     * @param progressListener the resolution progress listener, or {@code null}
+     * @return the runtime classpath with the client
+     */
+    ResolvedScopeDetails resolveRuntimeWithTestResourcesClientDetails(PyprojectModel model,
+                                                                     Path localRepositoryPath,
+                                                                     DependencyProgressListener progressListener) {
+        return resolveScopeDetails(model, InstallScope.RUNTIME, localRepositoryPath, false, false, progressListener, null, true, true);
     }
 
     ResolvedScopeDetails resolveTestResourcesProviderDetails(PyprojectModel model,
@@ -284,6 +298,7 @@ final class MavenClasspathResolver {
             forceUpdates,
             progressListener,
             null,
+            false,
             false
         );
     }
@@ -382,7 +397,8 @@ final class MavenClasspathResolver {
                                                      boolean forceUpdates,
                                                      DependencyProgressListener progressListener,
                                                      Path projectDirectory,
-                                                     boolean includeDefaultDependencies) {
+                                                     boolean includeDefaultDependencies,
+                                                     boolean withTestResourcesClient) {
         // Pass the configured repositories unchanged, also in offline mode. Maven
         // Resolver's enhanced local repository manager only serves artifacts whose
         // recorded origin repository (_remote.repositories) is part of the request,
@@ -404,6 +420,7 @@ final class MavenClasspathResolver {
                 }
                 managedVersions.putIfAbsent(artifact.getGroupId() + ":" + artifact.getArtifactId(), artifact.getVersion());
             }
+            atLeastPackagedProblemJson(managedVersions);
             managedVersions.putAll(configuration.versionOverrides());
             List<String> scopeCoordinates;
             if (scope == InstallScope.TEST_RESOURCES_SERVER) {
@@ -427,6 +444,7 @@ final class MavenClasspathResolver {
                 );
             } else {
                 scopeCoordinates = coordinatesForScope(model, scope, managedVersions, includeDefaultDependencies);
+                scopeCoordinates = withTestResourcesClientIf(withTestResourcesClient, scopeCoordinates, model, managedVersions);
             }
             LinkedHashSet<String> coordinates = new LinkedHashSet<>(scopeCoordinates);
             if (coordinates.isEmpty()) {
@@ -440,7 +458,8 @@ final class MavenClasspathResolver {
             managedDependencies.forEach(collectRequest::addManagedDependency);
 
             for (String coordinate : coordinates) {
-                collectRequest.addDependency(toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides()));
+                Dependency dependency = toDependency(model, scope, coordinate, managedVersions, configuration.versionOverrides());
+                collectRequest.addDependency(TestResourcesClientModule.forScope(dependency, scope, withTestResourcesClient));
             }
 
             // Build the complete dependency graph before resolving artifacts. The
@@ -684,15 +703,23 @@ final class MavenClasspathResolver {
         if (scope == InstallScope.RUNTIME) {
             LinkedHashSet<String> runtime = new LinkedHashSet<>();
             if (dependencies.runtime() != null) {
-                runtime.addAll(dependencies.runtime());
+                // The Test Resources client only works against a server that pyronaut dev or test owns, so it belongs
+                // to their scopes, not to the runtime of pyronaut run or a packaged application. Projects generated
+                // with test resources declare it as a runtime dependency; it moves to those scopes.
+                dependencies.runtime().stream()
+                    .filter(coordinate -> !TestResourcesClientModule.isClient(coordinate))
+                    .forEach(runtime::add);
             }
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_MODULE, managedVersions);
+            // The Netty-backed asyncio event loop: without it streaming from an async generator,
+            // asyncio subprocesses and TLS connections fail. Every launcher must see it, not only
+            // the ones that bundle it, so it is part of the project's own runtime classpath.
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_CONTEXT_PYTHON_NETTY_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_TOML_MODULE, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_OPENAPI_ANNOTATIONS_MODULE, managedVersions);
-            String testResourcesClient = testResourcesClientCoordinate(model, managedVersions);
-            if (testResourcesClient != null) {
-                runtime.add(testResourcesClient);
-            }
+            // errors are application/problem+json, with the violations of invalid input, under pyronaut test as under
+            // pyronaut run, whose launcher bundles it (#527)
+            addDefaultCoordinate(runtime, dependencies, MICRONAUT_PROBLEM_JSON_MODULE, managedVersions);
             if (controlPanelProductionEnabled(model)) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
                 addDefaultCacheImplementationIfMissing(runtime, managedVersions);
@@ -702,10 +729,8 @@ final class MavenClasspathResolver {
             return List.copyOf(runtime);
         }
         if (scope == InstallScope.DEVELOPMENT_RUNTIME) {
-            LinkedHashSet<String> runtime = new LinkedHashSet<>(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
-            if (dependencies.developmentRuntime() != null) {
-                runtime.addAll(dependencies.developmentRuntime());
-            }
+            LinkedHashSet<String> runtime = inheritRuntime(model, dependencies, dependencies.developmentRuntime(), managedVersions);
+            addTestResourcesClient(runtime, model, managedVersions);
             addDefaultCoordinate(runtime, dependencies, MICRONAUT_MANAGEMENT_MODULE, managedVersions);
             if (isMacOs()) {
                 addDefaultCoordinate(runtime, dependencies, MICRONAUT_RUNTIME_OSX_MODULE, managedVersions);
@@ -718,14 +743,35 @@ final class MavenClasspathResolver {
             }
             return List.copyOf(runtime);
         }
-        LinkedHashSet<String> merged = new LinkedHashSet<>();
-        merged.addAll(coordinatesForScope(model, InstallScope.RUNTIME, managedVersions));
-        if (dependencies.test() != null) {
-            merged.addAll(dependencies.test());
-        }
+        LinkedHashSet<String> merged = inheritRuntime(model, dependencies, dependencies.test(), managedVersions);
+        addTestResourcesClient(merged, model, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_PLATFORM_LAUNCHER_MODULE, managedVersions);
         addDefaultCoordinate(merged, dependencies, JUNIT_JUPITER_ENGINE_MODULE, managedVersions);
         return List.copyOf(merged);
+    }
+
+    /**
+     * The runtime coordinates a scope that extends the runtime starts from, followed by the scope's own
+     * declarations. A default the runtime adds is left out when the scope declares the same module's jar,
+     * so that a version pinned only for that scope is the only coordinate of the module there, as it would
+     * be in the runtime. What the project declares for the runtime itself is always kept.
+     */
+    private LinkedHashSet<String> inheritRuntime(PyprojectModel model,
+                                                 PyprojectModel.Dependencies dependencies,
+                                                 List<String> scopeDeclared,
+                                                 Map<String, String> managedVersions) {
+        LinkedHashSet<String> declared = scopeDeclared == null ? new LinkedHashSet<>() : new LinkedHashSet<>(scopeDeclared);
+        List<String> runtimeDeclared = dependencies.runtime() == null ? List.of() : dependencies.runtime();
+        LinkedHashSet<String> inherited = new LinkedHashSet<>();
+        for (String coordinate : coordinatesForScope(model, InstallScope.RUNTIME, managedVersions)) {
+            boolean runtimeDefault = !runtimeDeclared.contains(coordinate);
+            if (runtimeDefault && declaresJar(Set.of(coordinate), moduleKey(coordinate)) && declaresJar(declared, moduleKey(coordinate))) {
+                continue;
+            }
+            inherited.add(coordinate);
+        }
+        inherited.addAll(declared);
+        return inherited;
     }
 
     private List<String> testResourcesServerCoordinates(PyprojectModel model,
@@ -1129,6 +1175,37 @@ final class MavenClasspathResolver {
         return false;
     }
 
+    private List<String> withTestResourcesClientIf(boolean requested, List<String> coordinates, PyprojectModel model, Map<String, String> managedVersions) {
+        if (!requested) {
+            return coordinates;
+        }
+        LinkedHashSet<String> withClient = new LinkedHashSet<>(coordinates);
+        addTestResourcesClient(withClient, model, managedVersions);
+        return List.copyOf(withClient);
+    }
+
+    /**
+     * Add the Test Resources client to the coordinates of a development or test scope, unless they already hold
+     * one: the client the runtime dependencies declare, which the runtime scope leaves out, or else the default
+     * client of a project with Test Resources enabled.
+     */
+    private void addTestResourcesClient(Set<String> coordinates,
+                                        PyprojectModel model,
+                                        Map<String, String> managedVersions) {
+        if (coordinates.stream().anyMatch(TestResourcesClientModule::isClient)) {
+            return;
+        }
+        List<String> declared = TestResourcesClientModule.declaredAtRuntime(model);
+        if (!declared.isEmpty()) {
+            coordinates.addAll(declared);
+            return;
+        }
+        String client = testResourcesClientCoordinate(model, managedVersions);
+        if (client != null) {
+            coordinates.add(client);
+        }
+    }
+
     private String testResourcesClientCoordinate(PyprojectModel model,
                                                  Map<String, String> managedVersions) {
         if (isTestResourcesDisabledViaEnvironment()) {
@@ -1144,7 +1221,7 @@ final class MavenClasspathResolver {
         if (!testResources.configured() && !supportsDefaultTestResourcesResolution(model, testResources)) {
             return null;
         }
-        return TEST_RESOURCES_CLIENT_MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
+        return TestResourcesClientModule.MODULE + ":" + defaultTestResourcesVersion(testResources, managedVersions);
     }
 
     private boolean supportsDefaultTestResourcesResolution(PyprojectModel model,
@@ -1179,7 +1256,7 @@ final class MavenClasspathResolver {
                 return managedServer;
             }
         }
-        String managedClient = normalizedVersion(managedVersions.get(TEST_RESOURCES_CLIENT_MODULE));
+        String managedClient = normalizedVersion(managedVersions.get(TestResourcesClientModule.MODULE));
         if (managedClient != null) {
             return managedClient;
         }
@@ -1201,11 +1278,6 @@ final class MavenClasspathResolver {
     }
 
     /**
-     * Adds a default module unless the project excludes it globally, so that an
-     * exclusion keeps the module off the classpath rather than only removing it
-     * as a transitive dependency.
-     */
-    /**
      * Adds the reloading development runtime of dev mode on the JVM toolchain, managed from Micronaut 5.3 on, for a
      * Pyronaut project only: the development support resolved for an external Maven or Gradle build has no
      * {@code [project]}, and that build's versions must not be mixed with the SDK's.
@@ -1223,6 +1295,11 @@ final class MavenClasspathResolver {
         }
     }
 
+    /**
+     * Adds a default module unless the project excludes it globally, so that an
+     * exclusion keeps the module off the classpath rather than only removing it
+     * as a transitive dependency.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates,
                                              PyprojectModel.Dependencies dependencies,
                                              String module,
@@ -1233,11 +1310,33 @@ final class MavenClasspathResolver {
         addDefaultCoordinate(coordinates, module, managedVersions);
     }
 
+    /**
+     * Adds a default module at its managed version, unless the coordinates already
+     * declare the module's jar: the project's own declaration, with or without a
+     * version, then stays the only one, rather than a second coordinate of the same
+     * module that the resolver has to reconcile with it.
+     */
     private static void addDefaultCoordinate(Set<String> coordinates, String module, Map<String, String> managedVersions) {
+        if (declaresJar(coordinates, module)) {
+            return;
+        }
         String coordinate = defaultManagedCoordinate(module, managedVersions);
         if (coordinate != null) {
             coordinates.add(coordinate);
         }
+    }
+
+    // group:artifact[:version] and group:artifact:jar:version name the module's jar; a
+    // classifier or another extension names a different artifact of the module.
+    private static boolean declaresJar(Set<String> coordinates, String module) {
+        for (String coordinate : coordinates) {
+            String[] parts = coordinate.split(":");
+            boolean jar = parts.length <= 3 || (parts.length == 4 && "jar".equals(parts[2]));
+            if (jar && module.equals(moduleKey(coordinate))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addDefaultCacheImplementationIfMissing(Set<String> coordinates, Map<String, String> managedVersions) {
@@ -1250,6 +1349,27 @@ final class MavenClasspathResolver {
         return coordinates.stream()
             .map(MavenClasspathResolver::moduleKey)
             .anyMatch(MICRONAUT_CACHE_IMPLEMENTATION_MODULES::contains);
+    }
+
+    /**
+     * Raises a managed Problem JSON older than the one Pyronaut is built with (the platform's 5.1.0 lacks the 422
+     * violation status) to it, so errors are answered as under {@code pyronaut run}; newer or unmanaged ones stay.
+     *
+     * @param managedVersions the managed versions by module, changed in place
+     */
+    static void atLeastPackagedProblemJson(Map<String, String> managedVersions) {
+        String packaged = normalizedVersion(PyronautManagedVersions.micronautProblemJsonVersion());
+        if (packaged == null) {
+            return;
+        }
+        managedVersions.computeIfPresent(MICRONAUT_PROBLEM_JSON_MODULE, (module, managed) -> {
+            try {
+                GenericVersionScheme scheme = new GenericVersionScheme();
+                return scheme.parseVersion(managed).compareTo(scheme.parseVersion(packaged)) >= 0 ? managed : packaged;
+            } catch (InvalidVersionSpecificationException _) {
+                return managed;
+            }
+        });
     }
 
     private static String defaultManagedCoordinate(String module, Map<String, String> managedVersions) {
@@ -1646,73 +1766,6 @@ final class MavenClasspathResolver {
         @Override
         public void artifactResolved(RepositoryEvent event) {
             if (event.getArtifact() != null) listener.artifactCompleted(event.getArtifact().toString());
-        }
-    }
-
-    private record VersionOverrideDependencyManager(DependencyManager delegate,
-                                                    Map<String, String> overrides) implements DependencyManager {
-        @Override
-        public DependencyManagement manageDependency(Dependency dependency) {
-            DependencyManagement management = delegate.manageDependency(dependency);
-            String module = dependency.getArtifact().getGroupId() + ":" + dependency.getArtifact().getArtifactId();
-            String version = overrides.get(module);
-            if (version == null) {
-                return management;
-            }
-            if (management == null) {
-                management = new DependencyManagement();
-            }
-            return management.setVersion(version);
-        }
-
-        @Override
-        public DependencyManager deriveChildManager(DependencyCollectionContext context) {
-            DependencyManager child = delegate.deriveChildManager(context);
-            return child == null ? null : new VersionOverrideDependencyManager(child, overrides);
-        }
-    }
-
-    private static final class ProgressTransferListener implements TransferListener {
-        private final DependencyProgressListener listener;
-
-        private ProgressTransferListener(DependencyProgressListener listener) {
-            this.listener = listener;
-        }
-
-        @Override
-        public void transferInitiated(TransferEvent event) {
-        }
-
-        @Override
-        public void transferStarted(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactStarted(event.getResource().getResourceName());
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferProgressed(TransferEvent event) {
-            if (event.getResource() != null) {
-                listener.artifactProgressed(event.getResource().getResourceName(),
-                    event.getTransferredBytes(), event.getResource().getContentLength());
-            }
-        }
-
-        @Override
-        public void transferCorrupted(TransferEvent event) {
-        }
-
-        @Override
-        public void transferSucceeded(TransferEvent event) {
-            if (event.getResource() != null) listener.artifactTransferFinished(event.getResource().getResourceName());
-        }
-
-        @Override
-        public void transferFailed(TransferEvent event) {
-            // Transfer failures may belong to optional source artifacts. The enclosing
-            // dependency resolution result is the authoritative scope failure signal.
         }
     }
 

@@ -1,0 +1,79 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.install;
+
+import io.micronaut.pyronaut.config.model.PyprojectModel;
+import org.eclipse.aether.graph.Dependency;
+import org.eclipse.aether.graph.Exclusion;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The Test Resources client module, which belongs to the development and test classpaths only: the runtime of
+ * {@code pyronaut run} or a packaged application has no server for it.
+ */
+final class TestResourcesClientModule {
+
+    static final String GROUP_ID = "io.micronaut.testresources";
+    static final String ARTIFACT_ID = "micronaut-test-resources-client";
+    static final String MODULE = GROUP_ID + ":" + ARTIFACT_ID;
+
+    private TestResourcesClientModule() {
+    }
+
+    /**
+     * @param coordinate a dependency coordinate
+     * @return whether it names the client, in any version
+     */
+    static boolean isClient(String coordinate) {
+        String[] parts = coordinate.split(":");
+        return parts.length >= 2 && GROUP_ID.equals(parts[0]) && ARTIFACT_ID.equals(parts[1]);
+    }
+
+    /**
+     * @param model the project model
+     * @return the client coordinates the project declares as runtime dependencies, as generated projects do
+     */
+    static List<String> declaredAtRuntime(PyprojectModel model) {
+        PyprojectModel.Dependencies dependencies = model.pyronaut() == null ? null : model.pyronaut().dependencies();
+        if (dependencies == null || dependencies.runtime() == null) {
+            return List.of();
+        }
+        return dependencies.runtime().stream().filter(TestResourcesClientModule::isClient).toList();
+    }
+
+    /**
+     * @param dependency a dependency of {@code scope}
+     * @param scope the scope being resolved
+     * @param withClient whether this resolution of the runtime scope asks for the client, as a direct-source
+     *                   {@code dev} or {@code test} does
+     * @return the dependency, excluding the client from a production runtime, where a dependency's POM may pull it in
+     */
+    static Dependency forScope(Dependency dependency, InstallScope scope, boolean withClient) {
+        return scope == InstallScope.RUNTIME && !withClient ? excludedFrom(dependency) : dependency;
+    }
+
+    /**
+     * @param dependency a dependency of the runtime scope
+     * @return the dependency, excluding the client wherever its POM pulls it in
+     */
+    static Dependency excludedFrom(Dependency dependency) {
+        List<Exclusion> exclusions = new ArrayList<>(dependency.getExclusions());
+        exclusions.add(new Exclusion(GROUP_ID, ARTIFACT_ID, "*", "*"));
+        return dependency.setExclusions(exclusions);
+    }
+}

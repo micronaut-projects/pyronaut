@@ -92,15 +92,13 @@ class GreetingController:
 
 === Attribute injection
 
-Annotate a class attribute with `context.Inject`:
+Assign `context.Inject()` to a module attribute to inject it:
 
 [source,python]
 ----
-from typing import Annotated
-
 from pyronaut import context, http
 
-service: Annotated[GreetingService, context.Inject]
+service: GreetingService = context.Inject()
 
 
 @http.get("/greet/{name}")
@@ -108,7 +106,11 @@ def greet(name: str) -> str:
     return service.greet(name)
 ----
 
-Class attributes work too:
+Assigning the attribute keeps linters such as ruff from reporting it as an undefined name (F821) wherever it is
+used; a bare annotation such as `service: Annotated[GreetingService, context.Inject]` still works, but declares a
+name that is never assigned. See <<lintersAndTypeCheckers,Linters and type checkers>>.
+
+Class attributes keep the `Annotated` form, because a dataclass would take an assigned value as the field's default:
 
 [source,python]
 ----

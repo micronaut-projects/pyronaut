@@ -205,6 +205,28 @@ GraalPy uses the installed packages. The container requires no Python package
 installation at startup. See <<docker-python-dependencies,Python dependencies in Docker images>>
 for the shared behavior of all generated Docker formats.
 
+[[docker-jvm-aot-cache]]
+=== Faster container starts with an AOT cache
+
+The generated `docker-jvm` image starts from a JVM AOT cache. During the image build, the application is started once,
+sent one request and stopped. From that training run the JVM writes a cache of the classes it loaded and linked, which
+the container then starts from. The training run has a build stage of its own: only the cache reaches the image, not
+files the application writes as it starts. It uses the `JDK_JAVA_OPTIONS` of the base image, as the container does. An
+application that does not stop within two minutes of the training run is stopped, and the image has no cache. The application must be able to start during `docker build`. One that cannot, for
+example because it needs a database at startup, builds as before and starts without a cache: the build log says why
+training made none.
+
+The cache needs JDK 25 or later in the base image, as in the default one. A base image with an older JDK builds an image
+without a cache. To turn the cache off:
+
+[source,toml]
+----
+[tool.pyronaut.build.docker]
+aot-cache = false
+----
+
+A custom `Dockerfile` is used as it is, without a cache.
+
 == Application native images
 
 `wheel-native` builds produce a platform-specific wheel in `dist/` and stage
@@ -250,6 +272,33 @@ pyronaut build --native --docker
 stage. Both the native build stage and the final runtime image use the resulting
 GraalPy environment. The final container launches the native executable directly
 and requires no JDK or Python package installation at startup.
+
+[[native-build-resources]]
+=== Build time and memory
+
+native-image analyses the whole application, so plan for these resources when a build compiles one: `wheel-native`,
+`docker-native`, and a custom native base built with `--native-base`.
+
+* *Memory:* about 15 to 18 GB for a small application. Give the build at least 16 GB.
+* *Time:* about 5 minutes for a small application on a recent laptop, and longer as the application grows.
+* *The first container build* also pulls the native builder image, which is several gigabytes. Pass `--verbose` to see
+  Docker's plain progress output while it downloads.
+
+A container build runs with the memory the Docker daemon has. With Docker Desktop or a Podman machine, that is the
+VM's, which often has less memory than the machine. Raise it to at least 16 GB: in Docker Desktop under
+*Settings > Resources > Memory limit*, and for Podman with `podman machine set --memory 16384` while the machine is
+stopped. With Docker Engine running directly on Linux, it is the machine's own memory.
+
+Before a build that runs native-image, Pyronaut warns when the machine, or the Docker daemon for a container build,
+has less than 16 GB. For a container build whose Dockerfile builds from the native builder image, either the one Pyronaut
+writes or one of your own that uses `PYRONAUT_NATIVE_BUILDER_IMAGE`, it also notes when Docker's local image store
+lacks that image, so the build may download it first. A BuildKit builder with a cache of its own, such as one using the
+`docker-container` driver, may already hold the image, in which case nothing is downloaded. The notes never stop the
+build.
+
+`wheel-crema` and `docker-crema` with the bundled default native base do not run native-image analysis of the
+application, so they need neither the memory nor the time; see <<crema-runtimes,Crema production runtimes and base
+images>>.
 
 [[docker-python-dependencies]]
 === Python dependencies in Docker images
