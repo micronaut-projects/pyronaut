@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,7 +47,7 @@ class PyprojectReaderTest {
         assertEquals(2, model.settings().dependencies().build().size());
         assertEquals(4, model.settings().dependencies().test().size());
         assertEquals(true, model.settings().run().bannerEnabled());
-        assertEquals(Boolean.FALSE, model.settings().controlPanel().enabled());
+        assertNull(model.settings().controlPanel().enabled());
         assertEquals("/control-panel", model.settings().controlPanel().path());
         assertEquals(Boolean.FALSE, model.settings().controlPanel().productionEnabled());
         assertEquals(PythonProject.WHEEL_JVM, model.settings().packaging().format());
