@@ -86,6 +86,8 @@ public final class MicronautMain {
 
     // what is kept of what a tool says, which is told as it is said in any case
     static final int MAX_HEARD_LINES = 10_000;
+    // not a status of a process: the project file changed under a running launcher
+    static final int RESTART = -2;
     private static final String NODE_MODULES = "node_modules";
     private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String LOCK_FILE = "micronaut.lock";
@@ -96,8 +98,6 @@ public final class MicronautMain {
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
-    // not a status of a process: the project file changed under a running launcher
-    private static final int RESTART = -2;
     // nor this: a library the project depends on was compiled again under a running launcher
     private static final int RELAUNCH = -3;
     private static final int TEST_LIVERELOAD_PORT = 35730;
@@ -2706,7 +2706,7 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(Path directory, List<String> command, Step whileRunning, Configured snapshot) throws IOException, InterruptedException {
+    int develop(Path directory, List<String> command, Step whileRunning, Configured snapshot) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         // what the sources are compiled with of the configuration, options of the processors in no reload: those the
         // manifest was written with, for every start of the launcher, which compiles with them
@@ -2715,6 +2715,11 @@ public final class MicronautMain {
         // process starts with; the watch of the launcher moves it on for what it saw
         watched.projectWritten = projectWritten;
         while (true) {
+            // seen before a process starts, which may end before the file is looked at while it runs
+            if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != watched.projectWritten && restartFor()) {
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                return RESTART;
+            }
             // the sources of the libraries that are projects beside this one: the launcher watches the project's own
             watched.libraryFiles = libraries().written();
             // an edit since the options were read switches others on before the launcher starts
