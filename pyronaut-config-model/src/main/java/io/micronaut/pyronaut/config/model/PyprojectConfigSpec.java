@@ -287,8 +287,9 @@ public final class PyprojectConfigSpec {
     );
     public static final FieldSpec PYRONAUT_CONTROL_PANEL_ENABLED = bool(
         "tool.pyronaut.control-panel.enabled",
-        "Whether pyronaut dev runs the development Control Panel. The access token of the launch guards it.",
-        Boolean.TRUE,
+        "Whether pyronaut dev runs the development Control Panel. Unset, it runs when dev mode reloads in process, "
+            + "whose access token guards the development pages.",
+        null,
         List.of(),
         List.of("tool.pyronaut.controlPanel.enabled")
     );

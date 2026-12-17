@@ -15,7 +15,7 @@ Pyronaut writes generated state such as processed classes, dependency manifests,
 
 == Development control panel
 
-`pyronaut dev` runs the Micronaut Control Panel for Maven/Gradle projects too, and the development pages link it logs at startup opens it; `pyronaut run` never enables it automatically. To turn it off, set `PYRONAUT_CONTROL_PANEL_ENABLED=false`, or pass `-Dmicronaut.control-panel.enabled=false` to `pyronaut dev`. Pyronaut adds the optional Control Panel modules, such as the datasource or Kafka panel, that match the build's runtime dependencies. See <<pyproject,Configuring pyproject.toml>> for the full mapping.
+For Maven/Gradle projects, `pyronaut dev` restarts the application for every change rather than reloading it in process, so no access token guards the development pages, and it leaves the Micronaut Control Panel off. Set `PYRONAUT_CONTROL_PANEL_ENABLED=true` to turn it on, with anonymous access; `pyronaut run` never enables it. Pyronaut adds the optional Control Panel modules, such as the datasource or Kafka panel, that match the build's runtime dependencies. See <<pyproject,Configuring pyproject.toml>> for the full mapping.
 
 == Test resources
 

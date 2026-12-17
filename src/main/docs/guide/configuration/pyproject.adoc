@@ -132,7 +132,7 @@ See <<incrementalProcessing,Incremental processing>> before enabling incremental
 
 == Control panel
 
-`pyronaut dev` and `pyronaut --tui` run the development Control Panel, for projects and for direct-source execution alike. At startup, the launcher logs a link to it:
+When `pyronaut dev` reloads a project in process, the default (see `tool.pyronaut.dev.reload`), it runs the development Control Panel. At startup, the launcher logs a link to it:
 
 [source,text]
 ----
@@ -141,7 +141,7 @@ Development pages: http://localhost:8080/control-panel?token=...
 
 The token is generated for each launch, and every request for the Control Panel or the `/dev` endpoint needs it. Opening the link stores it in a cookie, so the browser reaches the development pages from then on. A client that is not a browser, such as curl, sends it in the `X-Micronaut-Dev-Token` header.
 
-To turn the Control Panel off, or to serve it at another path:
+Launches that do not reload in process, direct-source execution, `reload = "process"` and `pyronaut --tui` among them, have no access token, so they leave the Control Panel off unless you turn it on, which serves it with anonymous access. To turn the Control Panel on or off, or to serve it at another path:
 
 [source,toml]
 ----
@@ -151,7 +151,7 @@ path = "/control-panel"
 production-enabled = false
 ----
 
-The `PYRONAUT_CONTROL_PANEL_ENABLED` environment variable (`true` or `false`) overrides `enabled`, and `-Dmicronaut.control-panel.enabled=...` on the `pyronaut dev` command line overrides both for that launch.
+The `PYRONAUT_CONTROL_PANEL_ENABLED` environment variable (`true` or `false`) overrides `enabled`, and `-Dmicronaut.control-panel.enabled=...` on the `pyronaut dev` command line overrides both for that launch. Leave `enabled` out to keep the default.
 With the Control Panel, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
 Pyronaut also adds the optional Control Panel modules that match the application's dependencies. It adds a module only when the application uses the library that the panel inspects:
 

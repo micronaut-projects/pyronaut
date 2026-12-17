@@ -144,12 +144,13 @@ _SHORT_LIVED_JVM_FLAGS = (
 )
 _JDWP_FLAGS ="-Xrunjdwp:transport=dt_socket,server=y,suspend=y,address=5005"
 DEBUG_PYTHON_FLAG = "--debug-python"
-# pyronaut dev runs the Control Panel by default, as the access token of the launch guards it: the flag that enabled it
-# is gone
+# pyronaut dev runs the Control Panel by default where the access token of the launch guards it: the flag that enabled
+# it is gone
 REMOVED_CONTROL_PANEL_FLAG = "--control-panel"
 REMOVED_CONTROL_PANEL_MESSAGE = (
-    f"{REMOVED_CONTROL_PANEL_FLAG} was removed: pyronaut dev runs the Control Panel by default. "
-    "To turn it off, set enabled = false under [tool.pyronaut.control-panel] in pyproject.toml"
+    f"{REMOVED_CONTROL_PANEL_FLAG} was removed: pyronaut dev runs the Control Panel by default when it reloads in "
+    "process. To choose, set enabled = true or false under [tool.pyronaut.control-panel] in pyproject.toml, "
+    "or PYRONAUT_CONTROL_PANEL_ENABLED"
 )
 CONTROL_PANEL_ENABLED_PROPERTY = "micronaut.control-panel.enabled"
 DEFAULT_CONTROL_PANEL_PATH = "/control-panel"
@@ -1690,7 +1691,8 @@ def _build_direct_source_native_jvm_args(
         jvm_args.append(f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}")
     if environment is not None and not _has_micronaut_environments_property(args):
         jvm_args.append(f"-Dmicronaut.environments={environment}")
-    control_panel = command == "dev" and _control_panel_enabled(Path.cwd().resolve(), args)
+    # a direct-source launch restarts the process for every change, without the development runtime
+    control_panel = command == "dev" and _control_panel_enabled(Path.cwd().resolve(), args, guarded=False)
     if command == "dev":
         jvm_args.append("-Dpyronaut.dev.direct.command=dev")
         if not control_panel:
@@ -2068,11 +2070,21 @@ def _read_test_delegate_dependency_entries(cache_dir: Path) -> list[str]:
     ]
 
 
-def _build_native_application_classpath(command: str, project_dir: Path, launcher_executable: str | None = None) -> str:
-    entries = _build_native_application_classpath_entries(command, project_dir)
+def _build_native_application_classpath(
+    command: str,
+    project_dir: Path,
+    launcher_executable: str | None = None,
+    *,
+    control_panel: bool | None = None,
+) -> str:
+    """The application classpath of a launch; for dev, with the Control Panel only when ``control_panel``, by default
+    when the setting turns it on."""
+    if command == "dev" and control_panel is None:
+        control_panel = _control_panel_enabled(project_dir, guarded=False)
+    entries = _build_native_application_classpath_entries(command, project_dir, control_panel=control_panel)
     if launcher_executable and "pyronaut-run-python" in Path(launcher_executable).name:
         entries = _replace_embedded_python_vfs_classes(entries, project_dir, launcher_executable)
-    if ((command == "dev" and not _control_panel_enabled(project_dir))
+    if ((command == "dev" and not control_panel)
             or (command == "run" and not _control_panel_dependency_declared(project_dir))):
         entries = [entry for entry in entries if not _is_control_panel_artifact(Path(entry).name)]
     filtered = _dedupe_classpath_entries(
@@ -2082,7 +2094,7 @@ def _build_native_application_classpath(command: str, project_dir: Path, launche
                 command,
             )
         )
-    if ((command == "dev" and not _control_panel_enabled(project_dir))
+    if ((command == "dev" and not control_panel)
             or (command == "run" and not _control_panel_dependency_declared(project_dir))):
         filtered = [entry for entry in filtered if not _is_control_panel_artifact(Path(entry).name)]
     return os.pathsep.join(filtered)
@@ -2208,7 +2220,12 @@ def _filter_embedded_python_vfs(filtered: Path, embedded: set[str]) -> None:
             candidate.unlink()
 
 
-def _build_native_application_classpath_entries(command: str, project_dir: Path) -> list[str]:
+def _build_native_application_classpath_entries(
+    command: str,
+    project_dir: Path,
+    *,
+    control_panel: bool | None = None,
+) -> list[str]:
     cache_dir = _pyronaut_output_dir(project_dir)
     external = _read_external_layout(project_dir)
     layout = _read_pyproject_sources(project_dir)
@@ -2232,7 +2249,7 @@ def _build_native_application_classpath_entries(command: str, project_dir: Path)
             ]
         key = "developmentRuntimeClasspath" if command == "dev" else "runtimeClasspath" if command == "run" else "testClasspath"
         entries.extend(external.get(key, []))
-        if ((command == "dev" and not _control_panel_enabled(project_dir))
+        if ((command == "dev" and control_panel is False)
                 or (command == "run" and not _control_panel_dependency_declared(project_dir))):
             entries = [entry for entry in entries if not _is_control_panel_artifact(Path(entry).name)]
         classes_dir = cache_dir / "classes"
@@ -8080,9 +8097,16 @@ def _build_dev_delegate_invocation(
 ) -> tuple[list[str], dict[str, str]]:
     project_dir = Path(_extract_project_dir(args)).resolve()
     delegate_args, dev_jvm_args = _split_dev_delegate_options(args)
-    control_panel = _control_panel_enabled(project_dir, args)
-    if control_panel:
-        dev_jvm_args.extend(_control_panel_jvm_properties(project_dir))
+    # The development runtime, which guards the development pages, runs only
+    # when the launch reloads in process. The options that set the Control
+    # Panel's property give way to the effective setting, passed once.
+    control_panel = _control_panel_enabled(project_dir, args, guarded=reload_in_process)
+    dev_jvm_args = [
+        value for value in dev_jvm_args if not value.startswith(f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=")
+    ]
+    dev_jvm_args.extend(
+        _control_panel_jvm_properties(project_dir) if control_panel else [f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=false"]
+    )
     # Convenience options are consumed by the Python orchestrator and must not
     # leak into the native pyronaut-dev command line.
     # Keep the original arguments for toolchain selection so --jvm/--native
@@ -8100,6 +8124,7 @@ def _build_dev_delegate_invocation(
         debug_vm=debug_vm,
         env_overrides=env_overrides,
         java_home_provider=java_home_provider,
+        control_panel=control_panel,
     )
     if dev_command_line is not None:
         dev_command_line = _without_mode_flags(dev_command_line)
@@ -8165,15 +8190,11 @@ def _build_dev_delegate_invocation(
     ]):
         if jvm_arg not in command_line:
             command_line.insert(command_line.index("-cp"), jvm_arg)
-    # The Control Panel runs unless the project turns it off. The properties
-    # that enable it are inserted after this default and take precedence.
-    command_line.insert(command_line.index("-cp"), "-Dmicronaut.control-panel.enabled=false")
     if not _has_micronaut_environments_property(args):
         command_line.insert(command_line.index("-cp"), "-Dmicronaut.environments=dev")
-    if control_panel:
-        for jvm_arg in _control_panel_jvm_properties(project_dir):
-            command_line.insert(command_line.index("-cp"), jvm_arg)
-    for jvm_arg in reversed(dev_jvm_args):
+    # In their order, as the JVM keeps the last value of a property; they
+    # carry the Control Panel's effective setting.
+    for jvm_arg in dev_jvm_args:
         command_line.insert(command_line.index("-cp"), jvm_arg)
     command_line.insert(command_line.index("-cp"), "-Dpyronaut.external.development=true")
     if reload_in_process:
@@ -8271,17 +8292,27 @@ def _control_panel_property(args: Sequence[str]) -> bool | None:
     return value
 
 
-def _control_panel_enabled(project_dir: Path, args: Sequence[str] = ()) -> bool:
-    """Whether ``pyronaut dev`` runs the development Control Panel. It does unless something turns it off: a
+def _control_panel_setting(project_dir: Path, args: Sequence[str] = ()) -> bool | None:
+    """Whether the development Control Panel is turned on or off, if anything says so: a
     ``micronaut.control-panel.enabled`` property among the options, then ``PYRONAUT_CONTROL_PANEL_ENABLED``, then
-    ``enabled`` under ``[tool.pyronaut.control-panel]``. The access token the launcher logs at startup guards it."""
+    ``enabled`` under ``[tool.pyronaut.control-panel]``."""
     requested = _control_panel_property(args)
     if requested is not None:
         return requested
     environment = os.environ.get("PYRONAUT_CONTROL_PANEL_ENABLED", "").strip().lower()
     if environment in {"true", "false"}:
         return environment == "true"
-    return _control_panel_table(project_dir).get("enabled") is not False
+    enabled = _control_panel_table(project_dir).get("enabled")
+    return enabled if isinstance(enabled, bool) else None
+
+
+def _control_panel_enabled(project_dir: Path, args: Sequence[str] = (), *, guarded: bool) -> bool:
+    """Whether a dev launch runs the development Control Panel: as the setting says, otherwise only when ``guarded``,
+    the launch running the development runtime of micronaut-dev, whose access token, logged at startup, guards the
+    development pages. Without that runtime nothing guards the Control Panel, which runs with anonymous access, so it
+    runs only when the setting turns it on."""
+    setting = _control_panel_setting(project_dir, args)
+    return guarded if setting is None else setting
 
 
 def _control_panel_path(project_dir: Path) -> str:
@@ -12486,7 +12517,9 @@ def _pyronaut_dev_native_command_line(
     debug_vm: bool = False,
     env_overrides: dict[str, str] | None = None,
     java_home_provider: JavaHomeProvider | None = None,
+    control_panel: bool | None = None,
 ) -> list[str] | None:
+    """``control_panel``: whether a dev launch runs the Control Panel; by default, when the setting turns it on."""
     if command not in DEV_NATIVE_COMMANDS:
         return None
     project_dir = Path(_extract_project_dir(args)).resolve()
@@ -12557,19 +12590,23 @@ def _pyronaut_dev_native_command_line(
         # example the default Serde ObjectMapper), so it needs the runtime
         # dependency classpath even though it does not launch the app.
         classpath_command = "run" if effective_classpath_command == "validate-config" else effective_classpath_command
-        classpath = _build_native_application_classpath(classpath_command, project_dir, executable_path)
-        if effective_classpath_command == "dev" and _control_panel_enabled(project_dir, args):
+        if effective_classpath_command == "dev" and control_panel is None:
+            control_panel = _control_panel_enabled(project_dir, args, guarded=False)
+        classpath = _build_native_application_classpath(
+            classpath_command, project_dir, executable_path, control_panel=control_panel,
+        )
+        if effective_classpath_command == "dev" and control_panel:
             # Optional panels (object storage, Kafka, ...) fail to load their
             # bean definitions when the library they inspect is absent.
-            control_panel = _select_control_panel_entries(
+            panels = _select_control_panel_entries(
                 _direct_control_panel_classpath_entries(executable_path),
                 _control_panel_application_entries(project_dir),
             )
-            if control_panel:
-                classpath = os.pathsep.join(dict.fromkeys([classpath, *control_panel]))
+            if panels:
+                classpath = os.pathsep.join(dict.fromkeys([classpath, *panels]))
                 jvm_args.extend((
                     *_control_panel_jvm_properties(project_dir),
-                    f"-Dpyronaut.dev.control.panel.class.path={os.pathsep.join(control_panel)}",
+                    f"-Dpyronaut.dev.control.panel.class.path={os.pathsep.join(panels)}",
                 ))
         elif effective_classpath_command == "run":
             jvm_args.append("-Dmicronaut.control-panel.enabled=false")
