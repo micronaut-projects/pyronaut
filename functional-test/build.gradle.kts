@@ -1818,7 +1818,7 @@ val verifyEditorSupport by tasks.registering {
         )
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("pyronaut/test/__init__.pyi").asFile,
-            "def micronaut_test_fixture(request: Any, micronaut_test: MicronautTest | None = ...)",
+            "def micronaut_test_fixture(request: _typing.Any, micronaut_test: MicronautTest | None = ...)",
             "Pyronaut pytest support stubs"
         )
         // the substring checks above say what the stubs hold, Pyright says that a type checker reads them as meant
