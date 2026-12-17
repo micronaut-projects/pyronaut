@@ -75,6 +75,7 @@ public final class MicronautMain {
     private static final String ERROR_PREFIX = "micronaut: ";
     private static final String TRACE_ENV = "MICRONAUT_TRACE";
     private static final String LOG_PREFIX = "[micronaut] ";
+    private static final String RESTARTING = " changed: resolving the dependencies and starting again";
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
@@ -797,7 +798,7 @@ public final class MicronautMain {
         while (true) {
             // seen before a process starts, which may end before the file is looked at while it runs
             if (changedSince(projectFile, written)) {
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 return RESTART;
             }
             if (System.getenv(TRACE_ENV) != null) {
@@ -833,7 +834,7 @@ public final class MicronautMain {
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
             if (changedSince(projectFile, written)) {
                 changed = true;
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 process.destroy();
                 process.waitFor();
             }
@@ -841,7 +842,7 @@ public final class MicronautMain {
         // a file written as the process ended, after the last look while it ran
         if (!changed && changedSince(projectFile, written)) {
             changed = true;
-            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
         }
         return changed;
     }
