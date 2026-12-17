@@ -170,6 +170,18 @@ class ProjectTest {
     }
 
     @Test
+    void developmentModeStartsAgainForAnEditMadeWhileTheProjectWasRead() throws IOException {
+        Path file = directory.resolve("package.json");
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.4\" } }");
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+        MicronautMain main = MicronautMain.load(MicronautMain.Options.parse(new String[] {"dev", "--project-dir", directory.toString()}));
+        // the file written after it was read, as while the dependencies are resolved, is newer than the one the
+        // launcher is watched against
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
+        assertEquals(1_700_000_000_000L, main.projectWritten());
+    }
+
+    @Test
     void aProjectWithoutTheFieldOrWithoutThePackageSaysSo() throws IOException {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> Project.load(directory)).getMessage().contains("No package.json"));
         Files.writeString(directory.resolve("package.json"), "{ \"name\": \"shop\" }");
