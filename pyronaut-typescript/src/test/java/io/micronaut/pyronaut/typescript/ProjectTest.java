@@ -270,6 +270,8 @@ class ProjectTest {
         // nowhere else; one that interpolates names none that can be known
         assertEquals(Set.of("test-kit", "@acme/fixtures", "a"), Project.imports(
             "const kit = await import(`test-kit`); const f = require( `@acme/fixtures` ); const t = `plain`; await import(`kit-${name}`); import \"a\";"));
+        // however much space is between the call and the template
+        assertEquals(Set.of("far-kit"), Project.imports("const kit = await import(" + " ".repeat(80) + "\n    `far-kit`);"));
         // what a template interpolates is code, in a template it interpolates as well, braces and all
         assertEquals(Set.of("d", "e", "a"), Project.imports(
             "const t = `x ${await import(\"d\")} import \"c\" ${`in ${{ k: require(\"e\") }.k} \\` import \"f\"`}`; import \"a\";"));

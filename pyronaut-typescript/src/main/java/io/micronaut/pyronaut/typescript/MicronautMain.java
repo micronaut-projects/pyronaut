@@ -68,14 +68,14 @@ import java.util.stream.Stream;
  */
 public final class MicronautMain {
 
+    // what is kept of what a tool says, which is told as it is said in any case
+    static final int MAX_HEARD_LINES = 10_000;
     private static final String LOCK_FILE = "micronaut.lock";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     // the start of an error of the sources, as the compile tool reports one
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
-    // what is kept of what a tool says, which is told as it is said in any case
-    private static final int MAX_HEARD_LINES = 10_000;
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
@@ -860,12 +860,30 @@ public final class MicronautMain {
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
         for (String line : said) {
-            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+            if (toolFailure(line)) {
                 return false;
             }
             diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
         }
         return diagnosed;
+    }
+
+    // Whether a line the compile tool wrote says the tool itself failed: it ended with an exception, or did not start
+    private static boolean toolFailure(String line) {
+        return line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError");
+    }
+
+    /**
+     * Keeps a line the compile tool wrote, as many as are kept: past them, one that says the tool failed is kept
+     * still, as what tells the failure apart.
+     *
+     * @param said what was kept
+     * @param line the line
+     */
+    static void hear(List<String> said, String line) {
+        if (said.size() < MAX_HEARD_LINES || said.size() == MAX_HEARD_LINES && toolFailure(line)) {
+            said.add(line);
+        }
     }
 
     // Runs a command as execute does, its error stream copied to the command's and kept, a line each
@@ -877,9 +895,7 @@ public final class MicronautMain {
             String line;
             while ((line = err.readLine()) != null) {
                 System.err.println(line);
-                if (said.size() < MAX_HEARD_LINES) {
-                    said.add(line);
-                }
+                hear(said, line);
             }
             return process.waitFor();
         } finally {
