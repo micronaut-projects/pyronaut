@@ -27,11 +27,12 @@ class TuiCommandBuilderTest {
     Path tempDir;
 
     @Test
-    void theDirectCommandOfTestsCarriesTheToolchainTheControlPanelAndTheReportsBeforeTheSeparator() {
+    void theDirectCommandOfTestsCarriesTheToolchainAndTheReportsBeforeTheSeparatorAndNoControlPanel() {
         Path executable = tempDir.resolve("pyronaut-dev");
         Path reports = tempDir.resolve("reports");
 
-        List<String> command = TuiCommandBuilder.buildDirectSourceCommand(Mode.TEST, reports, executable, "/jdk", "graalvm", true,
+        List<String> command = TuiCommandBuilder.buildDirectSourceCommand(Mode.TEST, reports, executable, "/jdk", "graalvm",
+            new TuiCommandBuilder.ControlPanelSettings(true, "/control-panel"),
             List.of("tests/", "--", "-k", "books"));
 
         assertEquals(List.of(
@@ -40,9 +41,6 @@ class TuiCommandBuilderTest {
             "-Dpyronaut.dev.toolchain.type=graalvm",
             "-Dpyronaut.dev.direct.command=test",
             "-Dmicronaut.environments=test",
-            "-Dmicronaut.control-panel.enabled=true",
-            "-Dmicronaut.control-panel.path=/control-panel",
-            "-Dmicronaut.control-panel.security.access=ANONYMOUS",
             "test",
             "tests/",
             "--report",
@@ -56,7 +54,8 @@ class TuiCommandBuilderTest {
     void theDirectCommandOfDevelopmentModeTurnsTheControlPanelOffAndKeepsTheEnvironmentsItIsGiven() {
         Path executable = tempDir.resolve("pyronaut-dev");
 
-        List<String> command = TuiCommandBuilder.buildDirectSourceCommand(Mode.RUN, null, executable, " ", null, false,
+        List<String> command = TuiCommandBuilder.buildDirectSourceCommand(Mode.RUN, null, executable, " ", null,
+            TuiCommandBuilder.ControlPanelSettings.disabled(),
             List.of("-Dmicronaut.environments=local"));
 
         assertEquals(List.of(
@@ -144,11 +143,13 @@ class TuiCommandBuilderTest {
         Files.writeString(list, "provided-1.0.jar\n");
 
         TuiCommandBuilder.ManagedCommand command = TuiCommandBuilder.buildManagedRunCommand(project, tempDir.resolve("unused"), nativeDev,
-            Set.of("run"), null, false, PythonProject.reader(), line -> { }, Optional.empty());
+            Set.of("run"), null, PythonProject.reader(), line -> { }, Optional.empty());
 
         assertNull(command.managementServerUri());
-        assertTrue(command.command().get(1).startsWith("-Djava.class.path=" + kept + File.pathSeparator), command.command()::toString);
-        assertFalse(command.command().get(1).contains(provided.toString()));
+        // nothing guards the Control Panel of a TUI launch: it is off unless the project turns it on, ahead of the rest
+        assertEquals("-Dmicronaut.control-panel.enabled=false", command.command().get(1));
+        assertTrue(command.command().get(2).startsWith("-Djava.class.path=" + kept + File.pathSeparator), command.command()::toString);
+        assertFalse(command.command().get(2).contains(provided.toString()));
     }
 
     @Test
@@ -167,7 +168,7 @@ class TuiCommandBuilderTest {
 
         manifest(project, "runtime", jar("deps/two-1.0.jar"));
         IllegalStateException noRunClasses = assertThrows(IllegalStateException.class, () -> TuiCommandBuilder.buildManagedRunCommand(project,
-            tempDir.resolve("unused"), nativeDev, Set.of("run"), null, false, PythonProject.reader(), line -> { }, Optional.empty()));
+            tempDir.resolve("unused"), nativeDev, Set.of("run"), null, PythonProject.reader(), line -> { }, Optional.empty()));
         assertTrue(noRunClasses.getMessage().startsWith("Missing processed classes directory: "), noRunClasses::getMessage);
     }
 
@@ -234,13 +235,11 @@ class TuiCommandBuilderTest {
     }
 
     @Test
-    void theControlPanelIsOnWhenTheFlagOrTheProjectSaysSo() throws IOException {
+    void theControlPanelIsOnOnlyWhenTheProjectSaysSo() throws IOException {
         ProjectModelReader reader = PythonProject.reader();
         List<String> logged = new ArrayList<>();
 
-        assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/control-panel"),
-            TuiCommandBuilder.controlPanelSettings(null, true, reader, logged::add));
-        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, false, reader, logged::add));
+        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add));
 
         Path project = Files.createDirectories(tempDir.resolve("project"));
         Files.writeString(project.resolve("pyproject.toml"), """
@@ -249,7 +248,7 @@ class TuiCommandBuilderTest {
 
             [tool.pyronaut]
             """);
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, false, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
@@ -258,7 +257,7 @@ class TuiCommandBuilderTest {
             [tool.pyronaut.control-panel]
             enabled = false
             """);
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, false, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
@@ -269,11 +268,11 @@ class TuiCommandBuilderTest {
             path = "/panel"
             """);
         assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/panel"),
-            TuiCommandBuilder.controlPanelSettings(project, false, reader, logged::add));
+            TuiCommandBuilder.controlPanelSettings(project, reader, logged::add));
         assertTrue(logged.isEmpty(), logged::toString);
 
         Files.writeString(project.resolve("pyproject.toml"), "[project\nname = ");
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, false, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
         assertTrue(logged.getFirst().startsWith("[control-panel] failed reading configuration: "), logged::toString);
     }
 
@@ -285,10 +284,18 @@ class TuiCommandBuilderTest {
         Path toolRoot = tempDir.resolve("pyronaut-run");
         Path executable = Files.createDirectories(toolRoot.resolve("bin")).resolve("pyronaut-run");
         Files.createDirectories(toolRoot.resolve("lib"));
+        // the Control Panel, which the development environment comes with, turned on by the project
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "panel"
+
+            [tool.pyronaut.control-panel]
+            enabled = true
+            """);
         String previous = System.getProperty("micronaut.environments");
         System.setProperty("micronaut.environments", " local, ,dev,cloud ");
         try {
-            TuiCommandBuilder.ManagedCommand command = TuiCommandBuilder.buildManagedRunCommand(project, executable, null, Set.of(), null, true,
+            TuiCommandBuilder.ManagedCommand command = TuiCommandBuilder.buildManagedRunCommand(project, executable, null, Set.of(), null,
                 PythonProject.reader(), line -> { }, Optional.empty());
 
             assertTrue(command.command().contains("-Dmicronaut.environments=local,dev,cloud"), command.command()::toString);
@@ -310,7 +317,7 @@ class TuiCommandBuilderTest {
         Path executable = tempDir.resolve("bare/bin/pyronaut-run");
 
         IllegalStateException missing = assertThrows(IllegalStateException.class, () -> TuiCommandBuilder.buildManagedRunCommand(project,
-            executable, null, Set.of(), null, false, PythonProject.reader(), line -> { }, Optional.empty()));
+            executable, null, Set.of(), null, PythonProject.reader(), line -> { }, Optional.empty()));
         assertTrue(missing.getMessage().startsWith("Missing delegate library directory: "), missing::getMessage);
     }
 
