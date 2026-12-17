@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.resolve;
 
+import io.micronaut.core.annotation.Internal;
 import io.micronaut.json.tree.JsonNode;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
@@ -52,6 +53,7 @@ import java.util.function.Function;
  * @param verification        trusted artifact verification policy
  * @param fingerprint         digest of the settings directory, settings and trusted lock contents, or empty when absent
  */
+@Internal
 public record MavenRepositoryConfiguration(List<String> repositories,
                                            List<String> prependRepositories,
                                            List<Mirror> mirrors,
@@ -70,6 +72,12 @@ public record MavenRepositoryConfiguration(List<String> repositories,
         return load(PyronautHome.configHome().resolve("settings.toml"));
     }
 
+    /**
+     * Loads the user Maven configuration from a settings file.
+     *
+     * @param settings the settings file, which may not exist
+     * @return the loaded configuration, an empty one where the file does not exist
+     */
     public static MavenRepositoryConfiguration load(Path settings) {
         if (!Files.exists(settings)) {
             return new MavenRepositoryConfiguration(List.of(), List.of(), List.of(), List.of(), Map.of(), null,

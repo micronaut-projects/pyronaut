@@ -167,6 +167,32 @@ final class ToolClasspathInstallerTest {
         assertTrue(Files.isDirectory(current));
         assertEquals("second layout", Files.readString(current.resolve("probe.txt")));
         assertEquals(secondLayout.toRealPath(), current.toRealPath());
+        // the junction that was replaced is taken away, and not the layout it led to
+        assertEquals("first layout", Files.readString(firstLayout.resolve("probe.txt")));
+        // nor where the new junction leads to the same layout
+        ToolClasspathInstaller.updateCurrentLink(tempDir, secondLayout.getFileName(), deniedSymlink);
+        assertEquals("second layout", Files.readString(current.resolve("probe.txt")));
+    }
+
+    @Test
+    void aDirectoryIsDeletedWithoutWhatALinkInItLeadsTo(@TempDir Path tempDir) throws Exception {
+        Path layout = Files.createDirectories(tempDir.resolve("layout"));
+        Files.writeString(layout.resolve("probe.txt"), "kept");
+        Path backup = Files.createDirectories(tempDir.resolve(".current-old-1"));
+        Files.writeString(backup.resolve("file.txt"), "gone");
+        Path old = backup.resolve("old");
+        if (ToolClasspathInstaller.isWindows()) {
+            ToolClasspathInstaller.createDirectoryJunction(old, layout);
+        } else {
+            Files.createSymbolicLink(old, layout);
+        }
+        assertTrue(ToolClasspathInstaller.isLinkOrJunction(old));
+        assertFalse(ToolClasspathInstaller.isLinkOrJunction(layout));
+
+        ToolClasspathInstaller.deleteDirectory(backup);
+
+        assertFalse(Files.exists(backup, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertEquals("kept", Files.readString(layout.resolve("probe.txt")));
     }
 
     @Test
