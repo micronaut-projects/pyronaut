@@ -46,10 +46,13 @@ final class ControlPanelFeatureResolver {
     private ControlPanelFeatureResolver() {
     }
 
+    /**
+     * Whether the development runtime carries the Control Panel: unless the project turns it off.
+     */
     static boolean controlPanelEnabled(ProjectModel model) {
-        return model.settings() != null
-            && model.settings().controlPanel() != null
-            && Boolean.TRUE.equals(model.settings().controlPanel().enabled());
+        return model.settings() == null
+            || model.settings().controlPanel() == null
+            || !Boolean.FALSE.equals(model.settings().controlPanel().enabled());
     }
 
     static boolean controlPanelProductionEnabled(ProjectModel model) {

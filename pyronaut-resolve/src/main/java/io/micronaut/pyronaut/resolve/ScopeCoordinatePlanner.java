@@ -144,7 +144,7 @@ final class ScopeCoordinatePlanner {
         }
         addDevelopmentRuntimeModule(model, runtime, dependencies, managedVersions);
         addDefaultCacheImplementationIfMissing(runtime, managedVersions);
-        if (!model.settings().controlPanelConfigured() || ControlPanelFeatureResolver.controlPanelEnabled(model)) {
+        if (ControlPanelFeatureResolver.controlPanelEnabled(model)) {
             runtime.add(ControlPanelFeatureResolver.controlPanelManagementCoordinate());
             runtime.add(ControlPanelFeatureResolver.controlPanelUiCoordinate());
         }

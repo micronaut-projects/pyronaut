@@ -385,6 +385,18 @@ class ExternalBuildResolverTest {
     }
 
     @Test
+    void externalInstallHashChangesWhenTheControlPanelIsTurnedOn(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("pom.xml"), "<project/>");
+        Path repository = root.resolve("repo");
+
+        // a project installed without the Control Panel resolves again once PYRONAUT_CONTROL_PANEL_ENABLED=true
+        assertNotEquals(ResolutionCache.externalInstallHash(root, repository, "v", false),
+            ResolutionCache.externalInstallHash(root, repository, "v", true));
+        assertEquals(ResolutionCache.externalInstallHash(root, repository, "v", true),
+            ResolutionCache.externalInstallHash(root, repository, "v", true));
+    }
+
+    @Test
     void externalInstallHashChangesWithTheVersionOfTheInstallCache(@TempDir Path root) throws Exception {
         // a Maven or Gradle project installed by a Pyronaut whose server classpath was another is resolved again
         Files.writeString(root.resolve("pom.xml"), "<project/>");
