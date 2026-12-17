@@ -2970,6 +2970,229 @@ class PyronautInstallMainTest {
     }
 
     @Test
+    void ideStubsImportJavaOptionalUnderAnAliasNoGeneratedTypeHas() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-optional-alias");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            // a type of its own named like the alias, which would hide the import
+            "io.micronaut.http._JavaOptional", """
+                package io.micronaut.http;
+
+                public class _JavaOptional {
+                }
+                """,
+            "io.micronaut.http.Titles", """
+                package io.micronaut.http;
+
+                public interface Titles {
+                    java.util.Optional<String> title();
+
+                    _JavaOptional local();
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-optional-alias");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        String httpStub = Files.readString(project.resolve("__pyronaut__/ide-stubs/micronaut/http/__init__.pyi"),
+            StandardCharsets.UTF_8);
+        // java.util.Optional takes the next free alias, and the class keeps its own name
+        assertTrue(httpStub.contains("from java.util import Optional as _JavaOptional_\n"), httpStub);
+        assertFalse(httpStub.contains("Optional as _JavaOptional\n"), httpStub);
+        assertTrue(httpStub.contains("class _JavaOptional:"), httpStub);
+        assertTrue(httpStub.contains("def title(self) -> _JavaOptional_[str]: ..."), httpStub);
+        assertTrue(httpStub.contains("def local(self) -> _JavaOptional: ..."), httpStub);
+        assertStubsParseWherePythonIsAvailable(project.resolve("__pyronaut__/ide-stubs"));
+    }
+
+    @Test
+    void ideStubsTypeJavaOptionalAsTheJavaObjectPythonReceives() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-optional");
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "io.micronaut.http.Books", """
+                package io.micronaut.http;
+
+                import java.util.Optional;
+
+                public interface Books<E> {
+                    Optional<E> findById(Long id);
+
+                    Optional<String> title();
+
+                    io.micronaut.http.Optional<String> local();
+                }
+                """,
+            // a type of its own named Optional, which the module and those importing it keep
+            "io.micronaut.http.Optional", """
+                package io.micronaut.http;
+
+                public interface Optional<T> {
+                    T value();
+                }
+                """,
+            "io.micronaut.data.Repo", """
+                package io.micronaut.data;
+
+                public interface Repo {
+                    io.micronaut.http.Optional<String> imported();
+
+                    java.util.Optional<String> java();
+
+                    @SuppressWarnings("rawtypes")
+                    java.util.Optional raw();
+
+                    @SuppressWarnings("rawtypes")
+                    java.util.List<java.util.Optional> rawNested();
+                }
+                """,
+            // java.util.Optional only in a type parameter's bound, which is declared apart from the signatures,
+            // in a package where no other signature needs the import
+            "io.micronaut.lookup.Lookup", """
+                package io.micronaut.lookup;
+
+                public class Lookup<T extends java.util.Optional<String>> {
+                }
+                """,
+            // and only in an annotation member, alone in its package too
+            "io.micronaut.marker.Marker", """
+                package io.micronaut.marker;
+
+                public @interface Marker {
+                    Class<java.util.Optional> value();
+                }
+                """
+        ));
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        writeArtifact(repository, "com.example", "test-dep", "1.0.0");
+
+        Path project = tempDir.resolve("project-python-ide-stubs-optional");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String httpStub = Files.readString(stubs.resolve("micronaut/http/__init__.pyi"), StandardCharsets.UTF_8);
+        // Optional is java.util's, not typing's, which a type checker would read as "the value or None",
+        // under an alias that leaves the name Optional to the types of the module and those it imports
+        assertTrue(httpStub.contains("from java.util import Optional as _JavaOptional\n"), httpStub);
+        assertFalse(httpStub.contains("from typing import Any, Callable, ClassVar, Generic, Optional"), httpStub);
+        assertFalse(httpStub.contains("from java.util import Optional\n"), httpStub);
+        assertTrue(httpStub.contains("def title(self) -> _JavaOptional[str]: ..."), httpStub);
+        // the interface's type parameter, so that the value .get() returns is the entity
+        assertTrue(httpStub.matches("(?s).*def findById\\(self[^)]*\\) -> _JavaOptional\\[_Books_E]: \\.\\.\\..*"), httpStub);
+        assertTrue(httpStub.contains("def local(self) -> Optional[str]: ..."), httpStub);
+        String dataStub = Files.readString(stubs.resolve("micronaut/data/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(dataStub.contains("from java.util import Optional as _JavaOptional\n"), dataStub);
+        assertTrue(dataStub.contains("from micronaut.http import Optional\n"), dataStub);
+        assertTrue(dataStub.contains("def imported(self) -> Optional[str]: ..."), dataStub);
+        assertTrue(dataStub.contains("def java(self) -> _JavaOptional[str]: ..."), dataStub);
+        // a raw Optional has no generic signature, and is still java.util's
+        assertTrue(dataStub.contains("def raw(self) -> _JavaOptional[Any]: ..."), dataStub);
+        // and so is one that is a type argument
+        assertTrue(dataStub.contains("def rawNested(self) -> list[_JavaOptional[Any]]: ..."), dataStub);
+        // the bound of a type parameter and an annotation member get the import too
+        String lookupStub = Files.readString(stubs.resolve("micronaut/lookup/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(lookupStub.contains("from java.util import Optional as _JavaOptional\n"), lookupStub);
+        assertTrue(lookupStub.contains("_Lookup_T = TypeVar(\"_Lookup_T\", bound=_JavaOptional[str])"), lookupStub);
+        String markerStub = Files.readString(stubs.resolve("micronaut/marker/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(markerStub.contains("from java.util import Optional as _JavaOptional\n"), markerStub);
+        assertTrue(markerStub.contains("type[_JavaOptional[Any]]"), markerStub);
+        String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
+        // GraalPy passes arguments to Java methods by position only
+        assertTrue(javaUtilStub.contains("def orElse(self, other: _U, /) -> _T | _U: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def of(value: _U, /) -> Optional[_U]: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def isPresent(self) -> bool: ..."), javaUtilStub);
+        // the Java methods Python can call, and no public constructor
+        assertTrue(javaUtilStub.contains("def stream(self) -> Any: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def equals(self, obj: object, /) -> bool: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def hashCode(self) -> int: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def toString(self) -> str: ..."), javaUtilStub);
+        assertTrue(javaUtilStub.contains("def __init__(self, no_public_constructor: NoReturn, /) -> None: ..."), javaUtilStub);
+        // the stub of the java package keeps java.type(...) typed
+        assertTrue(Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8).contains("def type(name: str) -> Any: ..."));
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    @Test
+    void ideStubsKeepJavaOptionalWhenAFacadeGeneratesAJavaUtilSubpackage() throws Exception {
+        Path repository = tempDir.resolve("repo-python-ide-stubs-java-util-subpackage");
+        // a facade whose member is in a java.util subpackage, which the stubs generate, with placeholders for the
+        // parent packages java and java.util
+        writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
+            "java.util.extra.Extra", """
+                package java.util.extra;
+
+                public class Extra {
+                    public java.util.Optional<String> name() {
+                        return java.util.Optional.empty();
+                    }
+                }
+                """,
+            "com.example.facade.ExtraMapper", """
+                package com.example.facade;
+
+                import io.micronaut.python.imports.PythonImportMapper;
+                import io.micronaut.python.imports.PythonModuleMapping;
+                import java.util.List;
+
+                public final class ExtraMapper implements PythonImportMapper {
+                    @Override
+                    public List<PythonModuleMapping> getMappings() {
+                        return List.of(PythonModuleMapping.builder("pyronaut.extra").javaType("java.util.extra.Extra").build());
+                    }
+                }
+                """
+        ), true, List.of(
+            Path.of(io.micronaut.python.imports.PythonImportMapper.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+            Path.of(io.micronaut.core.order.Ordered.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+        ));
+        Path runtimeJar = repository.resolve("com/example/runtime-dep/1.0.0/runtime-dep-1.0.0.jar");
+        try (java.nio.file.FileSystem jar = java.nio.file.FileSystems.newFileSystem(runtimeJar)) {
+            Path service = jar.getPath("META-INF/services/io.micronaut.python.imports.PythonImportMapper");
+            Files.createDirectories(service.getParent());
+            Files.writeString(service, "com.example.facade.ExtraMapper\n", StandardCharsets.UTF_8);
+        }
+        writeArtifact(repository, "com.example", "build-dep", "1.0.0");
+        // the facades index every jar, so this one is a real jar
+        writeCompiledArtifact(repository, "com.example", "test-dep", "1.0.0", Map.of(
+            "com.example.testing.Fixture", """
+                package com.example.testing;
+
+                public class Fixture {
+                }
+                """
+        ));
+
+        Path project = tempDir.resolve("project-python-ide-stubs-java-util-subpackage");
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
+
+        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        command.projectDir = project;
+
+        assertEquals(InstallExitCode.SUCCESS.code(), command.call());
+        Path stubs = project.resolve("__pyronaut__/ide-stubs");
+        String extraStub = Files.readString(stubs.resolve("java/util/extra/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(extraStub.contains("from java.util import Optional as _JavaOptional\n"), extraStub);
+        // the stub of java.util that the import names replaces the placeholder of the parent package
+        String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaUtilStub.contains("class Optional(Generic[_T]):"), javaUtilStub);
+        assertTrue(Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8).contains("def type(name: str) -> Any: ..."));
+        assertStubsParseWherePythonIsAvailable(stubs);
+    }
+
+    @Test
     void ideStubsUseOnlyNamesPythonAccepts() throws Exception {
         Path repository = tempDir.resolve("repo-python-ide-stubs-python-names");
         writeCompiledArtifact(repository, "com.example", "runtime-dep", "1.0.0", Map.of(
@@ -3270,12 +3493,21 @@ class PyronautInstallMainTest {
         assertTrue(baseStub.contains("def inherited(self) -> _Any_T"), baseStub);
         // an Object bound is no bound, rather than a name the stub never defines
         assertTrue(baseStub.contains("_Any_T = TypeVar(\"_Any_T\")\n"), baseStub);
+        // GraalPy's java and java.util module stubs, fixed text, spell it so too
         try (var files = Files.walk(stubs)) {
             for (Path stub : files.filter(file -> file.toString().endsWith(".pyi")).toList()) {
                 String text = Files.readString(stub, StandardCharsets.UTF_8);
                 assertFalse(text.contains("from typing import Any"), stub + "\n" + text);
             }
         }
+        String javaUtilStub = Files.readString(stubs.resolve("java/util/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaUtilStub.contains("import typing as _typing\nfrom typing import Callable, Generic, NoReturn, TypeVar\n"),
+            javaUtilStub);
+        assertTrue(javaUtilStub.contains("    def empty() -> Optional[_typing.Any]: ..."), javaUtilStub);
+        assertFalse(javaUtilStub.matches("(?s).*(?<![.\\w])Any\\b.*"), javaUtilStub);
+        String javaStub = Files.readString(stubs.resolve("java/__init__.pyi"), StandardCharsets.UTF_8);
+        assertTrue(javaStub.contains("import typing as _typing\n"), javaStub);
+        assertFalse(javaStub.matches("(?s).*(?<![.\\w])Any\\b.*"), javaStub);
         assertStubsParseWherePythonIsAvailable(stubs);
     }
 

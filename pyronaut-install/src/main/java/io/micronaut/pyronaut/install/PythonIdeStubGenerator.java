@@ -81,7 +81,60 @@ final class PythonIdeStubGenerator {
     static final String STUBS_DIR_NAME = "ide-stubs";
     static final String STATE_FILE_NAME = ".python-ide-stubs.state";
     static final String GENERATED_MARKER_FILE_NAME = ".generated";
-    private static final String GENERATOR_VERSION = "16";
+    private static final String GENERATOR_VERSION = "27";
+    private static final String PACKAGE_PLACEHOLDER = "from __future__ import annotations\n";
+    private static final String JAVA_MODULE_STUB = """
+        from __future__ import annotations
+
+        from typing import Any
+
+        def type(name: str) -> Any: ...
+        def instanceof(value: Any, java_type: Any) -> bool: ...
+        def is_type(value: Any) -> bool: ...
+        def is_function(value: Any) -> bool: ...
+        def is_object(value: Any) -> bool: ...
+        def is_symbol(value: Any) -> bool: ...
+        def add_to_classpath(*paths: str) -> None: ...
+        def __getattr__(name: str) -> Any: ...
+        """;
+    // java.util.Optional as Python receives it: an object, never None, whose value the Java methods return.
+    // GraalPy passes arguments to Java methods by position only, and Optional has no public constructor.
+    private static final String JAVA_UTIL_MODULE_STUB = """
+        from __future__ import annotations
+
+        from typing import Any, Callable, Generic, NoReturn, TypeVar
+
+        _T = TypeVar("_T")
+        _U = TypeVar("_U")
+
+        class Optional(Generic[_T]):
+            def __init__(self, no_public_constructor: NoReturn, /) -> None: ...
+            @staticmethod
+            def empty() -> Optional[Any]: ...
+            @staticmethod
+            def of(value: _U, /) -> Optional[_U]: ...
+            @staticmethod
+            def ofNullable(value: _U | None, /) -> Optional[_U]: ...
+            def get(self) -> _T: ...
+            def orElseThrow(self, exception_supplier: Callable[[], BaseException] = ..., /) -> _T: ...
+            def orElse(self, other: _U, /) -> _T | _U: ...
+            def orElseGet(self, supplier: Callable[[], _U], /) -> _T | _U: ...
+            def isPresent(self) -> bool: ...
+            def isEmpty(self) -> bool: ...
+            def ifPresent(self, action: Callable[[_T], Any], /) -> None: ...
+            def ifPresentOrElse(self, action: Callable[[_T], Any], empty_action: Callable[[], Any], /) -> None: ...
+            def map(self, mapper: Callable[[_T], _U | None], /) -> Optional[_U]: ...
+            def flatMap(self, mapper: Callable[[_T], Optional[_U]], /) -> Optional[_U]: ...
+            def filter(self, predicate: Callable[[_T], bool], /) -> Optional[_T]: ...
+            def stream(self) -> Any: ...
+            def equals(self, obj: object, /) -> bool: ...
+            def hashCode(self) -> int: ...
+            def toString(self) -> str: ...
+
+        def __getattr__(name: str) -> Any: ...
+        """;
+    // the name a generated stub gives java.util.Optional, unless a generated type has it
+    private static final String JAVA_OPTIONAL_ALIAS = "_JavaOptional";
     private static final String SHARED_CACHE_DIR_PROPERTY = "pyronaut.ide-stubs.cache-dir";
     private static final String SHARED_CACHE_DIR_NAME = "ide-stubs";
     private static final String VFS_PYTHON_SOURCE_PREFIX = "META-INF/GRAALPY-VFS/micronaut-application/src/";
@@ -170,6 +223,13 @@ final class PythonIdeStubGenerator {
      */
     private static final ThreadLocal<String> TYPING_ANY = ThreadLocal.withInitial(() -> "Any");
 
+    /**
+     * The alias under which the stubs being written import {@code java.util.Optional}: {@code _JavaOptional}, with
+     * underscores appended while a generated type has the name, so that no class declaration hides the import.
+     */
+    private static final ThreadLocal<JavaOptionalAlias> JAVA_OPTIONAL =
+        ThreadLocal.withInitial(() -> new JavaOptionalAlias(JAVA_OPTIONAL_ALIAS));
+
     WriteResult write(Path projectDir,
                       PyprojectModel.IdeStubs ideStubs,
                       List<EditorArtifactManifest.Entry> artifacts) throws IOException {
@@ -178,6 +238,7 @@ final class PythonIdeStubGenerator {
         } finally {
             TYPES_WITHOUT_ALIAS.remove();
             TYPING_ANY.remove();
+            JAVA_OPTIONAL.remove();
         }
     }
 
@@ -250,6 +311,13 @@ final class PythonIdeStubGenerator {
         if (types.keySet().stream().anyMatch(className -> "Any".equals(pythonSimpleName(className)))) {
             TYPING_ANY.set("_typing.Any");
         }
+        Set<String> typeNames = types.keySet().stream().map(PythonIdeStubGenerator::pythonSimpleName)
+            .collect(Collectors.toSet());
+        StringBuilder javaOptionalAlias = new StringBuilder(JAVA_OPTIONAL_ALIAS);
+        while (typeNames.contains(javaOptionalAlias.toString())) {
+            javaOptionalAlias.append('_');
+        }
+        JAVA_OPTIONAL.set(new JavaOptionalAlias(javaOptionalAlias.toString()));
         Map<String, Map<String, TypeDescriptor>> packages = assemblePackages(types);
         collectSyntheticPythonVfsStubs(jars, packages, warnings);
         if (packages.isEmpty() && facades.modules().isEmpty() && !hasPythonVfsSources(jars)) {
@@ -281,6 +349,7 @@ final class PythonIdeStubGenerator {
             ));
         }
         ensureParentPackages(sharedOutputDir, packageFiles);
+        writeJavaModuleStubs(sharedOutputDir);
         Files.writeString(sharedOutputDir.resolve(".generated"), "generated\n", StandardCharsets.UTF_8);
         Files.writeString(sharedStateFile, state, StandardCharsets.UTF_8);
         replaceDirectory(outputDir, sharedOutputDir);
@@ -855,8 +924,9 @@ final class PythonIdeStubGenerator {
         annotationStub.append("def ").append(simpleName)
             .append("(").append(asMember ? "self, " : "").append(anyArguments()).append(") -> Callable[[_T], _T] | _T");
         appendCallableBody(annotationStub, annotationDocumentation, "");
+        // a member such as Class<java.util.Optional> value() renders the alias of java.util.Optional
         return new TypeDescriptor(type.module(), simpleName, annotationStub.toString(),
-            Set.of(), Set.of(), true, false);
+            javaOptionalImports(annotationStub), Set.of(), true, false);
     }
 
     /**
@@ -882,8 +952,10 @@ final class PythonIdeStubGenerator {
         annotationStub.append("    @overload\n    def __call__(self, target: _T, /) -> _T: ...\n");
         annotationStub.append("    def __call__(self, " + anyArguments() + ") -> Callable[[_T], _T] | _T: ...\n");
         annotationStub.append("\n").append(simpleName).append(": ").append(holder).append("\n");
+        Set<ImportRef> imports = new LinkedHashSet<>(nested.imports());
+        imports.addAll(javaOptionalImports(annotationStub));
         return new TypeDescriptor(module, simpleName, annotationStub.toString(),
-            Set.copyOf(nested.imports()), Set.copyOf(nested.typeVars()), true, nested.enums());
+            Set.copyOf(imports), Set.copyOf(nested.typeVars()), true, nested.enums());
     }
 
     private static TypeDescriptor describeEnumModel(PendingType type,
@@ -938,6 +1010,7 @@ final class PythonIdeStubGenerator {
             stub.append(EMPTY_CLASS_BODY);
         }
         Set<ImportRef> imports = new LinkedHashSet<>(classModelImports(model, type.module()));
+        imports.addAll(javaOptionalImports(stub));
         imports.addAll(nested.imports());
         typeVarBindings.addAll(nested.typeVars());
         return new TypeDescriptor(type.module(), simpleName, stub.toString(), Set.copyOf(imports),
@@ -1474,7 +1547,7 @@ final class PythonIdeStubGenerator {
                 String declaration = typingAny().equals(bound)
                     ? alias + " = TypeVar(\"" + alias + "\")"
                     : alias + " = TypeVar(\"" + alias + "\", bound=" + bound + ")";
-                bindings.add(new TypeVarBinding(alias, declaration, Set.of()));
+                bindings.add(new TypeVarBinding(alias, declaration, javaOptionalImports(declaration)));
             }
         }
         return bindings;
@@ -1495,6 +1568,9 @@ final class PythonIdeStubGenerator {
                 case JAVA_LIST, JAVA_COLLECTION, JAVA_SET, JAVA_ITERABLE -> "list";
                 case "java/util/Map" -> "dict";
                 case "java/lang/String", "java/lang/CharSequence" -> "str";
+                // java.util.Optional, which Python receives as is: typing's Optional would tell a type checker
+                // the value is T or None (#505). The alias leaves the name Optional to io.micronaut and jakarta types
+                case "java/util/Optional" -> JAVA_OPTIONAL.get().name();
                 case "java/lang/Class" -> "type";
                 default -> mappedReferenceName(type.className().replace('/', '.'));
             };
@@ -1502,11 +1578,21 @@ final class PythonIdeStubGenerator {
                 return typingAny();
             }
             if (type.typeArgs().isEmpty()) {
-                return raw;
+                // a raw java.util.Optional, such as List<Optional>'s argument, is generic in the stubs
+                return "java/util/Optional".equals(type.className()) ? raw + "[" + typingAny() + "]" : raw;
             }
             return raw + "[" + type.typeArgs().stream().map(argument -> renderTypeArgument(argument, typeVariables)).collect(java.util.stream.Collectors.joining(", ")) + "]";
         }
         return typingAny();
+    }
+
+    /**
+     * The import of {@code java.util.Optional} that a rendered stub or {@code TypeVar} declaration needs: it is
+     * needed where the rendering of a Java signature produced its alias, which no generated type is named.
+     */
+    private static Set<ImportRef> javaOptionalImports(CharSequence rendered) {
+        JavaOptionalAlias alias = JAVA_OPTIONAL.get();
+        return alias.reference().matcher(rendered).find() ? Set.of(alias.importRef()) : Set.of();
     }
 
     private static String renderTypeArgument(Signature.TypeArg argument, Map<String, String> typeVariables) {
@@ -1527,6 +1613,8 @@ final class PythonIdeStubGenerator {
             case "F", "D" -> "float";
             case "C", "Ljava/lang/String;", "Ljava/lang/CharSequence;" -> "str";
             case "Ljava/lang/Object;" -> typingAny();
+            // a raw java.util.Optional, declared without type arguments, so without a generic signature
+            case "Ljava/util/Optional;" -> JAVA_OPTIONAL.get().name() + "[" + typingAny() + "]";
             default -> mappedClassDescriptorName(type);
         };
     }
@@ -2389,7 +2477,13 @@ final class PythonIdeStubGenerator {
         }
         if (java.util.Optional.class.isAssignableFrom(rawClass)) {
             MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
-            return new MappedType("Optional[" + firstType.rendered() + "]", firstType.imports());
+            // java.util.Optional, which Python receives as is: typing's Optional would tell a type
+            // checker the value is T or None (#505). It is imported under its own alias, so that an
+            // io.micronaut or jakarta type named Optional keeps its name
+            Set<ImportRef> imports = new LinkedHashSet<>(firstType.imports());
+            JavaOptionalAlias alias = JAVA_OPTIONAL.get();
+            imports.add(alias.importRef());
+            return new MappedType(alias.name() + "[" + firstType.rendered() + "]", Set.copyOf(imports));
         }
         if (rawClass == Class.class) {
             MappedType firstType = firstTypeArgument(arguments, currentModule, symbolRegistry, genericContext, visiting);
@@ -2738,10 +2832,10 @@ final class PythonIdeStubGenerator {
      */
     private static void appendTypingImports(StringBuilder builder, Collection<TypeDescriptor> symbols, boolean hasAnnotations) {
         if ("Any".equals(typingAny())) {
-            builder.append("from typing import Any, Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+            builder.append("from typing import Any, Callable, ClassVar, Generic, Protocol, TypeVar, overload\n");
         } else {
             builder.append("import typing as _typing\n");
-            builder.append("from typing import Callable, ClassVar, Generic, Optional, Protocol, TypeVar, overload\n");
+            builder.append("from typing import Callable, ClassVar, Generic, Protocol, TypeVar, overload\n");
         }
         if (hasAnnotations) {
             builder.append("from typing_extensions import TypeVar as _TypeVarWithDefault\n");
@@ -2871,19 +2965,53 @@ final class PythonIdeStubGenerator {
         return builder.isEmpty() ? "T" : builder.toString();
     }
 
+    /**
+     * Writes the stubs of GraalPy's {@code java} module, and of {@code java.util} with the {@code Optional}
+     * that the generated signatures refer to, unless the configured packages generated them. A placeholder
+     * {@code java/__init__.pyi} or {@code java/util/__init__.pyi}, written for a generated {@code java.*} or
+     * {@code java.util.*} package, is replaced.
+     */
+    private static void writeJavaModuleStubs(Path outputDir) throws IOException {
+        writeUnlessGenerated(outputDir.resolve("java/__init__.pyi"), withTypingAny(JAVA_MODULE_STUB));
+        writeUnlessGenerated(outputDir.resolve("java/util/__init__.pyi"), withTypingAny(JAVA_UTIL_MODULE_STUB));
+    }
+
+    /**
+     * Writes a fixed module stub where no stub is, or where a placeholder of a parent package is.
+     */
+    private static void writeUnlessGenerated(Path stubFile, String stub) throws IOException {
+        if (!Files.exists(stubFile) || Files.readString(stubFile, StandardCharsets.UTF_8).equals(PACKAGE_PLACEHOLDER)) {
+            Files.createDirectories(stubFile.getParent());
+            Files.writeString(stubFile, stub, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * A fixed module stub, with typing's {@code Any} spelled as the other stubs spell it.
+     */
+    private static String withTypingAny(String stub) {
+        if ("Any".equals(typingAny())) {
+            return stub;
+        }
+        return stub
+            .replace("from typing import Any\n", "import typing as _typing\n")
+            .replace("from typing import Any, ", "import typing as _typing\nfrom typing import ")
+            .replaceAll("(?<![.\\w])Any\\b", typingAny());
+    }
+
     private static void ensureParentPackages(Path outputDir, Set<Path> packageFiles) throws IOException {
         for (Path packageFile : packageFiles) {
             Path current = packageFile.getParent();
             while (current != null && !current.equals(outputDir.getParent()) && !current.equals(outputDir)) {
                 Path parentInit = current.resolve("__init__.pyi");
                 if (!Files.exists(parentInit)) {
-                    Files.writeString(parentInit, "from __future__ import annotations\n", StandardCharsets.UTF_8);
+                    Files.writeString(parentInit, PACKAGE_PLACEHOLDER, StandardCharsets.UTF_8);
                 }
                 current = current.getParent();
             }
             Path rootInit = outputDir.resolve("__init__.pyi");
             if (!Files.exists(rootInit)) {
-                Files.writeString(rootInit, "from __future__ import annotations\n", StandardCharsets.UTF_8);
+                Files.writeString(rootInit, PACKAGE_PLACEHOLDER, StandardCharsets.UTF_8);
             }
         }
     }
@@ -3053,5 +3181,18 @@ final class PythonIdeStubGenerator {
     }
 
     private record ResolvedArtifact(Path binaryJar, Path sourceJar, String groupId, String artifactId, String version) {
+    }
+
+    /**
+     * The alias of {@code java.util.Optional} in the stubs being written, its import, and a reference to it.
+     *
+     * @param name the alias
+     * @param importRef the import of java.util.Optional under the alias
+     * @param reference a reference to the alias in rendered stub text
+     */
+    private record JavaOptionalAlias(String name, ImportRef importRef, Pattern reference) {
+        JavaOptionalAlias(String name) {
+            this(name, new ImportRef("java.util", "Optional as " + name), Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "(?!\\w)"));
+        }
     }
 }
