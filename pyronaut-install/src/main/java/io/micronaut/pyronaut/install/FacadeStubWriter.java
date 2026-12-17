@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -226,7 +227,10 @@ final class FacadeStubWriter {
                                         BiFunction<String, String, Boolean> hasStub) {
         int lastDot = binaryName.lastIndexOf('.');
         String javaPackage = binaryName.substring(0, lastDot);
-        String[] nesting = binaryName.substring(lastDot + 1).split("\\$");
+        // a type named like a keyword is declared under its escaped name (None_), as the runtime names it
+        String[] nesting = Arrays.stream(binaryName.substring(lastDot + 1).split("\\$"))
+            .map(PythonIdeStubGenerator::escapeKeyword)
+            .toArray(String[]::new);
         String pythonModule = pythonModuleOf.apply(javaPackage);
         if (pythonModule == null || !hasStub.apply(pythonModule, binaryName)) {
             return null;
