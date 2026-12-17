@@ -538,6 +538,26 @@ class JavaToolchainTest {
         });
         assertEquals("read", read);
         assertFalse(Thread.interrupted());
+
+        // and an interrupt of whoever called is theirs, which ends the read and is kept
+        InputStream stalled = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException e) {
+                    throw new java.io.InterruptedIOException("interrupted");
+                }
+                return -1;
+            }
+        };
+        @SuppressWarnings("unchecked")
+        HttpResponse<InputStream> waiting = (HttpResponse<InputStream>) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {HttpResponse.class}, (proxy, method, arguments) -> method.getName().equals("body") ? stalled : null);
+        JavaToolchain patient = new JavaToolchain(name -> null, directory.resolve("sdks"), line -> { }).givingUpAfter(Duration.ofSeconds(30));
+        Thread.currentThread().interrupt();
+        assertThrows(java.io.InterruptedIOException.class, () -> patient.readGivingUp(waiting, URI.create("https://example.com/jdk.tar.gz"), (in, progressed) -> in.read()));
+        assertTrue(Thread.interrupted());
     }
 
     @Test
