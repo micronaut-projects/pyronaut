@@ -70,6 +70,8 @@ import java.util.stream.Stream;
  */
 public final class MicronautMain {
 
+    // what is kept of what a tool says, which is told as it is said in any case
+    static final int MAX_HEARD_LINES = 10_000;
     private static final String SNAPSHOT_SUFFIX = "-SNAPSHOT";
     private static final String LOCK_FILE = "micronaut.lock";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
@@ -77,8 +79,6 @@ public final class MicronautMain {
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     // the start of an error of the sources, as the compile tool reports one
     private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
-    // what is kept of what a tool says, which is told as it is said in any case
-    private static final int MAX_HEARD_LINES = 10_000;
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // not a status of a process: the project file changed under a running launcher
@@ -127,13 +127,36 @@ public final class MicronautMain {
 
     private final Project project;
     private final Options options;
+    // when the project file was written as it was read: development mode starts again for an edit after it
+    private final long projectWritten;
     private Jdk jdk;
     // whether the last compilation that failed reported errors of the sources and nothing else
     private boolean compiledWithSourceErrors;
 
-    private MicronautMain(Project project, Options options) {
+    private MicronautMain(Project project, Options options, long projectWritten) {
         this.project = project;
         this.options = options;
+        this.projectWritten = projectWritten;
+    }
+
+    /**
+     * @param options the options of the command
+     * @return the command of the project as its file is now. The time the file was written is taken before it is
+     *     read, so that an edit while it is read and its dependencies resolved is one development mode starts again
+     *     for.
+     * @throws IOException if the project cannot be read
+     */
+    static MicronautMain load(Options options) throws IOException {
+        Path file = options.projectDirectory().resolve(Project.FILE_NAME);
+        long written = Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1;
+        return new MicronautMain(Project.load(options.projectDirectory()), options, written);
+    }
+
+    /**
+     * @return when the project file was written as it was read
+     */
+    long projectWritten() {
+        return projectWritten;
     }
 
     /**
@@ -166,7 +189,7 @@ public final class MicronautMain {
             return 0;
         }
         try {
-            MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
+            MicronautMain main = load(options);
             return switch (options.command()) {
                 case "sync" -> main.sync(true);
                 case BUILD -> main.build();
@@ -175,14 +198,14 @@ public final class MicronautMain {
                     int ended = main.dev(false);
                     while (ended == RESTART) {
                         // the project file changed: read again, resolved again, and a process with the new class path
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev(true);
+                        ended = load(options).dev(true);
                     }
                     yield ended;
                 }
                 case "test" -> {
                     int ended = main.test(false);
                     while (ended == RESTART) {
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test(true);
+                        ended = load(options).test(true);
                     }
                     yield ended;
                 }
@@ -990,12 +1013,30 @@ public final class MicronautMain {
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
         for (String line : said) {
-            if (line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError")) {
+            if (toolFailure(line)) {
                 return false;
             }
             diagnosed |= SOURCE_DIAGNOSTIC.matcher(line).find();
         }
         return diagnosed;
+    }
+
+    // Whether a line the compile tool wrote says the tool itself failed: it ended with an exception, or did not start
+    private static boolean toolFailure(String line) {
+        return line.startsWith("Exception in thread ") || line.startsWith("Error: Could not") || line.contains("java.lang.OutOfMemoryError");
+    }
+
+    /**
+     * Keeps a line the compile tool wrote, as many as are kept: past them, one that says the tool failed is kept
+     * still, as what tells the failure apart.
+     *
+     * @param said what was kept
+     * @param line the line
+     */
+    static void hear(List<String> said, String line) {
+        if (said.size() < MAX_HEARD_LINES || said.size() == MAX_HEARD_LINES && toolFailure(line)) {
+            said.add(line);
+        }
     }
 
     // Runs a command as execute does, its error stream copied to the command's and kept, a line each
@@ -1007,9 +1048,7 @@ public final class MicronautMain {
             String line;
             while ((line = err.readLine()) != null) {
                 System.err.println(line);
-                if (said.size() < MAX_HEARD_LINES) {
-                    said.add(line);
-                }
+                hear(said, line);
             }
             return process.waitFor();
         } finally {
@@ -1378,8 +1417,10 @@ public final class MicronautMain {
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
     private int develop(Path directory, List<String> command, Step whileRunning) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
+        // the file as it was read: one written since, while the dependencies were resolved, is no file the
+        // process starts with
+        long written = projectWritten;
         while (true) {
-            long written = Files.getLastModifiedTime(projectFile).toMillis();
             trace(command);
             Process process = process(command).inheritIO().start();
             Thread ending = endingWithCommand(process);

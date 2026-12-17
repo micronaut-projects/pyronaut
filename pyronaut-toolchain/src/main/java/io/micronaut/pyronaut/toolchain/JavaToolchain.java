@@ -58,6 +58,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -630,33 +631,63 @@ public final class JavaToolchain {
 
     // Reads the body of a response, and gives up on one that brings nothing for a while: the archive, and the
     // checksum beside it, whose headers alone the timeout of the request bounds
-    private <T> T readGivingUp(HttpResponse<InputStream> response, URI url, BodyRead<T> read) throws IOException {
+    /**
+     * Reads a body, which is given up where nothing was read of it for the time this toolchain gives.
+     *
+     * @param response the response
+     * @param url      what was downloaded, as it is told
+     * @param read     what reads the body
+     * @param <T>      what is read
+     * @return what is read
+     * @throws IOException if the body cannot be read, or was given up
+     */
+    <T> T readGivingUp(HttpResponse<InputStream> response, URI url, BodyRead<T> read) throws IOException {
         AtomicLong progressed = new AtomicLong(System.nanoTime());
         Duration giveUp = stalled;
-        Thread watch = watchForStall(progressed, Thread.currentThread(), response, giveUp);
+        // set by whichever comes first: the read that ended, or the watch that gives it up
+        AtomicBoolean ended = new AtomicBoolean();
+        Thread watch = watchForStall(progressed, ended, Thread.currentThread(), response, giveUp);
         try (InputStream in = response.body()) {
             return read.read(in, progressed);
         } catch (IOException e) {
-            if (System.nanoTime() - progressed.get() >= giveUp.toNanos()) {
-                Thread.interrupted();
+            if (ended.get()) {
                 throw new IOException("The download of " + url + " brought nothing for " + giveUp.toSeconds() + " seconds and was given up", e);
             }
             throw e;
         } finally {
+            boolean givenUp = !ended.compareAndSet(false, true);
             watch.interrupt();
+            // the watch is waited for, so that it cannot interrupt this thread once the read is over
+            boolean interrupted = false;
+            while (watch.isAlive()) {
+                try {
+                    watch.join();
+                } catch (InterruptedException _) {
+                    interrupted = true;
+                }
+            }
+            // what interrupted the read was the watch, not whoever called
+            if (givenUp) {
+                Thread.interrupted();
+            } else if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    // A thread that interrupts the reading thread and closes the body once nothing was read for the time given
-    private static Thread watchForStall(AtomicLong progressed, Thread reading, HttpResponse<InputStream> response, Duration giveUp) {
+    // A thread that interrupts the reading thread and closes the body once nothing was read for the time given,
+    // unless the read ended first
+    private static Thread watchForStall(AtomicLong progressed, AtomicBoolean ended, Thread reading, HttpResponse<InputStream> response, Duration giveUp) {
         long checked = Math.max(10, Math.min(1000, giveUp.toMillis() / 4));
         return Thread.ofVirtual().name("micronaut-jdk-download").start(() -> {
             try {
                 while (System.nanoTime() - progressed.get() < giveUp.toNanos()) {
                     Thread.sleep(checked);
                 }
-                reading.interrupt();
-                response.body().close();
+                if (ended.compareAndSet(false, true)) {
+                    reading.interrupt();
+                    response.body().close();
+                }
             } catch (InterruptedException _) {
                 // the download ended
                 Thread.currentThread().interrupt();
@@ -1201,9 +1232,19 @@ public final class JavaToolchain {
         }
     }
 
-    // What is read of a body, which notes the time it last read something
+    /**
+     * What is read of a body, which notes the time it last read something.
+     *
+     * @param <T> what is read
+     */
     @FunctionalInterface
-    private interface BodyRead<T> {
+    interface BodyRead<T> {
+        /**
+         * @param in         the body
+         * @param progressed the time something was last read, which the read sets
+         * @return what is read
+         * @throws IOException if the body cannot be read
+         */
         T read(InputStream in, AtomicLong progressed) throws IOException;
     }
 
