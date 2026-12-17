@@ -7011,6 +7011,28 @@ additional-test-resources = ["test-fixtures"]
             "none": False,
         }, guards)
 
+    def test_native_dev_runtime_guards_development_pages_by_the_launcher_micronaut_version(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            launcher = Path(temp_dir) / "bin" / "pyronaut-dev"
+            launcher.parent.mkdir()
+            launcher.write_text("", encoding="utf-8")
+            descriptor = launcher.parent / "native-compile-classpath.txt"
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir) / "project", toolchain="native")
+            guards = {}
+            with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=str(launcher)):
+                for version in ("5.3.2", "5.3.0-M2", "5.2.6"):
+                    descriptor.write_text(
+                        f"maven\tio.micronaut\tmicronaut-core\t{version}\tjar\t\tmicronaut-core-{version}.jar\n",
+                        encoding="utf-8",
+                    )
+                    guards[version] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+                # a launcher selected on its own that records no Micronaut version
+                descriptor.unlink()
+                guards["unknown"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+
+        self.assertEqual({"5.3.2": True, "5.3.0-M2": False, "5.2.6": False, "unknown": False}, guards)
+
     def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
@@ -7041,6 +7063,9 @@ additional-test-resources = ["test-fixtures"]
             os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
             project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="native")
             with patch.object(cli, "_pyronaut_dev_native_command_line", side_effect=native_command_line), \
+                    patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
+                    patch.object(cli, "_native_launcher_micronaut_core_version", return_value="5.3.2"), \
                     patch.object(cli, "_native_parent_tier_class_path", side_effect=lambda command_line: command_line), \
                     patch.object(cli, "_native_reload_compiler_properties", return_value=[]):
                 guarded, guarded_env = cli._build_dev_delegate_invocation(  # noqa: SLF001

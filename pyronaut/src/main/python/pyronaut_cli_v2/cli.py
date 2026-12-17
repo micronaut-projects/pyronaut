@@ -8104,7 +8104,9 @@ def _build_dev_delegate_invocation(
     control_panel = _control_panel_enabled(
         project_dir,
         args,
-        guarded=reload_in_process and _dev_runtime_guards_development_pages(project_dir, args, debug_vm=debug_vm),
+        guarded=reload_in_process and _dev_runtime_guards_development_pages(
+            project_dir, args, debug_vm=debug_vm, resolver=resolver,
+        ),
     )
     dev_jvm_args = [
         *(_control_panel_jvm_properties(project_dir) if control_panel else [f"-D{CONTROL_PANEL_ENABLED_PROPERTY}=false"]),
@@ -8472,22 +8474,53 @@ def _dev_reload_in_process(
 # The first release of micronaut-dev whose runtime guards the development pages
 # with the access token of the launch; a pre-release of it may not.
 _DEV_ACCESS_GUARD_VERSION = (5, 3, 0)
-_MICRONAUT_DEV_VERSION = re.compile(r"^micronaut-dev-(\d+)\.(\d+)\.(\d+)([^/\\]*)\.jar$")
+_MICRONAUT_DEV_VERSION = re.compile(r"^micronaut-dev-(\d+\.\d+\.\d+[^/\\]*)\.jar$")
 
 
-def _dev_runtime_guards_development_pages(project_dir: Path, args: Sequence[str], *, debug_vm: bool = False) -> bool:
+def _guards_development_pages(version: str) -> bool:
+    """Whether a Micronaut core version's micronaut-dev guards the development pages: 5.3.0 or later, not a
+    pre-release of 5.3.0."""
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(.*)$", version)
+    if match is None:
+        return False
+    release = tuple(int(part) for part in match.groups()[:3])
+    return release > _DEV_ACCESS_GUARD_VERSION or (release == _DEV_ACCESS_GUARD_VERSION and not match.group(4))
+
+
+def _native_launcher_micronaut_core_version(executable: str | None) -> str | None:
+    """The Micronaut core version a native launcher was built with, as its compiler classpath descriptor records it:
+    the micronaut-dev the image holds comes from the same release."""
+    for entry in _native_launcher_manifest_entries(executable, "native-compile-classpath.txt"):
+        fields = entry.split("\t")
+        if len(fields) == 7 and fields[1] == "io.micronaut" and fields[2] == "micronaut-core":
+            return fields[3]
+    return None
+
+
+def _dev_runtime_guards_development_pages(
+    project_dir: Path,
+    args: Sequence[str],
+    *,
+    debug_vm: bool = False,
+    resolver: Callable[[str], str | None] | None = None,
+) -> bool:
     """
     Whether the development runtime of a dev launch that reloads in process
-    guards the development pages with the access token of the launch. The
-    pyronaut-dev image holds a micronaut-dev of Pyronaut's own Micronaut
-    version, which does; on the JVM toolchain the micronaut-dev is the one the
-    project's development runtime resolves, which must be 5.3.0 or later.
+    guards the development pages with the access token of the launch, which
+    micronaut-dev does from 5.3.0 on. On the native toolchain the micronaut-dev
+    is the one the pyronaut-dev image holds, which may be a launcher selected
+    on its own, so the Micronaut version the image was built with decides; on
+    the JVM toolchain it is the one the project's development runtime resolves.
+    Anything that cannot be told counts as not guarded.
     """
     try:
-        if _use_pyronaut_dev_native_toolchain("dev", project_dir, debug_vm=debug_vm, args=args):
-            return True
+        native = _use_pyronaut_dev_native_toolchain("dev", project_dir, debug_vm=debug_vm, args=args)
     except ValueError:
         return False
+    if native:
+        executable = _resolve_pyronaut_dev_native_executable(resolver or _resolve_executable)
+        version = _native_launcher_micronaut_core_version(executable)
+        return version is not None and _guards_development_pages(version)
     try:
         entries = _read_manifest_entries(_pyronaut_output_dir(project_dir) / "resolved-development-runtime-dependencies")
     except RuntimeError:
@@ -8495,8 +8528,7 @@ def _dev_runtime_guards_development_pages(project_dir: Path, args: Sequence[str]
     for entry in entries:
         match = _MICRONAUT_DEV_VERSION.match(Path(entry).name)
         if match is not None:
-            version = tuple(int(part) for part in match.groups()[:3])
-            return version > _DEV_ACCESS_GUARD_VERSION or (version == _DEV_ACCESS_GUARD_VERSION and not match.group(4))
+            return _guards_development_pages(match.group(1))
     return False
 
 
