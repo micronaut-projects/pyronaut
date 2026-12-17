@@ -809,8 +809,8 @@ final class CreateCommand {
             return true;
         }
         String range = selector.substring(1).strip();
-        if (range.equals("*")) {
-            // any version, a prerelease too: npm reads "x" as another range
+        if (range.isEmpty() || range.equals("*")) {
+            // any version, a prerelease too, as npm reads a key that ends with "@": it reads "x" as another range
             return true;
         }
         return NpmRange.parse(range).flatMap(versions -> versions.includes(version)).orElse(true);

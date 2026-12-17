@@ -686,6 +686,10 @@ class CreateCommandTest {
             CreateCommand.align(anyRelease, "0.3.0-RC1", null));
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli@x\": \"$@micronaut-projects/cli\"}}",
             CreateCommand.align(anyRelease, "0.3.0", null));
+        // a key that ends with "@" is one for any version, a prerelease too
+        String bare = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli@\": \"0.2.0\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0-RC1\"}, \"overrides\": {\"@micronaut-projects/cli@\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(bare, "0.3.0-RC1", null));
         // a project that depends on the command by its name now has its override of it aligned too
         String current = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"0.2.0\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}";
         assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}",
