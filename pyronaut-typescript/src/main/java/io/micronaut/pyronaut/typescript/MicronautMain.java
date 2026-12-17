@@ -92,6 +92,7 @@ public final class MicronautMain {
     private static final String ERROR_PREFIX = "micronaut: ";
     private static final String TRACE_ENV = "MICRONAUT_TRACE";
     private static final String LOG_PREFIX = "[micronaut] ";
+    private static final String RESTARTING = " changed: resolving the dependencies and starting again";
     private static final String CHILD_THREAD = "micronaut-child";
     private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
     private static final String VITEST = "vitest";
@@ -1475,7 +1476,7 @@ public final class MicronautMain {
         while (true) {
             // seen before a process starts, which may end before the file is looked at while it runs
             if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written && restartFor()) {
-                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                 return RESTART;
             }
             trace(command);
@@ -1514,7 +1515,7 @@ public final class MicronautMain {
             if (now != seen) {
                 seen = now;
                 if (restartFor()) {
-                    System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                    System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
                     stop(process);
                     return true;
                 }
@@ -1523,7 +1524,7 @@ public final class MicronautMain {
         // a file written as the launcher ended, after the last look while it ran
         long last = Files.isRegularFile(projectFile) ? Files.getLastModifiedTime(projectFile).toMillis() : seen;
         if (last != seen && restartFor()) {
-            System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+            System.err.println(LOG_PREFIX + Project.FILE_NAME + RESTARTING);
             return true;
         }
         return false;
