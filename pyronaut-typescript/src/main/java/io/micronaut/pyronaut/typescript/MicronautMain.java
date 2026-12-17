@@ -97,11 +97,34 @@ public final class MicronautMain {
 
     private final Project project;
     private final Options options;
+    // when the project file was written as it was read: development mode starts again for an edit after it
+    private final long projectWritten;
     private Jdk jdk;
 
-    private MicronautMain(Project project, Options options) {
+    private MicronautMain(Project project, Options options, long projectWritten) {
         this.project = project;
         this.options = options;
+        this.projectWritten = projectWritten;
+    }
+
+    /**
+     * @param options the options of the command
+     * @return the command of the project as its file is now. The time the file was written is taken before it is
+     *     read, so that an edit while it is read and its dependencies resolved is one development mode starts again
+     *     for.
+     * @throws IOException if the project cannot be read
+     */
+    static MicronautMain load(Options options) throws IOException {
+        Path file = options.projectDirectory().resolve(Project.FILE_NAME);
+        long written = Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : -1;
+        return new MicronautMain(Project.load(options.projectDirectory()), options, written);
+    }
+
+    /**
+     * @return when the project file was written as it was read
+     */
+    long projectWritten() {
+        return projectWritten;
     }
 
     /**
@@ -129,7 +152,7 @@ public final class MicronautMain {
             return 0;
         }
         try {
-            MicronautMain main = new MicronautMain(Project.load(options.projectDirectory()), options);
+            MicronautMain main = load(options);
             return switch (options.command()) {
                 case "sync" -> main.sync(true);
                 case BUILD -> main.build();
@@ -138,14 +161,14 @@ public final class MicronautMain {
                     int ended = main.dev();
                     while (ended == RESTART) {
                         // the project file changed: read again, resolved again, and a process with the new class path
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).dev();
+                        ended = load(options).dev();
                     }
                     yield ended;
                 }
                 case "test" -> {
                     int ended = main.test();
                     while (ended == RESTART) {
-                        ended = new MicronautMain(Project.load(options.projectDirectory()), options).test();
+                        ended = load(options).test();
                     }
                     yield ended;
                 }
@@ -768,8 +791,10 @@ public final class MicronautMain {
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
     private int develop(Path directory, List<String> command) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
+        // the file as it was read: one written since, while the dependencies were resolved, is no file the
+        // process starts with
+        long written = projectWritten;
         while (true) {
-            long written = Files.getLastModifiedTime(projectFile).toMillis();
             if (System.getenv(TRACE_ENV) != null) {
                 System.err.println(LOG_PREFIX + String.join(" ", command));
             }
