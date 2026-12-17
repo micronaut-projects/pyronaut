@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,6 +100,8 @@ class ProjectTest {
         // launcher is watched against
         Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
         assertEquals(1_700_000_000_000L, main.projectWritten());
+        // and development mode starts again before it starts a process, which may end before the file is looked at
+        assertEquals(MicronautMain.RESTART, assertDoesNotThrow(() -> main.develop(directory, List.of("no-such-command"))));
     }
 
     @Test

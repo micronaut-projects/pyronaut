@@ -59,14 +59,14 @@ import java.util.stream.Stream;
  */
 public final class MicronautMain {
 
+    // not a status of a process: the project file changed under a running launcher
+    static final int RESTART = -2;
     private static final String LOCK_FILE = "micronaut.lock";
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
-    // not a status of a process: the project file changed under a running launcher
-    private static final int RESTART = -2;
     private static final String LAUNCH_JAR = "micronaut-pyronaut-dev-launch";
     private static final String JAR_TOOL = "io.micronaut.pyronaut.jarbuild.PyronautJarBuildMain";
     private static final String BUILD = "build";
@@ -771,12 +771,17 @@ public final class MicronautMain {
     // Runs the launcher of development mode, and starts it again where it ends because its budget of generations
     // is spent, as the launcher of Pyronaut is started again by its command. A project file that changes while it
     // runs ends it with RESTART: the dependencies it was started with are not the project's any more.
-    private int develop(Path directory, List<String> command) throws IOException, InterruptedException {
+    int develop(Path directory, List<String> command) throws IOException, InterruptedException {
         Path projectFile = project.directory().resolve(Project.FILE_NAME);
         // the file as it was read: one written since, while the dependencies were resolved, is no file the
         // process starts with
         long written = projectWritten;
         while (true) {
+            // seen before a process starts, which may end before the file is looked at while it runs
+            if (changedSince(projectFile, written)) {
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                return RESTART;
+            }
             if (System.getenv(TRACE_ENV) != null) {
                 System.err.println(LOG_PREFIX + String.join(" ", command));
             }
@@ -786,7 +791,7 @@ public final class MicronautMain {
             boolean changed = false;
             try {
                 while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    if (Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written) {
+                    if (changedSince(projectFile, written)) {
                         changed = true;
                         System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
                         process.destroy();
@@ -807,6 +812,11 @@ public final class MicronautMain {
                 return process.exitValue();
             }
         }
+    }
+
+    // Whether the project file was written at another time than the one given
+    private static boolean changedSince(Path projectFile, long written) throws IOException {
+        return Files.isRegularFile(projectFile) && Files.getLastModifiedTime(projectFile).toMillis() != written;
     }
 
     private int execute(List<String> command) throws IOException, InterruptedException {
