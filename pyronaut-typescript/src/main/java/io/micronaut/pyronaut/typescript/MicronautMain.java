@@ -1215,7 +1215,7 @@ public final class MicronautMain {
 
     // Waits for the launcher to end, and ends it where it is to start again: the tests import other npm packages, or
     // the project file says other dependencies or settings, as it may by the time the launcher ends
-    private boolean endedToRestart(Process process, Path projectFile, long written, Step whileRunning)
+    boolean endedToRestart(Process process, Path projectFile, long written, Step whileRunning)
         throws IOException, InterruptedException {
         long seen = written;
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
