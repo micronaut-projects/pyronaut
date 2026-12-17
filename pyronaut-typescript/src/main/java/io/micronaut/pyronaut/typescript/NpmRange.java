@@ -82,15 +82,6 @@ final class NpmRange {
         return Version.parse(version).map(installed -> sets.stream().anyMatch(set -> includes(set, installed)));
     }
 
-    /**
-     * @param version a version an npm package is installed in
-     * @return whether the version is in the range, a prerelease as any other version, as npm matches the key of an
-     *     override: or nothing where it is no version npm would install
-     */
-    Optional<Boolean> includesWithPrereleases(String version) {
-        return Version.parse(version).map(installed -> sets.stream().anyMatch(set -> set.stream().allMatch(comparator -> comparator.test(installed))));
-    }
-
     private static boolean includes(List<Comparator> set, Version version) {
         if (!set.stream().allMatch(comparator -> comparator.test(version))) {
             return false;
