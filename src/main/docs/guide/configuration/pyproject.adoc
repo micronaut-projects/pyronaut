@@ -151,7 +151,7 @@ path = "/control-panel"
 production-enabled = false
 ----
 
-The `PYRONAUT_CONTROL_PANEL_ENABLED` environment variable (`true` or `false`) overrides `enabled`, and `-Dmicronaut.control-panel.enabled=...` on the `pyronaut dev` command line overrides both for that launch. Leave `enabled` out to keep the default.
+The `PYRONAUT_CONTROL_PANEL_ENABLED` environment variable (`true` or `false`) overrides `enabled`, and `-Dmicronaut.control-panel.enabled=...` on the `pyronaut dev` command line overrides both for that launch. Leave `enabled` out to keep the default. The `--control-panel` option of earlier releases is gone: to turn the Control Panel on for one launch, run `pyronaut dev -Dmicronaut.control-panel.enabled=true`.
 With the Control Panel, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
 Pyronaut also adds the optional Control Panel modules that match the application's dependencies. It adds a module only when the application uses the library that the panel inspects:
 

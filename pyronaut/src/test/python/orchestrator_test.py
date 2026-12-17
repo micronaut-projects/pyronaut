@@ -7037,6 +7037,18 @@ additional-test-resources = ["test-fixtures"]
 
         self.assertEqual({"5.3.2": True, "5.3.0-M2": False, "5.2.6": False, "unknown": False}, guards)
 
+    def test_windows_native_launcher_reads_its_descriptor_without_the_exe_suffix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            launcher = Path(temp_dir) / "pyronaut-dev.exe"
+            launcher.write_text("", encoding="utf-8")
+            descriptor = Path(temp_dir) / "resources" / "pyronaut-dev" / "native-compile-classpath.txt"
+            descriptor.parent.mkdir(parents=True)
+            descriptor.write_text(
+                "maven\tio.micronaut\tmicronaut-core\t5.3.2\tjar\t\tmicronaut-core-5.3.2.jar\n",
+                encoding="utf-8",
+            )
+            self.assertEqual("5.3.2", cli._native_launcher_micronaut_core_version(str(launcher)))  # noqa: SLF001
+
     def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)

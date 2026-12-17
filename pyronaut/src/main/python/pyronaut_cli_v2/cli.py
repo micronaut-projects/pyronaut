@@ -8495,7 +8495,10 @@ def _native_launcher_micronaut_core_version(executable: str | None) -> str | Non
     if not executable:
         return None
     executable_path = Path(executable).resolve()
-    descriptor = executable_path.parent / "resources" / executable_path.name / "native-compile-classpath.txt"
+    # pyronaut-dev.exe on Windows keeps its descriptor under resources/pyronaut-dev
+    descriptor = (
+        executable_path.parent / "resources" / _native_image_command_name(executable_path) / "native-compile-classpath.txt"
+    )
     if not descriptor.is_file():
         return None
     for line in descriptor.read_text(encoding="utf-8").splitlines():
