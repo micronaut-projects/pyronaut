@@ -732,7 +732,10 @@ final class CreateCommand {
     // depends on under that name, and with none it cannot apply the override. And an override of the command itself,
     // a key of the overrides object under the older name, is renamed with the dependency, so that what it says of the
     // command and of what the command depends on still applies; one the overrides have under both names stays as it
-    // is. A key below another package's stays: it is of what that package depends on.
+    // is. A key below another package's stays: it is of what that package depends on. What such a renamed override
+    // gives the command itself, as its value or as the "." of its object, is the version the project depended on,
+    // which npm requires an override of a direct dependency to be: a version written out is replaced by the reference
+    // to the dependency, which then follows its new version.
     private static String withRenamedReferences(String text) {
         int[] span = objectOfKey(text, "overrides");
         if (span.length == 0) {
@@ -744,11 +747,24 @@ final class CreateCommand {
         StringBuilder out = new StringBuilder(text.substring(0, span[0]));
         int at = span[0];
         int depth = 0;
+        // where the value that follows is what a renamed override gives the command itself
+        boolean ofTheCommand = false;
+        // the depth of the object of a renamed override of the command, or 0 outside of one
+        int commandObject = 0;
         while (at < span[1]) {
             char c = text.charAt(at);
             int end = c == '"' ? stringEnd(text, at) : -1;
             if (end < 0 || end >= span[1]) {
                 depth += depthChange(c);
+                if (ofTheCommand && c == '{') {
+                    commandObject = depth;
+                    ofTheCommand = false;
+                } else if (ofTheCommand && !Character.isWhitespace(c) && c != ':') {
+                    ofTheCommand = false;
+                }
+                if (depth < commandObject) {
+                    commandObject = 0;
+                }
                 out.append(c);
                 at++;
                 continue;
@@ -759,11 +775,17 @@ final class CreateCommand {
             String decoded = decoded(token);
             if (value && LEGACY_CLI_REFERENCE.equals(decoded)) {
                 out.append(CLI_REFERENCE);
+            } else if (value && ofTheCommand && decoded != null && !decoded.startsWith("$")) {
+                out.append(CLI_REFERENCE);
             } else if (!value && renameKeys && depth == 1 && decoded != null && (decoded.equals(legacyName) || decoded.startsWith(legacyName + "@"))) {
                 out.append(Json.write(name + decoded.substring(legacyName.length())).strip());
+                ofTheCommand = decoded.equals(legacyName);
+                at = end + 1;
+                continue;
             } else {
                 out.append(token);
             }
+            ofTheCommand = !value && commandObject > 0 && depth == commandObject && ".".equals(decoded);
             at = end + 1;
         }
         return out.append(text.substring(span[1])).toString();
