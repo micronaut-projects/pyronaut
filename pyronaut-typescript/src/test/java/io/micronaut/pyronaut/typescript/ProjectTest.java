@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -183,6 +184,12 @@ class ProjectTest {
         // launcher is watched against
         Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
         assertEquals(1_700_000_000_000L, project.written());
+        // which is not one to start again for where it says the same dependencies, and is before a process starts
+        // where it says others, as the process may end before the file is looked at while it runs
+        assertFalse(assertDoesNotThrow(() -> DevAndTestRunner.editedSince(project, project.written())));
+        Files.writeString(file, "{ \"name\": \"shop\", \"version\": \"1.0.0\", \"micronaut\": { \"platform\": \"5.2.5\" } }");
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
+        assertTrue(assertDoesNotThrow(() -> DevAndTestRunner.editedSince(project, project.written())));
     }
 
     @Test
