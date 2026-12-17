@@ -6495,19 +6495,30 @@ See <a href="#incrementalProcessing">Incremental processing</a> before enabling 
 <h2 id="_control_panel">Control panel</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>The development/TUI Control Panel is opt-in, and Pyronaut disables it by default. Enable it for <code>pyronaut dev</code> and <code>pyronaut --tui</code> with:</p>
+<p>When <code>pyronaut dev</code> reloads a project in process, the default (see <code>tool.pyronaut.dev.reload</code>), it runs the development Control Panel. On the JVM toolchain this needs micronaut-dev 5.3.0 or later on the development runtime, whose access token guards the development pages. At startup, the launcher logs a link to it:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-text hljs" data-lang="text">Development pages: http://localhost:8080/control-panel?token=...</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The token is generated for each launch, and every request for the Control Panel or the <code>/dev</code> endpoint needs it. Opening the link stores it in a cookie, so the browser reaches the development pages from then on. A client that is not a browser, such as curl, sends it in the <code>X-Micronaut-Dev-Token</code> header.</p>
+</div>
+<div class="paragraph">
+<p>Launches that do not reload in process, direct-source execution, <code>reload = "process"</code> and <code>pyronaut --tui</code> among them, have no access token, so they leave the Control Panel off unless you turn it on, which serves it with anonymous access. To turn the Control Panel on or off, or to serve it at another path:</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[tool.pyronaut.control-panel]
-enabled = true
+enabled = false
 path = "/control-panel"
 production-enabled = false</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The command-line option <code>--control-panel</code> enables it for that invocation and overrides this setting. <code>pyronaut dev --control-panel</code> also works for direct-source execution.
-When you enable development Control Panel support, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
+<p>The <code>PYRONAUT_CONTROL_PANEL_ENABLED</code> environment variable (<code>true</code> or <code>false</code>) overrides <code>enabled</code>, and <code>-Dmicronaut.control-panel.enabled=&#8230;&#8203;</code> on the <code>pyronaut dev</code> command line overrides both for that launch. Leave <code>enabled</code> out to keep the default. The <code>--control-panel</code> option of earlier releases is gone: to turn the Control Panel on for one launch, run <code>pyronaut dev -Dmicronaut.control-panel.enabled=true</code>.
+With the Control Panel, Pyronaut also adds Micronaut Management and the Control Panel management integration to the development runtime so health and diagnostic panels are available.
 Pyronaut also adds the optional Control Panel modules that match the application&#8217;s dependencies. It adds a module only when the application uses the library that the panel inspects:</p>
 </div>
 <table class="tableblock frame-all grid-all stretch">
@@ -7439,7 +7450,7 @@ pyronaut test</code></pre>
 <h2 id="_development_control_panel">Development control panel</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Pyronaut disables the Micronaut Control Panel by default. For Maven/Gradle projects, <code>pyronaut dev --control-panel</code> enables it for that invocation; <code>pyronaut run</code> never enables it automatically. Python projects can opt in through <code>[tool.pyronaut.control-panel].enabled</code>, and <code>--control-panel</code> always overrides configuration. Pyronaut adds the optional Control Panel modules, such as the datasource or Kafka panel, that match the build&#8217;s runtime dependencies. See <a href="#pyproject">Configuring pyproject.toml</a> for the full mapping.</p>
+<p>For Maven/Gradle projects, <code>pyronaut dev</code> restarts the application for every change rather than reloading it in process, so no access token guards the development pages, and it leaves the Micronaut Control Panel off. Set <code>PYRONAUT_CONTROL_PANEL_ENABLED=true</code> to turn it on, with anonymous access; <code>pyronaut run</code> never enables it. Pyronaut adds the optional Control Panel modules, such as the datasource or Kafka panel, that match the build&#8217;s runtime dependencies. See <a href="#pyproject">Configuring pyproject.toml</a> for the full mapping.</p>
 </div>
 </div>
 </div>
@@ -11907,9 +11918,6 @@ auto = false</code></pre>
 </li>
 <li>
 <p><code>--no-validate</code>: explicitly bypasses lifecycle config validation</p>
-</li>
-<li>
-<p><code>--control-panel</code>: enables the development Control Panel, overriding project configuration</p>
 </li>
 <li>
 <p><code>--disable-test-resources</code>: disables configured project orchestration and conditional direct-source Test Resources inference</p>
