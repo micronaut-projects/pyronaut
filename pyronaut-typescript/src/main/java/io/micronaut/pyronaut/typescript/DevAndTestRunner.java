@@ -362,6 +362,11 @@ final class DevAndTestRunner {
         // starts with; the watch of the launcher moves it on for what it saw
         watched.projectWritten = project.written();
         while (true) {
+            // seen before a process starts, which may end before the file is looked at while it runs
+            if (editedSince(project, watched.projectWritten)) {
+                System.err.println(LOG_PREFIX + Project.FILE_NAME + " changed: resolving the dependencies and starting again");
+                return RESTART;
+            }
             watched.started(libraries);
             // an edit since the options were read switches others on before the launcher starts
             if (!configurationWritten(project).equals(watched.configured) && optionsSwitched(project, watched.processorOptions)) {
@@ -495,6 +500,16 @@ final class DevAndTestRunner {
         } catch (IOException _) {
             return -1L;
         }
+    }
+
+    /**
+     * @param project the project as it was read
+     * @param written when its file was written as it was read, or -1 where that is not known
+     * @return whether its file was written since and says other dependencies or settings than the command runs with
+     */
+    static boolean editedSince(Project project, long written) throws IOException {
+        Path file = project.directory().resolve(Project.FILE_NAME);
+        return written != -1 && Files.isRegularFile(file) && Files.getLastModifiedTime(file).toMillis() != written && restartFor(project);
     }
 
     private static boolean restartFor(Project project) {
