@@ -130,3 +130,64 @@ artifacts every time instead of trusting an earlier resolution.
 `--offline`:: Resolves from the local Maven repository alone.
 
 `--update` and `--locked` cannot be given together.
+
+== A front end
+
+A project with pages that a browser shows names the directory they are in, its front end, with `web.directory`. The
+build writes a typed client of the routes of the application into it, for the pages to import; `client.directory`
+names another directory for that client, which is `generated` in the front end otherwise:
+
+[source,json]
+----
+{
+  "name": "shop",
+  "version": "0.1.0",
+  "devDependencies": {
+    "typescript": "7.1.0-beta",
+    "esbuild": "0.28.2",
+    "vitest": "^5.1.0"
+  },
+  "micronaut": {
+    "platform": "5.2.4",
+    "core": "5.4.0-SNAPSHOT",
+    "web": { "directory": "web" },
+    "client": { "directory": "web/generated" },
+    "dependencies": {
+      "runtime": ["io.micronaut:micronaut-http-server-netty", "io.micronaut.views:micronaut-views-react"],
+      "build": ["io.micronaut:micronaut-http-browser-client"]
+    }
+  }
+}
+----
+
+Two files of the front end are entries, by their names, with any of the extensions `.tsx`, `.ts`, `.jsx` and `.js`:
+
+`server.tsx`:: What Micronaut Views renders on the server, bundled to `views/ssr-components.mjs` among the resources
+of the application.
+`client.tsx`:: What the browser loads, bundled to `static/client.js`, with `static/client.css` beside it where it
+imports CSS.
+
+`build`, `run`, `dev` and `test` check the pages with the TypeScript compiler of the project where the front end has a
+`tsconfig.json`, and then bundle them with the esbuild of the project. The check writes no JavaScript. In `dev`,
+esbuild writes a bundle again as a page changes, and the compiler checks the pages again.
+
+A test file of the front end, as `Shelf.test.tsx`, is a test of a page. `micronaut test` runs it on Node.js with the
+Vitest of the project, with jsdom or happy-dom where the project installs one and the front end has no configuration
+of Vitest, beside the tests of the application. Under `--watch` Vitest goes on and runs the tests again as they
+change. A test file named `*.integration.test.*`, as `Shelf.integration.test.tsx`, is one whose page calls the
+application: the command starts the application for it, in its test environment and with its test resources, and
+tells the test where it is in the environment variable `MICRONAUT_APPLICATION_URL`:
+
+[source,typescript]
+.web/Shelf.integration.test.tsx
+----
+import { expect, test } from "vitest";
+
+test("the shelf lists the books", async () => {
+    const response = await fetch(`${process.env.MICRONAUT_APPLICATION_URL}/books`);
+    expect(response.status).toBe(200);
+});
+----
+
+`micronaut test web/Shelf` runs the tests of the pages whose paths in the front end have `Shelf` in them, as Vitest
+selects them; a selection that has none of them fails.
