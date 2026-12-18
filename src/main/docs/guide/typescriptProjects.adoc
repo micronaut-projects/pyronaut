@@ -1,0 +1,107 @@
+The `micronaut` command builds, runs and tests a Micronaut application written in TypeScript with the same resolver,
+lock file and development runtime Pyronaut uses for Python. A TypeScript project describes its Java side in the
+`micronaut` field of its `package.json`, with the keys of the `[tool.pyronaut]` tables of a `pyproject.toml`
+written in camel case.
+
+== A minimal package.json
+
+[source,json]
+----
+{
+  "name": "shop",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "micronaut dev",
+    "build": "micronaut build",
+    "start": "micronaut run",
+    "test": "micronaut test"
+  },
+  "devDependencies": {
+    "typescript": "7.1.0-beta"
+  },
+  "micronaut": {
+    "platform": "5.2.4",
+    "core": "5.4.0-SNAPSHOT",
+    "repositories": ["mavenCentral", "mavenLocal"],
+    "dependencies": {
+      "runtime": ["io.micronaut:micronaut-http-server-netty"]
+    }
+  }
+}
+----
+
+The `micronaut` field is required: it names the Micronaut platform, whose BOM gives the versions of the Java
+dependencies, and the dependencies of each scope (`runtime`, `developmentRuntime`, `build` and `test`). The sources
+are in `src` and the test files in `test`; `"sources": { "typescript": "...", "typescriptTest": "..." }` names
+other directories. The npm packages in `dependencies` are those the application loads when it runs.
+
+The command compiles with the native TypeScript compiler, TypeScript 7: `npm install` installs it from the
+`typescript` package among the `devDependencies`, and `MICRONAUT_TYPESCRIPT_TSC` names a `tsc` executable installed
+elsewhere.
+
+The TypeScript modules of Micronaut, `micronaut-inject-typescript` and `micronaut-context-typescript`, come with
+Micronaut Core 5.4, which `core` names. Until it is released, publish them from a checkout of Micronaut Core with
+`./gradlew publishToMavenLocal`, and name `mavenLocal` among the repositories, as above.
+
+== A first controller
+
+The sources are in `src`, which `sync` and `build` need to find:
+
+[source,typescript]
+.src/hello.ts
+----
+import { Controller, Get } from "java:io.micronaut.http.annotation";
+
+@Controller("/hello")
+export class HelloController {
+    @Get("/{name}")
+    hello(name: string): string {
+        return `Hello ${name}`;
+    }
+}
+----
+
+The scripts run the `micronaut` command, which no npm package of the project provides. Build it from a checkout of
+Pyronaut and put its `bin` directory on the `PATH` first. Where Pyronaut builds against a snapshot of Micronaut Core,
+the build needs the revision of Core it pins, in the `micronaut-core` submodule:
+
+[source,bash]
+----
+git submodule update --init --depth 1 -- micronaut-core
+./gradlew :micronaut-pyronaut-typescript:installDist
+export PATH="$PWD/pyronaut-typescript/build/install/micronaut-pyronaut-typescript/bin:$PATH"
+----
+
+Then, in the project:
+
+[source,bash]
+----
+npm install
+npm run dev
+----
+
+== Resolving the Java dependencies
+
+[source,bash]
+----
+micronaut sync
+----
+
+`micronaut sync` resolves every scope into the local Maven repository (`~/.m2/repository`, or the one
+`--local-repository` or `MICRONAUT_LOCAL_REPOSITORY` names), writes the declarations of the Java API with a
+`tsconfig.json` for the editor, and records each artifact with its SHA-256 checksum in `micronaut.lock`. Commit
+`micronaut.lock` with the project. `build`, `run`, `dev` and `test` run the same resolution first, and skip it when
+neither `package.json` nor the lock changed since the last one and every artifact it resolved is still there.
+
+== Locking
+
+Once `micronaut.lock` exists, every resolution checks the artifacts it resolves against it. The options change how:
+
+`--update`:: Resolves again and records the lock anew, after a change of the dependencies. The lock file is only
+replaced once every scope resolved, so a failed resolution leaves the last lock in place.
+`--locked`:: Fails when an artifact is not listed in the lock or its checksum differs, and never writes the lock. Use
+it in CI and release builds, so that what is built is exactly what was locked. A run with `--locked` checks the
+artifacts every time instead of trusting an earlier resolution.
+`--offline`:: Resolves from the local Maven repository alone.
+
+`--update` and `--locked` cannot be given together.

@@ -166,8 +166,9 @@ def checkMavenLocalUntouched = tasks.register("checkMavenLocalUntouched", CheckM
     failOnChange.set(providers.gradleProperty("pyronaut.test.failOnMavenLocalWrite").map { it.toBoolean() }
         .orElse(providers.environmentVariable("CI").map { !it.isBlank() })
         .orElse(false))
-    // A build that also publishes to Maven local asked for those writes
-    onlyIf { !gradle.taskGraph.allTasks.any { it instanceof PublishToMavenLocal } }
+    // A build that also publishes to Maven local asked for those writes, the core it builds from source included:
+    // the core is published by its own build, whose tasks are not in the graph of this one
+    onlyIf { !gradle.taskGraph.allTasks.any { it instanceof PublishToMavenLocal || it.name == "publishMicronautCoreToMavenLocal" } }
 }
 
 subprojects {

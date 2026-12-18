@@ -1,4 +1,5 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
+import io.micronaut.pyronaut.gradle.IncludedSourcesJar
 import io.micronaut.pyronaut.gradle.PyronautTestHome
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.Configuration
@@ -38,7 +39,7 @@ val fixtureResolvedBuildDependencies = fixtureCacheDir.file("resolved-build-depe
 val fixtureResolvedRuntimeDependencies = fixtureCacheDir.file("resolved-runtime-dependencies")
 val fixtureResolvedTestDependencies = fixtureCacheDir.file("resolved-test-dependencies")
 val fixtureResolvedTestResourcesServerDependencies = fixtureCacheDir.file("resolved-test-resources-server-dependencies")
-val fixtureConfigValidationCache = fixtureCacheDir.file(".config-validation-cache.properties")
+val fixtureConfigValidationCache = fixtureCacheDir.file(".config-validation-cache-test.properties")
 val fixtureConfigValidationReportDir = fixtureCacheDir.dir("reports/config-validation/test")
 val fixtureProcessedClassesDir = fixtureCacheDir.dir("classes")
 val fixtureProcessedTestClassesDir = fixtureCacheDir.dir("test-classes")
@@ -204,12 +205,17 @@ val includedCoreArtifacts = listOf(
     IncludedBuildPublishedArtifact("aop", "micronaut-aop"),
     IncludedBuildPublishedArtifact("buffer-netty", "micronaut-buffer-netty"),
     IncludedBuildPublishedArtifact("context", "micronaut-context"),
+    IncludedBuildPublishedArtifact("context-polyglot", "micronaut-context-polyglot"),
     IncludedBuildPublishedArtifact("context-propagation", "micronaut-context-propagation"),
     IncludedBuildPublishedArtifact("context-python", "micronaut-context-python"),
     IncludedBuildPublishedArtifact("core", "micronaut-core"),
     IncludedBuildPublishedArtifact("core-bom", "micronaut-core-bom", hasJar = false),
     IncludedBuildPublishedArtifact("core-processor", "micronaut-core-processor"),
     IncludedBuildPublishedArtifact("core-reactive", "micronaut-core-reactive"),
+    // the development runtime of pyronaut dev and test -t
+    IncludedBuildPublishedArtifact("dev", "micronaut-dev"),
+    IncludedBuildPublishedArtifact("dev-livereload", "micronaut-dev-livereload"),
+    IncludedBuildPublishedArtifact("dev-test-report", "micronaut-dev-test-report"),
     IncludedBuildPublishedArtifact("discovery-core", "micronaut-discovery-core"),
     IncludedBuildPublishedArtifact("function", "micronaut-function"),
     IncludedBuildPublishedArtifact("function-client", "micronaut-function-client"),
@@ -228,6 +234,7 @@ val includedCoreArtifacts = listOf(
     IncludedBuildPublishedArtifact("inject-groovy", "micronaut-inject-groovy"),
     IncludedBuildPublishedArtifact("inject-java", "micronaut-inject-java"),
     IncludedBuildPublishedArtifact("inject-kotlin", "micronaut-inject-kotlin"),
+    IncludedBuildPublishedArtifact("inject-polyglot", "micronaut-inject-polyglot"),
     IncludedBuildPublishedArtifact("inject-python", "micronaut-inject-python"),
     IncludedBuildPublishedArtifact("jackson-core", "micronaut-jackson-core"),
     IncludedBuildPublishedArtifact("json-core", "micronaut-json-core"),
@@ -627,6 +634,7 @@ fun copyMavenArtifact(
     pomFile: java.io.File,
     jarFile: java.io.File? = null,
     pomVersionReplacement: Pair<String, String>? = null,
+    sourcesFile: java.io.File? = null,
 ) {
     if (!pomFile.isFile) {
         throw GradleException("Missing generated POM for $groupId:$artifactId:$version: ${pomFile.absolutePath}")
@@ -649,6 +657,13 @@ fun copyMavenArtifact(
         writeSha1(stagedJar)
         writeFixtureRepositoryMarker(artifactDir, stagedJar.name)
     }
+    // the documentation of the editor stubs is read from the sources
+    sourcesFile?.takeIf { it.isFile }?.let {
+        val stagedSources = artifactDir.resolve("$artifactId-$version-sources.jar")
+        IncludedSourcesJar.copy(it, stagedSources)
+        writeSha1(stagedSources)
+        writeFixtureRepositoryMarker(artifactDir, stagedSources.name)
+    }
     writeFixtureSnapshotMetadata(groupId, artifactId, version, artifactDir)
 }
 
@@ -657,6 +672,7 @@ fun stagedMavenArtifactOutputFiles(
     artifactId: String,
     version: String,
     hasJar: Boolean = true,
+    withSources: Boolean = false,
 ): List<java.io.File> {
     val artifactDir = fixtureStagedRepoDir.asFile
         .resolve(groupId.replace('.', '/'))
@@ -668,6 +684,11 @@ fun stagedMavenArtifactOutputFiles(
         if (hasJar) {
             add(artifactDir.resolve("$artifactId-$version.jar"))
             add(artifactDir.resolve("$artifactId-$version.jar.sha1"))
+            // the sources of an included Core module, which the editor stubs read
+            if (withSources) {
+                add(artifactDir.resolve("$artifactId-$version-sources.jar"))
+                add(artifactDir.resolve("$artifactId-$version-sources.jar.sha1"))
+            }
         }
         add(artifactDir.resolve("_remote.repositories"))
     }
@@ -712,7 +733,8 @@ fun mavenPomContent(
     }
     if (artifactId == "micronaut-core-bom") {
         content = replacePomProperty(content, "graal.version", functionalTestGraalPyVersion)
-        content = removeImportedBomDependencies(content)
+        // Netty's BOM stays: without it the platform's older Netty BOM manages the Netty modules the core BOM does not list
+        content = removeImportedBomDependencies(content, keepGroupIds = setOf("io.netty"))
     }
     if (artifactId == "micronaut-platform") {
         content = replacePomProperty(content, "graal.version", functionalTestGraalPyVersion)
@@ -742,11 +764,10 @@ fun replacePomProperty(content: String, propertyName: String, value: String): St
     )
 }
 
-fun removeImportedBomDependencies(content: String): String {
-    return content.replace(
-        Regex("""(?s)\n\s*<dependency>\s*(?:(?!</dependency>).)*?<type>pom</type>\s*<scope>import</scope>\s*(?:(?!</dependency>).)*?</dependency>"""),
-        ""
-    )
+fun removeImportedBomDependencies(content: String, keepGroupIds: Set<String> = emptySet()): String {
+    return content.replace(Regex("""(?s)\n\s*<dependency>\s*(?:(?!</dependency>).)*?<type>pom</type>\s*<scope>import</scope>\s*(?:(?!</dependency>).)*?</dependency>""")) { match ->
+        if (keepGroupIds.any { match.value.contains("<groupId>$it</groupId>") }) match.value else ""
+    }
 }
 
 fun removePomDependenciesByGroup(content: String, groupId: String): String {
@@ -828,6 +849,11 @@ fun Project.stageIncludedMicronautCoreFixtureArtifacts() {
                 null
             },
             pomVersionReplacement = sourceVersion to targetVersion,
+            sourcesFile = if (artifact.hasJar) {
+                projectDir.resolve("build/libs/${artifact.artifactId}-$sourceVersion-sources.jar")
+            } else {
+                null
+            },
         )
     }
 }
@@ -1159,6 +1185,31 @@ fun installAppOutputsPresent(): Boolean {
         fixtureIdeStubsDir.asFile.isDirectory
 }
 
+// Where the editor stubs found the sources of micronaut-http, and what they made of @Get
+fun editorSourcesReport(manifest: java.io.File, stubs: java.io.File): String {
+    val lines = stubs.readLines()
+    val get = lines.indexOfFirst { it.startsWith("def Get(") }
+    val stub = if (get < 0) "no def Get" else lines.subList(maxOf(0, get - 2), minOf(lines.size, get + 8)).joinToString("\n")
+    if (!manifest.isFile) {
+        return "$stub\nno editor artifact manifest at ${manifest.absolutePath}"
+    }
+    val entries = Regex("\\{[^{}]*\"artifactId\"\\s*:\\s*\"micronaut-http\"[^{}]*}").findAll(manifest.readText()).map { entry ->
+        val source = Regex("\"sourceJar\"\\s*:\\s*\"([^\"]*)\"").find(entry.value)?.groupValues?.get(1)
+        val described = when {
+            source.isNullOrEmpty() -> "no sources jar"
+            !java.io.File(source).isFile -> "the sources jar is not on disk"
+            else -> java.util.zip.ZipFile(source).use { zip ->
+                val entryOfGet = zip.getEntry("io/micronaut/http/annotation/Get.java")
+                "a sources jar of ${java.io.File(source).length()} bytes, " +
+                    if (entryOfGet == null) "without Get.java" else "with Get.java: " +
+                        zip.getInputStream(entryOfGet).bufferedReader().readLines().firstOrNull { it.contains("receives a") }
+            }
+        }
+        "${entry.value}: $described"
+    }.toList()
+    return "$stub\n" + entries.ifEmpty { listOf("no micronaut-http in ${manifest.absolutePath}") }.joinToString("\n")
+}
+
 fun requireFixtureFileContains(file: java.io.File, expected: String, description: String) {
     if (!file.isFile) {
         throw GradleException("Missing $description: ${file.absolutePath}")
@@ -1389,6 +1440,7 @@ val stageMicronautCoreFixtureArtifacts by tasks.registering {
             inputs.file(projectDir.resolve("build/publications/maven/pom-default.xml"))
             if (artifact.hasJar) {
                 taskDependencies.add(micronautCoreIncludedBuild.task(":${artifact.artifactId}:jar"))
+                taskDependencies.add(micronautCoreIncludedBuild.task(":${artifact.artifactId}:sourcesJar"))
                 inputs.dir(projectDir.resolve("build/libs"))
             }
         }
@@ -1399,7 +1451,7 @@ val stageMicronautCoreFixtureArtifacts by tasks.registering {
         val properties = readProperties(includedBuild.projectDir.resolve("gradle.properties"))
         val coreGroupId = properties.getProperty("projectGroupId")
         includedCoreArtifacts
-            .flatMap { artifact -> stagedMavenArtifactOutputFiles(coreGroupId, artifact.artifactId, functionalTestMicronautCoreVersion, artifact.hasJar) }
+            .flatMap { artifact -> stagedMavenArtifactOutputFiles(coreGroupId, artifact.artifactId, functionalTestMicronautCoreVersion, artifact.hasJar, withSources = artifact.hasJar) }
             .distinct()
     })
     doLast {
@@ -1648,11 +1700,15 @@ val verifyEditorSupport by tasks.registering {
             "def Get(value: str = ...",
             "Micronaut annotation stubs"
         )
-        requireFixtureFileContains(
-            fixtureIdeStubsDir.file("micronaut/http/annotation/__init__.pyi").asFile,
-            "signify the method receives a `HttpMethod.GET`",
-            "Micronaut annotation stub docstrings"
-        )
+        // the documentation is read from the sources jar: what failed says where those of micronaut-http came from
+        val annotationStubs = fixtureIdeStubsDir.file("micronaut/http/annotation/__init__.pyi").asFile
+        val documented = "signify the method receives a `HttpMethod.GET`"
+        if (!annotationStubs.readText().contains(documented)) {
+            throw GradleException(
+                "Expected Micronaut annotation stub docstrings to contain '$documented': ${annotationStubs.absolutePath}\n" +
+                    editorSourcesReport(fixtureResolvedEditorArtifacts.asFile, annotationStubs)
+            )
+        }
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("micronaut/http/__init__.pyi").asFile,
             "class HttpResponse(",

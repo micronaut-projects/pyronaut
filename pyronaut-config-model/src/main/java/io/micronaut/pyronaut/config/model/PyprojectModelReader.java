@@ -55,6 +55,17 @@ public final class PyprojectModelReader {
         return read(file, "project.toml");
     }
 
+    /**
+     * Maps a tree that has the tables of a {@code pyproject.toml}, whatever it was read from: the project file of
+     * another language holds the same configuration in its own format and under its own name.
+     *
+     * @param tree the tree, with {@code project} and {@code tool.pyronaut} at its top
+     * @return the project model
+     */
+    public PyprojectModel readTree(JsonNode tree) {
+        return map(tree);
+    }
+
     private PyprojectModel read(Path file, String descriptorName) {
         if (!Files.exists(file)) {
             throw new PyprojectModelException("Missing required file '" + descriptorName + "' at: " + file);
@@ -539,7 +550,8 @@ public final class PyprojectModelReader {
                 }
                 out.put(entry.getKey(), entry.getValue().getStringValue());
             }
-            return Map.copyOf(out);
+            // in the order of the file, the same from one run to the next
+            return java.util.Collections.unmodifiableMap(out);
         }
         return Map.of();
     }
@@ -567,7 +579,8 @@ public final class PyprojectModelReader {
             }
             out.put(entry.getKey(), List.copyOf(values));
         }
-        return Map.copyOf(out);
+        // in the order of the file, the same from one run to the next
+        return java.util.Collections.unmodifiableMap(out);
     }
 
     private static PyprojectModel.TestResources resolveTestResources(JsonNode parsed) {
