@@ -78,6 +78,15 @@ class MicronautMainCommandTest {
     }
 
     @Test
+    void createHasOptionsOfItsOwnAndNeedsNoProject() {
+        assertEquals(0, MicronautMain.run(new String[]{"create", "--help"}));
+        assertTrue(out().startsWith("Usage: micronaut create <name>"), this::out);
+
+        assertEquals(2, MicronautMain.run(new String[]{"create", "--project-dir", directory.toString()}));
+        assertTrue(err().startsWith("Unknown argument: --project-dir"), this::err);
+    }
+
+    @Test
     void argumentsTheCommandDoesNotKnowArePrintedWithTheUsage() {
         assertEquals(2, MicronautMain.run(new String[]{}));
         assertTrue(err().startsWith("No command"), this::err);

@@ -3,6 +3,31 @@ lock file and development runtime Pyronaut uses for Python. A TypeScript project
 `micronaut` field of its `package.json`, with the keys of the `[tool.pyronaut]` tables of a `pyproject.toml`
 written in camel case.
 
+== Creating a project
+
+[source,bash]
+----
+npm create micronaut shop
+----
+
+`npm create micronaut <name>`, or `micronaut create <name>`, creates the project in a directory of that name, which
+must not be there yet, with a `package.json`, a first route and a test of it. `--minimal` writes one source file with
+a route, and no tests. Without more it uses the starter the command carries, which works offline and has the one
+feature `typescript-minimal`; `--list-features` lists it.
+
+`MICRONAUT_LAUNCH` names the Micronaut Launch CLI (`mn`) to create the project with instead, and then every feature of
+Launch is there: `--features data-jdbc,postgres`, and `--list-features` lists them. The project is written for the
+Micronaut Core and platform of the command that created it. A command built against a snapshot of Core names the
+repositories it resolves the snapshot from: `mavenLocal`, where a checkout of Core publishes it, and the snapshots of
+Maven Central.
+
+== Environment variables in .env
+
+`micronaut dev` and `micronaut test` read the `.env` file of the project, where it has one, each time they start the
+application, and give the application its variables. A variable the environment of the command sets already keeps its
+value: `.env` only adds what the environment does not have. `.env` is listed in the `.gitignore` of a created project,
+as it holds what is only for one machine.
+
 == A minimal package.json
 
 [source,json]
@@ -17,7 +42,7 @@ written in camel case.
     "test": "micronaut test"
   },
   "devDependencies": {
-    "typescript": "7.1.0-beta"
+    "typescript": "7.1.1-rc"
   },
   "micronaut": {
     "platform": "5.2.4",
