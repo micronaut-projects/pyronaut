@@ -241,6 +241,25 @@ public final class DependencyLock {
     }
 
     /**
+     * Opens the lock of a project whose tool keeps it up to date, for a resolution of a part of what the project
+     * resolves: what the lock lists is checked, a snapshot as a release, since the lock is not written to take a
+     * snapshot that was published again, and what it does not list is left out of it.
+     *
+     * @param file the lock file
+     * @param tool the tool
+     * @return the lock
+     * @throws IOException if the lock file cannot be read
+     */
+    public static DependencyLock checking(Path file, Tool tool) throws IOException {
+        Path normalized = file.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(normalized)) {
+            return new DependencyLock(normalized, Mode.VERIFY, Map.of(), null, tool);
+        }
+        Map<String, Entry> entries = DependencyLockCodec.byPath(normalized, read(normalized, Files.readAllBytes(normalized), tool));
+        return new DependencyLock(normalized, Mode.VERIFY, Map.copyOf(entries), null, tool);
+    }
+
+    /**
      * @return the active lock mode
      */
     public Mode mode() {
