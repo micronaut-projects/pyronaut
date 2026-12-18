@@ -49,16 +49,25 @@ The fixture passes additional properties into the Micronaut context during boots
 == Bean lookup
 
 The fixture returns an application context wrapper.
-You can look up beans by Java class name, Java type, or Python class when Pyronaut can resolve the Python type to its generated bean name.
+You can look up beans by Java class name, Java type, or Python class.
+
+A Python class resolves to the Java class Pyronaut generated for it.
+Every module of a Python package shares the Java package of that package, so the class `BookRepository` declared in `bookshelf/repository.py` is generated as `bookshelf.BookRepository`, and `my_context[BookRepository]` and `my_context["bookshelf.BookRepository"]` return the same bean.
 
 [source,python]
 ----
 import java
+from bookshelf.repository import BookRepository
+
+
+def test_repository(my_context):
+    repository = my_context[BookRepository]
+    assert repository is not None
 
 
 def test_environment(my_context):
     env = my_context["io.micronaut.context.env.Environment"]
-    assert "test" in env.getActiveNames()
+    assert "test" in env.active_names
 
 
 def test_environment_by_java_type(my_context):
@@ -72,7 +81,7 @@ You can also delegate directly to the underlying Micronaut context:
 [source,python]
 ----
 def test_context_running(my_context):
-    assert my_context.isRunning()
+    assert my_context.running
 ----
 
 == Embedded server
@@ -83,7 +92,7 @@ When `start_application=True`, an `EmbeddedServer` is available from the context
 ----
 def test_server_port(my_context):
     server = my_context["io.micronaut.runtime.server.EmbeddedServer"]
-    assert server.getPort() > 0
+    assert server.port > 0
 ----
 
 For HTTP tests, bind `requests` to the context so relative URLs target the embedded server:

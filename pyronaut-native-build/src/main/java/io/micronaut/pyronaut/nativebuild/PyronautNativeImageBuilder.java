@@ -125,6 +125,11 @@ public final class PyronautNativeImageBuilder {
             "-H:Preserve=package=io.micronaut.discovery.*",
             "-H:Preserve=package=io.micronaut.transaction.*",
             "-H:Preserve=package=io.micronaut.jdbc.*",
+            // The connection pools and their micronaut-sql configuration: without them a native
+            // application fails with "Unable to call AOT method: ...HikariConfig.<init>" (#521).
+            "-H:Preserve=package=io.micronaut.configuration.jdbc.*",
+            "-H:Preserve=package=io.micronaut.sql.*",
+            "-H:Preserve=package=com.zaxxer.hikari.*",
             "-H:Preserve=package=io.micronaut.management.*",
             "-H:Preserve=package=io.micronaut.messaging.*",
             "-H:Preserve=package=io.micronaut.reactor.*",
@@ -226,10 +231,14 @@ public final class PyronautNativeImageBuilder {
 // Core
             "--initialize-at-build-time=io.micronaut.core.io",
             "--initialize-at-build-time=io.micronaut.core.optim",
+            // Serde registrars inherit Ordered's default method and are stored in the image heap.
+            "--initialize-at-build-time=io.micronaut.core.order.Ordered",
             "--initialize-at-build-time=io.micronaut.core.async.publisher.PublishersOptimizations",
             "--initialize-at-build-time=io.micronaut.core.util",
             "--initialize-at-build-time=io.micronaut.core.bind",
             "--initialize-at-build-time=io.micronaut.core.convert",
+            // ConversionService.SHARED retains this registrar through its converter lambdas.
+            "--initialize-at-build-time=io.micronaut.runtime.converters.time.TimeConverterRegistrar",
             "--initialize-at-build-time=io.micronaut.core.convert.ConversionContext",
             "--initialize-at-build-time=io.micronaut.core.convert.ImmutableArgumentConversionContext",
             "--initialize-at-build-time=io.micronaut.core.type",
@@ -242,6 +251,9 @@ public final class PyronautNativeImageBuilder {
             "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
             "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport$PrivateLoomCondition",
             "--initialize-at-build-time=io.micronaut.http.MediaType",
+            // MediaType's static fromType ClassValue and header cache entries are stored in the image heap with it.
+            "--initialize-at-build-time=io.micronaut.http.MediaType$1",
+            "--initialize-at-build-time=io.micronaut.http.MediaType$CachedMediaTypes",
             "--initialize-at-build-time=io.micronaut.http.annotation",
             "--initialize-at-build-time=io.micronaut.messaging",
             "--initialize-at-build-time=io.micronaut.messaging.annotation",

@@ -486,7 +486,7 @@ mv /work/pyenv-master "$PYENV_ROOT"
 export PATH="$PYENV_ROOT/bin:$PYENV_ROOT/shims:$PATH"
 eval "$(pyenv init -)"
 for pyenv_attempt in 1 2 3; do
-  if pyenv install --skip-existing graalpy3.13-25.4.4; then
+  if pyenv install --skip-existing graalpy3.13-25.6.5; then
     break
   fi
   if [ "$pyenv_attempt" = 3 ]; then
@@ -495,7 +495,7 @@ for pyenv_attempt in 1 2 3; do
   fi
   sleep "$((pyenv_attempt * 2))"
 done
-GRAALPY_EXECUTABLE=$(PYENV_VERSION=graalpy3.13-25.4.4 pyenv which python)
+GRAALPY_EXECUTABLE=$(PYENV_VERSION=graalpy3.13-25.6.5 pyenv which python)
 "$GRAALPY_EXECUTABLE" -m venv /work/projects/simple-python/.venv || true
 for launcher in graalpy python python3 python3.13; do
   ln -sf "$GRAALPY_EXECUTABLE" "/work/projects/simple-python/.venv/bin/$launcher"
@@ -712,17 +712,18 @@ command reuse those cached assets.
 ## PGO release builds
 
 Release bundles of `pyronaut-dev`, `pyronaut-run` and `pyronaut-run-python` are
-built with profile-guided optimization (PGO). On Linux, `pyronaut-run` also
-uses code compression (`-H:+EnableCodeCompression`). native-image does not
-support code compression on macOS, or together with runtime compilation, which
-the two images that embed GraalPy need. Profiles are never committed: every release
+built with profile-guided optimization (PGO). On Linux amd64, `pyronaut-run`
+also uses code compression (`-H:+EnableCodeCompression`). Compression is disabled
+on Windows and macOS, on Linux ARM64 because of a GraalVM GOT address-generation
+failure, and with the runtime compilation that the two GraalPy images need.
+PGO remains enabled on those targets. Profiles are never committed: every release
 regenerates them on every platform, because a profile only matches the image
 it was collected from. The bundles are built in GitLab CI, because GitHub-hosted
 runners are too small; see [GitLab CI](#gitlab-ci) for the pipeline.
 
 ### Host requirements
 
-- Oracle GraalVM 25.4 as `JAVA_HOME`. Community Edition cannot build with
+- Oracle GraalVM 25.6 as `JAVA_HOME`. Community Edition cannot build with
   `--pgo` or code compression, and the build stops with an error if it detects
   one.
 - The target platform's own hardware. Training runs the instrumented image, so
@@ -792,8 +793,14 @@ Keep these with the CI run. They are not release assets.
 - the native-image build output of each optimized build
 
 Before uploading a bundle, check that its `pgo-report.txt` contains
-`pgo: applied` (and, for `pyronaut-run` on Linux, `code-compression: enabled`), then run the clean Linux
+`pgo: applied` (and, for `pyronaut-run` on Linux amd64, `code-compression: enabled`), then run the clean Linux
 release validation above against the optimized bundles.
+
+Check the compression platform defaults and overrides without building a native image:
+
+```bash
+./gradlew -I gradle/tests/pgo-code-compression.init.gradle help
+```
 
 ### GitLab CI
 
@@ -818,7 +825,7 @@ run on matching hardware:
 
 On each runner host:
 
-- Install Oracle GraalVM 25.4 and set `JAVA_HOME` for the runner user (for
+- Install Oracle GraalVM 25.6 and set `JAVA_HOME` for the runner user (for
   example in `~/.bashrc` or the runner's `environment` setting in
   `config.toml`).
 - Install GraalPy with pyenv at the version in `pyronautPyenvVersion`, or set

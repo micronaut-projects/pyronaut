@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.test;
 
+import io.micronaut.test.pytest.PythonAssertionError;
 import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.TestDescriptor;
 import org.junit.platform.engine.TestExecutionResult;
@@ -138,5 +139,58 @@ class TestProgressReporterTest {
         assertEquals("second", lines.get(1));
         assertTrue(lines.stream().filter(line -> line.startsWith("  at ")).count() <= 6, lines.toString());
         assertTrue(lines.size() <= 31);
+    }
+
+    @Test
+    void failureLinesOfPythonFailuresPointAtThePythonCode() {
+        PythonAssertionError failure = PythonAssertionError.fromPython("assert (6 + 1) == (3 * 2)\n +  where 6 = sum([1, 2, 3])", List.of(
+            new PythonAssertionError.PythonFrame("test_app", "test_sum", "tests/test_app.py", 9),
+            new PythonAssertionError.PythonFrame("app.util", "total", "src/app/util.py", 3)
+        ));
+
+        List<String> lines = TestProgressReporter.failureLines(failure);
+
+        assertEquals(List.of(
+            "assert (6 + 1) == (3 * 2)",
+            " +  where 6 = sum([1, 2, 3])",
+            "  at src/app/util.py:3 in total",
+            "  at tests/test_app.py:9 in test_sum"
+        ), lines);
+    }
+
+    @Test
+    void failureLinesOfADeepPythonTracebackShowTheInnermostFrames() {
+        List<PythonAssertionError.PythonFrame> frames = new java.util.ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            frames.add(new PythonAssertionError.PythonFrame("app", "f" + i, "src/app.py", i));
+        }
+
+        List<String> lines = TestProgressReporter.failureLines(PythonAssertionError.fromPython("RecursionError: too deep", frames));
+
+        assertEquals(List.of(
+            "RecursionError: too deep",
+            "  at src/app.py:10 in f10",
+            "  at src/app.py:9 in f9",
+            "  at src/app.py:8 in f8",
+            "  at src/app.py:7 in f7",
+            "  at src/app.py:6 in f6",
+            "  at src/app.py:5 in f5",
+            "  ..."
+        ), lines);
+    }
+
+    @Test
+    void failureLinesOfALongPythonMessageKeepTheFailingLocation() {
+        String message = "assert response.status == 200\n" + "server traceback line\n".repeat(40);
+        PythonAssertionError failure = PythonAssertionError.fromPython(message, List.of(
+            new PythonAssertionError.PythonFrame("test_app", "test_index", "tests/test_app.py", 12)
+        ));
+
+        List<String> lines = TestProgressReporter.failureLines(failure);
+
+        assertEquals(31, lines.size(), lines.toString());
+        assertEquals("assert response.status == 200", lines.getFirst());
+        assertEquals("  ... (12 more lines in the report)", lines.get(29));
+        assertEquals("  at tests/test_app.py:12 in test_index", lines.getLast());
     }
 }

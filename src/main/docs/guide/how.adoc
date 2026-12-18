@@ -4,8 +4,9 @@ before it runs, and which runtime features the Pyronaut SDK includes for you.
 
 == Use Micronaut annotations as decorators
 
-Micronaut uses annotations such as `@Controller`, `@Get`, `@Singleton`, and `@Value`. Pyronaut exposes these annotations
-as Python decorators. Import them from the Java package with the leading `io.` removed:
+Micronaut uses annotations such as `@Controller`, `@Get`, `@Singleton`, and `@Value`. A Java annotation looks like a
+Python decorator but does not wrap anything: it is a label that the framework reads to decide how to treat a class or
+method. Pyronaut exposes these annotations as Python decorators. Import them from the Java package with the leading `io.` removed:
 
 [source,python]
 ----
@@ -17,14 +18,47 @@ def index() -> str:
     return "Hello from Pyronaut"
 ----
 
-Pyronaut omits the `io.` prefix because `io` is a Python standard-library module and a package cannot shadow it. When the
-https://docs.micronaut.io/latest/api/[Micronaut API reference] lists `io.micronaut.http.annotation.Get`, import it as
-`micronaut.http.annotation.Get`. Packages that do not start with `io.micronaut` keep their original names, such as
-`jakarta.inject.Singleton` and `jakarta.validation.constraints.NotBlank`.
+NOTE: Pyronaut omits the `io.` prefix because `io` is a Python standard-library module and a package cannot shadow it.
+For example, when the https://docs.micronaut.io/latest/api/[Micronaut API reference] lists
+`io.micronaut.http.annotation.Get`, import it as `micronaut.http.annotation.Get`. Packages that do not start with
+`io.micronaut` keep their original names, such as `jakarta.inject.Singleton` and
+`jakarta.validation.constraints.NotBlank`.
 
-Pass annotation members as keyword arguments, for example `@Get(value="/", produces="text/plain")`, or pass a single
-positional argument for the `value` member, as in `@Get("/")`. A decorator on a Python class corresponds to a type-level
-annotation. A decorator on a function or method corresponds to a method-level annotation.
+=== Import through the Pyronaut facades
+
+Importing one Java package at a time works everywhere, but the recommended shorthand is a Pyronaut facade: a curated
+Python module that gathers the types of several Java packages under one name. The example above becomes:
+
+[source,python]
+----
+from pyronaut import http
+
+
+@http.get(value="/", produces=http.TEXT_PLAIN)
+def index() -> str:
+    return "Hello from Pyronaut"
+----
+
+The compiler resolves `http.get` to `io.micronaut.http.annotation.Get`, so the generated code and runtime behavior are
+identical to the direct import. The rest of this guide uses facades where one covers the type and direct imports
+otherwise; the two styles mix freely. See <<facades,Pyronaut Facades>> for the full list.
+
+Pass annotation members as keyword arguments, for example `@http.get(value="/", produces="text/plain")`, or pass a single
+positional argument for the `value` member, as in `@http.get("/")`.
+
+Put a decorator where the Micronaut guide puts the annotation. A decorator on a class configures the whole class, and a
+decorator on a function or method configures that function:
+
+[source,python]
+----
+from pyronaut import http
+
+
+@http.controller("/books")  # applies to the class: every route in it starts with /books
+class BookController:
+    @http.get("/{isbn}")    # applies to this method: GET /books/{isbn}
+    def show(self, isbn: str) -> str: ...
+----
 
 Use `typing.Annotated` for annotations that Java applies to fields or parameters. It keeps the type hint and annotation
 together:
@@ -33,28 +67,45 @@ together:
 ----
 from typing import Annotated
 
-from jakarta.validation.constraints import NotBlank, Size
-from micronaut.http.annotation import Body
+from pyronaut import http, validation
 
 
-def save(name: Annotated[str, NotBlank, Size(min=1, max=30)], payload: Annotated[Item, Body]) -> Item:
+def save(
+    name: Annotated[str, validation.NotBlank, validation.Size(min=1, max=30)],
+    payload: Annotated[Item, http.Body],
+) -> Item:
     ...
 ----
 
-A bare name inside `Annotated`, such as `NotBlank`, applies the annotation with its default values. Call the annotation
+A bare name inside `Annotated`, such as `validation.NotBlank`, applies the annotation with its default values. Call the annotation
 to pass members.
+
+=== Decorator names
+
+The facades export each annotation under a snake_case name, the usual spelling of a Python decorator, as well as under
+its Java name: `@http.get("/")` and `@http.Get("/")` resolve to the same annotation, as do `@serde.serdeable` and
+`@serde.Serdeable`. This guide uses the snake_case names for decorators. See
+<<snakeCaseDecorators,Snake_case decorator names>> for the few annotations that keep only their Java name, such as `@scheduling.Async`.
+
+A decorator imported directly from a Micronaut package keeps the annotation's exact name, because it is the Java type.
+Java names classes, annotations included, in CapitalizedWords: `@Get` is the annotation
+`io.micronaut.http.annotation.Get`. Either way, the arguments and the documentation are the ones in the Micronaut guide
+and API reference.
+
+Python modules can shadow Java package names. For example, use `pyronaut.micrometer` or
+`java.type("io.micrometer.core.instrument.MeterRegistry")` when Python's `io` module shadows `io.micrometer`.
 
 === Names that clash with Python keywords
 
-Some Java members and methods use names that Python reserves as keywords. Append an underscore to the Python name, and
-Pyronaut maps it back to the Java name:
+NOTE: When a Java member, method, or package name conflicts with a Python keyword, append an underscore to the Python
+name. Pyronaut removes the trailing underscore when mapping it back to the corresponding Java name.
 
 [source,python]
 ----
-from micronaut.http.annotation import Error
+from pyronaut import http
 
 
-@Error(global_=True)          # Java member: global
+@http.error(global_=True)     # Java member: global
 def handle(request, error):
     ...
 ----
@@ -80,10 +131,34 @@ timeout = Duration.ofSeconds(5)
 examples use it for reactive types such as `Mono` and `Publisher`. It is also useful when a Java package name would
 shadow a Python module.
 
-Use Java objects from Python by calling Java-named methods such as `response.getHeaders()`, indexing Java lists and maps,
-and iterating over Java collections. Python `str`, `int`, `float`, `bool`, `list`, `dict`, `datetime`, and `uuid.UUID`
-values convert to matching Java types when passed to Java code. See
-<<usingPackagesJavaLibraries,Using Python Packages and Java Libraries>> to declare dependencies.
+Use Java objects from Python by calling their methods, indexing Java lists and maps, and iterating over Java
+collections. Python `str`, `int`, `float`, `bool`, `list`, `dict`, `datetime`, and `uuid.UUID` values convert to
+matching Java types when passed to Java code. See <<usingPackagesJavaLibraries,Using Python Packages and Java Libraries>>
+to declare dependencies.
+
+[[javaMembers]]
+=== Java members in Python style
+
+The methods of a Java object also answer to their snake_case names, and its getters read as properties:
+
+[source,python]
+----
+port = server.port                         # server.getPort()
+names = environment.active_names           # environment.getActiveNames()
+running = context.running                  # context.isRunning()
+request.basic_auth("user", "password")     # request.basicAuth("user", "password")
+----
+
+A public instance method `getX()` or boolean `isX()` without arguments becomes the read-only property `x`. Every other
+instance method gets a snake_case name that calls the same Java method, with the same overloads. The Java names keep
+working, and this guide uses the Python names.
+
+These names are registered when the compiler sees the Java type: through an `import` (directly or through a facade), a
+type hint or a Java base class, and for the types the methods of those types return. A type obtained only with
+`java.type(...)` keeps its Java member names, so prefer `from reactor.core.publisher import Flux` to
+`java.type("reactor.core.publisher.Flux")`. Static methods keep their Java names, as in `Duration.ofSeconds(5)` and
+`http.notFound()`. A name is left out when it would be ambiguous, for example when a type declares both `getURL()` and
+`getUrl()`.
 
 == What happens during processing
 
@@ -91,9 +166,9 @@ When you run `pyronaut dev`, `pyronaut run`, or `pyronaut test`, the CLI first r
 your Python sources and passes decorators, type hints, dataclasses, and abstract classes to the Micronaut compiler. The
 compiler generates Java classes and metadata for:
 
-* Bean definitions describing how to construct each `@Singleton`, `@Controller` or `@Factory` and which dependencies to inject.
+* Bean definitions describing how to construct each `@context.singleton`, `@http.controller` or `@context.factory` and which dependencies to inject.
 * Route metadata for every HTTP method decorator, including how to bind each parameter.
-* Serializers and deserializers for `@Serdeable` dataclasses.
+* Serializers and deserializers for `@serde.serdeable` dataclasses.
 * Validation metadata for `jakarta.validation` constraints.
 * Bridge code that lets Java call your Python functions and lets Python receive Java objects.
 * An OpenAPI description of the routes.
@@ -104,6 +179,33 @@ output and process a smaller source set. Processing can report source and genera
 starts. The processor must be able to see decorators statically; see <<incrementalProcessing,Incremental processing>>
 for the constructs it can and cannot follow.
 
+[[generatedJavaNames]]
+Each generated Java class is named after the Python definition it comes from. A top-level class keeps its name, and a
+module with decorated functions becomes a class named after the module in upper camel case: the routes of
+`bookshelf/widget_routes.py` are bridged through `bookshelf.WidgetRoutes`.
+
+When a module defines a top-level class with the Java name the module would get, such as `bookshelf/widget.py` defining
+`Widget`, the class keeps its name and the module's Java class gets a `Module` suffix: the routes of `bookshelf/widget.py`
+are bridged through `bookshelf.WidgetModule`, and `bookshelf.Widget` is the class. The rule only looks at the classes the
+module itself defines, so the name stays the same when you add or remove a decorator and on every incremental build.
+Processing logs a note for each module it renames, for example
+`Python module [.../bookshelf/widget.py] is generated as the Java class [bookshelf.WidgetModule] because it defines the class [Widget]`.
+
+The rename changes only Java-side names. Python code still imports `bookshelf.widget` and `Widget` as before, and
+`logging.getLogger(__name__)` in the module is still the logger `bookshelf.widget`. Use the suffixed name wherever a
+Java class name refers to the module:
+
+* Lookups by class name, such as `app["bookshelf.WidgetModule"]` for the module's bean in a test. A lookup of
+  `"bookshelf.Widget"` finds the class.
+* Logger configuration and output that name the generated class: a `logback.xml` logger or a loggers-endpoint level
+  for the module's Java class, and the class in Micronaut's own log messages, stack traces and the `beans` and
+  `routes` management endpoints.
+* Java code that calls the module's functions, which calls `bookshelf.WidgetModule`.
+
+If the module also defines a class named like the suffixed name, such as `bookshelf/widget.py` defining both `Widget` and
+`WidgetModule`, processing fails and names both classes. Rename one of the classes or the module. A class with the same
+name in another module of the package is reported like any other duplicate Java name.
+
 To see how processing handles serialization and validation, define a data class:
 
 .Writing serializable data classes
@@ -112,22 +214,24 @@ To see how processing handles serialization and validation, define a data class:
 from dataclasses import dataclass
 from typing import Annotated
 
-from com.fasterxml.jackson.annotation import JsonProperty
-from jakarta.validation.constraints import NotBlank, Pattern, Size
-from micronaut.serde.annotation import Serdeable
+from pyronaut import serde, validation
 
 
-@Serdeable                                                   # <1>
+@serde.serdeable                                                         # <1>
 @dataclass
 class Person:
-    name: Annotated[str, NotBlank, Size(min=1, max=30)]      # <2>
-    age: Annotated[int, JsonProperty("person_age")]          # <3>
-    telephone: Annotated[str | None, Pattern(regexp=r"\d{10}")] = None
+    name: Annotated[str, validation.NotBlank, validation.Size(min=1, max=30)]  # <2>
+    age: Annotated[int, serde.JsonProperty("person_age")]                # <3>
+    telephone: Annotated[str | None, validation.Pattern(regexp=r"\d{10}")] = None
 ----
 
-<1> `@Serdeable` asks Micronaut Serialization to generate a JSON encoder and decoder for the class.
-<2> Micronaut checks the `jakarta.validation` constraints whenever it validates a `Person`, for example as a request body annotated with `Valid`.
-<3> `JsonProperty` renames the attribute in JSON to `person_age`.
+<1> `@serde.serdeable` asks Micronaut Serialization to generate a JSON encoder and decoder for the class.
+<2> Micronaut checks the `jakarta.validation` constraints whenever it validates a `Person`, for example as a request body annotated with `validation.Valid`.
+<3> `serde.JsonProperty` (Jackson's `JsonProperty`) renames the attribute in JSON to `person_age`.
+
+The compiler introspects every dataclass, so validation and the other Micronaut features that read a class's properties
+work without an explicit `@context.introspected`. `ClassVar` attributes are not properties and are left out.
+Introspection does not make a class serializable: JSON still needs `@serde.serdeable`.
 
 Processing produces a serializer that writes `{"name": ..., "person_age": ...}`, a validator that enforces the
 constraints, and a Python-to-Java bridge that lets a controller return a `Person` directly. The application does not

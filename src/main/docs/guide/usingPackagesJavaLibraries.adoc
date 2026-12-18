@@ -31,9 +31,12 @@ Create the virtual environment with GraalPy; Pyronaut cannot use packages from a
 
 WARNING: Package compatibility depends on the GraalPy version, native extensions, threading, and deployment mode. Test the exact package versions and deployment mode used by your application.
 
+<<pythonCompatibility,What Works Inside an Application>> lists the standard-library features and packages known not to work inside an application, and what to use instead.
+
 Support for packages containing native extensions remains experimental.
 Native wheels that target CPython are not binary-compatible with GraalPy. Use a GraalPy-specific wheel for native extensions or build the extensions with GraalPy.
 See the https://www.graalvm.org/python/compatibility/[GraalPy package compatibility checker] and https://www.graalvm.org/reference-manual/graalpy/[GraalPy reference documentation] for current compatibility and native-extension guidance.
+Native extensions need `allow-native-access = true` under `[graalpy.context]`, and GraalPy loads them in only one context per process unless native module isolation is enabled, which affects the context pool (see <<pooled-c-extensions,C extensions such as NumPy>>).
 
 Pydantic 2 depends on `pydantic-core`, which is partially written in Rust and exposed to Python as native code.
 Because native-extension support remains experimental, test the exact Pydantic, GraalPy, and Pyronaut versions under the threading and deployment model your application uses. A passing compatibility-checker result covers only its tested configuration.
@@ -52,6 +55,31 @@ Many common Python library use cases have high-performance JVM alternatives that
 |Jinja
 |https://github.com/HubSpot/jinjava[Jinjava]
 |===
+
+[[packagesWithCExtensions]]
+== Packages with C extensions
+
+Packages such as NumPy, pandas, and `pydantic-core` ship C extensions: native modules that GraalPy loads through its C API emulation.
+The GraalPy context of a Pyronaut application does not allow native access by default, so importing such a package fails, typically on the first request that reaches the import:
+
+----
+ImportError: Cannot run any C extensions because native access is not allowed.
+----
+
+Before using a package with C extensions, go through this checklist:
+
+. Enable native access in `config/application.toml` (or the configuration file under your resources directory):
++
+[source,toml]
+----
+[graalpy.context]
+allow-native-access = true
+----
++
+`allow-all-access = true` implies it, and the `GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true` environment variable sets it without editing the file.
+. Run `pyronaut doctor`. It warns when an installed package ships C extensions and the configuration leaves native access off, and prints the snippet above. `pyronaut dev`, `pyronaut run`, and `pyronaut test` print the same warning before they start the application.
+. Check the context pool. GraalPy loads C extensions in only one context per process, while the context pool creates several, so a C extension imported in a second pooled context fails, often only under concurrent load. Disable the pool or enable native module isolation, as described in <<pooled-c-extensions,C extensions such as NumPy>>.
+. Run the tests. `pyronaut test` builds the GraalPy context that collects and runs pytest modules from the same `graalpy.context` settings, so a test module that imports NumPy needs `allow-native-access` too. When a route fails in a test, the server error is in `__pyronaut__/reports/tests/console.log`.
 
 == Optimise hot paths in Java
 
@@ -80,15 +108,15 @@ public class PriceCalculator {
 [source,python]
 ----
 from bookstore import PriceCalculator
-from micronaut.http.annotation import Controller, Get
+from pyronaut import http
 
 
-@Controller("/orders")
+@http.controller("/orders")
 class OrderController:
     def __init__(self, calculator: PriceCalculator):
         self.calculator = calculator
 
-    @Get("/{order_id}/total")
+    @http.get("/{order_id}/total")
     def total(self, order_id: int) -> float:
         prices = load_prices(order_id)
         return self.calculator.total(prices, 0.2)
@@ -130,6 +158,14 @@ message = StringUtils.capitalize("hello from java")
 print(message)
 ----
 
+You can import Micronaut types directly, for example `from micronaut.http.annotation import Get`.
+Python modules can shadow Java package names. For example, Python's `io` module shadows `io.micrometer`.
+Use its Pyronaut facade or call `java.type("io.micrometer.core.instrument.MeterRegistry")` to access a type in that package.
+
+The Pyronaut facades group the Micronaut and Jakarta APIs that applications use most.
+For example, `from pyronaut import http, context` gives you types from several Java packages under two Python modules.
+The compiler resolves each name to the same Java type. See <<facades,Pyronaut Facades>>.
+
 Use `group:artifact:version` coordinates for libraries such as Apache Commons Lang that are not managed by the configured Micronaut BOMs.
 Micronaut dependencies managed by the Micronaut platform, Micronaut core, or Pyronaut BOMs can use versionless `group:artifact` coordinates.
 
@@ -153,7 +189,7 @@ from micronaut.rabbitmq.connect import ChannelInitializer
 class ChannelPoolListener(ChannelInitializer):
 
     def initialize(self, channel: Channel, name: str) -> None:
-        channel.queueDeclare("inventory", True, False, False, None)
+        channel.queue_declare("inventory", True, False, False, None)
 ----
 
 A class defined inside a function, such as a pytest test function or a factory function, gets no generated Java class.
@@ -177,7 +213,7 @@ def parse_port(value: str) -> int:
     try:
         return Integer.parseInt(value)
     except Exception as e:
-        # e is the java.lang.NumberFormatException: e.getMessage(), str(e) and e.__cause__ chaining all work
+        # e is the java.lang.NumberFormatException: e.message, str(e) and e.__cause__ chaining all work
         raise ValueError(f"invalid port: {value}") from e
 ----
 
@@ -193,7 +229,7 @@ def read_settings(location: str) -> str:
     try:
         return Files.readString(Path.of(location))
     except IOException as e:
-        return f"unavailable: {e.getMessage()}"
+        return f"unavailable: {e.message}"
 ----
 
 Keep the following in mind:

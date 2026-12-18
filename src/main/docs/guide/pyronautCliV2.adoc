@@ -16,9 +16,9 @@ This separation keeps dependency resolution, processing, run/test execution, and
 
 == Platform support
 
-Phase 1 supports macOS and Linux for the Pyronaut runtime commands. The
-`pyronaut create` command additionally supports the published Micronaut Launch
-SDK for Windows x64.
+The Pyronaut runtime commands support macOS, Linux, and Windows x86_64.
+`pyronaut create` also supports Windows x64 and, on Windows 11 on Arm or later, ARM64, through the
+published Micronaut Launch SDK.
 
 == Command syntax
 
@@ -88,9 +88,10 @@ pyronaut setup [--local-repository <dir>] [--offline] [--refresh] [--locked] [--
 ----
 
 Setup provisions the packaged/default GraalVM JDK first, so you do not need `JAVA_HOME` or a preinstalled Java runtime.
-It then locates the exact GraalPy interpreter the SDK was built with (shown by `pyronaut --version` as `GraalPy Interpreter`, for example `graalpy3.13-25.4.4`).
+It then locates the exact GraalPy interpreter the SDK was built with (shown by `pyronaut --version` as `GraalPy Interpreter`, for example `graalpy3.13-25.6.5`).
 Setup reuses a matching GraalPy when the CLI itself runs on one, when `~/.pyronaut/sdks/<version>` already contains one, or when pyenv already has that version installed.
 Otherwise it runs `pyenv install <version>` when pyenv is available, and falls back to downloading the checksum-verified GraalPy release from GitHub into `~/.pyronaut/sdks/<version>`.
+An explicitly configured interpreter, from the `PYRONAUT_GRAALPY` environment variable or `executable` in the `[graalpy]` table of `~/.pyronaut/settings.toml` (the environment variable wins), replaces that search: setup validates it with `graalpy --version` and fails with the reported version when it does not match, instead of falling back to another GraalPy. Changing the configured executable requires `pyronaut setup` again.
 Delegated commands receive that interpreter through `PYRONAUT_PYTHON_EXECUTABLE` and `PATH`; a project `.venv` takes precedence.
 It then seeds wheel-bundled Pyronaut artifacts into the selected Maven repository, and resolves the wheel's portable dependency descriptors, including the compiler classpaths of the native launchers.
 Setup does not download the native `pyronaut-dev`, `pyronaut-run`, and `pyronaut-run-python` launchers.
@@ -129,12 +130,24 @@ Pass a version such as `1.0.0` or `v1.0.0` to install that release instead, incl
 
 Update then:
 
-. downloads the release's wheel and installs it with `pip` into the Python environment that runs `pyronaut`;
+. downloads the release's wheel and installs it into the Python environment that runs `pyronaut`, with the installer that manages that environment (see below);
 . runs the new version's `pyronaut setup`, which prepares the Maven repository recorded by the previous setup (commands download the matching native launchers when they first need them);
 . removes the launchers, tool runtimes, setup state, and Pyronaut Maven artifacts of every version older than the installed one.
 
 Update never removes versions newer than the one it installs, nor a launcher version pinned by `[native-images].version`.
 If setup fails, the new wheel stays installed and older versions are kept; fix the reported problem and run `pyronaut setup`.
+
+Update picks the installer from the environment that runs `pyronaut`:
+
+[cols="1,2",options="header"]
+|===
+| Installed with | Wheel installed with
+| `uv tool install pyronaut`, or into a `uv venv` | `uv pip install --python <environment python> --no-deps <wheel>`. A uv tool receipt is left as it is, so `uv tool upgrade pyronaut` keeps working.
+| `pipx install pyronaut` | pipx's shared `pip`, or `pipx runpip pyronaut install` when the environment has no `pip`.
+| `pip install pyronaut` | `pip` from the same Python, or `uv pip install --python` when that Python has no `pip`.
+|===
+
+When the matching installer is not on the `PATH`, update installs nothing and prints the command to run instead, for example `uv tool upgrade pyronaut && pyronaut setup` (or `uv tool install --force pyronaut==<version> && pyronaut setup` for a requested version).
 
 `--check` reports an available update without installing it, and `--keep-old` skips the removal of older versions.
 Update reads releases through the GitHub API; set `GH_TOKEN` or `GITHUB_TOKEN` when the API requires authentication.
@@ -157,7 +170,7 @@ The checks, in order:
 - TOML parser: `tomllib` (Python 3.11 and newer) or the `tomli` package (Python 3.10) can be imported, so `pyproject.toml` can be read.
 - Pyronaut SDK: the installed wheel version and whether the cached setup state below `~/.pyronaut/setup` is valid for it (suggests `pyronaut setup`, or `pyronaut setup --refresh` when stale state exists).
 - GraalVM JDK: the discovery used by `pyronaut setup --offline` (`JAVA_HOME`, `~/.pyronaut/sdks`, SDKMAN, jenv, Gradle JDKs) finds a GraalVM JDK 25+. The check reports a warning when it silently ignores `JAVA_HOME` because it does not point to a compatible GraalVM.
-- GraalPy: inside a project, the check verifies that `.venv` uses GraalPy; otherwise it checks the GraalPy recorded by `pyronaut setup`, or a GraalPy selected by `PYENV_VERSION`, by the global `~/.pyenv/version` file, or found on `PATH`. A GraalPy other than the version bundled with the SDK is a warning.
+- GraalPy: inside a project, the check verifies that `.venv` uses GraalPy; otherwise it checks the GraalPy configured by `PYRONAUT_GRAALPY` or `[graalpy] executable`, the GraalPy recorded by `pyronaut setup`, or a GraalPy selected by `PYENV_VERSION`, by the global `~/.pyenv/version` file, or found on `PATH`. A GraalPy other than the version bundled with the SDK is a warning.
 - Interpreter: the check verifies that the pieces agree. `PYRONAUT_PYTHON_EXECUTABLE` must point at an existing GraalPy, an activated `VIRTUAL_ENV` must be the project `.venv`, and the `.venv` must use the currently selected GraalPy (the check reports a `.venv` that remained after `pyenv global` moved to another version, or whose base interpreter someone removed).
 - Native launchers: whether `pyronaut-dev`, `pyronaut-run`, and `pyronaut-run-python` are cached below `~/.pyronaut/bin` for the configured version and platform. Launchers that are not downloaded yet pass, because a command downloads them when it first needs one; stale launchers are a warning.
 
@@ -167,7 +180,7 @@ Inside a project, Pyronaut adds the following checks:
 - Classpath manifests: the manifests written by `pyronaut install` exist.
 - Generated state: the check verifies that the manifests are current. Classpath entries that no longer exist (the Maven repository changed) fail the check; a `pyproject.toml` edited after the last `pyronaut install` is a warning (`dev`, `run` and `test` reinstall changed dependencies automatically, unless you pass `--no-install`). The check reports sources newer than the processed classes for information because `dev`, `run`, and `test` process changed sources automatically.
 - Threading: the application configuration in `config/application.toml` (or `application.properties`) is read the way the runtime reads it. An executor with `virtual = true` fails the check because GraalPy cannot run Python code on virtual threads, and invalid `micronaut.python.pool` values fail it. The row reports the effective context pool size, executor overrides, and the deployment mode from `[tool.pyronaut.packaging]` and `[tool.pyronaut.toolchain]`. Configuration kept in `application.yml` is not inspected and produces a warning.
-- Python packages: a smoke test of every package declared in `[project].dependencies`. A probe runs inside the project `.venv` (that is, on the GraalPy that the application uses), resolves each distribution, derives its importable modules, and imports them concurrently from as many threads as the configured context pool would use (`micronaut.python.pool.size`, or twice the CPU count by default, one thread when the pool is disabled). Missing packages fail the check with the exact `pip install` command; import errors fail it with the first error; the check warns about packages that ship native extensions, using wording for the configured deployment mode (native extensions are experimental on GraalPy and in native images).
+- Python packages: a smoke test of every package declared in `[project].dependencies`. A probe runs inside the project `.venv` (that is, on the GraalPy that the application uses), resolves each distribution, derives its importable modules, and imports them concurrently from as many threads as the configured context pool would use (`micronaut.python.pool.size`, or twice the CPU count by default, one thread when the pool is disabled). Missing packages fail the check with the exact `pip install` command; import errors fail it with the first error; the check warns about packages that ship native extensions, using wording for the configured deployment mode (native extensions are experimental on GraalPy and in native images). When such packages are installed and the application configuration does not set `graalpy.context.allow-native-access = true` (or `allow-all-access`), the warning says that importing them fails and prints the configuration snippet that enables native access; see <<packagesWithCExtensions,Packages with C extensions>>.
 - GraalPy compatibility: each declared package is looked up in the package test results that GraalPy publishes per release at https://graalpy.org/python-developers/compatibility/. Packages that fail to install on the project's GraalPy release, or pass fewer than 90% of their tests there, produce a warning; the check lists unknown packages as untested. The check reads the release from the `.venv` interpreter, falling back to the GraalPy bundled with the SDK. Pyronaut caches the CSV below `~/.pyronaut/graalpy-compatibility` for a week; `--offline` uses only the cache and never downloads.
 - pytest: `pytest` is importable from the project `.venv`.
 
@@ -208,7 +221,7 @@ Exit codes follow the conventions listed under Exit code conventions below: `0` 
 
 === `pyronaut create`
 
-Creates a Python application by delegating to the Micronaut Launch native CLI:
+Creates a Python application by delegating to the Micronaut Launch CLI (`mn`):
 
 [source,bash]
 ----
@@ -229,19 +242,32 @@ automatically. Supported options are:
 the command removes known reflection-dependent and JVM-only features before it
 shows the catalog, while Micronaut Starter performs final validation.
 
-The command does not require `pyronaut setup`. It first looks for an exact
-matching Micronaut candidate in `SDKMAN_DIR/candidates/micronaut/<version>`
-(default `~/.sdkman`), then in
-`~/.pyronaut/sdks/micronaut/<version>`. If neither contains a matching
-executable, the command downloads the platform-specific archive from Micronaut
-Starter releases and installs it in the latter location.
+On a platform with a published native `mn` the command does not require
+`pyronaut setup`. It first looks for an exact matching Micronaut candidate in
+`SDKMAN_DIR/candidates/micronaut/<version>` (default `~/.sdkman`), then in
+`sdks/micronaut/<version>` in the Pyronaut data directory: `~/.pyronaut`, or
+`~/.local/share/pyronaut` with the <<pyronautHome,XDG layout>> that new
+installations on Linux use. If neither contains a matching executable, the
+command downloads the platform-specific archive from Micronaut Starter releases
+and installs it in the latter location.
+
+On a platform without a published native `mn`, such as Linux arm64, the command
+runs the JVM distribution of Micronaut Launch (`micronaut-cli-<version>.zip`)
+instead. It runs on the JDK that `pyronaut setup` installs, as `JAVA_HOME`, so run
+`pyronaut setup` first. The JVM distribution is kept apart from a native one, in
+`sdks/micronaut/<version>-jvm` in the Pyronaut data directory, after the same SDKMAN lookup.
+Windows on ARM64 runs the Windows x64 native `mn.exe` under x64 emulation, which needs Windows 11 on Arm or later:
+Windows 10 on Arm emulates only x86 applications.
 
 Downloads use the same proxy settings, retry behavior, and progress indicator
 as the rest of the CLI. The first download prints `Project Creation Tooling is
 being installed`. Python creation requires Micronaut Platform 5.2.0 or newer.
 Published native archives are available for macOS x64/arm64, Linux x64, and
 Windows x64. Stage a locally built snapshot at the exact versioned SDK path
-before using it.
+before using it: `sdks/micronaut/<version>/bin` in the Pyronaut data directory, or
+`sdks/micronaut/<version>-jvm/bin` on a platform that runs the JVM
+distribution. Run the command once first: the error for a missing snapshot
+prints the resolved path to stage it at.
 
 === `pyronaut install`
 
@@ -253,7 +279,21 @@ Before resolving Java dependencies, `pyronaut install` prepares the project Pyth
 - It runs `pip install` inside `.venv` for every declared requirement, `requirements.txt` and `requirements-test.txt`. When the project has Python tests but does not declare `pytest`, Pyronaut adds `pytest` because `pyronaut test` imports it from `.venv`.
 - It records the installed declarations in `.venv/.pyronaut-requirements.json` and skips `pip` until they change. `--refresh` reinstalls; `--offline` skips `pip`.
 
-An existing `.venv` that GraalPy did not create fails the command, because the embedded runtime cannot use its packages. Remove it and run `pyronaut install` again.
+An existing `.venv` that GraalPy did not create fails the command, because the embedded runtime cannot use its packages. Remove it and run `pyronaut install` again, or, when uv created it, recreate it with GraalPy as described in <<python-uv-run,Running Pyronaut with uv run>>.
+
+[[python-native-packages]]
+==== Packages with native extensions
+
+GraalPy can only install wheels built for GraalPy (tags such as `graalpy313-graalpy253_313_native`); it cannot use CPython or `abi3` wheels.
+GraalPy's `pip` looks for them on PyPI and on GraalPy's own wheel index, https://www.graalvm.org/python/wheels/, unless `PIP_INDEX_URL` is set.
+uv does not know about GraalPy's index; a <<python-uv-projects,uv project>> has to declare it as a `[[tool.uv.index]]` to use those wheels.
+For a package that has no GraalPy wheel for the current platform, `pip` downloads the source distribution and compiles it, which for packages such as NumPy, pandas, SciPy, or pyarrow can take a long time and needs their native build tools (compilers, CMake, Rust, or system libraries such as Arrow C++).
+
+`pyronaut install` prints a warning for each package that `pip` builds from source as soon as it downloads the source distribution, and, if the install fails, names those packages again after `pip`'s output.
+
+GraalPy publishes most of its wheels for Linux x86_64 and aarch64. For example, with GraalPy 25.4 GraalPy's index has wheels of NumPy and pandas for both Linux architectures and of pyarrow, scikit-learn, and orjson for Linux x86_64 only, but none of these for macOS. Some projects, such as `pydantic-core`, publish GraalPy wheels on PyPI for all three platforms.
+When a dependency has no GraalPy wheel for your platform, install the tools it needs to build, pin a version that has a GraalPy wheel, or run `pyronaut install` on Linux (for example in a container).
+`pyronaut doctor` reports GraalPy's published compatibility results for the declared packages.
 
 [[python-uv-projects]]
 ==== uv projects
@@ -271,6 +311,23 @@ uv resolves `[tool.uv.sources]` (including `{ workspace = true }` members), `[[t
 Pyronaut records the lock file's hash and syncs again when it changes; `--refresh` always syncs and `--offline` skips the sync.
 uv installs only what the project declares (including its default dependency groups) and ignores `requirements.txt` and `requirements-test.txt`, so declare `pytest` and other test-only packages in a dependency group if the project has Python tests.
 Without `uv` on the `PATH`, Pyronaut falls back to `pip`.
+
+[[python-uv-run]]
+==== Running Pyronaut with `uv run`
+
+`uv run` creates the project's `.venv` before it starts Pyronaut when it does not exist, and it picks CPython for it unless told otherwise, which Pyronaut rejects.
+Removing `.venv` does not help, because the next `uv run` creates it with CPython again.
+Create `.venv` with the GraalPy interpreter that `pyronaut setup` provisioned instead:
+
+[source,bash]
+----
+uv venv --clear --python <path-to-graalpy> .venv
+uv run pyronaut install
+----
+
+`uv run` keeps a GraalPy `.venv` as long as it satisfies the project's `requires-python` and any `.python-version` pin, so later `uv run pyronaut dev`, `run` and `test` commands use it too.
+When `pyronaut install` finds a `.venv` that uv created with another interpreter, or runs under `uv run`, its error message prints this command with the GraalPy path filled in; `pyronaut doctor` prints it as well.
+A project that starts with `pyronaut install` rather than `uv run` gets a GraalPy `.venv` from the start.
 
 [[python-self-managed-venv]]
 ==== Managing `.venv` yourself
@@ -390,10 +447,11 @@ Build-wheel and Docker packaging copy those artifacts into the packaged applicat
 Managed runtime defaults:
 
 - When the Micronaut platform manages dependency versions, `pyronaut install` adds `io.micronaut.toml:micronaut-toml` to the runtime classpath by default, so `application.toml` in the configured resources directory works without an explicit dependency declaration.
-- `pyronaut install` also adds `io.micronaut:micronaut-context-python` to `runtime` by default.
+- `pyronaut install` also adds `io.micronaut:micronaut-context-python` and `io.micronaut:micronaut-context-python-netty`, the Netty-backed asyncio event loop, to `runtime` by default.
 - `pyronaut install` also adds `io.micronaut:micronaut-inject-python` and `io.micronaut:micronaut-context-python` to `build` by default.
 - `pyronaut install` also adds `io.micronaut.openapi:micronaut-openapi` to `build` and its annotations to `runtime`, enabling OpenAPI processing without a project-specific processor declaration.
 - `pyronaut install` also adds `org.junit.platform:junit-platform-launcher` and `org.junit.jupiter:junit-jupiter-engine` to `test` by default.
+- A default that the project already declares in the same scope, as `group:artifact` or with a version, is not added a second time: the project's declaration is used. A module listed under `exclusions` is not added.
 - Commands that need a GraalVM JDK resolve one through the shared toolchain flow described in <<graalvm-toolchains>>.
 
 Editor support:
@@ -410,6 +468,10 @@ Annotation processor options:
 - Pyronaut supplies the supported `micronaut.openapi.views.spec` option with `swagger-ui.enabled=true,redoc.enabled=true` by default, unless the application overrides it. This causes Pyronaut to generate Swagger UI and ReDoc HTML assets under `META-INF/swagger/views`.
 - `pyronaut dev` and direct-source `pyronaut run <source>` supply default static-resource routes for the generated YAML, Swagger UI, and ReDoc under `/swagger/**`, `/swagger-ui/**`, and `/redoc/**`. Explicit `--property` values or application configuration take precedence; project-mode `pyronaut run` does not add these routes automatically.
 - The test processing pass always passes `micronaut.openapi.enabled=false`, so Pyronaut generates OpenAPI files only for main sources.
+- When static compilation of Python is switched on (an experimental feature), the compiler writes its decisions for each pass as `decisions.jsonl` and `summary.txt`, and Pyronaut renders them as `index.html` next to them, a page in the design of the pytest report that lists what keeps every function in Python and how to fix it. The link to the page is printed after the pass. Where the files are depends on how the feature is switched on:
+** With `--compile-static` or `[tool.pyronaut.processor.static-compilation]`, the report directory (`--compile-static-report`, or `report` of the table, `__pyronaut__/reports/static-compilation` by default) is given a sub-directory per pass: the pages are `__pyronaut__/reports/static-compilation/main/index.html` and `__pyronaut__/reports/static-compilation/test/index.html` by default.
+** With the raw `micronaut.python.compile.static` option set to `annotated` or `all` in the application configuration or as `-A` processor options, Pyronaut names the report directory of each pass unless the `micronaut.python.compile.static.report` option already does: the pages are `__pyronaut__/reports/static-compilation/index.html` for main sources and `__pyronaut__/reports/static-compilation-tests/index.html` for tests.
+** A build that finds the sources of a pass unchanged renders the page again when it is missing or older than the decisions, and `pyronaut dev` and `pyronaut test -t` render it again after every compilation of the development runtime.
 - `pyronaut install` also generates Python editor stubs under `__pyronaut__/ide-stubs` from the resolved `runtime` and `test` classpaths.
 - Python editor stub generation is configurable under `[tool.pyronaut.ide-stubs]` with `enabled`, `ide`, `packages`, `exclude-patterns`, and `destination-dir`.
 - `ide` defaults to `vscode` and currently supports `vscode` and `pycharm`.
@@ -450,9 +512,15 @@ Common options:
 - `--daemon`: use the persistent compiler daemon for this invocation
 - `--no-daemon`: process in the current command process for this invocation
 - `--no-cache`: clear processor outputs and incremental state, then perform a full compilation without reusing either cache
+- `--type-check[=off|warn|error]`: check the Python sources against the Java types they use; the bare flag means `warn`
+- `--no-type-check`: switch type checking off for this invocation
+- `--compile-static[=off|annotated|all]`: compile Python method bodies to Java; the bare flag means `annotated`, only the scopes carrying `CompileStatic`
+- `--no-compile-static`: switch static compilation off for this invocation
+- `--compile-static-report[=<dir>]`: where the static compilation report (`decisions.jsonl` and `summary.txt`, per pass) is written; `__pyronaut__/reports/static-compilation` by default
+- `--compile-static-strict`: fail when an explicit `CompileStatic` cannot be honoured
 
 The CLI `--incremental` and `--no-incremental` options override `tool.pyronaut.processor.incremental`.
-Likewise, `--daemon` and `--no-daemon` override `tool.pyronaut.processor.daemon`.
+Likewise, `--daemon` and `--no-daemon` override `tool.pyronaut.processor.daemon`, and the type checking and static compilation flags override the `tool.pyronaut.processor.type-check` and `tool.pyronaut.processor.static-compilation` tables. The same flags are accepted by `dev`, `run`, `test` and `build`, which pass them to the processing they run first, including the compilation of direct sources such as `pyronaut run app.py --type-check=error`. A mode may also follow its flag as the next argument (`--type-check error`); a report directory may not, so a source named after `--compile-static-report` stays a source. Switching a setting off, with `--no-type-check` or `=off`, also overrides a mode set in the application configuration, while an explicit `--option` still applies after it. Both settings travel to the compiler as annotation processor options, so switching one on or off re-processes the sources; a Micronaut core older than the feature ignores them. The escape hatches are the decorators `pyronaut.build.TypeChecked` and `pyronaut.build.CompileStatic`, applied with `False` to leave a class, a function or a module out.
 Pyronaut disables incremental compilation when neither the CLI nor project configuration enables it.
 See <<incrementalProcessing,Incremental processing>> for cache locations, invalidation behavior, and source-writing guidance.
 
@@ -517,10 +585,10 @@ Runs the processed application via `pyronaut-dev` in development mode.
 Common options:
 
 - `--project-dir <dir>`
+- `--debug-python[=<port>]`: runs the application on the JVM with GraalPy's Debug Adapter Protocol server on `127.0.0.1:<port>` (default 4711), without waiting for a debugger (see <<debugPython,Debugging Python Code>>)
 - `--debug-vm`: enables JDWP JVM debug flags (port 5005)
 - `--no-install`: does not install changed dependencies first; prints a warning instead (see <<autoInstall,Automatic install>> for the persistent settings)
 - `--no-validate`: explicitly bypasses lifecycle config validation
-- `--control-panel`: enables the development Control Panel, overriding project configuration
 - `--disable-test-resources`: disables configured project orchestration and conditional direct-source Test Resources inference
 
 Behavior:
@@ -534,6 +602,41 @@ Behavior:
 - Propagates active test-resources client settings to the delegated JVM via `JAVA_TOOL_OPTIONS`.
 - Uses the development runtime classpath manifest plus processed classes.
 - Includes the configured resources directory, any `additional-resources` directories, the configured test resources directory, and any `additional-test-resources` directories on the classpath when present.
+- Logs an exception raised in Python with its Python frames first and the framework frames collapsed; `-Dpyronaut.logging.full-stack=true` prints every frame (see <<developmentStackTraces,Exceptions in development mode>>).
+
+[[devReload]]
+==== Applying a change
+
+`tool.pyronaut.dev.reload` chooses how `pyronaut dev` applies an edit:
+
+[source,toml]
+----
+[tool.pyronaut.dev]
+reload = "restart" # the default; "process" starts a new process for every change
+----
+
+- `restart`, the default: in project mode the application runs in Micronaut's development runtime, `micronaut-dev`. It watches the Python and Java sources, the resources directories and the test resources directories, compiles a changed source in process with the Pyronaut compiler, and starts the application again on a new class loader generation in the same process. The dependencies and the GraalPy engine stay loaded, so a reload is much faster than a new process. A configuration edit is read again in place.
+- `process`: a change to a watched input normally stops the application and starts a new process, after install and process run again, on either toolchain.
+
+When `pyronaut dev` detects an unreadable `pyproject.toml` or TOML configuration for an active Micronaut environment, it reports the problem and keeps the current application serving. If a refresh fails after the application stops, the command keeps watching source, resource, and dependency files. It retries the refresh after the next edit and starts the application when the refresh succeeds.
+
+On the JVM toolchain, `pyronaut install` adds `micronaut-dev` to the development runtime, which needs Micronaut 5.3 or later. On the native toolchain, the `pyronaut-dev` image holds the development runtime: the image is the parent tier, and each generation's classes are defined at runtime by GraalVM's runtime class loading and run in its interpreter. A native image never unloads those classes, so the runtime keeps a budget of 50 generations per process by default with Micronaut 5.3.0 (`micronaut.dev.max-generations`, for example `pyronaut dev -Dmicronaut.dev.max-generations=20`). When a change would exceed it, the process exits with status 3 and the CLI processes the project and starts it again, which is transparent apart from the time a start takes. An image built without `micronaut-dev` restarts the process for every change. The JVM toolchain remains the faster one for development: it compiles the application's code with the JIT and unloads retired generations.
+
+On the JVM toolchain, the CLI launches the application with `micronaut-dev` as its Java agent, and a change to method bodies alone is applied in place: the JVM redefines the classes, those of the Java sources and those statically compiled from Python, the Python modules that changed with them are patched, and the application keeps running. A change to a signature, a decorator or a route, a new function, or an edit after which a method compiles to a new lambda starts a new generation. `-Dmicronaut.dev.strategy=restart` starts a new generation for every class change, and `-Dmicronaut.dev.patch-in-place=false` for every change to a Python module.
+
+Some changes need a new process even with `restart`, and `pyronaut dev` starts one for them:
+
+- a change to the dependencies: `pyproject.toml`, `uv.toml`, `uv.lock` (the project's or its uv workspace's), `requirements.txt` or `requirements-test.txt`;
+- a source, resources or test resources directory that did not exist when the application started;
+- a change to an annotation processor option set in the application configuration, such as `micronaut.openapi.enabled`. An edit to `application.yml` always counts as one, because `pyronaut dev` does not parse YAML.
+
+`pyronaut dev` uses process restarts regardless of the `reload` setting in these cases:
+
+- the JVM project uses a Micronaut version older than 5.3, whose development runtime has no `micronaut-dev`;
+- the application runs in direct-source mode (`pyronaut dev main.py`), or the project is a Gradle or Maven build;
+- a `restart-excludes` entry can match a file in a source, resources or test resources directory, including an entry naming one of those directories or a parent of one, and a pattern such as `*.log`. The development runtime watches each of those directories whole, so `pyronaut dev` watches them itself to honor the exclusion.
+
+On the JVM toolchain the reloading launcher comes from the `pyronaut-dev` distribution that `pyronaut setup` installs, or from the jar that `PYRONAUT_DEV_JAR` names. The launcher also needs the `micronaut-pyronaut-processor` and `micronaut-pyronaut-report` jars at its version to render the static compilation report: `PYRONAUT_DEV_JAR` can name them too, or they are taken from the directory of the `pyronaut-dev` jar.
 
 === `pyronaut run`
 
@@ -554,7 +657,7 @@ Behavior:
 - Runs `pyronaut-validate-config --scenario run` before preflight by default.
 - Automatically performs install/process preflight before launching.
 - Does not start test resources by default.
-- Propagates active test-resources client settings to the delegated JVM via `JAVA_TOOL_OPTIONS` when project configuration defines an external project-local server.
+- Does not load the Test Resources client for a project whose dependencies `pyronaut install` resolves: its runtime classpath does not carry it, and a native launch gets no client classpath. A Gradle or Maven project runs on the runtime classpath its build resolves, so a client the build declares there, for example with Gradle `runtimeOnly`, is loaded.
 - Direct-source `pyronaut run` never infers, starts, or consumes Test Resources.
 - Uses the runtime classpath manifest plus processed classes.
 - For native toolchains, excludes runtime artifacts already bundled in the
@@ -687,7 +790,7 @@ Common options:
 On a terminal every stage of a build is shown as a live row that collapses into a stamped summary line:
 configuration validation and the install/process preflight, `Packaging FAT JAR · n/m dependencies`,
 `Downloading reachability metadata`, `Building native image · [3/8] Performing analysis` (native-image's
-own output flows above the row), `Building wheel` (pip's output is shown only when it fails) and
+own output flows above the row), `Building wheel` (the output of pip or uv is shown only when it fails) and
 `Building Docker image <tag>` (Docker keeps the terminal while it builds). The final
 The `✓ … build complete` line names the artifact, and the CLI follows it with an `Install with:` or `Run it with:` hint.
 Without a terminal the CLI prints the same information as plain lines. See <<progressOutput,Progress output>>.
@@ -695,7 +798,10 @@ Without a terminal the CLI prints the same information as plain lines. See <<pro
 JVM mode:
 
 - Runs `pyronaut-validate-config --scenario production` by default.
-- Builds a wheel using `pip wheel`.
+- Builds a wheel with `pip wheel` from the Python interpreter that runs the build. When that interpreter has no
+  pip, as in an installation made with `uv tool install pyronaut`, it uses `uv build --wheel` instead, which needs
+  `uv` on the `PATH`; with neither, the build stops and says how to add one. The `Install with:` hint that follows
+  uses the same tool.
 - Outputs artifacts to `dist/`.
 
 FAT JAR (`pyronaut build --jar`):
@@ -733,7 +839,7 @@ JVM Docker mode (`pyronaut build --docker`):
 - Stages a compact build context under a temporary `app/` root containing the configured resources directory, any `additional-resources` directories, `pyproject.toml`, processed classes, the project-local Maven cache, and the delegated `pyronaut-run` distribution.
 - Generates a default Dockerfile when `Dockerfile` is not present.
 - Builds an image tagged `<image-name>:<project-version>`.
-- Uses `tool.pyronaut.build.docker.jvm-base-image` when configured, otherwise defaults to `container-registry.oracle.com/graalvm/jdk:25i4`.
+- Uses `tool.pyronaut.build.docker.jvm-base-image` when configured, otherwise defaults to `container-registry.oracle.com/graalvm/jdk:25i6`.
 
 Native mode:
 
@@ -924,10 +1030,10 @@ Example `pyproject.toml` Docker settings:
 ----
 [tool.pyronaut.build.docker]
 image-name = "acme/demo"
-jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i4"
-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4"
+jvm-base-image = "container-registry.oracle.com/graalvm/jdk:25i6"
+native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6"
 native-base-image = "gcr.io/distroless/base"
-static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i4-muslib-ol8"
+static-native-builder-image = "container-registry.oracle.com/graalvm/native-image:25i6-muslib-ol8"
 static-native-base-image = "scratch"
 dockerfile = "docker/Dockerfile.jvm"
 dockerfile-native = "docker/Dockerfile.native"
@@ -1014,7 +1120,7 @@ Example `pyproject.toml` test resources settings:
 enabled = true
 explicit-port = 18080
 infer-classpath = true
-client-timeout = 60
+client-timeout = 600
 shared-server = false
 logs-dir = ".micronaut/test-resources/logs"
 startup-optimization = "none" # none|auto|leyden|cds
@@ -1128,6 +1234,21 @@ pyronaut build --native --project-dir /path/to/app -- \
 
 The CLI supports `--` to explicitly separate orchestrator arguments from native-image passthrough arguments.
 
+To record arguments that every native build of the project needs, list them in `pyproject.toml`. They apply to
+`wheel-native`, `docker-native`, and custom native bases, including a custom `DockerfileNative` that runs the bundled
+`pyronaut-native-build` against the project's `pyproject.toml`, because `pyronaut-native-build` reads them where the
+build runs. They go to native-image as they are, never as options of `pyronaut-native-build`, and the arguments on
+the command line come after them, so the command line can override them:
+
+[source,toml]
+----
+[tool.pyronaut.build]
+native-image-args = ["--initialize-at-run-time=io.netty.util.ResourceLeakDetector"]
+----
+
+Native builds already keep the Hikari connection pool and the micronaut-sql pool configuration when they are on the
+classpath.
+
 [[reachability-metadata]]
 === Reachability metadata repository (native mode)
 
@@ -1152,6 +1273,7 @@ Notes:
 - By default, Pyronaut enables metadata.
 - Pyronaut resolves versioned repository zips from Maven Central when you set only `version`.
 - Pyronaut applies repository-based selection to runtime artifacts and feeds the result to `-H:ConfigurationFileDirectories=...`.
+- The configuration a library jar bundles under `META-INF/native-image` still applies, as with GraalVM Native Build Tools, unless the repository marks its entry for that library `override`, as it does for Netty. A JDBC driver's own settings, such as the native-image feature the Oracle driver registers, therefore apply in addition to the repository's metadata.
 
 === `pyronaut --tui`
 
@@ -1205,6 +1327,7 @@ ASCII set for the Java tools.
 - `PYRONAUT_LOCK_REPOSITORY=<dir>`: resolves Maven artifacts only from this directory of locked artifacts; implies `PYRONAUT_LOCKED`.
 - `PYRONAUT_LOCK_FILE=<file>`: uses this lock file instead of `pyronaut.lock` in the project directory.
 - `PYRONAUT_TEST_RESOURCES_DISABLED=true`: disables automatic test-resources orchestration for `dev` and `test`.
+- `PYRONAUT_GRAALPY=<graalpy>`: the GraalPy interpreter that `pyronaut setup` validates and records instead of searching for or provisioning one; overrides `[graalpy] executable` in `~/.pyronaut/settings.toml`.
 - `PYRONAUT_PYTHON_EXECUTABLE=<python>`: overrides the GraalPy interpreter that `pyronaut setup` recorded for delegated commands, and the Python executable used for wheel builds.
 - `PYRONAUT_NATIVE_BUILD_EXECUTABLE=<path>`: overrides native build delegate executable.
 - `PYRONAUT_INSTALL_EXECUTABLE`, `PYRONAUT_PROCESSOR_EXECUTABLE`, `PYRONAUT_RUN_EXECUTABLE`, `PYRONAUT_TEST_EXECUTABLE`, `PYRONAUT_VALIDATE_CONFIG_EXECUTABLE`, `PYRONAUT_TEST_RESOURCES_SERVER_EXECUTABLE`, `PYRONAUT_TUI_EXECUTABLE`: override specific delegated executables.

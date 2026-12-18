@@ -12,7 +12,9 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
+from typing import IO
 
 
 def _e2e_enabled() -> bool:
@@ -32,6 +34,46 @@ def _external_e2e_enabled() -> bool:
         os.environ.get("PYRONAUT_E2E", "false").lower() == "true"
         and os.environ.get("PYRONAUT_E2E_EXTERNAL", "false").lower() == "true"
     )
+
+
+# Runs the CLI module and, if it is still running after argv[1] seconds, prints to stderr the stack of every Python
+# thread (GraalPy has no faulthandler.register), the process tree under it, and a thread dump of each JVM in that tree.
+_CLI_WATCHDOG = """
+import os, runpy, subprocess, sys, threading, time, traceback
+
+def _watch(seconds):
+    time.sleep(seconds)
+    out = sys.stderr
+    print(f"\\n=== pyronaut e2e watchdog: CLI still running after {seconds}s ===", file=out)
+    for thread_id, frame in sys._current_frames().items():
+        print(f"--- Python thread {thread_id}", file=out)
+        traceback.print_stack(frame, file=out)
+    try:
+        table = subprocess.run(["ps", "-e", "-o", "pid=,ppid=,etime=,args="], capture_output=True, text=True, timeout=10).stdout
+        rows = [line.split(None, 3) for line in table.splitlines() if len(line.split(None, 3)) == 4]
+        tree, frontier = [], {str(os.getpid())}
+        while frontier:
+            children = [row for row in rows if row[1] in frontier]
+            tree.extend(children)
+            frontier = {row[0] for row in children}
+        print("--- process tree", file=out)
+        for row in tree:
+            print(" ".join(row)[:400], file=out)
+        java_home = os.environ.get("JAVA_HOME")
+        jcmd = os.path.join(java_home, "bin", "jcmd") if java_home else "jcmd"
+        for row in tree:
+            if "java" in row[3].split(" ", 1)[0]:
+                print(f"--- thread dump of {row[0]}", file=out)
+                dump = subprocess.run([jcmd, row[0], "Thread.print"], capture_output=True, text=True, timeout=30)
+                print(dump.stdout + dump.stderr, file=out)
+    except Exception as error:
+        print(f"--- watchdog could not inspect child processes: {error!r}", file=out)
+    out.flush()
+
+threading.Thread(target=_watch, args=(int(sys.argv[1]),), daemon=True, name="e2e-watchdog").start()
+sys.argv = ["pyronaut_cli_v2", *sys.argv[2:]]
+runpy.run_module("pyronaut_cli_v2", run_name="__main__", alter_sys=True)
+"""
 
 
 @unittest.skipUnless(_e2e_enabled() or _external_e2e_enabled(), "Set PYRONAUT_E2E=true to run e2e tests")
@@ -112,6 +154,109 @@ class E2EFlowTest(unittest.TestCase):
                 self.assertIn("Incrementally processing main sources (1 of 2 files)", incremental_output)
                 self.assertIn("ResourceController.java", incremental_output)
 
+    @unittest.skipUnless(_e2e_enabled(), "Set PYRONAUT_E2E=true to run project e2e tests")
+    def test_jvm_dev_recompiles_a_facade_import_after_edit(self):
+        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
+            project = Path(temp_dir)
+            import tomllib
+
+            fixture = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+            with (fixture / "pyproject.toml").open("rb") as manifest:
+                repositories = tomllib.load(manifest)["tool"]["pyronaut"]["repositories"]
+            repositories = [repo for repo in repositories if Path(repo).is_absolute() or repo == "mavenCentral"]
+            (project / "pyproject.toml").write_text(
+                '[project]\nname = "facade-reload"\nversion = "1.0.0"\n'
+                f'[tool.pyronaut]\nrepositories = {json.dumps(repositories)}\n'
+                '[tool.pyronaut.test-resources]\nenabled = false\n',
+                encoding="utf-8",
+            )
+            source = project / "src" / "controller.py"
+            source.parent.mkdir()
+            controller = """import os
+from pyronaut import http
+
+@http.Controller
+class ReloadController:
+    @http.Get(value='/ROUTE', produces='text/plain')
+    def index(self) -> str:
+        return str(os.getpid())
+"""
+            source.write_text(controller.replace("ROUTE", "before"), encoding="utf-8")
+            environment = {"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}
+            install = self._run_cli("install", "--project-dir", str(project), extra_env=environment)
+            self.assertEqual(0, install.returncode, install.stdout + install.stderr)
+            self._assert_ide_stubs_parse(project)
+            port = self._allocate_port()
+            process = subprocess.Popen(
+                self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
+                stdout=output, stderr=subprocess.STDOUT, env=self._env(environment),
+                cwd=project, start_new_session=True,
+            )
+            try:
+                pid = self._wait_for_http(f"http://127.0.0.1:{port}/before", timeout_seconds=120)
+                self.assertTrue(pid.isdigit(), pid)
+                source.write_text(controller.replace("ROUTE", "after"), encoding="utf-8")
+                self.assertEqual(pid, self._wait_for_http(f"http://127.0.0.1:{port}/after", timeout_seconds=60))
+            except AssertionError as error:
+                self._stop_process(process)
+                output.seek(0)
+                raise AssertionError(f"{error}\n{output.read()}") from error
+            finally:
+                self._stop_process(process)
+
+    @unittest.skipUnless(_e2e_enabled(), "Set PYRONAUT_E2E=true to run project e2e tests")
+    def test_jvm_dev_serves_swagger_ui_and_redoc(self):
+        # pyronaut dev launches a JVM-toolchain project through the run launcher, which must expose
+        # the OpenAPI views as the direct-source dev launcher does (#434)
+        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
+            project = Path(temp_dir)
+            import tomllib
+
+            fixture = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+            with (fixture / "pyproject.toml").open("rb") as manifest:
+                repositories = tomllib.load(manifest)["tool"]["pyronaut"]["repositories"]
+            repositories = [repo for repo in repositories if Path(repo).is_absolute() or repo == "mavenCentral"]
+            (project / "pyproject.toml").write_text(
+                '[project]\nname = "openapi-views"\nversion = "1.0.0"\n'
+                f'[tool.pyronaut]\nrepositories = {json.dumps(repositories)}\n'
+                '[tool.pyronaut.test-resources]\nenabled = false\n',
+                encoding="utf-8",
+            )
+            source = project / "src" / "controller.py"
+            source.parent.mkdir()
+            source.write_text(
+                """from pyronaut import http
+
+@http.Controller
+class ItemsController:
+    @http.Get(value='/items/{item_id}', produces='text/plain')
+    def item(self, item_id: int) -> str:
+        return str(item_id)
+""",
+                encoding="utf-8",
+            )
+            environment = {"PYRONAUT_SONATYPE_SNAPSHOTS": "false"}
+            install = self._run_cli("install", "--project-dir", str(project), extra_env=environment)
+            self.assertEqual(0, install.returncode, install.stdout + install.stderr)
+            port = self._allocate_port()
+            process = subprocess.Popen(
+                self._base_command("dev", "--jvm", "--project-dir", str(project), "--port", str(port)),
+                stdout=output, stderr=subprocess.STDOUT, env=self._env(environment),
+                cwd=project, start_new_session=True,
+            )
+            try:
+                self.assertEqual("7", self._wait_for_http(f"http://127.0.0.1:{port}/items/7", timeout_seconds=120))
+                swagger_ui = self._wait_for_http(f"http://127.0.0.1:{port}/swagger-ui/index.html", timeout_seconds=30)
+                self.assertIn("SwaggerUIBundle", swagger_ui)
+                redoc = self._wait_for_http(f"http://127.0.0.1:{port}/redoc/index.html", timeout_seconds=30)
+                self.assertIn("redoc", redoc.lower())
+            except AssertionError as error:
+                self._stop_process(process)
+                output.seek(0)
+                raise AssertionError(f"{error}\n{output.read()}") from error
+            finally:
+                self._stop_process(process)
+
     @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
     def test_orchestrated_install_process_run_test_flow(self):
         fixture_dir = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
@@ -120,6 +265,11 @@ class E2EFlowTest(unittest.TestCase):
             shutil.copytree(fixture_dir, project_dir)
             port = self._allocate_port()
             self._write_project_sources(project_dir, port)
+            test_module = project_dir / "tests" / "test_micronaut_integration.py"
+            with test_module.open("a", encoding="utf-8") as source:
+                source.write(
+                    "\ndef test_not_selected():\n    assert False\n"
+                )
 
             install_result = self._run_cli("install", "--project-dir", str(project_dir))
             self.assertEqual(0, install_result.returncode, install_result.stderr)
@@ -161,12 +311,83 @@ class E2EFlowTest(unittest.TestCase):
                 "test",
                 "--project-dir",
                 str(project_dir),
+                "--tests",
+                "tests/test_micronaut_integration.py::test_pyronaut_test_invocation",
             )
             self.assertEqual(0, test_result.returncode, test_result.stdout + "\n" + test_result.stderr)
             combined_output = test_result.stdout + test_result.stderr
             self.assertIn("1 test passed", combined_output)
             self.assertNotIn("A restricted method in java.lang.System has been called", combined_output)
             self.assertNotIn("A terminally deprecated method in sun.misc.Unsafe has been called", combined_output)
+
+    @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
+    def test_docker_jvm_image_trained_as_a_non_root_user_serves_from_its_aot_cache(self):
+        docker = self._require_docker()
+        from pyronaut_cli_v2 import cli
+
+        fixture_dir = Path(os.environ["PYRONAUT_E2E_FIXTURE_DIR"])
+        suffix = uuid.uuid4().hex[:12]
+        # the default base image, but its user is not root, and /app, which the image copies as root, is not theirs.
+        # Like a base image that creates a user, it gives them a home, where GraalPy installs its resources.
+        java_options = "-Duser.home=/tmp"
+        base_image = f"pyronaut-e2e-non-root-jdk:{suffix}"
+        image_name = f"pyronaut-e2e-docker-jvm-aot-{suffix}"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base_context = Path(temp_dir) / "base"
+            base_context.mkdir()
+            (base_context / "Dockerfile").write_text(
+                f"FROM {cli._DEFAULT_DOCKER_JVM_BASE_IMAGE}\nUSER 1000:1000\n"
+                f'ENV HOME=/tmp JDK_JAVA_OPTIONS="{java_options}"\n',
+                encoding="utf-8",
+            )
+            self.addCleanup(subprocess.run, [docker, "image", "rm", "-f", base_image], check=False, capture_output=True)
+            base = subprocess.run([docker, "build", "-t", base_image, str(base_context)],
+                                  capture_output=True, text=True, timeout=1200)
+            self.assertEqual(0, base.returncode, base.stdout + base.stderr)
+
+            project_dir = Path(temp_dir) / "app"
+            shutil.copytree(fixture_dir, project_dir)
+            # the port the training run sends its request to and the image exposes
+            self._write_project_sources(project_dir, 8080)
+            with (project_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+                pyproject.write(
+                    "\n[tool.pyronaut.build.docker]\n"
+                    f'image-name = "{image_name}"\n'
+                    f'jvm-base-image = "{base_image}"\n'
+                )
+            # the launchers as the SDK installs them: each tool beside tools/shared, which the image copies
+            tools = Path(temp_dir) / "tools"
+            (tools / "shared").mkdir(parents=True)
+            launchers: dict[str, str] = {}
+            for variable in ("PYRONAUT_RUN_EXECUTABLE", "PYRONAUT_RUN_PYTHON_EXECUTABLE"):
+                installed = Path(os.environ[variable]).resolve()
+                shutil.copytree(installed.parent.parent, tools / installed.name)
+                launchers[variable] = str(tools / installed.name / "bin" / installed.name)
+            self.addCleanup(subprocess.run, [docker, "image", "rm", "-f", f"{image_name}:1.0.0"],
+                            check=False, capture_output=True)
+            build = self._run_cli("build", "--project-dir", str(project_dir), "--docker", "--verbose",
+                                  extra_env=launchers, timeout_seconds=2400)
+            build_output = build.stdout + build.stderr
+            self.assertEqual(0, build.returncode, build_output)
+            self.assertIn("Pyronaut: created the JVM AOT cache of the image", build_output)
+
+        # the production launcher builds the application's class loader from the packaged application:
+        # AOTMode=on refuses to start unless that class path can use the cache
+        port = self._allocate_port()
+        container = f"pyronaut-e2e-docker-jvm-aot-{suffix}"
+        self.addCleanup(subprocess.run, [docker, "rm", "-f", container], check=False, capture_output=True)
+        started = subprocess.run(
+            [docker, "run", "-d", "--name", container, "-p", f"{port}:8080",
+             "-e", f"JDK_JAVA_OPTIONS=-XX:AOTMode=on {java_options}", f"{image_name}:1.0.0"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(0, started.returncode, started.stdout + started.stderr)
+        try:
+            body = self._wait_for_http(f"http://localhost:{port}/", timeout_seconds=180)
+        except AssertionError:
+            logs = subprocess.run([docker, "logs", container], capture_output=True, text=True, timeout=60)
+            raise AssertionError(logs.stdout + logs.stderr)
+        self.assertEqual("Hello from pyronaut e2e", body)
 
     @unittest.skipUnless(_e2e_full_enabled(), "Set PYRONAUT_E2E_FULL=true to run full e2e flow tests")
     def test_run_and_test_delegate_validation_and_process_without_reinstalling(self):
@@ -449,7 +670,8 @@ class E2EFlowTest(unittest.TestCase):
             Path(__file__).resolve().parents[4]
             / "src/main/docs/examples/direct-source/mysql/App.java"
         )
-        with tempfile.TemporaryDirectory() as temp_dir:
+        # a file rather than a pipe: nothing reads a pipe while the application starts, and a full one blocks it
+        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
             project_dir = Path(temp_dir)
             shutil.copy2(fixture, project_dir / "App.java")
             port = self._allocate_port()
@@ -458,7 +680,8 @@ class E2EFlowTest(unittest.TestCase):
                 "App.java",
                 "--port",
                 str(port),
-                capture_output=True,
+                extra_env={"PYTHONUNBUFFERED": "1"},
+                output=output,
                 cwd=project_dir,
             )
             server_uri = ""
@@ -482,8 +705,10 @@ class E2EFlowTest(unittest.TestCase):
                     self._wait_for_http(f"http://localhost:{port}/books/count"),
                 )
             except AssertionError as error:
-                output, _ = process.communicate(timeout=5)
-                raise AssertionError(f"{error}\n{output or ''}") from error
+                logs = self._test_resources_logs(project_dir)
+                self._stop_process(process)
+                output.seek(0)
+                raise AssertionError(f"{error}\n{output.read()}{logs}") from error
             finally:
                 self._stop_process(process)
             deadline = time.time() + 30
@@ -499,27 +724,39 @@ class E2EFlowTest(unittest.TestCase):
         extra_env: dict[str, str] | None = None,
         timeout_seconds: int = 900,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            self._base_command(*args),
-            check=False,
-            capture_output=True,
-            text=True,
-            env=self._env(extra_env),
-            timeout=timeout_seconds,
-        )
+        try:
+            return subprocess.run(
+                self._watched_command(timeout_seconds, *args),
+                check=False,
+                capture_output=True,
+                text=True,
+                env=self._env(extra_env),
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError(
+                f"{error}\n{self._timeout_output(error.stdout)}\n{self._timeout_output(error.stderr)}"
+            ) from error
+
+    @staticmethod
+    def _timeout_output(output: str | bytes | None) -> str:
+        if isinstance(output, bytes):
+            return output.decode("utf-8", errors="replace")
+        return output or ""
 
     def _run_cli_without_capture(
         self,
         *args: str,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        timeout_seconds = 240
         completed = subprocess.run(
-            self._base_command(*args),
+            self._watched_command(timeout_seconds, *args),
             check=False,
             capture_output=False,
             text=True,
             env=self._env(extra_env),
-            timeout=240,
+            timeout=timeout_seconds,
         )
         return subprocess.CompletedProcess(
             completed.args,
@@ -534,9 +771,10 @@ class E2EFlowTest(unittest.TestCase):
         extra_env: dict[str, str] | None = None,
         capture_output: bool = False,
         cwd: Path | None = None,
+        output: IO[str] | None = None,
     ) -> subprocess.Popen[str]:
-        stdout = subprocess.PIPE if capture_output else subprocess.DEVNULL
-        stderr = subprocess.STDOUT if capture_output else subprocess.DEVNULL
+        stdout = output or (subprocess.PIPE if capture_output else subprocess.DEVNULL)
+        stderr = subprocess.STDOUT if output or capture_output else subprocess.DEVNULL
         return subprocess.Popen(
             self._base_command(*args),
             stdout=stdout,
@@ -546,6 +784,11 @@ class E2EFlowTest(unittest.TestCase):
             cwd=cwd,
             start_new_session=True,
         )
+
+    def _watched_command(self, timeout_seconds: int, *args: str) -> list[str]:
+        """The CLI command, run under a watchdog that reports where it is stuck shortly before the timeout kills it."""
+        base = self._base_command(*args)
+        return [base[0], "-c", _CLI_WATCHDOG, str(max(1, timeout_seconds - 10)), *base[3:]]
 
     def _base_command(self, *args: str) -> list[str]:
         return [
@@ -567,6 +810,11 @@ class E2EFlowTest(unittest.TestCase):
     @staticmethod
     def _test_resources_settings_file(project_dir: Path) -> Path:
         return project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+
+    @staticmethod
+    def _test_resources_logs(project_dir: Path) -> str:
+        logs = sorted((project_dir / ".micronaut" / "test-resources").rglob("*.log"))
+        return "".join(f"\n--- {log.name}\n{log.read_text(encoding='utf-8', errors='replace')}" for log in logs)
 
     def _wait_for_test_resources_server(self, project_dir: Path) -> tuple[str, str]:
         deadline = time.time() + 30
@@ -654,6 +902,9 @@ class E2EFlowTest(unittest.TestCase):
         if os.environ.get("PYRONAUT_E2E_MYSQL", "false").lower() != "true":
             self.skipTest("Set PYRONAUT_E2E_MYSQL=true to run MySQL test-resources e2e")
 
+        self._require_docker()
+
+    def _require_docker(self) -> str:
         docker = shutil.which("docker")
         if docker is None:
             self.skipTest("Docker CLI is not available")
@@ -668,6 +919,7 @@ class E2EFlowTest(unittest.TestCase):
         if probe.returncode != 0:
             reason = (probe.stderr or probe.stdout or "docker info failed").strip().splitlines()[0]
             self.skipTest(f"Docker daemon unavailable: {reason}")
+        return docker
 
     @staticmethod
     def _external_build_tool_available(command: str) -> bool:
@@ -786,6 +1038,22 @@ class E2EFlowTest(unittest.TestCase):
             "    assert True\n",
             encoding="utf-8",
         )
+
+    def _assert_ide_stubs_parse(self, project_dir: Path) -> None:
+        """Every editor stub generated from the application's real dependencies compiles as Python (#506).
+
+        Compiling also rejects what parsing accepts, such as a repeated parameter name.
+        """
+        stubs = sorted((project_dir / "__pyronaut__" / "ide-stubs").rglob("*.pyi"))
+        self.assertTrue(stubs, "install generated no editor stubs")
+        failures = []
+        for stub in stubs:
+            try:
+                compile(stub.read_text(encoding="utf-8"), str(stub), "exec", dont_inherit=True)
+            except SyntaxError as error:
+                failures.append(f"{stub}:{error.lineno}: {error.msg}: {(error.text or '').strip()}")
+        self.assertEqual([], failures)
+
     def _wait_for_http(self, url: str, timeout_seconds: int = 720) -> str:
         deadline = time.time() + timeout_seconds
         last_error: Exception | None = None

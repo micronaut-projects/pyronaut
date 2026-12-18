@@ -37,9 +37,21 @@ final class NativeClasspathInstaller {
     static final String RESOLVED_DIRECTORY = "resolved";
 
     private final MavenClasspathResolver resolver;
+    private final Map<String, Path> bundledArtifacts;
 
     NativeClasspathInstaller(MavenClasspathResolver resolver) {
+        this(resolver, Map.of());
+    }
+
+    /**
+     * @param resolver the Maven resolver
+     * @param bundledArtifacts the JARs the wheel bundles for its tools, by filename: a native compiler classpath entry
+     *                         with one of these names uses the bundled JAR, so the native launchers compile against
+     *                         the same Micronaut core snapshot as the JVM tools
+     */
+    NativeClasspathInstaller(MavenClasspathResolver resolver, Map<String, Path> bundledArtifacts) {
         this.resolver = resolver;
+        this.bundledArtifacts = Map.copyOf(bundledArtifacts);
     }
 
     void install(PyprojectModel model,
@@ -53,16 +65,47 @@ final class NativeClasspathInstaller {
         }
         Map<String, List<DescriptorEntry>> descriptors = new LinkedHashMap<>();
         Map<ArtifactKey, Artifact> requested = new LinkedHashMap<>();
+        Map<ArtifactKey, Path> resolvedByKey = new LinkedHashMap<>();
         for (String imageName : IMAGE_NAMES) {
-            Path descriptor = descriptorDirectory.resolve(imageName + ".tsv");
-            List<DescriptorEntry> entries = readDescriptor(descriptor);
+            List<DescriptorEntry> entries = readDescriptor(descriptorDirectory.resolve(imageName + ".tsv"));
             descriptors.put(imageName, entries);
             for (DescriptorEntry entry : entries) {
-                requested.putIfAbsent(entry.key(), entry.artifact());
+                Path bundled = bundledArtifact(entry);
+                if (bundled == null) {
+                    requested.putIfAbsent(entry.key(), entry.artifact());
+                } else {
+                    resolvedByKey.putIfAbsent(entry.key(), bundled);
+                }
             }
         }
+        resolvedByKey.putAll(resolve(model, new ArrayList<>(requested.values()), localRepository, offline, refresh,
+            progressListener));
 
-        List<Artifact> artifacts = new ArrayList<>(requested.values());
+        Path outputDirectory = descriptorDirectory.resolve(RESOLVED_DIRECTORY);
+        Files.createDirectories(outputDirectory);
+        for (Map.Entry<String, List<DescriptorEntry>> descriptor : descriptors.entrySet()) {
+            writeManifest(outputDirectory.resolve(descriptor.getKey() + ".txt"), descriptor.getValue(), resolvedByKey);
+        }
+    }
+
+    /** The wheel's copy of the entry's JAR, or {@code null} when the wheel does not bundle it. */
+    private Path bundledArtifact(DescriptorEntry entry) throws IOException {
+        Path bundled = bundledArtifacts.get(entry.fileName());
+        if (bundled != null && !Files.isRegularFile(bundled)) {
+            throw new IOException("Missing bundled native launcher artifact: " + bundled);
+        }
+        return bundled == null ? null : bundled.toAbsolutePath().normalize();
+    }
+
+    private Map<ArtifactKey, Path> resolve(PyprojectModel model,
+                                           List<Artifact> artifacts,
+                                           Path localRepository,
+                                           boolean offline,
+                                           boolean refresh,
+                                           DependencyProgressListener progressListener) throws IOException {
+        if (artifacts.isEmpty()) {
+            return Map.of();
+        }
         List<Path> resolved = resolver.resolveToolArtifacts(
             model,
             artifacts,
@@ -82,31 +125,31 @@ final class NativeClasspathInstaller {
             }
             resolvedByKey.put(ArtifactKey.of(artifacts.get(i)), path);
         }
+        return resolvedByKey;
+    }
 
-        Path outputDirectory = descriptorDirectory.resolve(RESOLVED_DIRECTORY);
-        Files.createDirectories(outputDirectory);
-        for (Map.Entry<String, List<DescriptorEntry>> descriptor : descriptors.entrySet()) {
-            List<String> paths = descriptor.getValue().stream()
-                .map(entry -> resolvedByKey.get(entry.key()))
-                .map(path -> {
-                    if (path == null) {
-                        throw new IllegalStateException("Missing resolved native launcher artifact");
-                    }
-                    return path.toString();
-                })
-                .toList();
-            Path output = outputDirectory.resolve(descriptor.getKey() + ".txt");
-            Path temporary = output.resolveSibling(output.getFileName() + ".tmp");
-            Files.writeString(
-                temporary,
-                String.join(System.lineSeparator(), paths) + System.lineSeparator(),
-                StandardCharsets.UTF_8
-            );
-            try {
-                Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING);
-            }
+    private static void writeManifest(Path output,
+                                      List<DescriptorEntry> entries,
+                                      Map<ArtifactKey, Path> resolvedByKey) throws IOException {
+        List<String> paths = entries.stream()
+            .map(entry -> resolvedByKey.get(entry.key()))
+            .map(path -> {
+                if (path == null) {
+                    throw new IllegalStateException("Missing resolved native launcher artifact");
+                }
+                return path.toString();
+            })
+            .toList();
+        Path temporary = output.resolveSibling(output.getFileName() + ".tmp");
+        Files.writeString(
+            temporary,
+            String.join(System.lineSeparator(), paths) + System.lineSeparator(),
+            StandardCharsets.UTF_8
+        );
+        try {
+            Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

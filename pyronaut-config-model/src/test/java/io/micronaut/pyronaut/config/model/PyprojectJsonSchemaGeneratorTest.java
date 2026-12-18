@@ -19,8 +19,14 @@ class PyprojectJsonSchemaGeneratorTest {
         assertTrue(schema.contains("\"incremental\""));
         assertTrue(schema.contains("\"python-incremental-mode\""));
         assertTrue(schema.contains("\"daemon\""));
+        assertTrue(schema.contains("\"type-check\""));
+        assertTrue(schema.contains("\"static-compilation\""));
+        assertTrue(schema.contains("\"enum\": [\"off\", \"annotated\", \"all\"]"));
         assertTrue(schema.contains("\"engine\""));
         assertTrue(schema.contains("\"enum\": [\"junit\", \"pytest\", \"both\"]"));
+        assertTrue(schema.contains("\"continuous\""));
+        assertTrue(schema.contains("\"report-path\""));
+        assertTrue(schema.contains("\"enum\": [\"restart\", \"process\"]"));
         assertTrue(schema.contains("\"sources\""));
         assertTrue(schema.contains("\"core\""));
         assertTrue(schema.contains("\"platform\""));
@@ -81,6 +87,36 @@ class PyprojectJsonSchemaGeneratorTest {
         assertTrue(schema.contains("\"deprecated\": true"));
         assertTrue(schema.contains("\"x-taplo\""));
         assertTrue(schema.contains("\"hidden\": true"));
+    }
+
+    @Test
+    void acceptsTheCamelCaseSpellingOfTheDockerAotCache() {
+        // tool.pyronaut.build.docker, the only docker object of the schema
+        String docker = objectBlock(generator.generate(), "docker");
+
+        // the Docker section is strict, so the spelling the CLI reads must be a property of it
+        assertTrue(docker.contains("\"additionalProperties\": false"), docker);
+        assertTrue(docker.contains("\"aot-cache\""), docker);
+        assertTrue(docker.contains("\"aotCache\""), docker);
+    }
+
+    /**
+     * The JSON object of the first property with the given name, read by matching braces.
+     */
+    private static String objectBlock(String json, String name) {
+        int key = json.indexOf("\"" + name + "\": {");
+        assertTrue(key >= 0, "No object " + name);
+        int start = json.indexOf('{', key);
+        int depth = 0;
+        for (int i = start; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return json.substring(start, i + 1);
+            }
+        }
+        throw new AssertionError("Unbalanced object " + name);
     }
 
     @Test

@@ -15,6 +15,8 @@
  */
 package io.micronaut.pyronaut.run;
 
+import io.micronaut.context.ApplicationContextBuilder;
+import io.micronaut.context.env.PropertySource;
 import io.micronaut.core.beans.BeanIntrospectionProviders;
 import io.micronaut.core.beans.BeanIntrospectionsProvider;
 import io.micronaut.pyronaut.config.model.JvmOptionsFile;
@@ -41,6 +43,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -51,6 +54,7 @@ import java.util.stream.Stream;
 public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
+    private static final String MICRONAUT_ENVIRONMENTS_VARIABLE = "MICRONAUT_ENVIRONMENTS";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
     private static final String DEFAULT_CONFIG_DIR = "config";
@@ -59,8 +63,23 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String PYTHON_ENABLED_MARKER = "META-INF/pyronaut/python-enabled";
     private static final String PACKAGED_JAR_PROPERTY = "pyronaut.packaged.jar";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
+    /**
+     * Set by the CLI on the JVM toolchain to run the application in the reloading development runtime.
+     */
+    private static final String DEV_RELOAD_PROPERTY = "pyronaut.dev.reload";
+    private static final String DEV_RUNTIME_MAIN = "io.micronaut.dev.MicronautDevMain";
+    private static final String DEV_RELOAD_CLASS = "io.micronaut.pyronaut.dev.PyronautDevReload";
     private static final String CONFIGURATION_VALIDATOR_FAIL_ON_NOT_PRESENT = "micronaut.jsonschema.configuration.validator.fail-on-not-present";
     private static final String CONFIGURATION_VALIDATOR_SUPPRESSIONS = "micronaut.jsonschema.configuration.validator.suppressions";
+    private static final String OPENAPI_SWAGGER_PATHS = "micronaut.router.static-resources.swagger.paths";
+    private static final String OPENAPI_SWAGGER_MAPPING = "micronaut.router.static-resources.swagger.mapping";
+    private static final String OPENAPI_SWAGGER_UI_PATHS = "micronaut.router.static-resources.swagger-ui.paths";
+    private static final String OPENAPI_SWAGGER_UI_MAPPING = "micronaut.router.static-resources.swagger-ui.mapping";
+    private static final String OPENAPI_REDOC_PATHS = "micronaut.router.static-resources.redoc.paths";
+    private static final String OPENAPI_REDOC_MAPPING = "micronaut.router.static-resources.redoc.mapping";
+    private static final String DEFAULT_PROPERTIES_SOURCE_NAME = "pyronaut-run-defaults";
+    // Below application files (-200 and up) and the pyronaut-defaults source (-500).
+    private static final int DEFAULT_PROPERTIES_SOURCE_ORDER = -600;
     @CommandLine.Option(names = "--project-dir", defaultValue = ".", description = "Project directory")
     Path projectDir = Path.of(".");
 
@@ -151,31 +170,9 @@ public class PyronautRunMain implements Callable<Integer> {
         PyprojectModel model;
         try {
             configureEnv(System.getenv());
-            if (isPackagedJar()) {
-                // A runnable JAR is self-contained. Do not let files in the
-                // current working directory replace or augment its indexed
-                // application, even when it is launched from a Maven,
-                // Gradle, or another Pyronaut project.
-                model = null;
-                layout = new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of());
-            } else if (ExternalProjectLayout.isExternal(root)) {
-                ExternalProjectLayout external = ExternalProjectLayout.read(root);
-                layout = resolveExternalProjectLayout(root, external);
-                Path projectToml = root.resolve("project.toml");
-                model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
-            } else {
-                Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
-                if (Files.isRegularFile(projectFile)) {
-                    model = modelReader.readFile(projectFile);
-                    Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-                    layout = resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()));
-                } else {
-                    // Packaged wheels and Docker images contain compiled output
-                    // and runtime metadata, not the source project's TOML.
-                    model = null;
-                    layout = resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of());
-                }
-            }
+            ResolvedProject project = resolveProject(root);
+            model = project.model();
+            layout = project.layout();
             resolveDefaultConfiguration(root, configDir);
             applyConfigurationValidationDefaults();
         } catch (IllegalStateException e) {
@@ -211,9 +208,12 @@ public class PyronautRunMain implements Callable<Integer> {
                 PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
-                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(), appArgs, verboseLogger != null
+                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
+                    appArgs,
+                    verboseLogger != null,
+                    developmentOpenApiDefaults(explicitEnvironments(System.getProperty(MICRONAUT_ENVIRONMENTS), System.getenv(MICRONAUT_ENVIRONMENTS_VARIABLE)))
             );
-            if (startApplication(layout, applicationArgs)) {
+            if (launch(root, layout, model, applicationArgs)) {
                 blockUntilInterrupted();
             }
             return 0;
@@ -229,6 +229,38 @@ public class PyronautRunMain implements Callable<Integer> {
             restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
             restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
         }
+    }
+
+    /**
+     * Resolves the project the launcher runs: a packaged JAR, an external Maven or Gradle build, a Pyronaut
+     * project, or the compiled output of one without its TOML.
+     */
+    private ResolvedProject resolveProject(Path root) throws Exception {
+        if (isPackagedJar()) {
+            // A runnable JAR is self-contained. Do not let files in the
+            // current working directory replace or augment its indexed
+            // application, even when it is launched from a Maven,
+            // Gradle, or another Pyronaut project.
+            return new ResolvedProject(null, new ResolvedProjectLayout(root.resolve(classesDir).normalize(), List.of()));
+        }
+        if (ExternalProjectLayout.isExternal(root)) {
+            ExternalProjectLayout external = ExternalProjectLayout.read(root);
+            ResolvedProjectLayout layout = resolveExternalProjectLayout(root, external);
+            Path projectToml = root.resolve("project.toml");
+            return new ResolvedProject(Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null, layout);
+        }
+        Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
+        if (!Files.isRegularFile(projectFile)) {
+            // Packaged wheels and Docker images contain compiled output
+            // and runtime metadata, not the source project's TOML.
+            return new ResolvedProject(null, resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of()));
+        }
+        PyprojectModel model = modelReader.readFile(projectFile);
+        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
+        return new ResolvedProject(model, resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources())));
+    }
+
+    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout) {
     }
 
     /**
@@ -277,11 +309,139 @@ public class PyronautRunMain implements Callable<Integer> {
         System.err.println(entry.message());
     }
 
+    /**
+     * Starts the application in the project's class loader, the thread context class loader when this
+     * is called. Development mode replaces it with the reloading development runtime.
+     *
+     * @param root The project directory
+     * @param layout The project layout
+     * @param model The project model, null for a packaged or external application without one
+     * @param applicationArgs The application's arguments
+     * @return Whether the application started and the launcher must block until interrupted
+     * @throws Exception if the application fails to start
+     */
+    protected boolean launch(Path root, ResolvedProjectLayout layout, PyprojectModel model, ApplicationArgs applicationArgs) throws Exception {
+        DevelopmentRuntime development = model == null || ExternalProjectLayout.isExternal(root) ? null : createDevelopmentRuntime();
+        if (development == null) {
+            return startApplication(layout, applicationArgs);
+        }
+        // every generation starts as the run command starts the application, with its progress and the Test
+        // Resources log, in the generation's loader, the thread context loader then
+        development.start(root, layout, model, applicationArgs.appArgs(), () -> startApplication(layout, applicationArgs));
+        return true;
+    }
+
+    /**
+     * The reloading development runtime, when the CLI asked for it. The native {@code pyronaut-dev} image, which
+     * holds the runtime, overrides this to create it directly; the JVM launcher loads it by name.
+     *
+     * @return The runtime, null when not asked for
+     */
+    protected DevelopmentRuntime createDevelopmentRuntime() {
+        return developmentRuntime();
+    }
+
+    /**
+     * Whether the CLI asked for the reloading development runtime, {@code -Dpyronaut.dev.reload=true}.
+     *
+     * @return True when dev mode reloads in process
+     */
+    protected static boolean isDevelopmentRuntimeRequested() {
+        return Boolean.getBoolean(DEV_RELOAD_PROPERTY);
+    }
+
+    /**
+     * The reloading development runtime, when the CLI asked for it on the JVM toolchain. It lives in
+     * {@code pyronaut-dev}, whose jar the CLI adds to the classpath then, and is loaded by name, so that
+     * neither this production launcher nor its native image depends on it or on {@code micronaut-dev}.
+     *
+     * @return The runtime, null when not asked for
+     */
+    static DevelopmentRuntime developmentRuntime() {
+        if (!Boolean.getBoolean(DEV_RELOAD_PROPERTY) || System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+            return null;
+        }
+        ClassLoader loader = PyronautRunMain.class.getClassLoader();
+        if (!io.micronaut.core.reflect.ClassUtils.isPresent(DEV_RUNTIME_MAIN, loader) || !io.micronaut.core.reflect.ClassUtils.isPresent(DEV_RELOAD_CLASS, loader)) {
+            throw new IllegalStateException("Reloading in dev mode needs micronaut-dev (Micronaut 5.3 or later) on the development runtime classpath and pyronaut-dev beside it. "
+                + "Set tool.pyronaut.dev.reload = \"process\" to restart the process for every change instead.");
+        }
+        try {
+            return (DevelopmentRuntime) Class.forName(DEV_RELOAD_CLASS, true, loader).getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot create the development runtime: " + e.getMessage(), e);
+        }
+    }
+
     protected void configureEnv(Map<String, String> env) {
 
     }
 
     protected void resolveDefaultConfiguration(Path root, Path configDir) {
+    }
+
+    /**
+     * The routes that expose the generated OpenAPI YAML, Swagger UI and ReDoc
+     * views in the {@code dev} environment, as they are for direct sources.
+     * {@code pyronaut dev} launches this runner for projects that use the JVM
+     * toolchain, so the defaults cannot live in the dev launcher alone.
+     *
+     * <p>The routes are applied as the lowest-priority property source of the
+     * application context rather than as system properties, so any
+     * configuration the application supplies, in any file, format or
+     * environment-specific variant, overrides them key by key.
+     *
+     * @param environments the environments the application was explicitly started in, comma-separated
+     * @return the default properties, empty outside the {@code dev} environment
+     */
+    static Map<String, Object> developmentOpenApiDefaults(String environments) {
+        boolean development = Arrays.stream(environments.split(","))
+                .map(String::trim)
+                .anyMatch("dev"::equalsIgnoreCase);
+        if (!development) {
+            return Map.of();
+        }
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put(OPENAPI_SWAGGER_PATHS, List.of("classpath:META-INF/swagger"));
+        defaults.put(OPENAPI_SWAGGER_MAPPING, "/swagger/**");
+        defaults.put(OPENAPI_SWAGGER_UI_PATHS, List.of("classpath:META-INF/swagger/views/swagger-ui"));
+        defaults.put(OPENAPI_SWAGGER_UI_MAPPING, "/swagger-ui/**");
+        defaults.put(OPENAPI_REDOC_PATHS, List.of("classpath:META-INF/swagger/views/redoc"));
+        defaults.put(OPENAPI_REDOC_MAPPING, "/redoc/**");
+        return Collections.unmodifiableMap(defaults);
+    }
+
+    /**
+     * The environments an application is explicitly started in, as Micronaut collects them from the
+     * {@code micronaut.environments} system property and the {@code MICRONAUT_ENVIRONMENTS} environment
+     * variable. Micronaut never deduces the {@code dev} environment, so these are the only places it
+     * can come from for a launched application.
+     *
+     * @param property the value of the {@code micronaut.environments} system property, or null
+     * @param variable the value of the {@code MICRONAUT_ENVIRONMENTS} environment variable, or null
+     * @return the environment names, comma-separated
+     */
+    static String explicitEnvironments(String property, String variable) {
+        return Stream.of(property, variable)
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(","));
+    }
+
+    /**
+     * Add the launcher's default properties to an application context as its
+     * lowest-priority property source.
+     *
+     * @param builder the application context builder
+     * @param defaultProperties the default properties
+     */
+    static void applyDefaultProperties(ApplicationContextBuilder builder, Map<String, Object> defaultProperties) {
+        if (!defaultProperties.isEmpty()) {
+            builder.propertySources(PropertySource.of(
+                DEFAULT_PROPERTIES_SOURCE_NAME,
+                defaultProperties,
+                DEFAULT_PROPERTIES_SOURCE_ORDER
+            ));
+        }
     }
 
     static void enableContextClassLoaderIntrospections() {
@@ -319,16 +479,29 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
+    /**
+     * Create the application builder from the launcher's arguments, banner
+     * setting, and default properties.
+     *
+     * @param applicationArgs the application arguments
+     * @return the application builder
+     */
+    static Micronaut buildMicronaut(ApplicationArgs applicationArgs) {
+        Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
+        micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
+        // The stack here is the launcher's, not the application's, so the package deduced from it would be picocli's
+        micronaut.deducePackage(false);
+        applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
+        return micronaut;
+    }
+
     private static boolean startMicronautApplication(ApplicationArgs applicationArgs) {
         application(applicationArgs).start();
         return true;
     }
 
     static Micronaut application(ApplicationArgs applicationArgs) {
-        Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
-        micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
-        // The stack here is the launcher's, not the application's, so the package deduced from it would be picocli's
-        micronaut.deducePackage(false);
+        Micronaut micronaut = buildMicronaut(applicationArgs);
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         if (contextClassLoader != null) {
             micronaut.classLoader(contextClassLoader);
@@ -471,6 +644,23 @@ public class PyronautRunMain implements Callable<Integer> {
     }
 
     @FunctionalInterface
+    /**
+     * Runs the application in the reloading development runtime.
+     */
+    public interface DevelopmentRuntime {
+        /**
+         * Starts the application, returning once its first generation started.
+         *
+         * @param root The project directory
+         * @param layout The layout the run command resolved
+         * @param model The project model
+         * @param appArgs The application's arguments
+         * @param launcher Starts the application in a generation, its loader the thread context loader
+         * @throws Exception if the application does not start
+         */
+        void start(Path root, ResolvedProjectLayout layout, PyprojectModel model, List<String> appArgs, Callable<Boolean> launcher) throws Exception;
+    }
+
     interface ContextBootstrapper {
         void bootstrap(ClassLoader classLoader) throws Exception;
     }
@@ -480,7 +670,26 @@ public class PyronautRunMain implements Callable<Integer> {
         boolean start(Path resolvedClassesDir, ApplicationArgs args) throws Exception;
     }
 
-    record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+    /**
+     * The arguments an application is started with.
+     *
+     * @param bannerEnabled Whether the banner is shown
+     * @param appArgs The command line arguments
+     * @param verbose Whether verbose logging was requested
+     * @param defaultProperties Properties the application starts with at the lowest priority
+     */
+    public record ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose, Map<String, Object> defaultProperties) {
+
+        /**
+         * The arguments an application is started with, without default properties.
+         *
+         * @param bannerEnabled Whether the banner is shown
+         * @param appArgs The command line arguments
+         * @param verbose Whether verbose logging was requested
+         */
+        public ApplicationArgs(Boolean bannerEnabled, List<String> appArgs, boolean verbose) {
+            this(bannerEnabled, appArgs, verbose, Map.of());
+        }
     }
 
     @FunctionalInterface

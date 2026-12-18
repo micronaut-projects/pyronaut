@@ -16,8 +16,13 @@ dependencies {
     implementation(mnPicocli.picocli)
     implementation(mn.micronaut.context.python)
     implementation(mn.micronaut.inject.python)
+    // the curated modules (from pyronaut import http, ...) the compiled Python sources may import
+    implementation(project(":micronaut-pyronaut-imports"))
 
     implementation(project(":micronaut-pyronaut-logback"))
+    // the static compilation report page, rendered from the compiler's JSON decisions
+    implementation(project(":micronaut-pyronaut-report"))
+    implementation(mn.micronaut.jackson.core)
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)

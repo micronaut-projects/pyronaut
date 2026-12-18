@@ -1,5 +1,6 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
 import io.micronaut.pyronaut.gradle.PyronautGraalVmDevBuilds
+import io.micronaut.pyronaut.gradle.PyronautTestHome
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.nio.file.Files
@@ -32,7 +33,7 @@ def nativeImageJdkVersion = graalVmDevTag.map { tag ->
     def matcher = tag.trim() =~ /(\d+)/
     matcher.find() ? matcher.group(1) : buildJdkVersion.get()
 }.orElse(buildJdkVersion)
-def pyenvVersion = providers.gradleProperty("pyronautPyenvVersion").orElse("graalpy3.13-25.4.4")
+def pyenvVersion = providers.gradleProperty("pyronautPyenvVersion").orElse("graalpy3.13-25.6.5")
 def pyenvExecutable = providers.provider {
     def configured = new File(PyenvVersions.root(), "bin/pyenv")
     if (configured.isFile() && configured.canExecute()) {
@@ -44,7 +45,9 @@ def pyenvExecutable = providers.provider {
     pathEntry?.absolutePath ?: ""
 }
 def usesPyenv = pyenvExecutable.map { !it.isEmpty() }
-def pythonCommand = pyenvExecutable.map { it ? [it, "exec", "python"] : ["python3"] }
+def pythonCommand = pyenvExecutable.map {
+    it ? [it, "exec", "python"] : [org.gradle.internal.os.OperatingSystem.current().isWindows() ? "python" : "python3"]
+}
 def requiredGradleProperty = { String name ->
     providers.gradleProperty(name).orElse(providers.provider {
         throw new GradleException("Missing Gradle property '${name}'")
@@ -61,7 +64,7 @@ def effectiveMavenLocalRepositoryDir = providers.provider {
 }
 def sdkMavenLocalRepositoryDir = providers.gradleProperty("pyronaut.sdk.mavenLocalRepository")
     .map { file(it) }
-    .orElse(providers.provider { new File(System.getProperty("user.home"), ".m2/repository") })
+    .orElse(effectiveMavenLocalRepositoryDir)
 
 def delegatedCliProjects = [
     [path: ":micronaut-pyronaut-install", command: "pyronaut-install"],
@@ -89,6 +92,7 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-dev",
     ":micronaut-pyronaut-direct-source",
+    ":micronaut-pyronaut-imports",
     ":micronaut-pyronaut-install",
     ":micronaut-pyronaut-jar-build",
     ":micronaut-pyronaut-logback",
@@ -96,6 +100,7 @@ def wheelMavenProjectPaths = [
     ":micronaut-pyronaut-native-build",
     ":micronaut-pyronaut-processor",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
     ":micronaut-pyronaut-run",
     ":micronaut-pyronaut-run-python",
@@ -137,9 +142,25 @@ def graalVmJavaVersionForTag = { String tag ->
     matcher.find() ? matcher.group(1) : "25"
 }
 
-tasks.register("prepareSdkMavenLocalEnvironment") {
+// A core snapshot is built from the checkout settings.gradle.kts includes. The applications the SDK runs resolve
+// core from Maven local, so the published core projects of that build are published there too: every project of
+// the checkout but its test suites, benchmarks and test helpers.
+def micronautCoreCheckout = gradle.ext.has("pyronaut.micronaut.core.checkout") ? gradle.ext.get("pyronaut.micronaut.core.checkout") as File : null
+def micronautCorePublishedProjects = micronautCoreCheckout == null ? [] : (new File(micronautCoreCheckout, "settings.gradle").text =~ /(?m)^include\s+['"]([^'"]+)['"]/)
+    .collect { it[1] }
+    .findAll { !(it ==~ /test-suite.*|benchmarks|.*-helper\d*|.*test-utils/) }
+tasks.register("publishMicronautCoreToMavenLocal") {
     group = "build setup"
-    description = "Publishes local Pyronaut artifacts to the Maven local repository used by demo applications."
+    description = "Publishes the Micronaut core build included from source to the Maven local repository."
+    dependsOn(micronautCorePublishedProjects.collect {
+        gradle.includedBuild("micronaut-core").task(":micronaut-${it}:publishToMavenLocal")
+    })
+}
+
+tasks.register("prepareSdkMavenLocalEnvironment") {
+    dependsOn("publishMicronautCoreToMavenLocal")
+    group = "build setup"
+    description = "Publishes local Pyronaut artifacts to Maven local for the installed SDK and demo applications: ~/.m2/repository, -Dmaven.repo.local when set, and a copy in -Ppyronaut.sdk.mavenLocalRepository when set."
     dependsOn({
         rootProject.subprojects
             .collect { it.tasks.findByName("publishToMavenLocal") }
@@ -169,6 +190,14 @@ tasks.register("prepareSdkMavenLocalEnvironment") {
                     }
                 }
             }
+            if (micronautCoreCheckout != null) {
+                copy {
+                    from(new File(sourceRepository, "io/micronaut")) {
+                        include("micronaut-*/${micronautCoreVersion.get()}/**")
+                    }
+                    into(new File(targetRepository, "io/micronaut"))
+                }
+            }
         }
 
         // A previous resolver download can leave a remote provenance marker
@@ -181,6 +210,15 @@ tasks.register("prepareSdkMavenLocalEnvironment") {
                 include("**/_remote.repositories")
             }.files
                 .findAll { it.parentFile.name == project.version.toString() }
+                .each { it.delete() }
+        }
+        // The same holds for the core snapshot built from source, which Central snapshots publishes too
+        def micronautGroupDirectory = new File(targetRepository, "io/micronaut")
+        if (micronautCoreCheckout != null && micronautGroupDirectory.isDirectory()) {
+            micronautGroupDirectory.listFiles()
+                .findAll { it.name.startsWith("micronaut-") }
+                .collect { new File(it, "${micronautCoreVersion.get()}/_remote.repositories") }
+                .findAll { it.isFile() }
                 .each { it.delete() }
         }
 
@@ -270,6 +308,7 @@ tasks.register("prepareWheelSources", Sync) {
         def installerClasspathEntries = (new File(toolsRoot, "pyronaut-install/lib").listFiles() ?: [])
             .findAll { it.isFile() && (it.name.endsWith(".jar") || it.name.endsWith(".pom")) }
             .collect { it.name } as Set
+        def bundledToolArtifacts = [] as Set
         def originProjects = delegatedCliProjects.collectEntries { cliProject ->
             def command = cliProject.command
             [(command): cliProject.path]
@@ -330,8 +369,11 @@ tasks.register("prepareWheelSources", Sync) {
                             )
                         }
                         def artifact = matches.first()
-                        def component = artifact.id.componentIdentifier
-                        if (component instanceof ProjectComponentIdentifier || artifact.moduleVersion.id.group == projectGroup) {
+                        // Pyronaut's own modules, and the projects of a Micronaut core build included from source:
+                        // that core is a snapshot Maven may resolve to a different build than the installer bundles
+                        if (artifact.moduleVersion.id.group == projectGroup
+                            || artifact.id.componentIdentifier instanceof ProjectComponentIdentifier) {
+                            bundledToolArtifacts.add(fileName)
                             return "bundled\t${fileName}"
                         }
                         def classifier = artifact.classifier ?: ""
@@ -419,7 +461,8 @@ tasks.register("prepareWheelSources", Sync) {
         // build-generated descriptors by pyronaut-install.
         sharedLib.listFiles()?.findAll { it.isFile() }.each { artifact ->
             def repositoryOwnedJar = artifact.name.startsWith("micronaut-pyronaut-") && artifact.name.endsWith(".jar")
-            if (!installerClasspathEntries.contains(artifact.name) && !repositoryOwnedJar) {
+            if (!installerClasspathEntries.contains(artifact.name) && !repositoryOwnedJar
+                && !bundledToolArtifacts.contains(artifact.name)) {
                 artifact.delete()
             }
         }
@@ -474,6 +517,7 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Java",
@@ -701,13 +745,31 @@ tasks.register("testPythonOrchestrator", Exec) {
     }
 }
 
-// The e2e fixtures resolve through ~/.m2. Publishing into it while they resolve
-// leaves half-written SNAPSHOT entries (jar without pom) that Maven Resolver
-// rejects, so run the e2e tasks only after any publishToMavenLocal in the build.
-def mavenLocalPublishingTasks = {
-    rootProject.subprojects
-        .collect { it.tasks.findByName("publishToMavenLocal") }
-        .findAll { it != null }
+// The e2e fixtures resolve through the test home's Maven repository. Publishing into it
+// while they resolve leaves half-written SNAPSHOT entries (jar without pom) that Maven
+// Resolver rejects, so run the e2e tasks only after any publication to it in the build.
+def testHomePublicationTask = ":publishToTestHomeRepository"
+
+// The e2e fixture has its own local repository, and Central snapshots has newer metadata than the file repositories
+// holding a core built from source: seed it from the staged fixture artifacts.
+tasks.register("seedE2eLocalRepository", Copy) {
+    group = "build setup"
+    description = "Seeds the e2e local repository with the Micronaut core and Pyronaut artifacts this build publishes."
+    dependsOn(project(":micronaut-functional-test").tasks.named("publishFixtureArtifactsToMavenLocal"))
+    from(e2eFixtureRepositoryDir.map { it.dir("io/micronaut") }) {
+        include("micronaut-*/${micronautCoreVersion.get()}/**")
+        include("pyronaut/*/${project.version}/**")
+        exclude("**/_remote.repositories")
+    }
+    into(e2eLocalRepositoryDir.map { it.dir("io/micronaut") })
+    outputs.upToDateWhen { false }
+    doLast {
+        // a marker left by an earlier resolution would hide the seeded artifacts
+        fileTree(e2eLocalRepositoryDir.map { it.dir("io/micronaut") }) {
+            include("micronaut-*/${micronautCoreVersion.get()}/_remote.repositories")
+            include("pyronaut/*/${project.version}/_remote.repositories")
+        }.files.each { it.delete() }
+    }
 }
 
 tasks.register("preparePythonOrchestratorE2EFixture", Sync) {
@@ -745,7 +807,12 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
         dependsOn(graalVmProvisionTask)
     }
     dependsOn(tasks.named("preparePythonOrchestratorE2EFixture"))
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
+    if (micronautCoreCheckout != null) {
+        // the applications resolve the core built from source, not the snapshot Central publishes
+        dependsOn(tasks.named("seedE2eLocalRepository"))
+        environment("PYRONAUT_SONATYPE_SNAPSHOTS", "false")
+    }
     dependsOn(project(":micronaut-pyronaut-install").tasks.named("installDist"))
     dependsOn(project(":micronaut-pyronaut-dev").tasks.named("installDist"))
     dependsOn(project(":micronaut-pyronaut-processor").tasks.named("installDist"))
@@ -800,7 +867,7 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
     doFirst {
         environment("PYRONAUT_E2E_FIXTURE_DIR", e2eFixtureDir.get().asFile.absolutePath)
         // Other fixture builds in the same Gradle run cache the same SNAPSHOTs in
-        // ~/.m2 under different repository ids, which Maven Resolver then refuses
+        // the test home's repository under different ids, which Maven Resolver then refuses
         // to serve ("present, but unavailable"). Give the e2e fixture its own.
         environment("PYRONAUT_LOCAL_REPOSITORY", e2eLocalRepositoryDir.get().asFile.absolutePath)
         if (graalVmHomeProvider.present) {
@@ -816,7 +883,7 @@ tasks.register("testPythonOrchestratorE2E", Exec) {
 tasks.register("testPythonOrchestratorExternalE2E", Exec) {
     group = "verification"
     description = "Runs opt-in Maven and Gradle external-build orchestrator e2e checks"
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
 
     if (graalVmProvisionTask != null) {
         dependsOn(graalVmProvisionTask)
@@ -872,7 +939,12 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
         dependsOn(graalVmProvisionTask)
     }
     dependsOn(tasks.named("preparePythonOrchestratorE2EFixture"))
-    mustRunAfter(mavenLocalPublishingTasks)
+    mustRunAfter(testHomePublicationTask)
+    if (micronautCoreCheckout != null) {
+        // the applications resolve the core built from source, not the snapshot Central publishes
+        dependsOn(tasks.named("seedE2eLocalRepository"))
+        environment("PYRONAUT_SONATYPE_SNAPSHOTS", "false")
+    }
     dependsOn(project(":micronaut-pyronaut-install").tasks.named("installDist"))
     dependsOn(project(":micronaut-pyronaut-dev").tasks.named("installDist"))
     dependsOn(project(":micronaut-pyronaut-processor").tasks.named("installDist"))
@@ -927,7 +999,7 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
     doFirst {
         environment("PYRONAUT_E2E_FIXTURE_DIR", e2eFixtureDir.get().asFile.absolutePath)
         // Other fixture builds in the same Gradle run cache the same SNAPSHOTs in
-        // ~/.m2 under different repository ids, which Maven Resolver then refuses
+        // the test home's repository under different ids, which Maven Resolver then refuses
         // to serve ("present, but unavailable"). Give the e2e fixture its own.
         environment("PYRONAUT_LOCAL_REPOSITORY", e2eLocalRepositoryDir.get().asFile.absolutePath)
         Process dockerProcess
@@ -964,6 +1036,19 @@ tasks.register("testPythonOrchestratorE2EFull", Exec) {
             PyronautGraalVmDevBuilds.ensureMacOsGatekeeperDoesNotBlock(file(graalVmHome))
             environment("JAVA_HOME", graalVmHome)
             environment("PATH", graalVmHome + "/bin" + File.pathSeparator + System.getenv("PATH"))
+        }
+    }
+}
+
+// These tests run the Pyronaut CLI and tools, which use the Maven repository and settings under HOME.
+["testPythonOrchestrator", "testPythonOrchestratorE2E", "testPythonOrchestratorExternalE2E", "testPythonOrchestratorE2EFull"].each { name ->
+    tasks.named(name) {
+        PyronautTestHome.unsetOverridesOfHome(environment)
+        environment(PyronautTestHome.environment(project))
+        finalizedBy(":checkMavenLocalUntouched")
+        doFirst { task ->
+            PyronautTestHome.warnIfUnsupportedPlatform(task.logger)
+            PyronautTestHome.directory(project).mkdirs()
         }
     }
 }

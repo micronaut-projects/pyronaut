@@ -121,15 +121,19 @@ public final class PyprojectModelReader {
                 readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_PYTHON_BYTECODE_ENABLED),
                 readString(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_NATIVE_BASE),
                 resolveBuildMetadata(parsed),
-                resolveBuildDocker(parsed)
+                resolveBuildDocker(parsed),
+                readStringList(parsed, PyprojectConfigSpec.PYRONAUT_BUILD_NATIVE_IMAGE_ARGS)
             ),
             new PyprojectModel.Processor(
                 resolveProcessorMode(parsed),
                 readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_INCREMENTAL),
                 readEnum(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_PYTHON_INCREMENTAL_MODE),
-                readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_DAEMON)
+                readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_DAEMON),
+                new PyprojectModel.TypeCheck(readEnum(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_TYPE_CHECK_MODE)),
+                resolveStaticCompilation(parsed)
             ),
-            new PyprojectModel.Test(resolveTestMode(parsed), resolveTestEngine(parsed), readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_TEST_VERBOSE)),
+            new PyprojectModel.Test(resolveTestMode(parsed), resolveTestEngine(parsed), readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_TEST_VERBOSE),
+                readEnum(parsed, PyprojectConfigSpec.PYRONAUT_TEST_CONTINUOUS), readString(parsed, PyprojectConfigSpec.PYRONAUT_TEST_REPORT_PATH)),
             sources,
             resolveToolchain(parsed),
             resolveIdeStubs(parsed),
@@ -305,6 +309,16 @@ public final class PyprojectModelReader {
             readInteger(parsed, PyprojectConfigSpec.PYRONAUT_TOOLCHAIN_JAVA_VERSION),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_TOOLCHAIN_RELEASE_TAG),
             readString(parsed, PyprojectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL)
+        );
+    }
+
+    private static PyprojectModel.StaticCompilation resolveStaticCompilation(JsonNode parsed) {
+        String report = readString(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT);
+        Boolean strict = readBoolean(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT);
+        return new PyprojectModel.StaticCompilation(
+            readEnum(parsed, PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_MODE),
+            report == null || report.isBlank() ? (String) PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_REPORT.defaultValue() : report,
+            strict == null ? (Boolean) PyprojectConfigSpec.PYRONAUT_PROCESSOR_STATIC_COMPILATION_STRICT.defaultValue() : strict
         );
     }
 

@@ -71,6 +71,60 @@ final class NativeClasspathInstallerTest {
     }
 
     @Test
+    void usesTheWheelBundledCoreInsteadOfTheRepositorySnapshot(@TempDir Path tempDir) throws Exception {
+        // The repository serves another build of the core snapshot the wheel bundles for its tools.
+        Path repository = tempDir.resolve("repository");
+        writeArtifact(repository, "io.micronaut", "micronaut-inject", "5.3.0-SNAPSHOT", "jar", "", "repository build");
+        Path library = writeArtifact(repository, "com.example", "library", "1.0", "jar", "", "library");
+        Path tools = tempDir.resolve("tools");
+        Files.createDirectories(tools.resolve("pyronaut-run/bin"));
+        Files.writeString(tools.resolve("tool-runtime.properties"), "sdk.version=1.0\n");
+        Files.writeString(tools.resolve("pyronaut-run/bin/pyronaut-tool-classpath.tsv"),
+            "bundled\tmicronaut-inject-5.3.0-SNAPSHOT.jar\n");
+        Path wheelCore = Files.createDirectories(tools.resolve("shared/lib")).resolve("micronaut-inject-5.3.0-SNAPSHOT.jar");
+        Files.writeString(wheelCore, "wheel build");
+        Path descriptors = Files.createDirectories(tempDir.resolve("descriptors"));
+        for (String image : NativeClasspathInstaller.IMAGE_NAMES) {
+            Files.write(descriptors.resolve(image + ".tsv"), List.of(
+                descriptor("io.micronaut", "micronaut-inject", "5.3.0-SNAPSHOT", "jar", "", "micronaut-inject-5.3.0-SNAPSHOT.jar"),
+                descriptor("com.example", "library", "1.0", "jar", "", "library-1.0.jar")
+            ));
+        }
+
+        Path localRepository = tempDir.resolve("local");
+        new NativeClasspathInstaller(new MavenClasspathResolver(), ToolClasspathInstaller.packagedBundledArtifacts(tools)).install(
+            ToolClasspathInstaller.defaultModel(List.of(repository.toUri().toString())),
+            descriptors, localRepository, false, false, null
+        );
+
+        Path resolvedLibrary = localRepository.resolve("com/example/library/1.0/library-1.0.jar");
+        assertEquals(Files.readString(library), Files.readString(resolvedLibrary));
+        for (String image : NativeClasspathInstaller.IMAGE_NAMES) {
+            List<String> classpath = Files.readAllLines(descriptors.resolve("resolved").resolve(image + ".txt"));
+            assertEquals(List.of(wheelCore.toAbsolutePath().normalize().toString(),
+                resolvedLibrary.toAbsolutePath().normalize().toString()), classpath);
+            assertEquals(-1L, Files.mismatch(wheelCore, Path.of(classpath.get(0))));
+        }
+        assertTrue(Files.notExists(localRepository.resolve("io/micronaut/micronaut-inject")));
+    }
+
+    @Test
+    void rejectsAMissingBundledArtifact(@TempDir Path tempDir) throws Exception {
+        Path descriptors = Files.createDirectories(tempDir.resolve("descriptors"));
+        for (String image : NativeClasspathInstaller.IMAGE_NAMES) {
+            Files.writeString(descriptors.resolve(image + ".tsv"), descriptor(
+                "io.micronaut", "micronaut-inject", "5.3.0-SNAPSHOT", "jar", "", "micronaut-inject-5.3.0-SNAPSHOT.jar"
+            ) + "\n");
+        }
+        Path missing = tempDir.resolve("tools/shared/lib/micronaut-inject-5.3.0-SNAPSHOT.jar");
+
+        IOException failure = assertThrows(IOException.class, () -> new NativeClasspathInstaller(
+            new MavenClasspathResolver(), Map.of("micronaut-inject-5.3.0-SNAPSHOT.jar", missing)
+        ).install(ToolClasspathInstaller.defaultModel(List.of()), descriptors, tempDir.resolve("local"), true, false, null));
+        assertTrue(failure.getMessage().contains("Missing bundled native launcher artifact"), failure.getMessage());
+    }
+
+    @Test
     void rejectsUnrelatedSnapshotFilenamesAndUnsafeClassifiers(@TempDir Path tempDir) throws Exception {
         Path descriptors = Files.createDirectories(tempDir.resolve("descriptors"));
         for (String[] entry : List.of(

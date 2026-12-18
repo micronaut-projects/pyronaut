@@ -7,6 +7,8 @@ gettingStarted:
   project: Create a Pyronaut Project
   fastApiTutorial: The FastAPI Tutorial
 how: How Pyronaut Works
+facades: Pyronaut Facades
+annotationDefaults: Applying Annotations to Parameters and Attributes
 concepts:
   title: Micronaut Concepts for Python Developers
   dependencyInjection: Dependency Injection
@@ -23,6 +25,7 @@ concepts:
 projectStructure:
   title: Pyronaut Project Layout and Generated State
 usingPackagesJavaLibraries: Using Python Packages and Java Libraries
+pythonCompatibility: What Works Inside an Application
 configuration:
   title: Configure a Pyronaut Project
   pyproject: Configuring pyproject.toml
@@ -41,6 +44,7 @@ packaging:
   title: Packaging and Deployment
 logging:
   title: Python Logging with Logback
+debugging: Debugging Python Code
 testing:
   title: Testing
   micronautTest: Using MicronautTest

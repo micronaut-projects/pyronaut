@@ -7,13 +7,25 @@ events back to Java code via the PytestTestListener interface.
 
 import pytest
 from typing import Optional, Any
+import _imp
+import importlib.machinery
+import importlib.util
+import marshal
 import os
 import sys
 import traceback
 import java
 from typing import get_origin, get_args
 
+try:
+    from _pytest.outcomes import OutcomeException as _OutcomeException
+except ImportError:  # pragma: no cover - every supported pytest has it
+    _OutcomeException = ()
+
 PytestFunctionInvoker = java.type("io.micronaut.test.pytest.execution.PytestFunctionInvoker")
+ServerErrorCapture = java.type("io.micronaut.test.pytest.execution.ServerErrorCapture")
+
+_SERVER_ERRORS_TITLE = "Server-side exceptions logged during the test"
 
 _INTERNAL_TRACE_MARKERS = (
     "com.oracle.truffle.",
@@ -53,7 +65,7 @@ def _foreign_exception_failure(outcome):
     if message is not None:
         return message
     name = getattr(getattr(exc, '__class__', type(exc)), '__name__', '')
-    text = f"{exc}"
+    text = _safe_str(exc)
     if name == 'TypeError' and 'ForeignException' in text:
         return f"Java exception raised during pytest execution: {text}"
     return None
@@ -65,7 +77,7 @@ def _foreign_exception_message(exc):
     name = getattr(getattr(exc, '__class__', type(exc)), '__name__', '')
     module = getattr(getattr(exc, '__class__', type(exc)), '__module__', '')
     if name == 'ForeignException' or 'Foreign' in name or module == 'polyglot':
-        message = f"{exc}"
+        message = _safe_str(exc)
         return message if message else "Java exception raised during pytest execution"
     return None
 
@@ -133,6 +145,204 @@ def _format_call_failure(result) -> str:
     return _compact_assertion_failure(result)
 
 
+def _python_error(result):
+    """The exception Python code raised in a test body called through the Java boundary, or None
+    when the failure is a Java one, which keeps its Java rendering."""
+    error = getattr(result, "pythonError", None)
+    if not isinstance(error, BaseException):
+        return None
+    if type(error).__name__ == "ForeignException":
+        return None
+    return error
+
+
+def _is_pytest_outcome(exc) -> bool:
+    """Whether ``exc`` is one of pytest's outcomes (``pytest.fail``, ``pytest.skip``, ``pytest.exit``),
+    whose message is the whole report."""
+    return isinstance(exc, _OutcomeException)
+
+
+def _crash_statement(entry) -> Optional[str]:
+    """The source of the statement that raised, when it is an ``assert``."""
+    try:
+        statement = str(entry.statement).strip()
+    except Exception:
+        return None
+    return statement if statement.startswith("assert") else None
+
+
+def _safe_str(exc) -> str:
+    """``str(exc)``, or pytest's placeholder when the exception's ``__str__`` raises."""
+    try:
+        return f"{exc}"
+    except Exception as error:
+        try:
+            reason = f"{type(error).__name__}"
+        except Exception:
+            reason = "exception"
+        return f"<unprintable {type(exc).__name__} object ({reason} raised in __str__)>"
+
+
+def _python_frames(item, excinfo):
+    """The frames of the traceback of ``excinfo``, outermost first, as (module, function, path, line)."""
+    try:
+        traceback = item._traceback_filter(excinfo)
+    except Exception:
+        traceback = excinfo.traceback
+    # A test module that declares beans is imported from the application VFS before pytest
+    # collects its on-disk copy, so its frames name the VFS file: report the collected file.
+    test_module = getattr(getattr(item, "module", None), "__name__", None)
+    test_path = getattr(item, "path", None)
+    frames = []
+    for entry in traceback:
+        try:
+            frame_globals = entry.frame.f_globals
+            module = frame_globals.get("__name__") if hasattr(frame_globals, "get") else None
+            path = test_path if test_path is not None and module is not None and module == test_module else entry.path
+            frames.append((module, entry.name, _display_path(path), entry.lineno + 1))
+        except Exception:
+            continue
+    return traceback, frames
+
+
+def _exception_message(excinfo, traceback) -> str:
+    """The failure as pytest's short summary gives it, with the failing ``assert`` when it says nothing."""
+    exc = excinfo.value
+    detail = _safe_str(exc)
+    try:
+        message = excinfo.exconly(tryshort=True)
+    except Exception:
+        message = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    if isinstance(exc, AssertionError) and len(traceback) > 0:
+        crash = traceback[-1]
+        if _is_rewritten(crash):
+            if detail.startswith("assert "):
+                # The explanation pytest's assertion rewriting gives, with its diff
+                message = detail
+        else:
+            # Without rewriting the exception says nothing: name the assertion that failed, then its message
+            statement = _crash_statement(crash)
+            if statement:
+                message = f"{statement}\n{type(exc).__name__}: {detail}" if detail else statement
+    return message
+
+
+def _group_members(exc):
+    """The exceptions an exception group holds, such as the errors of several failing fixture finalizers."""
+    members = getattr(exc, "exceptions", None)
+    if not isinstance(exc, BaseException) or not isinstance(members, (tuple, list)):
+        return None
+    if not all(isinstance(member, BaseException) for member in members):
+        return None
+    return list(members)
+
+
+def _group_failure(item, exc, members):
+    """The summary of an exception group, then each member's message and location.
+
+    Returns the message and the frames of the first member that has any, or None.
+    """
+    summary = _safe_str(exc)
+    sections = [f"{type(exc).__name__}: {summary}" if summary else type(exc).__name__]
+    first_frames = None
+    for index, member in enumerate(members, start=1):
+        member_message, member_frames, nested = _group_member_failure(item, member)
+        location = ""
+        if member_frames and not nested:
+            location = f"\n  at {member_frames[-1][2]}:{member_frames[-1][3]} in {member_frames[-1][1]}"
+        sections.append(f"[{index}] {member_message}{location}")
+        if first_frames is None and member_frames:
+            first_frames = member_frames
+    return "\n\n".join(sections), first_frames
+
+
+def _raised_frames(item, exc):
+    """The frames of the traceback of an exception that was raised, or [] for one that never was."""
+    if getattr(exc, "__traceback__", None) is None:
+        return []
+    try:
+        return _python_frames(item, pytest.ExceptionInfo.from_exception(exc))[1]
+    except Exception:
+        return []
+
+
+def _group_member_failure(item, member):
+    """The message and frames of one member of an exception group, and whether it is a group itself.
+
+    A nested group lists its own members, indented, whether or not it was raised. A member
+    constructed inside the group was never raised, so it has no traceback: it is reported with its
+    type and message alone. A pytest outcome, such as ``pytest.fail()`` in a finalizer, keeps its
+    own message and location.
+    """
+    nested_members = _group_members(member)
+    if nested_members:
+        message, frames = _group_failure(item, member, nested_members)
+        lines = message.split("\n")
+        # A group that was raised, such as by a fixture finalizer, names where it was raised
+        own_frames = _raised_frames(item, member)
+        if own_frames:
+            lines.insert(1, f"at {own_frames[-1][2]}:{own_frames[-1][3]} in {own_frames[-1][1]}")
+        indented = "\n".join(f"    {line}" if line else line for line in lines)
+        return indented.lstrip(), frames or own_frames, True
+    plain = f"{type(member).__name__}: {_safe_str(member)}" if _safe_str(member) else type(member).__name__
+    if getattr(member, "__traceback__", None) is None:
+        return plain, [], False
+    try:
+        member_info = pytest.ExceptionInfo.from_exception(member)
+    except Exception:
+        return plain, [], False
+    if _is_pytest_outcome(member):
+        _, frames = _python_frames(item, member_info)
+        try:
+            message = member_info.exconly(tryshort=True)
+        except Exception:
+            message = plain
+        return message, frames, False
+    failure = _python_failure(item, member_info)
+    return (*failure, False) if failure is not None else (plain, [], False)
+
+
+def _python_failure(item, excinfo):
+    """The message and the traceback frames of an exception Python code raised during a test phase.
+
+    The message is the one pytest shows in its short summary: a rewritten assertion's explanation
+    and diff. Without assertion rewriting a bare ``AssertionError`` says nothing, so the failing
+    ``assert`` statement stands in for it. An exception group, such as the errors of several
+    failing fixture finalizers, lists each member's message and location, and its frames are those
+    of the first member. Returns None for pytest's own outcomes.
+    """
+    exc = getattr(excinfo, "value", None)
+    if exc is None or _is_pytest_outcome(exc):
+        return None
+    members = _group_members(exc)
+    if members:
+        message, first_frames = _group_failure(item, exc, members)
+        if first_frames is None:
+            _, first_frames = _python_frames(item, excinfo)
+        return _filter_internal_traceback_frames(message), first_frames
+    traceback, frames = _python_frames(item, excinfo)
+    message = _exception_message(excinfo, traceback)
+    # A message that quotes a Java exception keeps only its frames outside the runtime
+    return _filter_internal_traceback_frames(message), frames
+
+
+def _is_rewritten(entry) -> bool:
+    """Whether pytest rewrote the assertions of the module the traceback entry runs in."""
+    try:
+        return "@pytest_ar" in entry.frame.f_globals
+    except Exception:
+        return False
+
+
+def _display_path(path) -> str:
+    text = f"{path}"
+    try:
+        relative = os.path.relpath(text)
+    except ValueError:
+        return text
+    return text if relative.startswith("..") else relative
+
+
 def _rootless_module_name(path) -> Optional[str]:
     """Return the name pytest's prepend import mode gives a test module."""
     if path.suffix != ".py" or path.name == "__init__.py":
@@ -180,14 +390,126 @@ def _is_preloaded_copy(path) -> bool:
     return disk_source is not None and disk_source == _read_bytes(module_file)
 
 
+# The application VFS's Python source root, by default the one this module is served from (src/pyronaut/test/)
+_VFS_SOURCE_ROOT: Optional[str] = None
+
+
+def _vfs_source_root() -> Optional[str]:
+    if _VFS_SOURCE_ROOT is not None:
+        return _VFS_SOURCE_ROOT
+    module_file = globals().get("__file__")
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(module_file)))) if module_file else None
+
+
+class _CompiledTestModuleLoader(importlib.machinery.SourceFileLoader):
+    """Loads a test module from its file with the code the Micronaut compiler produced for it."""
+
+    def __init__(self, fullname, path, code):
+        super().__init__(fullname, path)
+        self._code = code
+
+    def get_code(self, fullname):
+        try:
+            _imp._fix_co_filename(self._code, self.path)
+        except Exception:
+            pass
+        return self._code
+
+
+def _compiled_code(source_path):
+    """The code in the bytecode cache of a source file, or None."""
+    try:
+        with open(importlib.util.cache_from_source(source_path), "rb") as cached:
+            data = cached.read()
+        if data[:4] != importlib.util.MAGIC_NUMBER:
+            return None
+        return marshal.loads(memoryview(data)[16:])
+    except Exception:
+        return None
+
+
+class _CompiledTestModuleFinder:
+    """
+    Finds a test module, while pytest collects it, in its file with the code
+    the Micronaut compiler produced for it.
+
+    pytest's own import then runs the module, once, and handles what it raises
+    as it handles any test module: a skip skips the module and any other error
+    is the module's collection error.
+    """
+
+    def __init__(self, module_name, path, code):
+        self._module_name = module_name
+        self._path = path
+        self._code = code
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != self._module_name:
+            return None
+        loader = _CompiledTestModuleLoader(fullname, self._path, self._code)
+        return importlib.util.spec_from_file_location(fullname, self._path, loader=loader)
+
+
+def _compiled_test_module_finder(path) -> Optional[_CompiledTestModuleFinder]:
+    """
+    A finder for the test module at ``path`` that gives pytest's import the
+    code the Micronaut compiler produced for its copy in the application VFS,
+    when the copy is identical, or None.
+
+    pytest imports a test file from its source, so under ``--assert=plain`` it
+    would compile its plain asserts. The compiled code also carries pytest's
+    assertion rewriting when the compiler applied it, so a failing ``assert``
+    explains its operands. ``pyronaut test`` collects copies that come with
+    that code; continuous testing collects the test roots themselves. Only a
+    top-level test module is found this way; any other is imported by pytest.
+    """
+    module_name = _rootless_module_name(path)
+    source_root = _vfs_source_root()
+    if not module_name or "." in module_name or module_name in sys.modules or source_root is None:
+        return None
+    compiled_source = os.path.join(source_root, module_name + ".py")
+    try:
+        if os.path.samefile(compiled_source, path):
+            return None
+    except OSError:
+        pass
+    disk_source = _read_bytes(path)
+    if disk_source is None or disk_source != _read_bytes(compiled_source):
+        return None
+    code = _compiled_code(compiled_source)
+    if code is None:
+        return None
+    return _CompiledTestModuleFinder(module_name, str(path), code)
+
+
 class _ExpectedFailure:
     def __init__(self, reason: str):
         self.reason = reason or "Expected failure"
 
 
+class _PythonFailure:
+    """An exception Python code raised in a test phase, as pytest reports it."""
+
+    def __init__(self, message: str, frames):
+        self.message = message
+        self.frames = frames
+
+    def __str__(self):
+        return self.message
+
+
 class _SkippedTest:
     def __init__(self, reason: str):
         self.reason = reason or "Skipped"
+
+
+def _outcome_rank(result) -> int:
+    """Rank a phase outcome: a failure (2) outranks a skip or expected failure (1), which outranks a pass (0)."""
+    if result is None:
+        return 0
+    if isinstance(result, (_ExpectedFailure, _SkippedTest)):
+        return 1
+    return 2
 
 
 def _skip_reason(report) -> str:
@@ -197,6 +519,39 @@ def _skip_reason(report) -> str:
     if longrepr is None:
         return "Skipped"
     return f"{longrepr}"
+
+
+def _report_skipped_in_junit_xml(items, reason):
+    """Adds tests that never ran to pytest's JUnit XML report as skipped, for the given reason.
+
+    pytest leaves the tests the pytest arguments deselect, and those an early stop such as ``-x`` never reaches, out
+    of the report it writes for ``--junitxml``, while the console and the HTML report count them as skipped. Each one
+    is given to the report as a test skipped in its setup, as pytest reports a ``pytest.skip`` there, and its entry is
+    then closed, as a teardown report would.
+    """
+    if not items:
+        return
+    try:
+        from _pytest.junitxml import xml_key
+        from _pytest.reports import TestReport
+    except ImportError:
+        return
+    xml = items[0].config.stash.get(xml_key, None)
+    if xml is None:
+        return
+    for item in items:
+        path, lineno, _ = item.location
+        report = TestReport(
+            nodeid=item.nodeid, location=item.location, keywords={}, outcome="skipped",
+            longrepr=(str(path), (lineno or 0) + 1, reason), when="setup"
+        )
+        xml.pytest_runtest_logreport(report)
+        xml.finalize(report)
+
+
+# the reasons the Java listener gives the tests the pytest arguments leave unrun
+_DESELECTED_REASON = "deselected by the pytest arguments"
+_NOT_RUN_REASON = "not run by pytest with the given arguments"
 
 
 class MicronautPytestPlugin:
@@ -216,6 +571,9 @@ class MicronautPytestPlugin:
         self.test_results = {}  # Store test results by test id
         self.failure_messages = {}  # Store pytest-rendered failure details by test id
         self._failure_reported = set()  # Track tests for which failure block was forwarded
+        self._finishing_items = {}  # Items whose result is published once the teardown report exists
+        self._deselected = False  # Whether the pytest arguments, such as -k, deselected any test
+        self._reported_tests = set()  # The tests pytest reported a phase of
 
     def pytest_sessionstart(self, session):
         """Called when pytest session starts."""
@@ -227,15 +585,36 @@ class MicronautPytestPlugin:
         failure = _foreign_exception_failure(outcome)
         _force_python_failure(outcome, failure)
 
+    @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
-        """Called when pytest session finishes."""
+        """Called when pytest session finishes, before pytest's JUnit XML report is written."""
         # Convert pytest exit status to JUnit TestExecutionResult
-        if exitstatus == pytest.ExitCode.OK:
+        if exitstatus == pytest.ExitCode.OK or (
+            # the pytest arguments deselected every test: not a failed session
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and self._deselected
+        ):
             result = self.listener.successfulResult()
         else:
             result = self.listener.failedResult(f"Pytest session failed with exit code: {exitstatus}")
 
         self.listener.onResult(result)
+        # the Java listener decides, from the session's outcome, which of the tests pytest did not run it skips:
+        # pytest's JUnit XML report skips the same ones
+        skipped_unrun_tests = getattr(self.listener, "skippedUnrunTests", None)
+        if skipped_unrun_tests is not None:
+            skipped = {str(test_id) for test_id in skipped_unrun_tests()}
+            items = getattr(session, "items", None) or []
+            _report_skipped_in_junit_xml([item for item in items if item.nodeid in skipped], _NOT_RUN_REASON)
+
+    def pytest_deselected(self, items):
+        """Called for the tests the pytest arguments, such as ``-k``, deselect."""
+        self._deselected = True
+        _report_skipped_in_junit_xml(items, _DESELECTED_REASON)
+        deselected = getattr(self.listener, "deselected", None)
+        if deselected is None:
+            return
+        for item in items:
+            deselected(item.nodeid)
 
     def pytest_collectstart(self, collector):
         """Called when collection starts for a file."""
@@ -245,9 +624,26 @@ class MicronautPytestPlugin:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_make_collect_report(self, collector):
-        """Collect a test module that is already imported from an identical copy."""
+        """
+        Collect a test module with the code the compiler produced for it, or,
+        when it is already imported from an identical copy, with that module.
+        """
         path = getattr(collector, "path", None)
-        if not isinstance(collector, pytest.Module) or path is None or not _is_preloaded_copy(path):
+        if not isinstance(collector, pytest.Module) or path is None:
+            yield
+            return
+        finder = _compiled_test_module_finder(path)
+        if finder is not None:
+            sys.meta_path.insert(0, finder)
+            try:
+                yield
+            finally:
+                try:
+                    sys.meta_path.remove(finder)
+                except ValueError:
+                    pass
+            return
+        if not _is_preloaded_copy(path):
             yield
             return
         # Reuse the imported module so bean classes and tests share one module
@@ -278,8 +674,25 @@ class MicronautPytestPlugin:
         result = PytestFunctionInvoker.call(lambda: testfunction(**testargs), self._get_test_id(pyfuncitem))
         if getattr(result, "success", False):
             return True
+        python_error = _python_error(result)
+        if python_error is not None:
+            # The Java result holds the exception: dropping it keeps the traceback of the exception
+            # raised here from referring back to it across the Java boundary.
+            result = None
+            # The exception the test raised, with its traceback: pytest reports it as it reports any
+            # failing test, with the failing line, the assertion explanation and the location.
+            raise python_error
         pytest.fail(_format_call_failure(result), pytrace=False)
         return True
+
+    def pytest_collection_finish(self, session):
+        files = vars(sys).setdefault("_pyronaut_collected_test_files", set())
+        files.update(str(item.path) for item in session.items)
+        # every test pytest is to run, after deselection: those it does not run, as when -x stops it, are skipped
+        collected = getattr(self.listener, "collected", None)
+        if collected is not None:
+            for item in session.items:
+                collected(self._get_test_id(item))
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):
@@ -293,6 +706,10 @@ class MicronautPytestPlugin:
         Java lifecycle callbacks run for a test that will not execute.
         """
         test_id = self._get_test_id(item)
+        try:
+            ServerErrorCapture.begin()
+        except Exception:
+            pass
         outcome = yield
         setup_ok = getattr(outcome, 'excinfo', None) is None
         self.listener.beforeTest(test_id, item if setup_ok else None)
@@ -331,6 +748,13 @@ class MicronautPytestPlugin:
         except Exception:
             pass
         yield
+        # an early stop after a failure, such as -x or --maxfail given on the command line or in the pytest
+        # configuration, leaves collected tests unrun: the Java listener skips them, as it does for pytest arguments
+        if session.shouldfail and session.testsfailed:
+            if any(item.nodeid not in self._reported_tests for item in session.items):
+                listener_stopped_early = getattr(self.listener, "stoppedEarly", None)
+                if listener_stopped_early is not None:
+                    listener_stopped_early()
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
@@ -344,8 +768,17 @@ class MicronautPytestPlugin:
         """
         test_id = self._get_test_id(item)
         self._attach_console_output(item, call.when, test_id)
-        yield
-        self._record_call_result(test_id, call)
+        outcome = yield
+        report = outcome.get_result()
+        server_errors = self._attach_server_errors(report)
+        if call.when == "teardown":
+            # Capture stays active until the teardown report is built so a
+            # fixture finalizer's server exception reaches its failure report.
+            try:
+                ServerErrorCapture.end()
+            except Exception:
+                pass
+        self._record_call_result(test_id, call, report, item, server_errors)
 
     def _attach_console_output(self, item, when, test_id):
         for stream, key in (("stdout", "stdout"), ("stderr", "stderr")):
@@ -356,28 +789,90 @@ class MicronautPytestPlugin:
             if text:
                 item.add_report_section(when, key, str(text))
 
-    def _record_call_result(self, test_id, call):
+    def _attach_server_errors(self, report):
+        """Show the exceptions the application logged during a failing test
+        with its failure: an HTTP 500 is rarely enough to tell what went wrong
+        on the server."""
+        if not getattr(report, "failed", False):
+            return
+        try:
+            text = ServerErrorCapture.drain()
+        except Exception:
+            return
+        if not text:
+            return
+        title = _SERVER_ERRORS_TITLE
+        text = str(text)
+        longrepr = getattr(report, "longrepr", None)
+        if hasattr(longrepr, "addsection"):
+            longrepr.addsection(title, text)
+            return text
+        failure = report.longreprtext if longrepr is not None else ""
+        report.longrepr = f"{failure}\n{title}:\n{text}".lstrip("\n")
+        return text
 
-        # Store the test result for later use in teardown
-        if call.excinfo is not None:
-            if call.excinfo.errisinstance(pytest.skip.Exception):
-                # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
-                self.test_results[test_id] = _SkippedTest(f"{call.excinfo.value}")
+    def _record_call_result(self, test_id, call, report, item=None, server_errors=None):
+        """Store the outcome of a test phase for the result published after teardown.
+
+        The outcome is read from the phase report, so it is the one pytest reports: a
+        skip keeps pytest's reason, and an exception pytest's xfail handling turns into
+        an expected failure (in any phase) is not counted as a failure.
+        """
+        was_xfail = getattr(report, "wasxfail", None)
+        if getattr(report, "failed", False):
+            if was_xfail:
+                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
+                result = f"XPASS(strict): {was_xfail}"
+            elif call.excinfo is not None:
+                try:
+                    failure = _python_failure(item, call.excinfo) if item is not None else None
+                except Exception:
+                    # Reporting must never stop the session: fall back to the exception itself
+                    failure = None
+                if failure is not None:
+                    message, frames = failure
+                    if server_errors:
+                        message = f"{message}\n\n{_SERVER_ERRORS_TITLE}:\n{server_errors}"
+                    result = _PythonFailure(message, frames)
+                else:
+                    result = call.excinfo.value
             else:
-                # Test failed
-                self.test_results[test_id] = call.excinfo.value
+                result = getattr(report, "longreprtext", None) or "Test failed"
+        elif getattr(report, "skipped", False):
+            # Skipped (pytest.skip(), @pytest.mark.skip, skipif) is not a failure
+            result = _ExpectedFailure(str(was_xfail)) if was_xfail else _SkippedTest(_skip_reason(report))
         else:
-            # Test passed
-            self.test_results[test_id] = None
+            result = None
+        self._merge_result(test_id, result)
+
+    def _merge_result(self, test_id, result):
+        """Combine a phase outcome with those of the earlier setup, call and teardown phases.
+
+        A failure outranks a skip, which outranks a pass, and the first outcome of a rank
+        is kept: a teardown error turns a passing or skipped test into a failure, while a
+        finalizer that skips never hides an earlier setup or call failure.
+        """
+        if test_id not in self.test_results or _outcome_rank(result) > _outcome_rank(self.test_results[test_id]):
+            self.test_results[test_id] = result
 
     def pytest_runtest_logreport(self, report):
         """Forward captured stdout/stderr and framework-formatted failure details per test phase.
         Also handle -s (capture=no) by emitting wrap-captured buffers if pytest didn't capture.
+
+        The test result is published from the teardown report, so a failing fixture
+        finalizer fails the test exactly as it does in pytest's own reports.
         """
         test_id = getattr(report, "nodeid", None)
         if not test_id:
             return
+        self._reported_tests.add(test_id)
+        try:
+            self._log_phase_report(test_id, report)
+        finally:
+            if getattr(report, "when", None) == "teardown":
+                self._finish_test(test_id)
 
+    def _log_phase_report(self, test_id, report):
         phase = getattr(report, "when", None)
         # Forward captured streams only for the call phase to avoid duplicates
         if phase == "call":
@@ -412,19 +907,6 @@ class MicronautPytestPlugin:
                     self._pending_wrap = None
 
         # On failure, forward framework-formatted details similar to terminal output (once per test)
-        was_xfail = getattr(report, "wasxfail", None)
-        if getattr(report, "skipped", False) and not was_xfail:
-            # Skipped tests (including skips raised during setup) are reported as aborted, not failed
-            self.test_results[test_id] = _SkippedTest(_skip_reason(report))
-            return
-        if phase == "call" and was_xfail:
-            if getattr(report, "skipped", False):
-                self.test_results[test_id] = _ExpectedFailure(str(was_xfail))
-                return
-            if getattr(report, "failed", False):
-                # Strict XPASS is a real failure: preserve it so PendingFeature-style tests fail when fixed.
-                self.test_results[test_id] = f"XPASS(strict): {was_xfail}"
-
         if getattr(report, "failed", False) and test_id not in self._failure_reported:
             self._failure_reported.add(test_id)
             failure_text = getattr(report, "longreprtext", None)
@@ -455,16 +937,30 @@ class MicronautPytestPlugin:
             except Exception:
                 import traceback; traceback.print_exc()
 
+    @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
-        """Called after test teardown."""
+        """Run the Micronaut afterEach callbacks before fixture finalizers stop the context.
+
+        The test result itself is published once the teardown report exists.
+        """
         test_id = self._get_test_id(item)
+        self._finishing_items[test_id] = item
+        self.listener.beforeTeardown(test_id, item)
+
+    def _finish_test(self, test_id):
+        """Publish the test result combining the setup, call and teardown outcomes."""
+        if test_id not in self._finishing_items:
+            return
+        item = self._finishing_items.pop(test_id)
         exception = self.test_results.get(test_id)
 
         if isinstance(exception, (_ExpectedFailure, _SkippedTest)):
             result = self.listener.abortedResult(exception.reason)
+        elif isinstance(exception, _PythonFailure):
+            result = self.listener.failedPythonResult(exception.message, exception.frames)
         elif exception is not None:
             result = self.listener.failedAssertionResult(
-                self.failure_messages.get(test_id) or f"{exception}"
+                self.failure_messages.get(test_id) or _safe_str(exception)
             )
         else:
             result = self.listener.successfulResult()

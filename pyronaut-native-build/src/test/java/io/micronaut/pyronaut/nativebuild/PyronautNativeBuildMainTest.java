@@ -108,6 +108,49 @@ class PyronautNativeBuildMainTest {
     }
 
     @Test
+    void appliesTheProjectsNativeImageArgsBeforeTheCommandLineOnesAndNeverAsItsOwnOptions() throws Exception {
+        // a project Dockerfile runs this builder against the staged pyproject.toml, so it reads the setting itself
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut.build]
+            native-image-args = ["-H:Preserve=package=oracle.jdbc.*", "-Ob", "--native-image-executable=/tmp/configured-native-image", "--output", "configured-output"]
+
+            [tool.pyronaut.build.metadata]
+            enabled = false
+            """);
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            throw new IOException("metadata must not be downloaded");
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute(
+            "--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image", "-O2"
+        );
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        // the configured arguments go to native-image as they are: none of them selects this command's options
+        assertEquals("/tmp/native-image", nativeCommand.getFirst());
+        assertTrue(nativeCommand.contains("--native-image-executable=/tmp/configured-native-image"));
+        assertTrue(nativeCommand.contains("configured-output"));
+        assertFalse(Files.exists(project.resolve("configured-output")));
+        int preserve = nativeCommand.indexOf("-H:Preserve=package=oracle.jdbc.*");
+        int project0b = nativeCommand.indexOf("-Ob");
+        int commandLine = nativeCommand.indexOf("-O2");
+        assertTrue(preserve >= 0 && preserve < project0b, nativeCommand.toString());
+        // the command line comes last, so it can override what the project records
+        assertTrue(project0b < commandLine, nativeCommand.toString());
+    }
+
+    @Test
     void buildsNativeImageWithFixedPyronautRunMainEntryPoint() throws Exception {
         Path project = prepareProject("""
             [project]
@@ -459,7 +502,8 @@ class PyronautNativeBuildMainTest {
         };
         var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
             createRequiredSchemas(extractedRoot);
-            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true);
+            // the real repository marks Netty's entries "override"
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true, true);
             createModuleMetadata(extractedRoot, "org.example", "demo", "1.0.0", Set.of("1.0"), true);
         };
 
@@ -479,7 +523,141 @@ class PyronautNativeBuildMainTest {
     }
 
     @Test
-    void excludesBundledNativeImageConfigWhenBuildingReusableNativeBase() throws Exception {
+    void keepsBundledNativeImageConfigWhenTheMetadataDoesNotOverrideIt() throws Exception {
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["com.oracle.database.jdbc:ojdbc11:23.4.0.24.05"]
+            """);
+        Path driverJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/com/oracle/database/jdbc/ojdbc11/23.4.0.24.05/ojdbc11-23.4.0.24.05.jar"),
+            "META-INF/native-image/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(driverJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the repository's ojdbc11 entry adds to the driver's own configuration, which registers its feature
+            createModuleMetadata(extractedRoot, "com.oracle.database.jdbc", "ojdbc11", "23.26.2.0.0", Set.of("23.26.2.0.0"), true);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.contains("ojdbc11-23.4.0.24.05.jar\\E")),
+            "the driver's bundled configuration is kept: " + nativeCommand);
+        assertTrue(nativeCommand.stream().anyMatch(argument -> argument.startsWith("-H:ConfigurationFileDirectories=")
+                && argument.contains("23.26.2.0.0")),
+            "the repository's metadata still applies: " + nativeCommand);
+    }
+
+    @Test
+    void decidesTheExclusionByTheMetadataOfTheResolvedJarVersion() throws Exception {
+        // declared 1.0.0, resolved 2.0.0: the classpath has the 2.0.0 jar
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["org.example:driver:1.0.0"]
+            """);
+        Path driverJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/org/example/driver/2.0.0/driver-2.0.0.jar"),
+            "META-INF/native-image/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(driverJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the declared version's metadata overrides; the resolved version's adds to the jar's own configuration
+            createModuleMetadata(extractedRoot, "org.example", "driver", "1.0.0", Set.of("1.0.0"), false, true);
+            createModuleMetadata(extractedRoot, "org.example", "driver", "2.0.0", Set.of("2.0.0"), true, false);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.contains("driver-2.0.0.jar\\E")),
+            "the 2.0.0 jar's bundled configuration is kept: " + nativeCommand);
+        assertTrue(nativeCommand.stream().anyMatch(argument -> argument.startsWith("-H:ConfigurationFileDirectories=")
+                && argument.contains("2.0.0")),
+            "the 2.0.0 metadata applies: " + nativeCommand);
+    }
+
+    @Test
+    void keepsTheLauncherJarsConfigurationWhenItsOverridingMetadataIsNotApplied() throws Exception {
+        // the launcher's own netty-handler, a version the application does not declare
+        Path launcherJar = Path.of(Class.forName("io.netty.handler.ssl.SslHandler").getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
+        String launcherVersion = launcherJar.getFileName().toString()
+            .replaceFirst("^netty-handler-", "").replaceFirst("\\.jar$", "");
+        assertTrue(launcherVersion.startsWith("4.2."), launcherJar.toString());
+        Path project = prepareProject("""
+            [project]
+            name = "demo"
+
+            [tool.pyronaut]
+
+            [tool.pyronaut.dependencies]
+            runtime = ["io.netty:netty-handler:4.2.10.Final"]
+            """);
+        Path applicationJar = createJar(
+            project.resolve("__pyronaut__/m2-repository/io/netty/netty-handler/4.2.10.Final/netty-handler-4.2.10.Final.jar"),
+            "META-INF/native-image/io.netty/netty-handler/native-image.properties"
+        );
+        overwriteRuntimeManifest(project, List.of(applicationJar.toString()));
+
+        List<List<String>> executed = new ArrayList<>();
+        var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
+            executed.add(List.copyOf(command));
+            return 0;
+        };
+        var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
+            createRequiredSchemas(extractedRoot);
+            // the application's version selects additive metadata; the launcher's, an overriding directory of its own
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.2.10.Final", Set.of("4.2.10.Final"), false, false);
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.2.99.Final", Set.of(launcherVersion), true, true);
+        };
+
+        PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
+        int exit = new CommandLine(command).execute("--project-dir", project.toString(), "--native-image-executable", "/tmp/native-image");
+
+        assertEquals(0, exit);
+        List<String> nativeCommand = executed.getFirst();
+        String directories = nativeCommand.stream()
+            .filter(argument -> argument.startsWith("-H:ConfigurationFileDirectories="))
+            .findFirst()
+            .orElseThrow();
+        // the directories are joined with the platform's separators
+        assertTrue(directories.contains(Path.of("netty-handler", "4.2.10.Final").toString())
+                && !directories.contains(Path.of("netty-handler", "4.2.99.Final").toString()),
+            "only the application's version's metadata is given to native-image: " + directories);
+        assertTrue(nativeCommand.stream().noneMatch(argument -> argument.startsWith(".*\\Q") && argument.contains("netty-handler-")),
+            "the launcher jar's bundled configuration is not replaced by metadata native-image is not given: " + nativeCommand);
+    }
+
+    @Test
+    void replacesBundledNativeImageConfigWhenBuildingReusableNativeBase() throws Exception {
         Path project = prepareProject("""
             [project]
             name = "demo"
@@ -492,6 +670,9 @@ class PyronautNativeBuildMainTest {
             "META-INF/native-image/io.netty/netty-handler/native-image.properties"
         );
         overwriteRuntimeManifest(project, List.of(nettyJar.toString()));
+        Path projectMetadataDir = project.resolve("config/META-INF/native-image/example/app");
+        Files.createDirectories(projectMetadataDir);
+        Files.writeString(projectMetadataDir.resolve("reachability-metadata.json"), "{}\n");
 
         List<List<String>> executed = new ArrayList<>();
         var invoker = (PyronautNativeBuildMain.NativeImageInvoker) (command, workingDirectory) -> {
@@ -500,7 +681,7 @@ class PyronautNativeBuildMainTest {
         };
         var downloader = (PyronautNativeBuildMain.MetadataRepositoryDownloader) (source, extractedRoot) -> {
             createRequiredSchemas(extractedRoot);
-            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true);
+            createModuleMetadata(extractedRoot, "io.netty", "netty-handler", "4.1.80.Final", Set.of("4.2.10.Final"), true, true);
         };
 
         PyronautNativeBuildMain command = new PyronautNativeBuildMain(new PyprojectModelReader(), invoker, downloader);
@@ -520,6 +701,12 @@ class PyronautNativeBuildMainTest {
         assertTrue(excludeIndex >= 0);
         assertTrue(nativeCommand.get(excludeIndex + 1).contains("netty-handler-"));
         assertEquals("^/META-INF/native-image/.*", nativeCommand.get(excludeIndex + 2));
+        String directories = nativeCommand.stream()
+            .filter(flag -> flag.startsWith("-H:ConfigurationFileDirectories="))
+            .findFirst()
+            .orElseThrow();
+        assertTrue(directories.contains(Path.of("io.netty", "netty-handler", "4.1.80.Final").toString()));
+        assertTrue(directories.contains(projectMetadataDir.toAbsolutePath().normalize().toString()));
     }
 
     @Test
@@ -814,6 +1001,16 @@ class PyronautNativeBuildMainTest {
                                              String metadataVersion,
                                              Set<String> testedVersions,
                                              boolean latest) throws IOException {
+        createModuleMetadata(repositoryRoot, group, artifact, metadataVersion, testedVersions, latest, false);
+    }
+
+    private static void createModuleMetadata(Path repositoryRoot,
+                                             String group,
+                                             String artifact,
+                                             String metadataVersion,
+                                             Set<String> testedVersions,
+                                             boolean latest,
+                                             boolean override) throws IOException {
         String module = group + ":" + artifact;
         String relativeModuleDir = group + "/" + artifact;
 
@@ -839,9 +1036,10 @@ class PyronautNativeBuildMainTest {
               \"module\": \"%s\",
               \"metadata-version\": \"%s\",
               \"tested-versions\": [%s],
-              \"latest\": %s
+              \"latest\": %s,
+              \"override\": %s
             }
-            """.formatted(module, metadataVersion, tested, latest).trim();
+            """.formatted(module, metadataVersion, tested, latest, override).trim();
         appendJsonArrayEntry(moduleDir.resolve("index.json"), moduleIndexEntry);
 
         Files.writeString(moduleDir.resolve(metadataVersion).resolve("reachability-metadata.json"), "{}\n");

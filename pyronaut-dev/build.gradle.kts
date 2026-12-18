@@ -51,6 +51,8 @@ dependencies {
 
     // platform processors
     implementation(mn.micronaut.inject.python)
+    // the curated modules (from pyronaut import http, ...) the compiled Python sources may import
+    implementation(project(":micronaut-pyronaut-imports"))
     implementation(project(":micronaut-pyronaut-direct-source"))
     implementation(project(":micronaut-pyronaut-processor"))
     implementation(mnSerde.micronaut.serde.processor)
@@ -71,6 +73,16 @@ dependencies {
     // cannot be loaded later through a native URLClassLoader.
     implementation("io.micronaut.openapi:micronaut-openapi-adoc")
 
+    // the reloading development runtime of dev mode. On the JVM toolchain the project's development runtime
+    // provides it, at the project's Micronaut version, and only this module's jar joins it. The native image holds
+    // it, with its LiveReload server, as part of the image's parent tier: dev mode reloads in process there too,
+    // each generation's classes defined at runtime (-H:+RuntimeClassLoading)
+    implementation("io.micronaut:micronaut-dev:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    implementation("io.micronaut:micronaut-dev-livereload:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    // the live HTML report of test mode, which pyronaut test -t runs in process in the image too
+    implementation("io.micronaut:micronaut-dev-test-report:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+    testImplementation("io.micronaut:micronaut-dev:${providers.gradleProperty("pyronaut.micronaut.core.version").get()}")
+
     // CLI modules
     implementation(project(":micronaut-pyronaut-install"))
     implementation(project(":micronaut-pyronaut-config-model"))
@@ -86,7 +98,7 @@ dependencies {
 
     implementation(mnPicocli.picocli)
 
-    // Bundled only for --control-panel direct development launches. These
+    // Bundled for the Control Panel of direct development launches. These
     // artifacts are intentionally outside the normal launcher runtime graph.
     "controlPanelRuntime"("io.micronaut.controlpanel:micronaut-control-panel-core:${libs.versions.micronaut.control.panel.get()}") {
         exclude(group = "io.projectreactor", module = "reactor-core")
@@ -123,7 +135,7 @@ dependencies {
         exclude(group = "io.micronaut", module = "micronaut-management")
         exclude(group = "io.micronaut.reactor", module = "micronaut-reactor")
     }
-    // Optional panels added to a --control-panel launch only when the
+    // Optional panels added to a Control Panel launch only when the
     // application depends on the library they inspect (see
     // ControlPanelFeature). Their remaining runtime dependencies are part of
     // pyronaut-dev's own runtime, so bundle the panel modules only.
@@ -174,7 +186,7 @@ tasks.named<Test>("test") {
     // classpath, so package implementation metadata is not available there.
     // Pass the Gradle project version explicitly for snapshot BOM resolution.
     systemProperty("pyronaut.version", project.version.toString())
-    dependsOn(project(":micronaut-pyronaut").tasks.named("prepareSdkMavenLocalEnvironment"))
+    dependsOn(":publishToTestHomeRepository")
 }
 
 val bundleControlPanelJars by tasks.registering(Sync::class) {
@@ -192,6 +204,7 @@ configurations.named("nativeImageClasspath") {
     exclude(group = "org.openrewrite", module = "rewrite-kotlin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-client")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server")
+    exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server-thin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-control-panel")
     exclude(group = "io.micronaut.controlpanel", module = "micronaut-control-panel-core")
     exclude(group = "io.micronaut.controlpanel", module = "micronaut-control-panel-management")
@@ -200,10 +213,11 @@ configurations.named("nativeImageClasspath") {
 
 configurations.named("runtimeClasspath") {
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server")
+    exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-server-thin")
     exclude(group = "io.micronaut.testresources", module = "micronaut-test-resources-control-panel")
     // Control Panel is an optional development distribution.  It must not be
     // part of pyronaut-dev's native image runtime graph; the jars are bundled
-    // separately and added only for an explicit --control-panel launch.
+    // separately and added only to a launch that runs the Control Panel.
     exclude(group = "io.micronaut.controlpanel")
 }
 
@@ -370,6 +384,7 @@ val runtimeMetadataExclusion = providers.provider {
             val group = artifact.moduleVersion.id.group
             val name = artifact.name
             name == "micronaut-test-resources-server" ||
+                name == "micronaut-test-resources-server-thin" ||
                 name == "micronaut-test-resources-control-panel" ||
                 group == "io.micronaut.controlpanel"
         }
@@ -545,6 +560,15 @@ val nativeImageRuntimeArgs = listOf(
     "-H:Preserve=package=io.micronaut.toml.*",
     "-H:Preserve=package=io.micronaut.views.*",
     "-H:Preserve=package=io.micronaut.web.router.*",
+    // the development runtime: its ApplicationContextConfigurer is a dynamic service, created reflectively. Not its
+    // subpackages: the embedded Kotlin and Groovy compilers there reference compilers the image does not hold
+    "-H:Preserve=package=io.micronaut.dev",
+    // test mode: its runners and report listeners are services, and the live report and LiveReload read their pages
+    // and scripts as resources
+    "-H:Preserve=package=io.micronaut.dev.test",
+    "-H:Preserve=package=io.micronaut.dev.test.report",
+    "-H:Preserve=package=io.micronaut.dev.livereload",
+    "-H:IncludeResources=META-INF/micronaut-dev/.*",
 
 
     /* netty.* */
@@ -642,10 +666,14 @@ val nativeImageRuntimeArgs = listOf(
 // Core
     "--initialize-at-build-time=io.micronaut.core.io",
     "--initialize-at-build-time=io.micronaut.core.optim",
+    // Serde registrars inherit Ordered's default method and are stored in the image heap.
+    "--initialize-at-build-time=io.micronaut.core.order.Ordered",
     "--initialize-at-build-time=io.micronaut.core.async.publisher.PublishersOptimizations",
     "--initialize-at-build-time=io.micronaut.core.util",
     "--initialize-at-build-time=io.micronaut.core.bind",
     "--initialize-at-build-time=io.micronaut.core.convert",
+    // ConversionService.SHARED retains this registrar through its converter lambdas.
+    "--initialize-at-build-time=io.micronaut.runtime.converters.time.TimeConverterRegistrar",
     "--initialize-at-build-time=io.micronaut.core.convert.ConversionContext",
     "--initialize-at-build-time=io.micronaut.core.convert.ImmutableArgumentConversionContext",
     "--initialize-at-build-time=io.micronaut.core.type",
@@ -658,6 +686,9 @@ val nativeImageRuntimeArgs = listOf(
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport",
     "--initialize-at-build-time=io.micronaut.http.netty.channel.loom.PrivateLoomSupport\$PrivateLoomCondition",
     "--initialize-at-build-time=io.micronaut.http.MediaType",
+    // MediaType's static fromType ClassValue and header cache entries are stored in the image heap with it.
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$1",
+    "--initialize-at-build-time=io.micronaut.http.MediaType\$CachedMediaTypes",
     "--initialize-at-build-time=io.micronaut.http.annotation",
     "--initialize-at-build-time=io.micronaut.messaging",
     "--initialize-at-build-time=io.micronaut.messaging.annotation",

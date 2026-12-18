@@ -90,6 +90,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     private static final String CONTROL_PANEL_ENABLED_PROPERTY = "micronaut.control-panel.enabled";
     private static final String CONTROL_PANEL_PATH_PROPERTY = "micronaut.control-panel.path";
     private static final String CONTROL_PANEL_SECURITY_ACCESS_PROPERTY = "micronaut.control-panel.security.access";
+    private static final String CONTROL_PANEL_ENABLED_ENV = "PYRONAUT_CONTROL_PANEL_ENABLED";
+    private static final String DEFAULT_CONTROL_PANEL_PATH = "/control-panel";
     private static final String MICRONAUT_ENVIRONMENTS_PROPERTY = "micronaut.environments";
     private static final String MICRONAUT_ENVIRONMENTS_ENV = "MICRONAUT_ENVIRONMENTS";
     private static final String DEVELOPMENT_ENVIRONMENT = "dev";
@@ -118,9 +120,6 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     @Option(names = "--mode", defaultValue = "run", description = "Initial mode: run|test")
     String mode;
-
-    @Option(names = "--control-panel", description = "Enable the development control panel")
-    boolean controlPanel;
 
     @Option(names = "--report-dir", description = "Path to pyronaut-test report directory")
     Path reportDir;
@@ -497,13 +496,8 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         if (directArgs.stream().noneMatch(value -> value.startsWith("-Dmicronaut.environments="))) {
             command.add("-Dmicronaut.environments=" + (mode == Mode.RUN ? "dev" : "test"));
         }
-        if (mode == Mode.RUN && !controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=false");
-        }
-        if (controlPanel) {
-            command.add("-Dmicronaut.control-panel.enabled=true");
-            command.add("-Dmicronaut.control-panel.path=/control-panel");
-            command.add("-Dmicronaut.control-panel.security.access=ANONYMOUS");
+        if (mode == Mode.RUN) {
+            command.addAll(controlPanelJvmArgs(controlPanelSettings(projectDir)));
         }
         if (mode == Mode.TEST) {
             command.add("test");
@@ -663,9 +657,13 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         }
         var command = new ArrayList<String>();
         command.add(nativeDevExecutable.toString());
+        if ("run".equals(commandName)) {
+            command.addAll(controlPanelJvmArgs(controlPanelSettings(project)));
+        }
         if ("run".equals(commandName) || "test".equals(commandName)) {
             command.add("-Djava.class.path=" + String.join(File.pathSeparator, nativeApplicationClasspathEntries(project, commandName)));
-            String testResourcesClientClasspath = nativeTestResourcesClientClasspath(project);
+            // the Test Resources client serves the server a test session owns; run never loads it
+            String testResourcesClientClasspath = "test".equals(commandName) ? nativeTestResourcesClientClasspath(project) : "";
             if (!testResourcesClientClasspath.isBlank()) {
                 command.add("-Dpyronaut.dev.test.resources.client.classpath=" + testResourcesClientClasspath);
             }
@@ -724,27 +722,44 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
         return String.join(",", environments);
     }
 
+    /**
+     * The properties of a launch's Control Panel setting.
+     */
+    private static List<String> controlPanelJvmArgs(ControlPanelSettings settings) {
+        if (!settings.enabled()) {
+            return List.of("-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=false");
+        }
+        return List.of(
+            "-D" + CONTROL_PANEL_ENABLED_PROPERTY + "=true",
+            "-D" + CONTROL_PANEL_PATH_PROPERTY + "=" + settings.path(),
+            "-D" + CONTROL_PANEL_SECURITY_ACCESS_PROPERTY + "=ANONYMOUS"
+        );
+    }
+
+    /**
+     * Whether the TUI's launches run the development Control Panel. They do not run the development runtime whose
+     * access token guards the development pages, so the Control Panel, with anonymous access, runs only when turned
+     * on: by {@code PYRONAUT_CONTROL_PANEL_ENABLED}, or else by {@code enabled = true} under
+     * {@code [tool.pyronaut.control-panel]}. A configuration that cannot be read leaves it off.
+     */
     private ControlPanelSettings controlPanelSettings(Path project) {
-        if (controlPanel) {
-            return new ControlPanelSettings(true, "/control-panel");
-        }
-        if (project == null) {
-            return ControlPanelSettings.disabled();
-        }
-        try {
-            PyprojectModel model = modelReader.readProjectDirectory(project);
-            if (model.pyronaut() == null || model.pyronaut().controlPanel() == null) {
+        String environment = System.getenv(CONTROL_PANEL_ENABLED_ENV);
+        Boolean enabled = environment == null || environment.isBlank() ? null : Boolean.valueOf(environment.strip());
+        String path = DEFAULT_CONTROL_PANEL_PATH;
+        if (project != null && Files.isRegularFile(project.resolve("pyproject.toml"))) {
+            try {
+                PyprojectModel model = modelReader.readProjectDirectory(project);
+                PyprojectModel.ControlPanel controlPanel = model.pyronaut() == null ? null : model.pyronaut().controlPanel();
+                if (controlPanel != null) {
+                    enabled = enabled == null ? controlPanel.enabled() : enabled;
+                    path = controlPanel.path();
+                }
+            } catch (Exception e) {
+                appendLog("[control-panel] failed reading configuration: " + e.getMessage());
                 return ControlPanelSettings.disabled();
             }
-            PyprojectModel.ControlPanel controlPanel = model.pyronaut().controlPanel();
-            if (!Boolean.TRUE.equals(controlPanel.enabled())) {
-                return ControlPanelSettings.disabled();
-            }
-            return new ControlPanelSettings(true, controlPanel.path());
-        } catch (Exception e) {
-            appendLog("[control-panel] failed reading configuration: " + e.getMessage());
-            return ControlPanelSettings.disabled();
         }
+        return Boolean.TRUE.equals(enabled) ? new ControlPanelSettings(true, path) : ControlPanelSettings.disabled();
     }
 
     private static String appendUrlPath(String serverUri, String path) {
@@ -1043,9 +1058,12 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
     }
 
     private static String resolveJavaExecutable() {
-        String javaHome = System.getenv("JAVA_HOME");
+        return resolveJavaExecutable(System.getenv("JAVA_HOME"), isWindows());
+    }
+
+    private static String resolveJavaExecutable(String javaHome, boolean windows) {
         if (javaHome != null && !javaHome.isBlank()) {
-            Path javaBin = Path.of(javaHome).resolve("bin").resolve("java");
+            Path javaBin = Path.of(javaHome).resolve("bin").resolve(windows ? "java.exe" : "java");
             if (Files.isExecutable(javaBin)) {
                 return javaBin.toAbsolutePath().normalize().toString();
             }
@@ -1275,7 +1293,11 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             return;
         }
         var process = managed.process;
-        if (!process.isAlive()) {
+        if (!isWindows() && !process.isAlive()) {
+            return;
+        }
+        if (isWindows()) {
+            shutdownWindowsProcessTree(process);
             return;
         }
         process.destroy();
@@ -1295,9 +1317,36 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
             return process.waitFor();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            if (isWindows()) {
+                shutdownWindowsProcessTree(process);
+            } else {
+                process.destroyForcibly();
+            }
             return -1;
         }
+    }
+
+    private static void shutdownWindowsProcessTree(Process process) {
+        List<ProcessHandle> descendants = process.toHandle().descendants().toList();
+        descendants.forEach(ProcessHandle::destroy);
+        process.destroy();
+        try {
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                process.waitFor(3, TimeUnit.SECONDS);
+            } else {
+                descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            }
+        } catch (InterruptedException e) {
+            descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
     private void onBackgroundProcessExit(long generation, Process process, String label) {
@@ -2768,7 +2817,7 @@ public final class PyronautDelegatingTuiCommand implements Callable<Integer> {
 
     private record ControlPanelSettings(boolean enabled, String path) {
         private static ControlPanelSettings disabled() {
-            return new ControlPanelSettings(false, "/control-panel");
+            return new ControlPanelSettings(false, DEFAULT_CONTROL_PANEL_PATH);
         }
     }
 

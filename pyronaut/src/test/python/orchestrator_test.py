@@ -1,16 +1,22 @@
 import importlib.util
+import base64
 import hashlib
 import io
 import os
+import ntpath
+import re
 import signal
 import subprocess
 import shutil
 import tarfile
 import tempfile
+import unicodedata
 import time
+import types
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from itertools import product
 from pathlib import Path
 import socket
 import threading
@@ -32,6 +38,23 @@ __import__("sys").modules["pyronaut_cli_v2"] = pkg
 
 cli = importlib.util.module_from_spec(_CLI_SPEC)
 _CLI_SPEC.loader.exec_module(cli)
+
+
+# setUp stubs cli._python_has_pip; the tests of the function itself call it through this.
+_PYTHON_HAS_PIP = cli._python_has_pip  # noqa: SLF001
+
+
+def _fake_project_venv(project_dir: Path) -> tuple[Path, Path]:
+    windows = os.name == "nt"
+    venv_bin = project_dir / ".venv" / ("Scripts" if windows else "bin")
+    venv_python = venv_bin / ("python.bat" if windows else "python")
+    venv_bin.mkdir(parents=True, exist_ok=True)
+    if windows:
+        venv_python.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    else:
+        venv_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        venv_python.chmod(0o755)
+    return venv_bin, venv_python
 
 
 class OrchestratorTest(unittest.TestCase):
@@ -71,6 +94,15 @@ class OrchestratorTest(unittest.TestCase):
         xdg = patch.dict(os.environ, {"PYRONAUT_XDG": "false"})
         xdg.start()
         self.addCleanup(xdg.stop)
+        # Wheel builds run pip wheel when the interpreter has pip; the tests that expect it must not depend on
+        # whether the machine running them has pip or uv. Tests of the fallback patch this themselves.
+        pip = patch.object(cli, "_python_has_pip", return_value=True)
+        pip.start()
+        self.addCleanup(pip.stop)
+        # starting a test-resources server checks the machine's Docker daemon; doctor_test covers that check
+        docker = patch.object(cli, "_test_resources_docker_problem", return_value=None)
+        docker.start()
+        self.addCleanup(docker.stop)
         self._previous_run_jar = os.environ.get("PYRONAUT_RUN_JAR")
         self._previous_test_jar = os.environ.get("PYRONAUT_TEST_JAR")
         os.environ["PYRONAUT_RUN_JAR"] = "/tmp/pyronaut-run.jar"
@@ -279,6 +311,70 @@ class OrchestratorTest(unittest.TestCase):
         exit_code = cli.run(["unknown"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="linux")
         self.assertEqual(cli.USAGE_ERROR, exit_code)
 
+    def test_top_level_help_lists_supported_commands(self):
+        stdout = io.StringIO()
+        cli._print_usage(stdout)
+        text = stdout.getvalue()
+
+        self.assertIn("Usage: pyronaut", text)
+        self.assertIn("\nCommands:\n", text)
+        self.assertIn("\nOptions:\n", text)
+        self.assertIn("Resolve dependencies and generate editor support.", text)
+        self.assertIn("command-specific help", text)
+        self.assertNotIn("\033[", text)
+        command_section = text.split("\nCommands:\n", 1)[1].split("\nOptions:\n", 1)[0]
+        listed_commands = {
+            line.split()[0] for line in command_section.splitlines() if line.strip()
+        }
+        self.assertEqual(cli.SUPPORTED_COMMANDS, listed_commands)
+
+    def test_top_level_help_preserves_exit_codes_without_delegating(self):
+        for args, expected_code in [([], cli.USAGE_ERROR), (["--help"], cli.SUCCESS), (["-h"], cli.SUCCESS)]:
+            with self.subTest(args=args):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                runner = Mock()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exit_code = cli.run(args, runner=runner)
+
+                self.assertEqual(expected_code, exit_code)
+                self.assertIn("\nCommands:\n", stdout.getvalue())
+                self.assertEqual("", stderr.getvalue())
+                runner.assert_not_called()
+
+    def test_top_level_help_for_unknown_command_uses_stderr(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        runner = Mock()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            exit_code = cli.run(["unknown"], runner=runner)
+
+        self.assertEqual(cli.USAGE_ERROR, exit_code)
+        self.assertEqual("", stdout.getvalue())
+        self.assertIn("Unknown command: unknown", stderr.getvalue())
+        self.assertIn("\nCommands:\n", stderr.getvalue())
+        runner.assert_not_called()
+
+    def test_top_level_help_colors_labels_only_when_enabled(self):
+        class TtyStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch.dict(os.environ):
+            os.environ.pop("NO_COLOR", None)
+            stdout = TtyStringIO()
+            cli._print_usage(stdout)
+            colored = stdout.getvalue()
+            self.assertIn("\033[33msetup\033[0m", colored)
+            self.assertIn("\033[33m-h, --help\033[0m", colored)
+
+            os.environ["NO_COLOR"] = "1"
+            stdout = TtyStringIO()
+            cli._print_usage(stdout)
+            plain = stdout.getvalue()
+            self.assertNotIn("\033[", plain)
+            self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", colored), plain)
+
     def test_jvm_delegate_strips_orchestrator_only_options(self):
         self.assertEqual(
             ["run", "--project-dir", "/tmp/demo", "--tests", "example.Test"],
@@ -445,26 +541,29 @@ class OrchestratorTest(unittest.TestCase):
                 executed,
             )
 
-    def test_project_commands_are_supported_on_windows_with_native_launcher(self):
+    def test_project_commands_are_supported_on_windows(self):
         executed = []
-        with patch.dict(os.environ, {"PYRONAUT_DEV_NATIVE_EXECUTABLE": "C:/pyronaut-dev.cmd"}):
-            exit_code = cli.run(
-                ["install", "--project-dir", "C:/demo"],
-                runner=lambda command_line: executed.append(command_line) or 0,
-                resolver=self._resolver(),
-                platform_name="win32",
-            )
+        exit_code = cli.run(
+            ["install", "--project-dir", "C:/demo"],
+            runner=lambda command_line: executed.append(command_line) or 0,
+            resolver=self._resolver(),
+            platform_name="win32",
+            java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+        )
 
         self.assertEqual(cli.SUCCESS, exit_code)
         self.assertEqual([["/tmp/pyronaut-install", "--project-dir", "C:/demo"]], executed)
 
-    def test_windows_project_commands_require_native_launcher(self):
-        exit_code = cli.run(["install"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="win32")
-        self.assertEqual(cli.PLATFORM_UNSUPPORTED, exit_code)
-
-    def test_setup_remains_unsupported_on_windows(self):
-        exit_code = cli.run(["setup"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="win32")
-        self.assertEqual(cli.PLATFORM_UNSUPPORTED, exit_code)
+    def test_setup_dispatches_on_windows(self):
+        with patch.object(cli, "_run_setup", return_value=cli.SUCCESS) as setup:
+            exit_code = cli.run(
+                ["setup"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="win32",
+            )
+        self.assertEqual(cli.SUCCESS, exit_code)
+        setup.assert_called_once()
 
     def test_windows_batch_launchers_use_command_shell(self):
         with patch.object(cli.sys, "platform", "win32"):
@@ -506,6 +605,43 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(0, exit_code)
         self.assertEqual("", stderr.getvalue())
 
+    def test_progress_off_silences_the_launch_indicator_of_delegated_tools(self):
+        class TerminalStream(io.StringIO):
+            encoding = "utf-8"
+
+            def isatty(self):
+                return True
+
+        observed = []
+
+        def runner(command_line, env=None):
+            # What _run_subprocess would show while this tool starts.
+            animated = cli._progress_console().animated  # noqa: SLF001
+            if not animated:
+                launched_env = {"KEEP": "1"}
+                # No spinner and no handshake: the environment is passed through.
+                self.assertIs(launched_env, cli._launch_indicator(command_line).environment(launched_env))  # noqa: SLF001
+            observed.append(animated)
+            return 0
+
+        stderr = TerminalStream()
+        try:
+            with redirect_stderr(stderr), patch.dict(os.environ, {"TERM": "xterm-256color"}):
+                for progress in (["--progress", "off"], ["--progress=off"], []):
+                    exit_code = cli.run(
+                        ["install", "--project-dir", "/tmp/demo", *progress],
+                        runner_with_env=runner,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                    )
+                    self.assertEqual(0, exit_code)
+        finally:
+            cli._progress_console().configure(None)  # noqa: SLF001
+
+        # --progress off silences the CLI's own spinner; auto on a terminal animates.
+        self.assertEqual([False, False, True], observed)
+        self.assertNotIn("Starting dependency installer", stderr.getvalue())
+
     def test_trace_delegation_prints_command_line_when_enabled(self):
         stderr = io.StringIO()
         original = os.environ.get("PYRONAUT_TRACE_DELEGATION")
@@ -546,6 +682,230 @@ class OrchestratorTest(unittest.TestCase):
             [["/tmp/pyronaut-processor", "--project-dir", "/tmp/demo", "--verbose"]],
             executed,
         )
+
+    def test_process_forwards_type_check_and_compile_static_flags(self):
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        exit_code = cli.run(
+            ["process", "--project-dir", "/tmp/demo", "--type-check=error", "--compile-static", "--compile-static-report", "reports/static"],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(
+            [["/tmp/pyronaut-processor", "--project-dir", "/tmp/demo", "--type-check=error", "--compile-static", "--compile-static-report", "reports/static"]],
+            executed,
+        )
+
+    def test_run_passes_processor_flags_to_the_preflight_only(self):
+        executed = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            self._write_manifests(project_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            exit_code = cli.run(
+                ["run", "--project", str(project_dir), "--type-check", "--no-compile-static", "--main-class", "example.Main"],
+                runner=runner,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(3, len(executed))
+            # processing comes first: the validator reads the configuration metadata it generates
+            self.assertEqual(
+                ["/tmp/pyronaut-processor", "--project-dir", str(project_dir), "--pass", "main", "--type-check", "--no-compile-static"],
+                executed[0],
+            )
+            self._assert_run_delegate(executed[2], str(project_dir), ["--main-class", "example.Main"])
+
+    def test_processor_flag_helpers_keep_the_report_directory_with_its_flag(self):
+        args = ["--project", "demo", "--compile-static-report=reports", "--type-check=warn", "--", "--compile-static"]
+        self.assertEqual(["--compile-static-report=reports", "--type-check=warn"], cli._extract_processor_flags(args))
+        self.assertEqual(["--project", "demo", "--", "--compile-static"], cli._strip_processor_flags(args))
+        bare = ["--compile-static-report", "--main-class", "example.Main"]
+        self.assertEqual(["--compile-static-report"], cli._extract_processor_flags(bare))
+        self.assertEqual(["--main-class", "example.Main"], cli._strip_processor_flags(bare))
+
+    def test_a_bare_report_flag_leaves_the_next_argument_alone(self):
+        self.assertEqual(
+            (["--compile-static=all", "--compile-static-report"], ["app.py"]),
+            cli._partition_processor_flags(["--compile-static=all", "--compile-static-report", "app.py"]),
+        )
+
+    def test_processor_flags_take_a_following_mode_in_the_same_pass(self):
+        self.assertEqual(
+            (["--type-check=error", "--compile-static=all"], ["--main-class", "example.Main"]),
+            cli._partition_processor_flags(["--type-check", "error", "--compile-static", "all", "--main-class", "example.Main"]),
+        )
+        # an argument that is not a mode stays where it is
+        self.assertEqual(
+            (["--type-check", "--compile-static"], ["app.py", "verbose"]),
+            cli._partition_processor_flags(["--type-check", "app.py", "--compile-static", "verbose"]),
+        )
+
+    def test_run_with_a_separate_mode_gives_the_mode_to_the_preflight_only(self):
+        executed = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            self._write_manifests(project_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            exit_code = cli.run(
+                ["run", "--project", str(project_dir), "--type-check", "error", "--main-class", "example.Main"],
+                runner=runner,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(
+                ["/tmp/pyronaut-processor", "--project-dir", str(project_dir), "--pass", "main", "--type-check=error"],
+                executed[0],
+            )
+            self._assert_run_delegate(executed[2], str(project_dir), ["--main-class", "example.Main"])
+
+    def test_direct_source_commands_give_processor_flags_to_compilation_as_properties(self):
+        for command, args in (
+            ("run", ["{source}", "--type-check=error", "--compile-static", "all"]),
+            ("run", ["--type-check", "error", "--compile-static=all", "{source}"]),
+            ("test", ["{source}", "--type-check=error", "--compile-static=all"]),
+            ("test", ["--type-check=error", "--compile-static", "all", "{source}"]),
+        ):
+            with self.subTest(command=command, args=args):
+                executed = []
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    source = Path(temp_dir) / "app.py"
+                    source.write_text("print('ok')\n", encoding="utf-8")
+
+                    def runner(command_line, env=None):
+                        executed.append(command_line)
+                        return 0
+
+                    exit_code = cli.run(
+                        [command, "--jvm", *(str(source) if arg == "{source}" else arg for arg in args)],
+                        runner_with_env=runner,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        java_home_provider=lambda: "/tmp/java-home",
+                    )
+
+                self.assertEqual(0, exit_code)
+                command_line = executed[-1]
+                self.assertIn("-Dmicronaut.processing.micronaut.python.typecheck=error", command_line)
+                self.assertIn("-Dmicronaut.processing.micronaut.python.compile.static=all", command_line)
+                self.assertIn(str(source), command_line)
+                for token in command_line:
+                    self.assertFalse(token.startswith("--type-check") or token.startswith("--compile-static"), command_line)
+                self.assertNotIn("error", command_line)
+                self.assertNotIn("all", command_line)
+
+    def test_processor_flags_as_properties_honour_negation_and_a_report_directory(self):
+        self.assertEqual(
+            [
+                "-Dmicronaut.processing.micronaut.python.typecheck=off",
+                "-Dmicronaut.processing.micronaut.python.compile.static=annotated",
+                f"-Dmicronaut.processing.micronaut.python.compile.static.report={Path('reports').resolve()}",
+                "-Dmicronaut.processing.micronaut.python.compile.static.strict=true",
+            ],
+            cli._processor_flags_as_properties(
+                ["--no-type-check", "--compile-static", "--compile-static-report", "--compile-static-report=reports", "--compile-static-strict"]
+            ),
+        )
+
+    def test_direct_build_keeps_its_source_after_a_bare_report_flag(self):
+        calls = []
+
+        def direct_build(**kwargs):
+            calls.append(kwargs)
+            return 0
+
+        with patch.object(cli, "_run_direct_source_build", side_effect=direct_build):
+            exit_code = cli.run(
+                ["build", "--compile-static=all", "--compile-static-report", "app.py"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(["app.py"], calls[0]["args"])
+        self.assertEqual(["--compile-static=all", "--compile-static-report"], calls[0]["processor_args"])
+
+    def test_external_dev_runs_the_checks_before_the_first_launch(self):
+        preflights = []
+        launches = []
+
+        def preflight(*args, **kwargs):
+            preflights.append(kwargs)
+            return 1
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(cli, "_is_external_build_project", return_value=True), \
+                patch.object(cli, "_ensure_install_current", return_value=0), \
+                patch.object(cli, "_test_resources_enabled", return_value=False), \
+                patch.object(cli, "_run_preflight", side_effect=preflight), \
+                patch.object(cli, "_run_with_auto_restart", side_effect=lambda **kwargs: launches.append(kwargs) or 0):
+            exit_code = cli.run(
+                ["dev", "--project-dir", temp_dir, "--type-check=error"],
+                process_runner=lambda *args, **kwargs: None,
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/java-home",
+            )
+
+        self.assertEqual(1, exit_code)
+        self.assertEqual([], launches, "a failing check stops the launch")
+        self.assertEqual(1, len(preflights))
+        self.assertIsNone(preflights[0]["process_pass"])
+        self.assertFalse(preflights[0]["install"])
+        self.assertEqual(["--type-check=error"], list(preflights[0]["processor_args"]))
+
+    def test_test_passes_processor_flags_to_every_preflight(self):
+        executed = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            self._write_manifests(project_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            exit_code = cli.run(
+                ["test", "--project", str(project_dir), "--compile-static=all"],
+                runner=runner,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+            self.assertEqual(0, exit_code)
+            processor_calls = [line for line in executed if line and line[0].endswith("pyronaut-processor")]
+            self.assertTrue(processor_calls, executed)
+            for call in processor_calls:
+                self.assertIn("--compile-static=all", call)
+            for call in executed:
+                if call and call[0].endswith("pyronaut-test"):
+                    self.assertNotIn("--compile-static=all", call)
 
     def test_install_prefers_bundled_native_executable_when_available(self):
         executed = []
@@ -749,7 +1109,7 @@ class OrchestratorTest(unittest.TestCase):
 
         self.assertEqual(0, exit_code)
         self.assertEqual(
-            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
+            [[str(native_dev), "-Djava.home=/tmp/java-home", f"-Dpyronaut.dev.project.dir={Path.cwd().resolve()}", "-Dmicronaut.environments=test", "-Dmicronaut.graalvm.imagesingletons.enabled=false", "-Dpyronaut.dev.direct.restartable=true", f"-Dpyronaut.dev.owner-pid={os.getpid()}", "test", "--port", "8181", "--property", "a.b=c", "--disable-test-resources", str(source), "--", str(source)]],
             executed,
         )
 
@@ -802,23 +1162,77 @@ class OrchestratorTest(unittest.TestCase):
         )
         self.assertEqual(str(compiler_jar.resolve()), captured["env"]["PYRONAUT_DIRECT_CLASSPATH"])
 
-    def test_control_panel_option_without_source_uses_project_development(self):
-        self.assertFalse(cli._looks_like_direct_source_invocation(["--control-panel"]))
+    def test_options_without_source_use_project_development(self):
         self.assertFalse(cli._looks_like_direct_source_invocation(["--port", "8080"]))
         self.assertFalse(cli._looks_like_direct_source_invocation(["-Dmicronaut.server.port=8080"]))
-        self.assertTrue(cli._looks_like_direct_source_invocation(["--control-panel", "app.py"]))
-        jvm_args = cli._build_direct_source_native_jvm_args(
-            "/tmp/pyronaut-dev",
-            {"JAVA_HOME": "/tmp/java-home"},
-            command="dev",
-            environment="dev",
-            args=["--control-panel", "app.py"],
-        )
-        self.assertIn("-Dmicronaut.control-panel.enabled=true", jvm_args)
-        self.assertIn("-Dmicronaut.control-panel.path=/control-panel", jvm_args)
-        self.assertIn("-Dmicronaut.control-panel.security.access=ANONYMOUS", jvm_args)
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--port", "8080", "app.py"]))
 
-    def test_direct_control_panel_flag_is_preserved_for_native_jvm_properties(self):
+    def _direct_dev_jvm_args(self, project_dir: Path, args: list[str]) -> list[str]:
+        previous_cwd = Path.cwd()
+        try:
+            os.chdir(project_dir)
+            return cli._build_direct_source_native_jvm_args(
+                "/tmp/pyronaut-dev",
+                {"JAVA_HOME": "/tmp/java-home"},
+                command="dev",
+                environment="dev",
+                args=args,
+            )
+        finally:
+            os.chdir(previous_cwd)
+
+    def test_direct_source_dev_leaves_control_panel_off_unless_turned_on(self):
+        # a direct-source launch restarts the process, without the development
+        # runtime whose access token guards the development pages
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = Path(temp_dir)
+            default = self._direct_dev_jvm_args(project_dir, ["app.py"])
+            requested = self._direct_dev_jvm_args(project_dir, ["-Dmicronaut.control-panel.enabled=true", "app.py"])
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.control-panel]\nenabled = true\npath = \"/panel\"\n",
+                encoding="utf-8",
+            )
+            configured = self._direct_dev_jvm_args(project_dir, ["app.py"])
+
+        self.assertIn("-Dmicronaut.control-panel.enabled=false", default)
+        self.assertNotIn("-Dmicronaut.control-panel.enabled=true", default)
+        self.assertIn("-Dmicronaut.control-panel.path=/control-panel", requested)
+        self.assertIn("-Dmicronaut.control-panel.enabled=true", configured)
+        self.assertIn("-Dmicronaut.control-panel.path=/panel", configured)
+        self.assertIn("-Dmicronaut.control-panel.security.access=ANONYMOUS", configured)
+
+    def test_direct_source_dev_leaves_control_panel_off_when_the_project_turns_it_off(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = Path(temp_dir)
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.control-panel]\nenabled = false\n",
+                encoding="utf-8",
+            )
+            jvm_args = self._direct_dev_jvm_args(project_dir, ["app.py"])
+
+        self.assertIn("-Dmicronaut.control-panel.enabled=false", jvm_args)
+        self.assertNotIn("-Dmicronaut.control-panel.enabled=true", jvm_args)
+        self.assertFalse(any(value.startswith("-Dmicronaut.control-panel.path=") for value in jvm_args))
+        self.assertFalse(any(value.startswith("-Dpyronaut.dev.control.panel.class.path=") for value in jvm_args))
+
+    def test_dev_rejects_the_removed_control_panel_option(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            exit_code = cli.run(
+                ["dev", "--control-panel"],
+                runner=self._runner_ok(),
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/java-home",
+            )
+
+        self.assertNotEqual(0, exit_code)
+        self.assertIn("--control-panel was removed", stderr.getvalue())
+        self.assertIn("enabled = true or false under [tool.pyronaut.control-panel]", stderr.getvalue())
+
+    def test_direct_dev_passes_the_bundled_control_panel_to_the_launcher(self):
         captured = {}
         with tempfile.TemporaryDirectory() as temp_dir:
             previous_cwd = Path.cwd()
@@ -832,7 +1246,7 @@ class OrchestratorTest(unittest.TestCase):
                     with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=["/tmp/control-panel.jar"]):
                         exit_code = cli._delegate_direct_source(
                             "dev",
-                            ["--control-panel", "app.py"],
+                            ["-Dmicronaut.control-panel.enabled=true", "app.py"],
                             capture,
                             lambda _: "/tmp/pyronaut-dev",
                             java_home_provider=lambda: "/tmp/java-home",
@@ -893,7 +1307,6 @@ class OrchestratorTest(unittest.TestCase):
             (project_dir / "__pyronaut__").mkdir()
             with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
                     patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
-                    patch.object(cli, "_control_panel_requested", return_value=True), \
                     patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled), \
                     patch.object(cli, "_control_panel_application_entries", return_value=application), \
                     patch.object(cli, "_build_native_application_classpath", return_value=application[0]):
@@ -903,6 +1316,7 @@ class OrchestratorTest(unittest.TestCase):
                     self._resolver(),
                     classpath_command="dev",
                     environment="dev",
+                    control_panel=True,
                 )
 
         assert command_line is not None
@@ -942,7 +1356,7 @@ class OrchestratorTest(unittest.TestCase):
                         patch.object(cli, "_build_native_application_classpath", return_value=application):
                     exit_code = cli._delegate_direct_source(
                         "dev",
-                        ["--control-panel", "app.py"],
+                        ["-Dmicronaut.control-panel.enabled=true", "app.py"],
                         capture,
                         lambda _: "/tmp/pyronaut-dev",
                         java_home_provider=lambda: "/tmp/java-home",
@@ -960,23 +1374,61 @@ class OrchestratorTest(unittest.TestCase):
             captured["command"],
         )
 
-    def test_control_panel_is_not_enabled_by_generated_schema_or_development_manifest(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
+    def test_control_panel_runs_by_default_only_where_the_development_runtime_guards_it(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
             project_dir = Path(temp_dir)
+            self.assertTrue(cli._control_panel_enabled(project_dir, guarded=True))
+            self.assertFalse(cli._control_panel_enabled(project_dir, guarded=False))
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut]\n[tool.pyronaut.dependencies]\nruntime = []\n",
                 encoding="utf-8",
             )
-            self.assertFalse(cli._control_panel_enabled_for_project(project_dir))
-
-    def test_control_panel_dependency_is_an_explicit_opt_in(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_dir = Path(temp_dir)
+            self.assertTrue(cli._control_panel_enabled(project_dir, guarded=True))
+            self.assertFalse(cli._control_panel_enabled(project_dir, guarded=False))
             (project_dir / "pyproject.toml").write_text(
-                "[tool.pyronaut.dependencies]\ndevelopment-runtime = [\"io.micronaut.controlpanel:micronaut-control-panel-ui\"]\n",
+                "[tool.pyronaut.control-panel]\npath = \"/panel\"\n",
                 encoding="utf-8",
             )
-            self.assertTrue(cli._control_panel_enabled_for_project(project_dir))
+            self.assertTrue(cli._control_panel_enabled(project_dir, guarded=True))
+            self.assertFalse(cli._control_panel_enabled(project_dir, guarded=False))
+            self.assertEqual("/panel", cli._control_panel_path(project_dir))
+            self.assertIn("-Dmicronaut.control-panel.path=/panel", cli._control_panel_jvm_properties(project_dir))
+
+    def test_control_panel_setting_comes_from_configuration_environment_or_property(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = Path(temp_dir)
+            for table in ("control-panel", "controlPanel"):
+                with self.subTest(table=table):
+                    (project_dir / "pyproject.toml").write_text(
+                        f"[tool.pyronaut.{table}]\nenabled = false\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(cli._control_panel_enabled(project_dir, guarded=True))
+            # an option given for one launch wins over the configuration, the last one over the others
+            self.assertTrue(cli._control_panel_enabled(project_dir, ["-Dmicronaut.control-panel.enabled=true"], guarded=True))
+            self.assertTrue(cli._control_panel_enabled(
+                project_dir, ["--property", "micronaut.control-panel.enabled=true"], guarded=True,
+            ))
+            self.assertFalse(cli._control_panel_enabled(project_dir, [
+                "--property=micronaut.control-panel.enabled=true", "-Dmicronaut.control-panel.enabled=false",
+            ], guarded=True))
+            # the application's arguments after -- are not options
+            self.assertFalse(cli._control_panel_enabled(
+                project_dir, ["--", "-Dmicronaut.control-panel.enabled=true"], guarded=True,
+            ))
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.control-panel]\nenabled = true\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(cli._control_panel_enabled(project_dir, guarded=False))
+            (project_dir / "pyproject.toml").unlink()
+            os.environ["PYRONAUT_CONTROL_PANEL_ENABLED"] = "false"
+            self.assertFalse(cli._control_panel_enabled(project_dir, guarded=True))
+            self.assertTrue(cli._control_panel_enabled(project_dir, ["-Dmicronaut.control-panel.enabled=true"], guarded=True))
+            os.environ["PYRONAUT_CONTROL_PANEL_ENABLED"] = "true"
+            self.assertTrue(cli._control_panel_enabled(project_dir, guarded=False))
 
     def test_dev_detects_standalone_main_python_source(self):
         previous_cwd = Path.cwd()
@@ -993,7 +1445,6 @@ class OrchestratorTest(unittest.TestCase):
                             "8181",
                             "--property",
                             "example.enabled=true",
-                            "--control-panel",
                         ],
                         runner=self._runner_ok(),
                         resolver=self._resolver(),
@@ -1011,7 +1462,6 @@ class OrchestratorTest(unittest.TestCase):
                 "8181",
                 "--property",
                 "example.enabled=true",
-                "--control-panel",
                 "main.py",
             ],
             direct_source.call_args.args[1],
@@ -1344,7 +1794,9 @@ class OrchestratorTest(unittest.TestCase):
                 if ticks["count"] > 50:
                     raise TimeoutError("Test did not trigger direct-source restart within expected ticks")
 
-            with patch.object(cli, "_bundled_native_executable", side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None):
+            # the Control Panel the launcher's distribution bundles, none here
+            with patch.object(cli, "_bundled_native_executable", side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None), \
+                    patch.object(cli, "_direct_control_panel_classpath_entries", return_value=[]):
                 exit_code = cli.run(
                     ["dev", str(source)],
                     process_runner=process_runner,
@@ -1369,6 +1821,7 @@ class OrchestratorTest(unittest.TestCase):
                 "-Dmicronaut.control-panel.enabled=false",
                 "-Dmicronaut.graalvm.imagesingletons.enabled=false",
                 "-Dpyronaut.dev.direct.restartable=true",
+                f"-Dpyronaut.dev.owner-pid={os.getpid()}",
                 str(source),
             ],
             started[0],
@@ -1431,12 +1884,157 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual({"io.micronaut:micronaut-jdbc"}, coordinates)
 
     def test_direct_source_sigterm_takes_interrupt_path_and_restores_handler(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
         previous = signal.getsignal(signal.SIGTERM)
         with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
             handler = signal.getsignal(signal.SIGTERM)
             with self.assertRaises(KeyboardInterrupt):
                 handler(signal.SIGTERM, None)
+            # A second SIGTERM must not interrupt the cleanup already running.
+            handler(signal.SIGTERM, None)
         self.assertIs(previous, signal.getsignal(signal.SIGTERM))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_of_a_closed_terminal_takes_the_interrupt_path(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        # a runner started under nohup inherits an ignored SIGHUP, which the CLI keeps: start from the default
+        inherited = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, inherited)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            handler = signal.getsignal(signal.SIGHUP)
+            with self.assertRaises(KeyboardInterrupt):
+                handler(signal.SIGHUP, None)
+            self.assertEqual(signal.SIGHUP, cli._terminating_signal)  # noqa: SLF001
+        self.assertIs(signal.SIG_DFL, signal.getsignal(signal.SIGHUP))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX only")
+    def test_sighup_stays_ignored_for_a_command_started_with_nohup(self):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+            self.assertIsNot(signal.SIG_IGN, signal.getsignal(signal.SIGTERM))
+        self.assertIs(signal.SIG_IGN, signal.getsignal(signal.SIGHUP))
+
+    def test_direct_source_dev_and_test_name_this_command_as_the_test_resources_owner(self):
+        owner = f"-Dpyronaut.dev.owner-pid={os.getpid()}"
+        for command in ("dev", "test"):
+            self.assertIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command=command))  # noqa: SLF001
+        self.assertNotIn(owner, cli._build_direct_source_native_jvm_args("/tmp/pyronaut-dev", {}, command="run"))  # noqa: SLF001
+
+    @staticmethod
+    def _sigterm_recording_child(directory: Path) -> Path:
+        """A child that records its PID once running and records SIGTERM before exiting."""
+        script = directory / "child.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            f"trap 'echo stopped > \"{directory}/stopped\"; exit 0' TERM\n"
+            f"echo $$ > \"{directory}/ready.tmp\"\n"
+            f"mv \"{directory}/ready.tmp\" \"{directory}/ready\"\n"
+            "while :; do sleep 0.1; done\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return script
+
+    @staticmethod
+    def _await_file(path: Path, timeout: float = 30.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if path.exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _sigterm_test_directory(self) -> Path:
+        """A temporary directory removed only after the recorded child is killed."""
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        # Cleanups run in reverse: kill a child that outlived the test while
+        # its PID file still exists, so it cannot hold the runner's output open.
+        self.addCleanup(self._kill_recorded_child, directory)
+        return directory
+
+    def _kill_recorded_child(self, directory: Path) -> None:
+        try:
+            os.kill(int((directory / "ready").read_text(encoding="utf-8").strip()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+    @unittest.skipIf(os.name == "nt", "SIGTERM forwarding is POSIX behavior")
+    def test_sigterm_is_passed_on_to_the_delegated_command(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        directory = self._sigterm_test_directory()
+        child = self._sigterm_recording_child(directory)
+
+        def send_sigterm():
+            if self._await_file(directory / "ready"):
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        sender = threading.Thread(target=send_sigterm, daemon=True)
+        with cli._sigterm_as_keyboard_interrupt():  # noqa: SLF001
+            sender.start()
+            code = cli._run_subprocess([str(child)])  # noqa: SLF001
+        sender.join(timeout=5)
+
+        self.assertEqual(130, code)
+        self.assertEqual(signal.SIGTERM, cli._terminating_signal)  # noqa: SLF001
+        self.assertTrue((directory / "stopped").exists(), "the child never received SIGTERM")
+
+    def test_interrupted_managed_process_receives_forwarded_sigterm(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        cli._terminating_signal = signal.SIGTERM  # noqa: SLF001
+        process = Mock()
+
+        self.assertTrue(cli._stop_managed_process(process, interrupted=True))  # noqa: SLF001
+
+        process.terminate.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=cli._SIGTERM_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
+        process.kill.assert_not_called()
+
+    def test_main_exits_with_sigterm_status_after_stopping_children(self):
+        self.addCleanup(setattr, cli, "_terminating_signal", None)
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def terminated_run(argv):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(5)
+            self.fail("SIGTERM did not interrupt the command")
+
+        with patch.object(cli, "_export_pyronaut_home"), patch.object(cli, "run", side_effect=terminated_run):
+            with self.assertRaises(SystemExit) as raised:
+                cli.main()
+
+        self.assertEqual(128 + signal.SIGTERM, raised.exception.code)
+        self.assertIs(previous, signal.getsignal(signal.SIGTERM))
+
+    @unittest.skipIf(os.name == "nt", "SIGTERM forwarding is POSIX behavior")
+    def test_wheel_launcher_passes_sigterm_on_to_the_application(self):
+        directory = self._sigterm_test_directory()
+        native_dir = directory / "app" / "__pyronaut__" / "native"
+        native_dir.mkdir(parents=True)
+        child = self._sigterm_recording_child(directory)
+        shutil.copy2(child, native_dir / "app-binary")
+        (directory / "launcher.py").write_text(cli._native_build_launcher_code("app-binary"), encoding="utf-8")  # noqa: SLF001
+
+        launcher = subprocess.Popen(
+            [__import__("sys").executable, "-c", "import launcher; launcher.main()"],
+            cwd=directory,
+            env={**os.environ, "PYTHONPATH": str(directory)},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertTrue(self._await_file(directory / "ready", timeout=60), "the application never started")
+            launcher.send_signal(signal.SIGTERM)
+            code = launcher.wait(timeout=30)
+        finally:
+            if launcher.poll() is None:
+                launcher.kill()
+                launcher.wait()
+
+        self.assertTrue(self._await_file(directory / "stopped", timeout=5), "the application never received SIGTERM")
+        self.assertEqual(0, code)
 
     def test_native_dev_command_passes_provided_jar_directories(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1579,9 +2177,33 @@ class OrchestratorTest(unittest.TestCase):
             native = ["/tools/pyronaut-dev", long_property, "install"]
             self.assertEqual((native, {}), cli._windows_launch(native))  # noqa: SLF001
 
+    def test_windows_launch_spills_long_direct_java_command_to_argfile(self):
+        long_cp = ";".join(f"C:\\m2\\dep-{i}\\dep-{i}.jar" for i in range(1500))
+        command_line = ["C:\\jdk\\bin\\java.exe", "-Dmicronaut.environments=dev", "-cp", long_cp, "example.Application"]
+        with patch.object(cli.sys, "platform", "win32"):
+            launched, options = cli._windows_launch(command_line)
+        self.assertEqual({}, options)
+        self.assertEqual(2, len(launched))
+        self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+        self.assertTrue(launched[1].startswith("@"))
+        args_file = Path(launched[1][1:])
+        try:
+            content = args_file.read_text(encoding="utf-8")
+            self.assertIn('"-Dmicronaut.environments=dev"', content)
+            self.assertIn('"-cp"', content)
+            self.assertIn("example.Application", content)
+            self.assertIn("C:\\\\m2\\\\dep-0\\\\dep-0.jar", content)
+        finally:
+            args_file.unlink(missing_ok=True)
+
     def test_windows_gradle_launchers_use_java_argfile_without_changing_options_or_arguments(self):
-        for command in ("install", "processor", "validate-config", "run", "test", "native-build"):
-            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp_dir:
+        commands = ("install", "processor", "validate-config", "run", "test", "native-build")
+        wrappers = (
+            ("", ""),
+            ("endlocal & ", " & call :exitWithErrorLevel & goto exitWithErrorLevel"),
+        )
+        for command, (prefix, suffix) in product(commands, wrappers):
+            with self.subTest(command=command, prefix=prefix), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir) / "tools with spaces"
                 bin_dir = root / "bin"
                 bin_dir.mkdir(parents=True)
@@ -1594,8 +2216,8 @@ class OrchestratorTest(unittest.TestCase):
                 script.write_bytes((
                     f"@rem  {script.stem} startup script for Windows\n"
                     f"set DEFAULT_JVM_OPTS={defaults}\nset CLASSPATH={classpath}\n"
-                    f'"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %{variable}%  '
-                    '-classpath "%CLASSPATH%" example.Main %*\n'
+                    f'{prefix}"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %{variable}%  '
+                    f'-classpath "%CLASSPATH%" example.Main %*{suffix}\n'
                 ).replace("\n", "\r\n").encode("utf-8"))
                 expected_classpath = classpath.replace("%APP_HOME%", str(root.resolve()))
                 self.assertGreater(len(expected_classpath), 8191)
@@ -1650,6 +2272,102 @@ class OrchestratorTest(unittest.TestCase):
                 command_line = [str(script), "install"]
                 self.assertEqual((command_line, {"shell": True}), cli._windows_launch(command_line, {}))
 
+    def test_windows_java_argfile_uses_ansi_code_page(self):
+        import ctypes
+
+        windows_os = Mock(wraps=os)
+        windows_os.name = "nt"
+        for code_page in (1252, 65001):
+            with self.subTest(code_page=code_page), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir) / "café"
+                (root / "bin").mkdir(parents=True)
+                script = root / "bin" / "pyronaut-install.bat"
+                script.write_text(
+                    "@rem  pyronaut-install startup script for Windows\n"
+                    "set DEFAULT_JVM_OPTS=\nset CLASSPATH=%APP_HOME%\\lib\\app.jar\n"
+                    'endlocal & "%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %PYRONAUT_INSTALL_OPTS% '
+                    '-classpath "%CLASSPATH%" example.Main %* & call :exitWithErrorLevel & goto exitWithErrorLevel\n',
+                    encoding="utf-8",
+                )
+                with (
+                    patch.object(cli, "os", windows_os),
+                    patch.object(ctypes, "windll", create=True) as windll,
+                    patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+                ):
+                    windll.kernel32.GetACP.return_value = code_page
+                    self.assertIsNotNone(cli._windows_java_launcher([str(script)], {"JAVA_HOME": temp_dir}))
+                args_file = next(Path(temp_dir).glob("pyronaut-java-*.args"))
+                self.assertIn(str(root.resolve()).replace("\\", "\\\\").encode(f"cp{code_page}"), args_file.read_bytes())
+                args_file.unlink()
+
+    @unittest.skipUnless(os.name == "nt", "Requires the Windows Java launcher")
+    def test_windows_gradle_launcher_executes_java_with_long_classpath(self):
+        javac = shutil.which("javac")
+        self.assertIsNotNone(javac, "A JDK is required for the Windows launcher smoke test")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "tools café with spaces"
+            (root / "bin").mkdir(parents=True)
+            classes = root / "classes"
+            classes.mkdir()
+            source = root / "LauncherProbe.java"
+            source.write_text('''
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+
+public class LauncherProbe {
+    public static void main(String[] args) {
+        var values = new ArrayList<String>();
+        for (var key : List.of("java.class.path", "launcher.default", "launcher.java", "launcher.tool")) {
+            values.add(System.getProperty(key));
+        }
+        values.addAll(List.of(args));
+        for (var value : values) {
+            System.out.println(Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)));
+        }
+        System.exit(37);
+    }
+}
+''', encoding="utf-8")
+            subprocess.run([javac, "-d", str(classes), str(source)], check=True, capture_output=True, timeout=30)
+            classpath = r"%APP_HOME%\classes;" + ";".join(
+                rf"%APP_HOME%\lib\dependency-{index}.jar" for index in range(200)
+            )
+            expected_classpath = classpath.replace("%APP_HOME%", str(root.resolve()))
+            self.assertGreater(len(expected_classpath), 8191)
+            script = root / "bin" / "pyronaut-install.bat"
+            script.write_bytes((
+                "@rem  pyronaut-install startup script for Windows\n"
+                'set DEFAULT_JVM_OPTS="-Dlauncher.default=true"\n'
+                f"set CLASSPATH={classpath}\n"
+                'endlocal & "%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %PYRONAUT_INSTALL_OPTS%  '
+                '-classpath "%CLASSPATH%" LauncherProbe %* & call :exitWithErrorLevel & goto exitWithErrorLevel\n'
+            ).replace("\n", "\r\n").encode("utf-8"))
+            arguments = ["C:\\app with spaces\\", 'quote"value', "", "@app.args", "a&b", "x|y"]
+            environment = dict(os.environ, JAVA_OPTS='-Dlauncher.java="spaces & pipes | retained"',
+                               PYRONAUT_INSTALL_OPTS='-Dlauncher.tool="tool options"')
+            for key in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"):
+                environment.pop(key, None)
+            for java_home in (None, str(Path(javac).resolve().parent.parent)):
+                with self.subTest(java_home=java_home):
+                    if java_home is None:
+                        environment.pop("JAVA_HOME", None)
+                    else:
+                        environment["JAVA_HOME"] = f'"{java_home}"'
+                    with patch.object(cli.tempfile, "gettempdir", return_value=temp_dir):
+                        launched, options = cli._windows_launch([str(script), *arguments], environment)
+                    self.assertFalse(options.get("shell", False))
+                    result = subprocess.run(launched, env=environment, capture_output=True, text=True,
+                                            timeout=30, **options)
+                    self.assertEqual(37, result.returncode, result.stderr)
+                    self.assertEqual(
+                        [expected_classpath, "true", "spaces & pipes | retained", "tool options", *arguments],
+                        [base64.b64decode(line).decode("utf-8") for line in result.stdout.splitlines()],
+                    )
+                    for args_file in Path(temp_dir).glob("pyronaut-java-*.args"):
+                        args_file.unlink()
+
     def test_native_provided_coordinates_keep_same_artifact_id_from_different_group(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             bin_dir = Path(temp_dir) / "bin"
@@ -1703,7 +2421,10 @@ class OrchestratorTest(unittest.TestCase):
             resolved_jar = root / "repository" / "runtime.jar"
             resolved_jar.parent.mkdir(parents=True)
             resolved_jar.write_text("shared", encoding="utf-8")
-            shared_jar.symlink_to(resolved_jar)
+            try:
+                shared_jar.symlink_to(resolved_jar)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             target = root / "context" / "tools" / "pyronaut-run"
 
             cli._stage_delegate_distribution(str(executable), target)  # noqa: SLF001
@@ -2205,6 +2926,58 @@ type = "native"
 
         self.assertEqual([str(build_jar.resolve())], entries)
 
+    def test_native_process_with_explicit_local_repository_compiles_against_the_wheel_core(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            core = "micronaut-inject-5.3.0-SNAPSHOT.jar"
+            (root / "native-compile-classpath.txt").write_text(
+                "\t".join(("maven", "io.micronaut", "micronaut-inject", "5.3.0-SNAPSHOT", "jar", "", core)) + "\n",
+                encoding="utf-8",
+            )
+            # The installed wheel bundles one build of the core snapshot ...
+            package = root / "site-packages" / "pyronaut_cli_v2"
+            (package / "tools" / "pyronaut-dev" / "bin").mkdir(parents=True)
+            (package / "tools" / "pyronaut-dev" / "bin" / "pyronaut-tool-classpath.tsv").write_text(
+                f"bundled\t{core}\n", encoding="utf-8"
+            )
+            wheel_core = package / "tools" / "shared" / "lib" / core
+            wheel_core.parent.mkdir(parents=True)
+            wheel_core.write_text("wheel build", encoding="utf-8")
+            # ... and the explicit local repository holds another one.
+            repository = root / "explicit-repository"
+            repository_core = repository / "io" / "micronaut" / "micronaut-inject" / "5.3.0-SNAPSHOT" / core
+            repository_core.parent.mkdir(parents=True)
+            repository_core.write_text("repository build", encoding="utf-8")
+            project_dir = root / "project"
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True)
+            for scope in ("build", "runtime"):
+                (project_dir / "__pyronaut__" / f"resolved-{scope}-dependencies").write_text("", encoding="utf-8")
+            (project_dir / "pyproject.toml").write_text(
+                "[tool.pyronaut.toolchain]\ntype = \"native\"\n", encoding="utf-8"
+            )
+
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+            ), patch.object(cli, "__file__", str(package / "cli.py")), patch.object(
+                cli, "_setup_is_required", return_value=True
+            ), patch("pathlib.Path.home", return_value=root / "home"):
+                command_line = cli._pyronaut_dev_native_command_line(
+                    "process",
+                    ["--project-dir", str(project_dir), "--local-repository", str(repository), "--pass", "main"],
+                    self._resolver(),
+                )
+
+        assert command_line is not None
+        classpath = command_line[command_line.index("--classpath") + 1].split(os.pathsep)
+        self.assertIn(str(wheel_core.resolve()), [str(Path(entry).resolve()) for entry in classpath])
+        self.assertNotIn(str(repository_core.resolve()), [str(Path(entry).resolve()) for entry in classpath])
+        self.assertIn(f"-Dpyronaut.dev.compiler.class.path={wheel_core.resolve()}", command_line)
+
     def test_native_process_test_classpath_excludes_generated_outputs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -2567,6 +3340,64 @@ type = "native"
         self.assertNotIn("/bin/java", test_command[0])
         self.assertEqual(
             ["test", "--project-dir", str(project_dir), "--tests", "tests/test_math.py::test_add", "--tests", "*test_add*"],
+            test_command[test_command.index("test") :],
+        )
+
+    def test_test_file_selector_is_not_a_direct_source_invocation(self):
+        # Regression for #440: `--tests=test_books.py` selects a project test file,
+        # it does not name a direct source to run.
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--tests=test_books.py"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--tests=tests/test_books.py"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--tests", "test_books.py"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--jvm", "--tests=test_books.py"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--tests=test_books.py::test_delete"]))
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--jvm", "test_books.py"]))
+
+    def test_test_file_selection_delegates_to_project_test_launcher(self):
+        executed = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            native_dev = Path(temp_dir) / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            project_dir = Path(temp_dir) / "demo"
+            cache_dir = project_dir / "__pyronaut__"
+            (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
+            (cache_dir / "test-classes").mkdir(parents=True, exist_ok=True)
+            self._write_manifests(project_dir)
+            (project_dir / "pyproject.toml").write_text(
+                """
+[project]
+name = "demo"
+version = "1.0.0"
+
+[tool.pyronaut.toolchain]
+type = "native"
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with patch.object(cli, "_bundled_native_executable", side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None):
+                exit_code = cli.run(
+                    ["test", "--tests=test_books.py", "--project-dir", str(project_dir)],
+                    runner=runner,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                )
+
+        self.assertEqual(0, exit_code)
+        # The project pipeline processes the application and hands the test
+        # launcher the project classpath instead of a direct source launch.
+        self.assertIn([str(native_dev), "process", "--project-dir", str(project_dir), "--pass", "all"], executed)
+        test_command = next(command for command in executed if command[0] == str(native_dev) and "test" in command)
+        self.assertNotIn("-Dpyronaut.dev.direct.restartable=true", test_command)
+        self.assertTrue(any(arg.startswith("-Djava.class.path=") for arg in test_command))
+        self.assertEqual(
+            ["test", "--tests=test_books.py", "--project-dir", str(project_dir)],
             test_command[test_command.index("test") :],
         )
 
@@ -3109,6 +3940,48 @@ mode = "jvm"
         self.assertEqual(str(native_run), run_command[0])
         self.assertIn("-Dmicronaut.test.resources.enabled=false", run_command)
 
+    def test_native_run_never_loads_the_test_resources_client_that_dev_and_test_load(self):
+        # The client serves the server a dev or test session owns: run, like a packaged application, never loads it,
+        # even with test resources enabled and the client in the development and test manifests (#511).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_run = root / "pyronaut-run"
+            for executable in (native_dev, native_run):
+                executable.write_text("", encoding="utf-8")
+                executable.chmod(0o755)
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            (project_dir / "pyproject.toml").write_text(
+                '[tool.pyronaut.toolchain]\ntype = "native"\n\n[tool.pyronaut.test-resources]\nenabled = true\n',
+                encoding="utf-8",
+            )
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: {"pyronaut-dev": native_dev, "pyronaut-run": native_run}.get(command_name),
+            ):
+                # run goes through the run launcher, as the CLI does; test through the dev launcher
+                command_lines = {
+                    "run": cli._pyronaut_run_native_command_line(  # noqa: SLF001
+                        "run",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                    "test": cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                        "test",
+                        ["--project-dir", str(project_dir)],
+                        self._resolver(),
+                    ),
+                }
+
+        client_classpath = "-Dpyronaut.dev.test.resources.client.classpath="
+        self.assertIsNotNone(command_lines["run"])
+        self.assertEqual(str(native_run), command_lines["run"][0])
+        self.assertFalse(any(value.startswith(client_classpath) for value in command_lines["run"]), command_lines["run"])
+        test_client = [value for value in command_lines["test"] if value.startswith(client_classpath)]
+        self.assertEqual(1, len(test_client), command_lines["test"])
+        self.assertIn("micronaut-test-resources-client-4.1.0.jar", test_client[0])
+
     def test_test_resources_client_stays_enabled_for_owned_server_and_direct_sources(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir) / "enabled"
@@ -3350,6 +4223,55 @@ mode = "jvm"
         self._assert_test_resources_stop(executed[7][0], str(project_dir))
         self.assertEqual(1, sum(1 for command_line, _ in executed if command_line[:2] == ["/tmp/pyronaut-test-resources-server", "start"]))
         self.assertEqual(1, sum(1 for command_line, _ in executed if command_line[:2] == ["/tmp/pyronaut-test-resources-server", "stop"]))
+
+    def test_test_continuous_watch_mode_waits_while_pyproject_toml_cannot_be_parsed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            executed = []
+            polls = {"count": 0}
+            during = {}
+            now = {"value": 0.0}
+
+            def tests_run():
+                return sum("pyronaut-processor" in command[0] for command in executed)
+
+            def input_reader(timeout):
+                polls["count"] += 1
+                now["value"] += 0.1
+                if polls["count"] == 1:
+                    return "w"
+                if polls["count"] == 3:
+                    during["before"] = tests_run()
+                    manifest.write_text(good + "\n[tool.pyronaut\nbroken = \n", encoding="utf-8")
+                if polls["count"] == 8:
+                    # a key asks for a run too: it can't start either
+                    return " "
+                if polls["count"] == 9:
+                    during["after"] = tests_run()
+                    manifest.write_text(good + "# corrected\n", encoding="utf-8")
+                if polls["count"] == 14:
+                    return "q"
+                return None
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                exit_code = cli.run(
+                    ["test", "--continuous", "--project-dir", str(project_dir)],
+                    runner_with_env=lambda command_line, env: executed.append(command_line) or 0,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    watch_poll_interval=0.05,
+                    watch_debounce_seconds=0.05,
+                    monotonic=lambda: now["value"],
+                    input_reader=input_reader,
+                )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(during["before"], during["after"])
+            self.assertEqual(during["before"] + 1, tests_run())
+            self.assertRegex(stderr.getvalue(), r"pyproject\.toml.*line 9")
 
     def test_test_continuous_watch_mode_reruns_on_pyproject_change(self):
         executed: list[tuple[list[str], dict[str, str] | None]] = []
@@ -4124,6 +5046,1177 @@ additional-resources = ["views"]
             watched_files = {entry[0] for entry in cli._snapshot_watched_files(project_dir.resolve())}  # noqa: SLF001
             self.assertIn("views/ssr-components.mjs", watched_files)
 
+    def _reload_project(self, temp_dir: str, *, toolchain: str = "jvm", reload: str | None = None, dev_jar: bool = True) -> Path:
+        project_dir = Path(temp_dir) / "demo"
+        (project_dir / "src").mkdir(parents=True, exist_ok=True)
+        (project_dir / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+        dev_section = f'\n[tool.pyronaut.dev]\nreload = "{reload}"\n' if reload else ""
+        (project_dir / "pyproject.toml").write_text(
+            f"""
+[project]
+name = "demo"
+version = "1.0.0"
+
+[tool.pyronaut.toolchain]
+type = "{toolchain}"
+{dev_section}""".strip()
+            + "\n",
+            encoding="utf-8",
+        )
+        cache_dir = project_dir / "__pyronaut__"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        entries = ["/repo/io/micronaut/micronaut-context-5.3.0.jar", "/repo/io/micronaut/micronaut-dev-livereload-5.3.0.jar"]
+        if dev_jar:
+            entries.append("/repo/io/micronaut/micronaut-dev-5.3.0.jar")
+        (cache_dir / "resolved-development-runtime-dependencies").write_text("\n".join(entries) + "\n", encoding="utf-8")
+        return project_dir.resolve()
+
+    def test_dev_reloads_in_process_on_the_jvm_toolchain_with_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            self.assertTrue(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_reloading_dev_on_the_jvm_launches_with_micronaut_dev_as_its_agent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            (project_dir / "__pyronaut__" / "resolved-build-dependencies").write_text("", encoding="utf-8")
+            dev_jar = "/repo/io/micronaut/micronaut-dev-5.3.0.jar"
+            classpath = ["/repo/io/micronaut/micronaut-dev-livereload-5.3.0.jar", dev_jar]
+            args = ["--project-dir", str(project_dir)]
+
+            def invocation(reload_in_process):
+                with patch.object(cli, "_build_java_delegate_invocation", return_value=(["java", "-cp", "", "Main"], {})), patch.object(
+                    cli, "_build_delegate_classpath", return_value=os.pathsep.join(classpath)
+                ), patch.object(cli, "_delegate_lib_entries", return_value=[]), patch.object(
+                    cli, "_pyronaut_dev_entries", return_value=["/tools/micronaut-pyronaut-dev-0.2.0.jar"]
+                ):
+                    return cli._build_dev_delegate_invocation(  # noqa: SLF001
+                        args, lambda name: None, debug_vm=False, env_overrides=None, java_home_provider=None, reload_in_process=reload_in_process,
+                    )[0]
+
+            reloading = invocation(True)
+            # the agent ahead of the classpath, and never the livereload jar, whose name starts the same
+            self.assertIn(f"-javaagent:{dev_jar}", reloading[:reloading.index("-cp")])
+            self.assertEqual(1, sum(1 for value in reloading if value.startswith("-javaagent:")))
+            # a process restarted for every change has nothing to redefine
+            self.assertFalse(any(value.startswith("-javaagent:") for value in invocation(False)))
+
+    def test_dev_restarts_the_process_on_the_native_toolchain_without_an_image_holding_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=None):
+            project_dir = self._reload_project(temp_dir, toolchain="native")
+            self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+            self.assertTrue(cli._dev_reload_in_process(project_dir, ["--jvm"]))  # noqa: SLF001
+
+    def test_dev_reloads_in_process_on_the_native_toolchain_when_the_image_holds_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # the image provides micronaut-dev: the project's development runtime need not
+            project_dir = self._reload_project(temp_dir, toolchain="native", dev_jar=False)
+            native_dev = Path(temp_dir) / "image" / "pyronaut-dev"
+            native_dev.parent.mkdir()
+            native_dev.write_text("", encoding="utf-8")
+            provided = native_dev.parent / "native-provided-classpath.txt"
+            provided.write_text("io.micronaut:micronaut-context\nio.micronaut:micronaut-dev-livereload\n", encoding="utf-8")
+            with patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=str(native_dev)):
+                # an image built before it held the development runtime restarts the process
+                self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+                provided.write_text(
+                    "io.micronaut:micronaut-context\nio.micronaut:micronaut-dev\nio.micronaut:micronaut-dev-livereload\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+                pyproject = project_dir / "pyproject.toml"
+                pyproject.write_text(
+                    pyproject.read_text(encoding="utf-8") + '\n[tool.pyronaut.dev]\nreload = "process"\n',
+                    encoding="utf-8",
+                )
+                # the opt-out
+                self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+            with patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=None):
+                self.assertFalse(cli._dev_reload_in_process(self._reload_project(temp_dir, toolchain="native"), []))  # noqa: SLF001
+
+    def test_native_reloading_dev_asks_the_image_for_the_development_runtime_on_its_command_line(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            native_dev = root / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            args = ["--project-dir", str(project_dir), "--port", "9000", "-Dmicronaut.dev.max-generations=3"]
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+            ):
+                reloading, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None, reload_in_process=True,
+                )
+                restarting, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None,
+                )
+
+        run = reloading.index("run")
+        self.assertEqual(str(native_dev), reloading[0])
+        # a native image reads no JAVA_TOOL_OPTIONS: the properties precede the command
+        for value in ("-Dpyronaut.dev.reload=true", "-Dmicronaut.server.port=9000", "-Dmicronaut.dev.max-generations=3"):
+            self.assertIn(value, reloading[:run])
+            self.assertNotIn(value, reloading[run:])
+        reloading_classpath = next(value for value in reloading if value.startswith("-Djava.class.path="))
+        restarting_classpath = next(value for value in restarting if value.startswith("-Djava.class.path="))
+        self.assertNotIn(str(project_dir / "__pyronaut__" / "classes"), reloading_classpath)
+        self.assertIn(str(project_dir / "__pyronaut__" / "classes"), restarting_classpath)
+        self.assertNotIn("-Dpyronaut.dev.reload=true", restarting)
+        self.assertIn("-Dmicronaut.server.port=9000", restarting[:restarting.index("run")])
+        # the image's application loader, the parent of every generation, sees only the jars: the processed
+        # classes there would be found first, and every generation would get the first one's classes
+        classes = str((project_dir / "__pyronaut__" / "classes").resolve())
+
+        def class_path(command_line):
+            value = next(value for value in command_line if value.startswith("-Djava.class.path="))
+            return value.split("=", 1)[1].split(os.pathsep)
+
+        self.assertNotIn(classes, class_path(reloading))
+        self.assertTrue(all(entry.endswith(".jar") for entry in class_path(reloading)), class_path(reloading))
+        self.assertIn("/tmp/development-runtime.jar", class_path(reloading))
+        # restarting the process for every change keeps the run command's class path
+        self.assertIn(classes, class_path(restarting))
+
+    def test_native_reloading_dev_and_test_mode_compile_against_the_compiler_jars_of_the_image(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bin_dir = root / "tools" / "pyronaut-dev" / "bin"
+            bin_dir.mkdir(parents=True)
+            native_dev = bin_dir / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            home = root / "home"
+            # the image's sourcegen annotations hold @GeneratedSource, which the project's version may not have
+            [annotations] = self._write_native_compile_descriptor(
+                native_dev,
+                home,
+                [("io.micronaut.sourcegen", "micronaut-sourcegen-annotations", "2.2.4",
+                  "micronaut-sourcegen-annotations-2.2.4.jar")],
+            )
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            args = ["--project-dir", str(project_dir)]
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+            ), patch.object(cli, "_setup_is_required", return_value=False), patch(
+                "pathlib.Path.home", return_value=home
+            ), patch.dict(os.environ, {}, clear=False):
+                # the default repository, not one the environment names, which may hold another copy of the jar
+                os.environ.pop(cli.LOCAL_REPOSITORY_ENV, None)
+                reloading, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None, reload_in_process=True,
+                )
+                restarting, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None,
+                )
+                testing, _ = cli._build_test_reload_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None,
+                )
+
+        compiler_property = f"-Dpyronaut.dev.compiler.class.path={annotations.resolve()}"
+        # a property of the image, ahead of the command, which the development runtime compiles against
+        self.assertIn(compiler_property, reloading[:reloading.index("run")])
+        self.assertIn(compiler_property, testing[:testing.index("test")])
+        # restarting the process for every change compiles with pyronaut process alone
+        self.assertNotIn(compiler_property, restarting)
+
+    def test_native_reloading_dev_and_test_mode_find_the_compiler_jars_in_the_local_repository_the_orchestrator_read(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bin_dir = root / "tools" / "pyronaut-dev" / "bin"
+            bin_dir.mkdir(parents=True)
+            native_dev = bin_dir / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            home = root / "home"
+            home.mkdir()
+            # the jars are only in the repository --local-repository named, which the orchestrator strips
+            # from the arguments it delegates
+            [annotations] = self._write_native_compile_descriptor(
+                native_dev,
+                root / "selected",
+                [("io.micronaut.sourcegen", "micronaut-sourcegen-annotations", "2.2.4",
+                  "micronaut-sourcegen-annotations-2.2.4.jar")],
+            )
+            local_repository = str(root / "selected" / ".m2" / "repository")
+            project_dir = self._write_disabled_test_resources_project(root, toolchain="native")
+            args = ["--project-dir", str(project_dir)]
+            with patch.object(
+                cli,
+                "_bundled_native_executable",
+                side_effect=lambda command_name: native_dev if command_name == "pyronaut-dev" else None,
+            ), patch.object(cli, "_setup_is_required", return_value=False), patch(
+                "pathlib.Path.home", return_value=home
+            ), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(cli.LOCAL_REPOSITORY_ENV, None)
+                reloading, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None,
+                    reload_in_process=True, local_repository=local_repository,
+                )
+                testing, _ = cli._build_test_reload_invocation(  # noqa: SLF001
+                    args, self._resolver(), debug_vm=False, env_overrides=None, java_home_provider=None,
+                    local_repository=local_repository,
+                )
+
+        compiler_property = f"-Dpyronaut.dev.compiler.class.path={annotations.resolve()}"
+        self.assertIn(compiler_property, reloading[:reloading.index("run")])
+        self.assertIn(compiler_property, testing[:testing.index("test")])
+
+    def _relaunch_cycle(
+        self, temp_dir: str, *, reload_in_process: bool, statuses: list[int], marked: bool = True
+    ) -> tuple[int, list, list, str]:
+        launched: list = []
+        preflights: list = []
+        project_dir = self._reload_project(temp_dir)
+        other_marker = project_dir / "__pyronaut__" / "micronaut-dev" / "relaunch-other"
+        markers = set()
+
+        class Process:
+            def __init__(self, status: int):
+                self.status = status
+
+            def poll(self):
+                return self.status
+
+        def process_runner(command_line, env):
+            launched.append(command_line)
+            marker_name = env.get("PYRONAUT_DEV_RELAUNCH_MARKER")
+            status = statuses[len(launched) - 1]
+            if marker_name:
+                marker = Path(marker_name)
+                self.assertFalse(marker.exists())
+                self.assertNotIn(marker, markers)
+                markers.add(marker)
+            if marker_name and status == cli.DEV_RELAUNCH_STATUS and marked:
+                # the runtime marks the exit as its own before it exits
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("generation budget spent\n", encoding="utf-8")
+            return Process(status)
+
+        def preflight(*args, **kwargs):
+            preflights.append(args)
+            return cli.SUCCESS
+
+        other_marker.parent.mkdir(parents=True, exist_ok=True)
+        other_marker.write_text("another session\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with patch.object(cli, "_dev_reload_in_process", return_value=reload_in_process), patch.object(
+            cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+        ), patch.object(cli, "_run_preflight", side_effect=preflight), redirect_stderr(stderr):
+            code = cli._run_with_auto_restart(  # noqa: SLF001
+                project_dir,
+                ["--project-dir", str(project_dir)],
+                False,
+                lambda command_line, env: 0,
+                process_runner,
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                initial_preflight_done=True,
+                poll_interval=0.01,
+                debounce_seconds=0.0,
+                snapshotter=lambda path: (),
+                monotonic=time.monotonic,
+                sleep=lambda seconds: None,
+                java_home_provider=None,
+                local_repository=None,
+            )
+        self.assertTrue(other_marker.is_file())
+        self.assertTrue(all(not marker.exists() for marker in markers))
+        return code, launched, preflights, stderr.getvalue()
+
+    def test_dev_relaunches_the_process_when_the_runtime_spends_its_generation_budget(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            code, launched, preflights, stderr = self._relaunch_cycle(
+                temp_dir, reload_in_process=True, statuses=[cli.DEV_RELAUNCH_STATUS, cli.DEV_RELAUNCH_STATUS, 0]
+            )
+        self.assertEqual(0, code)
+        self.assertEqual(3, len(launched))
+        # the project is processed again before each relaunch, as before a process restart
+        self.assertEqual(2, len(preflights))
+        self.assertIn("relaunching", stderr)
+
+    def test_dev_refreshes_dependencies_changed_at_the_native_generation_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._reload_project(temp_dir)
+            manifest = project / "pyproject.toml"
+            calls = []
+
+            def launch(command, env):
+                calls.append("launch")
+                if len(calls) == 1:
+                    marker = Path(env["PYRONAUT_DEV_RELAUNCH_MARKER"])
+                    marker.parent.mkdir(parents=True)
+                    marker.touch()
+                    with manifest.open("a", encoding="utf-8") as file:
+                        file.write("\n# dependencies changed before budget exit\n")
+                    return Mock(poll=Mock(return_value=cli.DEV_RELAUNCH_STATUS))
+                return Mock(poll=Mock(return_value=0))
+
+            def record(name):
+                def call(*args, **kwargs):
+                    calls.append(name)
+                    return cli.SUCCESS
+                return call
+
+            with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+            ), patch.object(cli, "_ensure_install_current", side_effect=record("install")), patch.object(
+                cli, "_run_preflight", side_effect=record("preflight")
+            ):
+                self.assertEqual(0, cli._run_with_auto_restart(
+                    project, ["--project-dir", str(project)], False, Mock(), launch, self._resolver(),
+                    debug_vm=False, env_overrides=None, initial_preflight_done=True, poll_interval=0.01,
+                    debounce_seconds=0.0, snapshotter=lambda _: (), monotonic=time.monotonic,
+                    sleep=lambda _: None, java_home_provider=None, local_repository=None,
+                ))
+            self.assertEqual(["launch", "install", "preflight", "launch"], calls)
+
+    def test_dev_returns_the_status_of_an_application_that_exits_with_the_relaunch_status_itself(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            code, launched, preflights, _ = self._relaunch_cycle(
+                temp_dir, reload_in_process=True, statuses=[cli.DEV_RELAUNCH_STATUS], marked=False
+            )
+        self.assertEqual(cli.DEV_RELAUNCH_STATUS, code)
+        self.assertEqual(1, len(launched))
+        self.assertEqual([], preflights)
+
+    def test_dev_returns_the_relaunch_status_of_a_process_that_does_not_reload_in_process(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            code, launched, preflights, _ = self._relaunch_cycle(
+                temp_dir, reload_in_process=False, statuses=[cli.DEV_RELAUNCH_STATUS]
+            )
+        self.assertEqual(cli.DEV_RELAUNCH_STATUS, code)
+        self.assertEqual(1, len(launched))
+        self.assertEqual([], preflights)
+
+    def test_dev_restarts_the_process_when_configured_or_without_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir, reload="process")
+            self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # Micronaut before 5.3 has no micronaut-dev; livereload alone does not count
+            project_dir = self._reload_project(temp_dir, dev_jar=False)
+            self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_reloading_dev_puts_only_the_compiler_on_the_launch_classpath(self):
+        entries = [
+            "/repo/io/micronaut/micronaut-inject-python/5.3.0/micronaut-inject-python-5.3.0.jar",
+            "/repo/io/micronaut/micronaut-inject-java/5.3.0/micronaut-inject-java-5.3.0.jar",
+            "/repo/io/micronaut/micronaut-core-processor/5.3.0/micronaut-core-processor-5.3.0.jar",
+            "/repo/io/micronaut/sourcegen/micronaut-sourcegen-generator-java/2.1.0/micronaut-sourcegen-generator-java-2.1.0.jar",
+            "/repo/com/github/javaparser/javaparser-core/3.27.0/javaparser-core-3.27.0.jar",
+            "/repo/org/ow2/asm/asm-tree/9.9/asm-tree-9.9.jar",
+            "/repo/org/ow2/asm/asm/9.9/asm-9.9.jar",
+            # annotation processors stay on the processor path
+            "/repo/io/micronaut/serde/micronaut-serde-processor/3.2.2/micronaut-serde-processor-3.2.2.jar",
+            "/repo/io/micronaut/data/micronaut-data-processor/5.0.0/micronaut-data-processor-5.0.0.jar",
+            "/repo/io/micronaut/micronaut-http-validation/5.3.0/micronaut-http-validation-5.3.0.jar",
+        ]
+        self.assertEqual(entries[:7], cli._dev_compiler_entries(entries))  # noqa: SLF001
+
+    def test_the_development_runtime_compiles_at_the_versions_pyronaut_process_runs(self):
+        build = [
+            "/repo/io/micronaut/micronaut-inject-python/5.3.0/micronaut-inject-python-5.3.0.jar",
+            "/repo/io/micronaut/sourcegen/micronaut-sourcegen-bytecode-writer/2.1.0/micronaut-sourcegen-bytecode-writer-2.1.0.jar",
+            "/repo/io/micronaut/serde/micronaut-serde-processor/3.2.2/micronaut-serde-processor-3.2.2.jar",
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tool = Path(temp_dir) / "pyronaut-processor-dist"
+            (tool / "bin").mkdir(parents=True)
+            (tool / "lib").mkdir()
+            launcher = tool / "bin" / "pyronaut-processor"
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            jars = [
+                "micronaut-pyronaut-processor-0.0.7.jar",
+                "micronaut-inject-python-5.3.0.jar",
+                "micronaut-sourcegen-bytecode-writer-2.2.3.jar",
+                "micronaut-sourcegen-bytecode-writer-core-2.2.3.jar",
+                "micronaut-pyronaut-imports-0.0.7.jar",
+                "micronaut-serde-processor-3.2.4.jar",
+            ]
+            for jar in jars:
+                (tool / "lib" / jar).write_text("", encoding="utf-8")
+            (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
+
+            def resolve(command_name):
+                return str(launcher) if command_name == "pyronaut-processor" else None
+
+            classpath = cli._dev_compiler_classpath(build, resolve)  # noqa: SLF001
+            # the same version stays the build scope's jar, another is the launcher's, with what it needs besides;
+            # no annotation processor joins
+            self.assertEqual(build[0], classpath[0])
+            self.assertEqual(
+                [str((tool / "lib" / jar).resolve()) for jar in jars[2:5]],
+                [str(Path(entry).resolve()) for entry in classpath[1:]],
+            )
+        # without that launcher, the build scope's
+        self.assertEqual(build[:2], cli._dev_compiler_classpath(build, lambda name: None))  # noqa: SLF001
+        # and a test classpath holding the build scope's other version leaves it out, so that the compiler's comes first
+        compiler = ["/repo/a/micronaut-inject-python-5.3.0.jar", "/tools/lib/micronaut-sourcegen-model-2.2.3.jar"]
+        self.assertEqual(
+            ["/repo/a/micronaut-inject-python-5.3.0.jar", "/repo/t/junit-platform-launcher-6.1.3.jar"],
+            cli._without_other_versions([  # noqa: SLF001
+                "/repo/a/micronaut-inject-python-5.3.0.jar",
+                "/repo/s/micronaut-sourcegen-model-2.1.0.jar",
+                "/repo/t/junit-platform-launcher-6.1.3.jar",
+            ], compiler),
+        )
+
+    def test_reloading_dev_restarts_for_processor_options_and_refreshes_other_configuration(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            (project_dir / "__pyronaut__" / "annotation-processor-options.properties").write_text(
+                "options=micronaut.openapi.enabled,micronaut.openapi.target.file\n", encoding="utf-8"
+            )
+            config = project_dir / "config"
+            config.mkdir()
+            toml = config / "application.toml"
+            toml.write_text("[micronaut.application]\nname = 'demo'\n[micronaut.openapi]\nenabled = true\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            self.assertIn(("option:micronaut.openapi.enabled=True", 0, 0), snapshot)
+            # a configuration edit is refreshed in place
+            toml.write_text("[micronaut.application]\nname = 'other'\n[micronaut.openapi]\nenabled = true\n", encoding="utf-8")
+            self.assertEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+            # a processor option needs a new process
+            toml.write_text("[micronaut.application]\nname = 'other'\n[micronaut.openapi]\nenabled = false\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_dev_excludes_generated_sources_when_python_root_is_the_project(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._reload_project(temp_dir)
+            pyproject = project / "pyproject.toml"
+            with pyproject.open("a", encoding="utf-8") as manifest:
+                manifest.write('\n[tool.pyronaut.sources]\npython = "."\n'
+                               '[tool.pyronaut.dev]\nrestart-excludes = ["generated"]\n')
+            generated = project / "generated" / "demo.py"
+            generated.parent.mkdir()
+            generated.write_text("first = 1\n", encoding="utf-8")
+            self.assertFalse(cli._dev_reload_in_process(project, []))
+            snapshot = cli._snapshot_watched_files(project)
+            generated.write_text("second = 2\n", encoding="utf-8")
+            self.assertEqual(snapshot, cli._snapshot_watched_files(project))
+
+    def test_dev_restart_exclusion_uses_windows_glob_case_rules(self):
+        with patch.object(cli.os.path, "normcase", side_effect=ntpath.normcase):
+            self.assertTrue(cli._restart_exclude_reaches("src", "SRC/*.py"))
+            self.assertFalse(cli._restart_exclude_reaches("src", "OTHER/*.py"))
+
+    def test_form_feed_in_java_properties_preserves_processor_option_value(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._reload_project(temp_dir)
+            (project / "__pyronaut__" / "annotation-processor-options.properties").write_text(
+                "options=micronaut.openapi.enabled\n", encoding="utf-8")
+            config = project / "config"
+            config.mkdir()
+            properties = config / "application.properties"
+            for value in ("true", "false"):
+                properties.write_bytes(f"micronaut.openapi.enabled\f{value}\r\n".encode())
+                self.assertIn((f"option:micronaut.openapi.enabled={value}", 0, 0),
+                              cli._snapshot_dependency_inputs(project))
+
+    def test_dev_restarts_the_process_for_an_exclusion_inside_a_watched_root(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            pyproject = project_dir / "pyproject.toml"
+            base = pyproject.read_text(encoding="utf-8")
+            pyproject.write_text(base + '\n[tool.pyronaut.dev]\nrestart-excludes = ["views"]\n', encoding="utf-8")
+            self.assertTrue(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+            pyproject.write_text(base + '\n[tool.pyronaut.dev]\nrestart-excludes = ["src/generated"]\n', encoding="utf-8")
+            self.assertFalse(cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_dev_restarts_the_process_for_an_exclusion_of_a_watched_root_or_a_pattern_reaching_one(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            pyproject = project_dir / "pyproject.toml"
+            base = pyproject.read_text(encoding="utf-8")
+            for excludes, in_process in (
+                ('["out"]', True),
+                ('["build/*"]', True),
+                # an ancestor of the source root
+                ('["src"]', False),
+                ('["src/*.tmp"]', False),
+                ('["*.log"]', False),
+                ('["s*"]', False),
+            ):
+                with self.subTest(excludes=excludes):
+                    pyproject.write_text(
+                        base + f'\n[tool.pyronaut.sources]\npython = "src/main/python"\n\n[tool.pyronaut.dev]\nrestart-excludes = {excludes}\n',
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(in_process, cli._dev_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_reloading_dev_adds_only_the_launcher_jars_of_that_distribution(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tool = Path(temp_dir) / "pyronaut-dev"
+            (tool / "bin").mkdir(parents=True)
+            (tool / "lib").mkdir()
+            launcher = tool / "bin" / "pyronaut-dev"
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            jars = [
+                "micronaut-pyronaut-dev-0.0.7.jar",
+                "micronaut-pyronaut-processor-0.0.7.jar",
+                "micronaut-pyronaut-report-0.0.7.jar",
+                "micronaut-pyronaut-dev-tools-0.0.7.jar",
+                "micronaut-pyronaut-run-0.0.7.jar",
+            ]
+            for jar in jars:
+                (tool / "lib" / jar).write_text("", encoding="utf-8")
+            (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
+            resolver = lambda name: str(launcher) if name == "pyronaut-dev" else None  # noqa: E731
+            with patch.dict(os.environ):
+                os.environ.pop("PYRONAUT_DEV_JAR", None)
+                found = cli._pyronaut_dev_entries(resolver)  # noqa: SLF001
+                # the static compilation report the launcher renders after each compilation needs the other two
+                self.assertEqual(jars[:3], [Path(entry).name for entry in found])
+                self.assertIsNone(cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
+
+    def test_reloading_launcher_jars_join_a_classpath_once_at_the_launcher_version(self):
+        dev_entries = [
+            "/dev/lib/micronaut-pyronaut-processor-0.0.7.jar",
+            "/dev/lib/micronaut-pyronaut-report-0.0.7.jar",
+            "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar",
+        ]
+        self.assertEqual(["/app/app.jar", *dev_entries], cli._with_dev_entries(["/app/app.jar"], dev_entries))  # noqa: SLF001
+        # a pyronaut-run-python launch classpath holds them at that version already: they stay where they are
+        run_python = [
+            "/run-python/lib/micronaut-pyronaut-processor-0.0.7.jar",
+            "/run-python/lib/micronaut-pyronaut-report-0.0.7.jar",
+            "/run-python/lib/micronaut-pyronaut-dev-0.0.7.jar",
+        ]
+        self.assertEqual(
+            [*run_python, "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar"],
+            cli._with_dev_entries(run_python, dev_entries),  # noqa: SLF001
+        )
+        # older versions, which may predate the report, give way to the launcher's
+        mixed = [
+            "/repo/micronaut-pyronaut-processor-0.0.5.jar",
+            "/app/app.jar",
+            "/repo/micronaut-pyronaut-report-0.0.7.jar",
+            "/other/micronaut-pyronaut-report-0.0.7.jar",
+        ]
+        self.assertEqual(
+            [
+                "/app/app.jar",
+                "/repo/micronaut-pyronaut-report-0.0.7.jar",
+                "/dev/lib/micronaut-pyronaut-processor-0.0.7.jar",
+                "/dev/lib/micronaut-pyronaut-dev-0.0.7.jar",
+            ],
+            cli._with_dev_entries(mixed, dev_entries),  # noqa: SLF001
+        )
+
+    def test_reloading_dev_takes_the_report_jars_beside_a_single_dev_jar_override(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lib = Path(temp_dir)
+            for jar in [
+                "micronaut-pyronaut-dev-0.0.8.jar",
+                "micronaut-pyronaut-processor-0.0.8.jar",
+                "micronaut-pyronaut-report-0.0.8.jar",
+                "micronaut-pyronaut-report-0.0.7.jar",
+                "micronaut-pyronaut-run-0.0.8.jar",
+            ]:
+                (lib / jar).write_text("", encoding="utf-8")
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / "micronaut-pyronaut-dev-0.0.8.jar")}):
+                self.assertEqual(
+                    [
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+                )
+            # a processor of another version that the override names gives way to the one of the dev jar's
+            override = os.pathsep.join([
+                str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                "/elsewhere/micronaut-pyronaut-processor-0.0.3.jar",
+            ])
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
+                found = cli._pyronaut_dev_entries(lambda name: None)  # noqa: SLF001
+                self.assertEqual(
+                    [
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    found,
+                )
+                # on the launch classpath, the matching processor stays and the other version goes
+                classpath = cli._with_dev_entries(  # noqa: SLF001
+                    ["/app/app.jar", str(lib / "micronaut-pyronaut-processor-0.0.8.jar")], found
+                )
+                self.assertEqual(
+                    [
+                        "/app/app.jar",
+                        str(lib / "micronaut-pyronaut-processor-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-dev-0.0.8.jar"),
+                        str(lib / "micronaut-pyronaut-report-0.0.8.jar"),
+                    ],
+                    classpath,
+                )
+            # without them beside it, the jar joins alone
+            (lib / "micronaut-pyronaut-processor-0.0.8.jar").unlink()
+            (lib / "micronaut-pyronaut-report-0.0.8.jar").unlink()
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / "micronaut-pyronaut-dev-0.0.8.jar")}):
+                self.assertEqual(
+                    [str(lib / "micronaut-pyronaut-dev-0.0.8.jar")],
+                    cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+                )
+
+    def test_reloading_dev_takes_the_launcher_from_the_dev_jar_override(self):
+        override = os.pathsep.join([
+            "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-run-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
+            "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
+        ])
+        with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": override}):
+            # no pyronaut-dev executable is needed
+            self.assertEqual(
+                [
+                    "/work/micronaut-pyronaut-dev-0.0.8-SNAPSHOT.jar",
+                    "/work/micronaut-pyronaut-processor-0.0.8-SNAPSHOT.jar",
+                    "/work/micronaut-pyronaut-report-0.0.8-SNAPSHOT.jar",
+                ],
+                cli._pyronaut_dev_entries(lambda name: None),  # noqa: SLF001
+            )
+        classes = os.pathsep.join(["/work/pyronaut-dev/build/classes/java/main", "/work/pyronaut-dev/build/resources/main"])
+        with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": classes}):
+            self.assertEqual(classes.split(os.pathsep), cli._pyronaut_dev_entries(lambda name: None))  # noqa: SLF001
+
+    def test_reloading_dev_watches_only_the_dependency_inputs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            (project_dir / "requirements.txt").write_text("requests\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            watched = {entry[0] for entry in snapshot if not entry[0].startswith("dir:")}
+            self.assertEqual({"pyproject.toml", "requirements.txt"}, watched)
+            # a source edit is the development runtime's; a source directory created later needs a new process
+            (project_dir / "src" / "main.py").write_text("print('changed')\n", encoding="utf-8")
+            self.assertEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+            (project_dir / "src-java").mkdir()
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def _continuous_test_project(
+        self,
+        temp_dir: str,
+        *,
+        toolchain: str = "jvm",
+        continuous: str | None = None,
+        dev_jar: bool = True,
+        test_mode: bool = True,
+        test_section: str = "",
+    ) -> Path:
+        project_dir = Path(temp_dir) / "demo"
+        (project_dir / "src").mkdir(parents=True, exist_ok=True)
+        (project_dir / "tests").mkdir(parents=True, exist_ok=True)
+        (project_dir / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+        (project_dir / "tests" / "test_app.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+        if continuous:
+            test_section += f'\ncontinuous = "{continuous}"'
+        test_section = f"\n[tool.pyronaut.test]{test_section}\n" if test_section else ""
+        (project_dir / "pyproject.toml").write_text(
+            f"""
+[project]
+name = "demo"
+version = "1.0.0"
+
+[tool.pyronaut.toolchain]
+type = "{toolchain}"
+
+[tool.pyronaut.test-resources]
+enabled = false
+{test_section}""".strip()
+            + "\n",
+            encoding="utf-8",
+        )
+        repository = Path(temp_dir) / "repo"
+        cache_dir = project_dir / "__pyronaut__"
+        (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
+        dev = repository / "io/micronaut/micronaut-dev/5.3.0/micronaut-dev-5.3.0.jar"
+        report = repository / "io/micronaut/micronaut-dev-test-report/5.3.0/micronaut-dev-test-report-5.3.0.jar"
+        livereload = repository / "io/micronaut/micronaut-dev-livereload/5.3.0/micronaut-dev-livereload-5.3.0.jar"
+        for jar in (dev, report, livereload):
+            jar.parent.mkdir(parents=True, exist_ok=True)
+            jar.write_text("", encoding="utf-8")
+        with zipfile.ZipFile(dev, "w") as archive:
+            archive.writestr("io/micronaut/dev/test/TestRunner.class" if test_mode else "io/micronaut/dev/DevRuntime.class", b"")
+        development = [str(repository / "io/micronaut/micronaut-context/5.3.0/micronaut-context-5.3.0.jar"), str(report), str(livereload)]
+        if dev_jar:
+            development.append(str(dev))
+        (cache_dir / "resolved-development-runtime-dependencies").write_text("\n".join(development) + "\n", encoding="utf-8")
+        (cache_dir / "resolved-runtime-dependencies").write_text("/tmp/runtime.jar\n", encoding="utf-8")
+        (cache_dir / "resolved-test-dependencies").write_text(
+            "/tmp/test.jar\n/repo/org/junit/platform/junit-platform-launcher/6.1.3/junit-platform-launcher-6.1.3.jar\n",
+            encoding="utf-8",
+        )
+        (cache_dir / "resolved-build-dependencies").write_text(
+            "/repo/io/micronaut/micronaut-inject-python/5.3.0/micronaut-inject-python-5.3.0.jar\n"
+            "/repo/io/micronaut/serde/micronaut-serde-processor/3.2.2/micronaut-serde-processor-3.2.2.jar\n",
+            encoding="utf-8",
+        )
+        # the tests cover the continuous run, not the automatic install before it
+        auto_install = patch.dict(os.environ, {"PYRONAUT_AUTO_INSTALL": "false"})
+        auto_install.start()
+        self.addCleanup(auto_install.stop)
+        return project_dir.resolve()
+
+    def _continuous_test_resolver(self, temp_dir: str):
+        tool = Path(temp_dir) / "pyronaut-dev-dist"
+        (tool / "bin").mkdir(parents=True)
+        (tool / "lib").mkdir()
+        launcher = tool / "bin" / "pyronaut-dev"
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        jars = [
+            "micronaut-pyronaut-processor-0.0.7.jar",
+            "micronaut-pyronaut-report-0.0.7.jar",
+            "micronaut-pyronaut-dev-0.0.7.jar",
+            "micronaut-pyronaut-run-0.0.7.jar",
+        ]
+        for jar in jars:
+            (tool / "lib" / jar).write_text("", encoding="utf-8")
+        (tool / "bin" / "pyronaut-classpath.txt").write_text("\n".join(jars) + "\n", encoding="utf-8")
+        base = self._resolver()
+
+        def resolve(command_name):
+            return str(launcher) if command_name == "pyronaut-dev" else base(command_name)
+
+        return resolve, str(tool / "lib" / "micronaut-pyronaut-dev-0.0.7.jar")
+
+    def test_continuous_tests_run_in_one_jvm_on_the_jvm_toolchain_with_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            self.assertTrue(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+            self.assertTrue(cli._test_reload_in_process(project_dir, ["--project-dir", str(project_dir), "--tests", "test_app.py"]))  # noqa: SLF001
+            # the options the CLI consumes itself do not reach test mode
+            self.assertTrue(cli._test_reload_in_process(project_dir, ["--progress", "off", "--offline"]))  # noqa: SLF001
+            # an option test mode does not support runs the tests in a new process for every run
+            self.assertFalse(cli._test_reload_in_process(project_dir, ["--select-class", "com.example.AppTest"]))  # noqa: SLF001
+
+    def test_continuous_tests_start_a_process_per_run_when_configured_native_or_without_micronaut_dev(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, continuous="process")
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, toolchain="native")
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+            self.assertTrue(cli._test_reload_in_process(project_dir, ["--jvm"]))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, dev_jar=False)
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # a micronaut-dev snapshot from before test mode
+            project_dir = self._continuous_test_project(temp_dir, test_mode=False)
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, test_section='\nmode = "native"')
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+            self.assertTrue(cli._test_reload_in_process(project_dir, ["--jvm"]))  # noqa: SLF001
+
+    def test_continuous_tests_of_an_external_build_start_a_process_per_run(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            (project_dir / "build.gradle.kts").write_text("plugins { java }\n", encoding="utf-8")
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_continuous_tests_restart_for_an_exclusion_inside_a_test_root(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            pyproject = project_dir / "pyproject.toml"
+            pyproject.write_text(
+                pyproject.read_text(encoding="utf-8") + '\n[tool.pyronaut.dev]\nrestart-excludes = ["tests/generated"]\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            pyproject = project_dir / "pyproject.toml"
+            pyproject.write_text(
+                pyproject.read_text(encoding="utf-8")
+                + '\n[tool.pyronaut.sources]\nadditional-resources = ["views"]\n\n[tool.pyronaut.dev]\nrestart-excludes = ["views/dist"]\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(cli._test_reload_in_process(project_dir, []))  # noqa: SLF001
+
+    def test_continuous_tests_validate_and_process_once_then_run_test_mode_in_one_jvm(self):
+        executed: list[tuple[list[str], dict[str, str] | None]] = []
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, dev_jar = self._continuous_test_resolver(temp_dir)
+
+            def runner(command_line, env=None):
+                executed.append((command_line, env))
+                return 7 if cli.TEST_RELOAD_MAIN in command_line else 0
+
+            def input_reader(_timeout):
+                raise AssertionError("test mode reads the keys of the terminal itself")
+
+            with redirect_stdout(stdout):
+                exit_code = cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t", "--tests", "test_app.py"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                    input_reader=input_reader,
+                )
+
+        # the status of the last run
+        self.assertEqual(7, exit_code)
+        self.assertNotIn("Continuous Testing Active", stdout.getvalue())
+        self.assertEqual(3, len(executed), [command_line for command_line, _ in executed])
+        # processing generates the configuration metadata the validator reads;
+        # the development runtime compiles the tests itself
+        self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir), "--pass", "main"], executed[0][0])
+        self.assertEqual(["/tmp/pyronaut-validate-config", "--project-dir", str(project_dir), "--scenario", "test"], executed[1][0])
+        command_line, env = executed[2]
+        self.assertNotIn(cli.JAVA_MAIN_BY_COMMAND["test"], command_line)
+        main_index = command_line.index(cli.TEST_RELOAD_MAIN)
+        self.assertEqual(["--project-dir", str(project_dir), "--tests", "test_app.py"], command_line[main_index + 1:])
+        self.assertIn("-Dmicronaut.environments=test", command_line)
+        for flag in cli._SHORT_LIVED_JVM_FLAGS:  # noqa: SLF001
+            self.assertIn(flag, command_line[: command_line.index("-cp")])
+        # on a terminal, where the keys end the session
+        self.assertNotIn("-Dmicronaut.dev.test.once=true", command_line)
+        classpath = command_line[command_line.index("-cp") + 1].split(os.pathsep)
+        names = [Path(entry).name for entry in classpath]
+        # the test command's classpath, then the compiler, the runtime of test mode and the launcher
+        self.assertIn("/tmp/pyronaut-test.jar", classpath)
+        self.assertIn("/tmp/test.jar", classpath)
+        self.assertIn("junit-platform-launcher-6.1.3.jar", names)
+        self.assertIn("micronaut-inject-python-5.3.0.jar", names)
+        self.assertEqual(1, names.count("micronaut-inject-python-5.3.0.jar"))
+        self.assertIn("micronaut-dev-5.3.0.jar", names)
+        self.assertIn("micronaut-dev-test-report-5.3.0.jar", names)
+        self.assertIn("micronaut-dev-livereload-5.3.0.jar", names)
+        self.assertEqual(str(Path(dev_jar).resolve()), str(Path(classpath[-1]).resolve()))
+        self.assertNotIn("micronaut-context-5.3.0.jar", names)
+        # the static compilation report the launcher renders after each compilation, from that distribution;
+        # the rest of it stays out
+        self.assertIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+        self.assertIn("micronaut-pyronaut-report-0.0.7.jar", names)
+        self.assertNotIn("micronaut-pyronaut-run-0.0.7.jar", names)
+
+    def test_continuous_tests_take_the_report_jars_beside_a_single_dev_jar_override(self):
+        executed: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+            lib = Path(temp_dir) / "dev-build" / "libs"
+            lib.mkdir(parents=True)
+            jars = ["micronaut-pyronaut-dev-0.0.8.jar", "micronaut-pyronaut-processor-0.0.8.jar", "micronaut-pyronaut-report-0.0.8.jar"]
+            for jar in jars:
+                (lib / jar).write_text("", encoding="utf-8")
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with patch.dict(os.environ, {"PYRONAUT_DEV_JAR": str(lib / jars[0])}), redirect_stdout(io.StringIO()):
+                cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                    input_reader=lambda _timeout: None,
+                )
+
+        command_line = next(command_line for command_line in executed if cli.TEST_RELOAD_MAIN in command_line)
+        classpath = command_line[command_line.index("-cp") + 1].split(os.pathsep)
+        names = [Path(entry).name for entry in classpath]
+        for jar in jars:
+            self.assertEqual(1, names.count(jar), names)
+        # the distribution's own jars stay out
+        self.assertNotIn("micronaut-pyronaut-processor-0.0.7.jar", names)
+        self.assertNotIn("micronaut-pyronaut-dev-0.0.7.jar", names)
+
+    def test_first_continuous_test_install_can_enable_in_process_reload(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+            manifest = project_dir / "__pyronaut__" / "resolved-development-runtime-dependencies"
+            entries = manifest.read_text(encoding="utf-8")
+            manifest.unlink()
+
+            def install(*_args, **_kwargs):
+                manifest.write_text(entries, encoding="utf-8")
+                return 0
+
+            with patch.object(cli, "_ensure_install_current", side_effect=install), patch.object(
+                cli, "_run_tests_in_process", return_value=0
+            ) as in_process:
+                self.assertEqual(0, cli.run(["test", "-t", "--project-dir", str(project_dir)], resolver=resolver))
+                in_process.assert_called_once()
+
+    def test_continuous_cli_leaves_invalid_values_to_the_model_reader(self):
+        for invalid in ('["process"]', '{mode = "process"}'):
+            with self.subTest(value=invalid), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._continuous_test_project(temp_dir, continuous="process")
+                manifest = project / "pyproject.toml"
+                config = manifest.read_text(encoding="utf-8")
+                manifest.write_text(config.replace('continuous = "process"', f"continuous = {invalid}"), encoding="utf-8")
+                resolver, _ = self._continuous_test_resolver(temp_dir)
+                with patch.object(cli, "_run_preflight", return_value=cli.PRECONDITION_FAILED) as preflight:
+                    code = cli.run(["test", "-t", "--no-install", "--project-dir", str(project)], resolver=resolver)
+                self.assertEqual(cli.PRECONDITION_FAILED, code)
+                preflight.assert_called_once()
+
+    def test_continuous_tests_without_a_terminal_run_once_in_test_mode(self):
+        executed: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with patch.object(cli, "_stdin_is_terminal", return_value=False), redirect_stdout(io.StringIO()):
+                exit_code = cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                )
+
+        self.assertEqual(0, exit_code)
+        self.assertIn(cli.TEST_RELOAD_MAIN, executed[-1])
+        self.assertIn("-Dmicronaut.dev.test.once=true", executed[-1])
+
+    def test_continuous_tests_run_in_process_on_the_native_toolchain_when_the_image_holds_test_mode(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, toolchain="native", dev_jar=False)
+            native_dev = Path(temp_dir) / "image" / "pyronaut-dev"
+            native_dev.parent.mkdir()
+            native_dev.write_text("", encoding="utf-8")
+            provided = native_dev.parent / "native-provided-classpath.txt"
+            provided.write_text("io.micronaut:micronaut-context\nio.micronaut:micronaut-dev\n", encoding="utf-8")
+            with patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=str(native_dev)):
+                # an image without the live test report, as one built for dev mode alone, starts a process per run
+                self.assertFalse(cli._test_reload_in_process(project_dir, [], resolver=self._resolver()))  # noqa: SLF001
+                provided.write_text(
+                    "io.micronaut:micronaut-context\nio.micronaut:micronaut-dev\nio.micronaut:micronaut-dev-test-report\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(cli._test_reload_in_process(project_dir, [], resolver=self._resolver()))  # noqa: SLF001
+            with patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=None):
+                self.assertFalse(cli._test_reload_in_process(project_dir, [], resolver=self._resolver()))  # noqa: SLF001
+
+    def test_native_test_mode_asks_the_image_for_it_and_keeps_the_reloadable_tier_off_its_class_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir)
+            command_line, _ = cli._native_test_reload_invocation(  # noqa: SLF001
+                [
+                    "/image/pyronaut-dev",
+                    "-Dpyronaut.dev.native.provided.artifacts=io.micronaut:micronaut-dev",
+                    os.pathsep.join(["-Djava.class.path=/repo/a.jar", "/demo/__pyronaut__/test-classes", "/demo/__pyronaut__/classes", "/demo/config", "/repo/b.jar"]),
+                    "test",
+                    "--project-dir",
+                    str(project_dir),
+                ],
+                project_dir,
+                None,
+                None,
+            )
+        test = command_line.index("test")
+        self.assertIn("-Dpyronaut.test.reload=true", command_line[:test])
+        self.assertIn("-Djava.class.path=" + os.pathsep.join(["/repo/a.jar", "/repo/b.jar"]), command_line[:test])
+        self.assertEqual(["--project-dir", str(project_dir)], command_line[test + 1:])
+
+    def _test_relaunch_cycle(self, temp_dir: str, statuses: list[int], *, marked: bool = True) -> tuple[int, list, str]:
+        launched: list = []
+        project_dir = self._continuous_test_project(temp_dir)
+        marker = project_dir / "__pyronaut__" / "micronaut-dev" / "test" / "relaunch"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("stale\n", encoding="utf-8")
+
+        def execute(command_line, env=None):
+            launched.append(command_line)
+            # a marker left by an earlier process never counts
+            self.assertFalse(marker.exists())
+            status = statuses[len(launched) - 1]
+            if status == cli.DEV_RELAUNCH_STATUS and marked:
+                marker.write_text("generation budget spent\n", encoding="utf-8")
+            return status
+
+        stderr = io.StringIO()
+        with patch.object(cli, "_prepare_test_cycle", return_value=(cli.SUCCESS, None)), patch.object(
+            cli, "_build_test_reload_invocation", return_value=(["pyronaut-dev", "test"], {})
+        ), redirect_stderr(stderr):
+            code = cli._run_tests_in_process(  # noqa: SLF001
+                project_dir=project_dir,
+                delegated_args=["--project-dir", str(project_dir)],
+                no_cache=False,
+                execute=execute,
+                resolver=self._resolver(),
+                debug_vm=False,
+                tr_session=None,
+                test_resources_env_overrides=None,
+                no_validate=True,
+                java_home_provider=None,
+                local_repository=None,
+            )
+        return code, launched, stderr.getvalue()
+
+    def test_continuous_tests_relaunch_the_process_when_test_mode_spends_its_generation_budget(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            code, launched, stderr = self._test_relaunch_cycle(temp_dir, [cli.DEV_RELAUNCH_STATUS, cli.DEV_RELAUNCH_STATUS, 0])
+        self.assertEqual(0, code)
+        self.assertEqual(3, len(launched))
+        self.assertIn("relaunching", stderr)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # a status the tests themselves exited with, unmarked, ends the session
+            code, launched, _ = self._test_relaunch_cycle(temp_dir, [cli.DEV_RELAUNCH_STATUS], marked=False)
+        self.assertEqual(cli.DEV_RELAUNCH_STATUS, code)
+        self.assertEqual(1, len(launched))
+
+    def test_continuous_tests_pass_system_properties_to_the_test_process(self):
+        executed: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir)
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with patch.object(cli, "_stdin_is_terminal", return_value=False), redirect_stdout(io.StringIO()):
+                exit_code = cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t", "-Dmicronaut.dev.max-generations=3"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                )
+
+        self.assertEqual(0, exit_code)
+        command_line = executed[-1]
+        main = command_line.index(cli.TEST_RELOAD_MAIN)
+        # a system property of the test JVM, not an argument of test mode
+        self.assertIn("-Dmicronaut.dev.max-generations=3", command_line[:command_line.index("-cp")])
+        self.assertNotIn("-Dmicronaut.dev.max-generations=3", command_line[main:])
+
+    def test_continuous_tests_keep_an_option_value_that_looks_like_a_system_property(self):
+        self.assertEqual(
+            (["-Da=b"], ["--tests", "-DemoTest", "--project-dir", "/p"]),
+            cli._split_system_properties(["--tests", "-DemoTest", "-Da=b", "--project-dir", "/p"]),  # noqa: SLF001
+        )
+
+    def test_continuous_tests_configured_to_start_a_process_per_run_keep_the_loop(self):
+        executed: list[list[str]] = []
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._continuous_test_project(temp_dir, continuous="process")
+            resolver, _ = self._continuous_test_resolver(temp_dir)
+
+            def runner(command_line, env=None):
+                executed.append(command_line)
+                return 0
+
+            with redirect_stdout(stdout):
+                exit_code = cli.run(
+                    ["test", "--project-dir", str(project_dir), "-t"],
+                    runner_with_env=runner,
+                    resolver=resolver,
+                    platform_name="linux",
+                    input_reader=lambda _timeout: "q",
+                )
+
+        self.assertEqual(0, exit_code)
+        self.assertIn("Continuous Testing Active", stdout.getvalue())
+        self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir), "--pass", "all"], executed[0])
+        self.assertEqual(["/tmp/pyronaut-validate-config", "--project-dir", str(project_dir), "--scenario", "test"], executed[1])
+        self.assertIn(cli.JAVA_MAIN_BY_COMMAND["test"], executed[2])
+        self.assertFalse(any(cli.TEST_RELOAD_MAIN in command_line for command_line in executed))
+
+    def test_test_mode_uses_only_modules_in_the_development_manifest(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repository = Path(temp_dir)
+            dev = repository / "io/micronaut/micronaut-dev/5.3.0/micronaut-dev-5.3.0.jar"
+            livereload = repository / "io/micronaut/micronaut-dev-livereload/5.3.0/micronaut-dev-livereload-5.3.0.jar"
+            for jar in (dev, livereload):
+                jar.parent.mkdir(parents=True, exist_ok=True)
+                jar.write_text("", encoding="utf-8")
+            entries = cli._test_mode_runtime_entries(["/repo/micronaut-context-5.3.0.jar", str(dev)])  # noqa: SLF001
+            self.assertEqual([str(dev)], entries)
+            with self.assertRaises(RuntimeError):
+                cli._test_mode_runtime_entries(["/repo/micronaut-context-5.3.0.jar"])  # noqa: SLF001
+
+    def test_reloading_dev_restarts_for_a_lockfile_or_test_requirements_change(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            lock = project_dir / "uv.lock"
+            lock.write_text("version = 1\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            lock.write_text("version = 1\n# requests 2.33\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            (project_dir / "requirements-test.txt").write_text("pypdf\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_restarts_for_a_change_to_the_workspace_lockfile(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir).resolve()
+            (workspace / "pyproject.toml").write_text(
+                '[project]\nname = "root"\nversion = "1"\n\n[tool.uv.workspace]\nmembers = ["demo"]\n', encoding="utf-8"
+            )
+            lock = workspace / "uv.lock"
+            lock.write_text("version = 1\n", encoding="utf-8")
+            project_dir = self._reload_project(temp_dir)
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            lock.write_text("version = 1\n# requests 2.33\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_restarts_when_a_test_resources_directory_is_created(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            (project_dir / "tests-config").mkdir()
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_reloading_dev_reads_processor_options_as_java_properties(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._reload_project(temp_dir)
+            (project_dir / "__pyronaut__" / "annotation-processor-options.properties").write_text(
+                "options=micronaut.openapi.enabled\n", encoding="utf-8"
+            )
+            config = project_dir / "config"
+            config.mkdir()
+            properties = config / "application.properties"
+            properties.write_text("micronaut.openapi.enabled true\n", encoding="utf-8")
+            snapshot = cli._snapshot_dependency_inputs(project_dir)  # noqa: SLF001
+            self.assertIn(("option:micronaut.openapi.enabled=true", 0, 0), snapshot)
+            properties.write_text("micronaut.openapi.enabled false\n", encoding="utf-8")
+            self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
+
+    def test_java_properties_are_parsed_as_java_reads_them(self):
+        text = (
+            "# comment\n"
+            "! also a comment\n"
+            "a.key value with spaces\n"
+            "b.key=one\n"
+            "c.key : two\n"
+            "  d.key\tthree\n"
+            "e.key = first \\\n"
+            "        second\n"
+            "f\\ key=escaped\\u0041\n"
+            "g.key\n"
+        )
+        self.assertEqual(
+            {
+                "a.key": "value with spaces",
+                "b.key": "one",
+                "c.key": "two",
+                "d.key": "three",
+                "e.key": "first second",
+                "f key": "escapedA",
+                "g.key": "",
+            },
+            cli._parse_java_properties(text),  # noqa: SLF001
+        )
+
     def test_snapshot_watched_files_honors_configured_layout(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir) / "demo"
@@ -4258,10 +6351,7 @@ additional-test-resources = ["test-fixtures"]
                 with tempfile.TemporaryDirectory() as temp_dir:
                     project_dir = Path(temp_dir) / f"{command}-with-venv"
                     expected_project_dir = project_dir.resolve()
-                    venv_bin = project_dir / ".venv" / "bin"
-                    venv_bin.mkdir(parents=True, exist_ok=True)
-                    venv_python = venv_bin / "python"
-                    venv_python.write_text("", encoding="utf-8")
+                    venv_bin, venv_python = _fake_project_venv(project_dir)
                     (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
                     if command == "test":
                         (project_dir / "__pyronaut__" / "test-classes").mkdir(parents=True, exist_ok=True)
@@ -4270,8 +6360,10 @@ additional-test-resources = ["test-fixtures"]
                     # on the host providing one on PATH=/usr/bin.
                     java_home = Path(temp_dir) / "graalvm-jdk-25"
                     (java_home / "bin").mkdir(parents=True)
-                    (java_home / "bin" / "java").write_text("", encoding="utf-8")
-                    (java_home / "bin" / "java").chmod(0o755)
+                    java = java_home / "bin" / ("java.exe" if os.name == "nt" else "java")
+                    java.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    if os.name != "nt":
+                        java.chmod(0o755)
 
                     def runner_with_env(command_line, env):
                         executed.append((command_line, env))
@@ -4295,12 +6387,12 @@ additional-test-resources = ["test-fixtures"]
                 assert isinstance(env, dict)
                 self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
                 self.assertEqual(
-                    str(expected_project_dir / ".venv" / "bin" / "python"),
+                    str(venv_python),
                     env.get("PYRONAUT_PYTHON_EXECUTABLE"),
                 )
                 self.assertNotIn("PYTHONHOME", env)
                 self.assertTrue(
-                    env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep)
+                    env.get("PATH", "").startswith(str(venv_bin) + os.pathsep)
                 )
 
     def test_native_test_delegation_activates_project_virtualenv(self):
@@ -4311,18 +6403,16 @@ additional-test-resources = ["test-fixtures"]
             cache_dir = project_dir / "__pyronaut__"
             (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
             (cache_dir / "test-classes").mkdir(parents=True, exist_ok=True)
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            venv_python = venv_bin / "python"
-            venv_python.write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
             self._write_manifests(project_dir)
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut.test]\nmode = \"native\"\n",
                 encoding="utf-8",
             )
-            native_test = Path(temp_dir) / "pyronaut-test"
-            native_test.write_text("", encoding="utf-8")
-            native_test.chmod(0o755)
+            native_test = Path(temp_dir) / ("pyronaut-test.exe" if os.name == "nt" else "pyronaut-test")
+            native_test.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+            if os.name != "nt":
+                native_test.chmod(0o755)
 
             def runner_with_env(command_line, env):
                 executed.append((command_line, env))
@@ -4347,11 +6437,11 @@ additional-test-resources = ["test-fixtures"]
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_pyronaut_dev_native_test_delegation_activates_project_virtualenv(self):
         executed = []
@@ -4361,10 +6451,7 @@ additional-test-resources = ["test-fixtures"]
             cache_dir = project_dir / "__pyronaut__"
             (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
             (cache_dir / "test-classes").mkdir(parents=True, exist_ok=True)
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            venv_python = venv_bin / "python"
-            venv_python.write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
             self._write_manifests(project_dir)
             (project_dir / "pyproject.toml").write_text(
                 "[tool.pyronaut.toolchain]\n"
@@ -4373,9 +6460,10 @@ additional-test-resources = ["test-fixtures"]
                 "enabled = false\n",
                 encoding="utf-8",
             )
-            native_dev = Path(temp_dir) / "pyronaut-dev"
-            native_dev.write_text("", encoding="utf-8")
-            native_dev.chmod(0o755)
+            native_dev = Path(temp_dir) / ("pyronaut-dev.exe" if os.name == "nt" else "pyronaut-dev")
+            native_dev.write_text("@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+            if os.name != "nt":
+                native_dev.chmod(0o755)
 
             def runner_with_env(command_line, env):
                 executed.append((command_line, env))
@@ -4400,11 +6488,11 @@ additional-test-resources = ["test-fixtures"]
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_build_does_not_orchestrate_test_resources_lifecycle(self):
         executed = []
@@ -4693,6 +6781,106 @@ additional-test-resources = ["test-fixtures"]
         self._assert_test_delegate(executed[3], "/tmp/demo", ["--tests", "tests/test_math.py::test_add", "--tests", "*test_add*"])
         self._assert_test_resources_stop(executed[4], "/tmp/demo")
 
+    def test_test_forwards_pytest_arguments_after_the_separator(self):
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        exit_code = cli.run(
+            ["test", "--project-dir", "/tmp/demo", "--", "-k", "create_book", "-x"],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(5, len(executed))
+        self._assert_test_delegate(executed[3], "/tmp/demo", ["--", "-k", "create_book", "-x"])
+
+    def test_pytest_arguments_after_the_separator_are_not_direct_test_sources(self):
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--", "-k", "create_book"]))
+        self.assertFalse(cli._looks_like_direct_source_invocation(["--project-dir", "/tmp/demo", "--", "-x"]))
+        # test sources after the separator keep selecting a direct-source run
+        self.assertTrue(cli._looks_like_direct_source_invocation(["--", "tests/test_books.py"]))
+
+    def test_continuous_tests_start_a_test_process_per_run_for_pytest_arguments(self):
+        self.assertTrue(cli._test_reload_supports_args(["--tests", "*books*"]))
+        # in-process test mode cannot pass them to pytest
+        self.assertFalse(cli._test_reload_supports_args(["--tests", "*books*", "--", "-k", "create_book"]))
+        # a bare separator passes nothing to pytest
+        self.assertTrue(cli._test_reload_supports_args(["--tests", "*books*", "--"]))
+
+    def test_pytest_arguments_are_not_read_as_pyronaut_options(self):
+        self.assertIsNone(cli._extract_build_mode_flag(["--", "--mode=fast"]))  # noqa: SLF001
+        self.assertIsNone(cli._extract_build_mode_flag(["--", "--mode", "fast", "--native"]))  # noqa: SLF001
+        self.assertEqual("jvm", cli._extract_build_mode_flag(["--jvm", "--", "--native"]))  # noqa: SLF001
+        self.assertEqual(".", cli._extract_project_dir(["--", "--project-dir", "elsewhere"]))  # noqa: SLF001
+        executed = []
+
+        def runner(command_line):
+            executed.append(command_line)
+            return 0
+
+        pytest_args = ["--", "--mode=fast", "--native", "--project", "x", "--offline", "--tui", "-k", ""]
+        exit_code = cli.run(
+            ["test", "--project-dir", "/tmp/demo", *pytest_args],
+            runner=runner,
+            resolver=self._resolver(),
+            platform_name="linux",
+        )
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(5, len(executed))
+        self._assert_test_delegate(executed[3], "/tmp/demo", pytest_args)
+
+    def test_test_debug_vm_goes_before_the_pytest_arguments(self):
+        executed = []
+        project_dir = Path("/tmp/demo")
+        (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+        self._write_manifests(project_dir)
+
+        def runner_with_env(command_line, env):
+            executed.append((command_line, env))
+            return 0
+
+        with patch.object(cli, "_check_port_available", return_value=(True, None)):
+            exit_code = cli.run(
+                ["test", "--project-dir", "/tmp/demo", "--debug-vm", "--", "-k", "books"],
+                runner_with_env=runner_with_env,
+                resolver=self._resolver(),
+                platform_name="linux",
+            )
+
+        self.assertEqual(0, exit_code)
+        self._assert_test_delegate(executed[3][0], "/tmp/demo", ["--debug-vm", "--", "-k", "books"])
+
+    def test_external_native_test_includes_classes_with_python_discovery_before_the_pytest_arguments(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir).resolve()
+            test_classes = project_dir / "__pyronaut__" / "test-classes" / "example"
+            test_classes.mkdir(parents=True)
+            (test_classes / "BooksTest.class").write_bytes(b"")
+            with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
+                    patch.object(cli, "_is_external_build_project", return_value=True), \
+                    patch.object(cli, "_pyronaut_output_dir", return_value=project_dir / "__pyronaut__"), \
+                    patch.object(cli, "_build_native_application_classpath", return_value="/tmp/app.jar"), \
+                    patch.object(cli, "_build_native_test_resources_client_classpath", return_value=None):
+                command_line = cli._pyronaut_dev_native_command_line(  # noqa: SLF001
+                    "test",
+                    ["--project-dir", str(project_dir), "--", "-k", "books"],
+                    self._resolver(),
+                )
+
+        assert command_line is not None
+        self.assertEqual(
+            # --include-class keeps the Python tests and the pytest arguments, which --select-class drops
+            ["test", "--project-dir", str(project_dir), "--include-class", "example.BooksTest", "--", "-k", "books"],
+            command_line[command_line.index("test"):],
+        )
+
     def test_run_debug_vm_sets_jvm_arg_and_forwards_flag(self):
         executed = []
         project_dir = Path("/tmp/demo")
@@ -4773,6 +6961,224 @@ additional-test-resources = ["test-fixtures"]
         for flag in cli._SHORT_LIVED_JVM_FLAGS:  # noqa: SLF001
             self.assertIn(flag, jvm_args)
 
+    def test_jvm_dev_delegate_passes_the_effective_control_panel_setting_once(self):
+        def control_panel_args(project_dir: Path, *extra: str) -> list[str]:
+            command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                ["--project-dir", str(project_dir), *extra],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+            return [value for value in command_line[: command_line.index("-cp")] if "control-panel" in value]
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            # a launch that restarts the process has no access token
+            unguarded = control_panel_args(project_dir)
+            conflicting = control_panel_args(
+                project_dir, "-Dmicronaut.control-panel.enabled=true", "-Dmicronaut.control-panel.enabled=false",
+            )
+            requested = control_panel_args(
+                project_dir, "-Dmicronaut.control-panel.enabled=false", "-Dmicronaut.control-panel.enabled=true",
+            )
+
+        self.assertEqual(["-Dmicronaut.control-panel.enabled=false"], unguarded)
+        self.assertEqual(["-Dmicronaut.control-panel.enabled=false"], conflicting)
+        self.assertEqual([
+            "-Dmicronaut.control-panel.enabled=true",
+            "-Dmicronaut.control-panel.path=/control-panel",
+            "-Dmicronaut.control-panel.security.access=ANONYMOUS",
+        ], requested)
+
+    def test_dev_runtime_guards_development_pages_from_micronaut_dev_5_3_0(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            manifest = project_dir / "__pyronaut__" / "resolved-development-runtime-dependencies"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            guards = {}
+            for version in ("5.3.0", "5.3.2", "5.4.0-SNAPSHOT", "5.3.0-M2", "5.3.0-SNAPSHOT"):
+                manifest.write_text(f"/m2/micronaut-dev-{version}.jar\n/m2/micronaut-http-{version}.jar\n", encoding="utf-8")
+                guards[version] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+            manifest.write_text("/m2/micronaut-http-5.2.6.jar\n", encoding="utf-8")
+            guards["none"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+
+        self.assertEqual({
+            "5.3.0": True, "5.3.2": True, "5.4.0-SNAPSHOT": True,
+            # a pre-release of 5.3.0 may predate the access token
+            "5.3.0-M2": False, "5.3.0-SNAPSHOT": False,
+            "none": False,
+        }, guards)
+
+    def test_native_dev_runtime_guards_development_pages_by_the_launcher_micronaut_version(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            launcher = Path(temp_dir) / "bin" / "pyronaut-dev"
+            launcher.parent.mkdir()
+            launcher.write_text("", encoding="utf-8")
+            descriptor = launcher.parent / "resources" / "pyronaut-dev" / "native-compile-classpath.txt"
+            descriptor.parent.mkdir(parents=True)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir) / "project", toolchain="native")
+            guards = {}
+            with patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=str(launcher)):
+                for version in ("5.3.2", "5.3.0-M2", "5.2.6"):
+                    descriptor.write_text(
+                        f"maven\tio.micronaut\tmicronaut-core\t{version}\tjar\t\tmicronaut-core-{version}.jar\n",
+                        encoding="utf-8",
+                    )
+                    guards[version] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+                # a launcher selected on its own that records no Micronaut version
+                # of its own: a descriptor elsewhere, beside it or packaged with
+                # the SDK, may describe another build
+                descriptor.rename(launcher.parent / "native-compile-classpath.txt")
+                with patch.object(cli, "_native_launcher_manifest_path", return_value=launcher.parent / "native-compile-classpath.txt"):
+                    guards["unknown"] = cli._dev_runtime_guards_development_pages(project_dir, [])  # noqa: SLF001
+
+        self.assertEqual({"5.3.2": True, "5.3.0-M2": False, "5.2.6": False, "unknown": False}, guards)
+
+    def test_windows_native_launcher_reads_its_descriptor_without_the_exe_suffix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            launcher = Path(temp_dir) / "pyronaut-dev.exe"
+            launcher.write_text("", encoding="utf-8")
+            descriptor = Path(temp_dir) / "resources" / "pyronaut-dev" / "native-compile-classpath.txt"
+            descriptor.parent.mkdir(parents=True)
+            descriptor.write_text(
+                "maven\tio.micronaut\tmicronaut-core\t5.3.2\tjar\t\tmicronaut-core-5.3.2.jar\n",
+                encoding="utf-8",
+            )
+            self.assertEqual("5.3.2", cli._native_launcher_micronaut_core_version(str(launcher)))  # noqa: SLF001
+
+    def test_jvm_dev_delegate_adds_bundled_control_panel_when_an_option_overrides_the_configuration(self):
+        bundled = [
+            "/tools/lib/control-panel/micronaut-control-panel-ui-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-kafka-2.2.0.jar",
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            pyproject = project_dir / "pyproject.toml"
+            # install leaves the Control Panel out of the development runtime
+            pyproject.write_text(
+                pyproject.read_text(encoding="utf-8") + "\n[tool.pyronaut.control-panel]\nenabled = false\n",
+                encoding="utf-8",
+            )
+
+            def classpath(*extra: str) -> list[str]:
+                command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    ["--project-dir", str(project_dir), *extra],
+                    self._resolver(),
+                    debug_vm=False,
+                    env_overrides=None,
+                    java_home_provider=None,
+                )
+                return command_line[command_line.index("-cp") + 1].split(os.pathsep)
+
+            # only the runner supplies JDBC: no datasource panel
+            delegate_lib_entries = cli._delegate_lib_entries  # noqa: SLF001
+
+            def runner_libraries(executable, **kwargs):
+                if Path(executable).name.startswith("pyronaut-run"):
+                    return ["/tools/lib/micronaut-jdbc-7.0.0.jar"]
+                return delegate_lib_entries(executable, **kwargs)
+
+            bundled.append("/tools/lib/control-panel/micronaut-control-panel-datasource-2.2.0.jar")
+            with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled), \
+                    patch.object(cli, "_delegate_lib_entries", side_effect=runner_libraries):
+                requested = classpath("-Dmicronaut.control-panel.enabled=true")
+                disabled = classpath()
+
+        self.assertIn(bundled[0], requested)
+        # an optional panel only for a library the application uses
+        self.assertNotIn(bundled[1], requested)
+        self.assertNotIn(bundled[2], requested)
+        self.assertFalse(any("micronaut-control-panel-" in entry for entry in disabled))
+
+    def test_jvm_dev_control_panel_fills_in_missing_modules_from_the_project_classpath_only(self):
+        bundled = [
+            "/tools/lib/control-panel/micronaut-control-panel-core-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-ui-2.2.0.jar",
+            "/tools/lib/control-panel/micronaut-control-panel-datasource-2.2.0.jar",
+        ]
+        project = ["/m2/micronaut-control-panel-core-2.1.0.jar", "/m2/micronaut-http-5.3.2.jar"]
+        with patch.object(cli, "_direct_control_panel_classpath_entries", return_value=bundled):
+            classpath = cli._with_bundled_control_panel(  # noqa: SLF001
+                # pyronaut-dev's own micronaut-jdbc selects no datasource panel
+                os.pathsep.join([*project, "/tools/lib/micronaut-jdbc-7.0.0.jar"]),
+                lambda name: "/tools/bin/pyronaut-dev",
+                project,
+            ).split(os.pathsep)
+
+        # the project's own core keeps its version, and the UI it lacks is added
+        self.assertEqual([*project, "/tools/lib/micronaut-jdbc-7.0.0.jar", bundled[1]], classpath)
+
+    def test_jvm_dev_delegate_lets_an_option_set_the_control_panel_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="jvm")
+            command_line, _ = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                [
+                    "--project-dir", str(project_dir),
+                    "-Dmicronaut.control-panel.enabled=true", "-Dmicronaut.control-panel.path=/panel",
+                ],
+                self._resolver(),
+                debug_vm=False,
+                env_overrides=None,
+                java_home_provider=None,
+            )
+
+        paths = [value for value in command_line[: command_line.index("-cp")] if value.startswith("-Dmicronaut.control-panel.path=")]
+        # the JVM keeps the last value
+        self.assertEqual("-Dmicronaut.control-panel.path=/panel", paths[-1])
+
+    def test_dev_delegate_runs_control_panel_by_default_when_reloading_in_process(self):
+        captured = {}
+
+        def native_command_line(*args, **kwargs):
+            captured.update(kwargs)
+            return ["/tmp/pyronaut-dev", "run"]
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PYRONAUT_CONTROL_PANEL_ENABLED", None)
+            project_dir = self._write_disabled_test_resources_project(Path(temp_dir), toolchain="native")
+            with patch.object(cli, "_pyronaut_dev_native_command_line", side_effect=native_command_line), \
+                    patch.object(cli, "_use_pyronaut_dev_native_toolchain", return_value=True), \
+                    patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value="/tmp/pyronaut-dev"), \
+                    patch.object(cli, "_native_launcher_micronaut_core_version", return_value="5.3.2"), \
+                    patch.object(cli, "_native_parent_tier_class_path", side_effect=lambda command_line: command_line), \
+                    patch.object(cli, "_native_reload_compiler_properties", return_value=[]):
+                guarded, guarded_env = cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    ["--project-dir", str(project_dir)],
+                    self._resolver(),
+                    debug_vm=False,
+                    env_overrides=None,
+                    java_home_provider=None,
+                    reload_in_process=True,
+                )
+                guarded_control_panel = captured["control_panel"]
+                pyproject = project_dir / "pyproject.toml"
+                pyproject.write_text(
+                    pyproject.read_text(encoding="utf-8") + "\n[tool.pyronaut.control-panel]\nenabled = false\n",
+                    encoding="utf-8",
+                )
+                # the option for one launch wins over the configuration, and the
+                # native launch adds the bundled panels for it
+                cli._build_dev_delegate_invocation(  # noqa: SLF001
+                    ["--project-dir", str(project_dir), "-Dmicronaut.control-panel.enabled=true"],
+                    self._resolver(),
+                    debug_vm=False,
+                    env_overrides=None,
+                    java_home_provider=None,
+                    reload_in_process=True,
+                )
+                requested_control_panel = captured["control_panel"]
+
+        self.assertTrue(guarded_control_panel)
+        self.assertIn("-Dmicronaut.control-panel.enabled=true", guarded)
+        self.assertIn("-Dmicronaut.control-panel.path=/control-panel", guarded)
+        self.assertIn("-Dmicronaut.control-panel.enabled=true", guarded_env["JAVA_TOOL_OPTIONS"])
+        self.assertTrue(requested_control_panel)
+
     def test_aot_cache_is_opt_in_through_the_toolchain_table(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir).resolve()
@@ -4806,18 +7212,20 @@ additional-test-resources = ["test-fixtures"]
         launch = cli._aot_cache.Launch(["java"], None)  # noqa: SLF001
         managed = cli._aot_cache.ManagedProcess(process, launch)  # noqa: SLF001
 
-        self.assertTrue(cli._stop_managed_process(managed))  # noqa: SLF001
-        process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
+        with patch.object(cli.sys, "platform", "linux"):
+            self.assertTrue(cli._stop_managed_process(managed))  # noqa: SLF001
+            process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
 
-        plain = MagicMock()
-        self.assertTrue(cli._stop_managed_process(plain))  # noqa: SLF001
-        plain.wait.assert_called_once_with(timeout=3)
+            plain = MagicMock()
+            self.assertTrue(cli._stop_managed_process(plain))  # noqa: SLF001
+            plain.wait.assert_called_once_with(timeout=3)
 
     def test_interrupted_training_process_is_allowed_to_exit_on_its_own(self):
         process = MagicMock()
         managed = cli._aot_cache.ManagedProcess(process, cli._aot_cache.Launch(["java"], None))  # noqa: SLF001
 
-        self.assertTrue(cli._stop_managed_process(managed, interrupted=True))  # noqa: SLF001
+        with patch.object(cli.sys, "platform", "linux"):
+            self.assertTrue(cli._stop_managed_process(managed, interrupted=True))  # noqa: SLF001
 
         process.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)  # noqa: SLF001
         process.terminate.assert_not_called()
@@ -4894,6 +7302,358 @@ additional-test-resources = ["test-fixtures"]
 
         self.assertNotEqual(0, exit_code)
         self.assertIn("port 5005", stderr.getvalue().lower())
+
+    def test_debug_python_reads_the_default_or_the_given_port(self):
+        self.assertIsNone(cli._extract_debug_python(["--project-dir", "/tmp/demo"]))  # noqa: SLF001
+        self.assertEqual(4711, cli._extract_debug_python(["--debug-python"]))  # noqa: SLF001
+        self.assertEqual(5678, cli._extract_debug_python(["--debug-python=5678"]))  # noqa: SLF001
+        # an application argument after -- is the application's own
+        self.assertIsNone(cli._extract_debug_python(["--", "--debug-python"]))  # noqa: SLF001
+        for value in ("abc", "0", "65536", ""):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                cli._extract_debug_python([f"--debug-python={value}"])  # noqa: SLF001
+        self.assertEqual(
+            ["--project-dir", "/tmp/demo", "--", "--debug-python"],
+            cli._remove_debug_python(["--debug-python=5678", "--project-dir", "/tmp/demo", "--", "--debug-python"]),  # noqa: SLF001
+        )
+
+    def test_debug_python_sets_the_engine_options_of_the_application_only(self):
+        args = cli._debug_python_args(5678)  # noqa: SLF001
+        self.assertEqual("jvm", cli._extract_build_mode_flag(args))  # noqa: SLF001
+        delegated, jvm_args = cli._split_dev_delegate_options(args)  # noqa: SLF001
+        self.assertEqual(["--jvm"], delegated)
+        self.assertEqual(
+            [
+                "-Dgraalpy.engine.options.dap=127.0.0.1:5678",
+                "-Dgraalpy.engine.options.dap.Suspend=false",
+                # without it, attaching a debugger fails re-reading bytecode from the virtual file system
+                "-Dgraalpy.engine.allow-experimental-options=true",
+                "-Dgraalpy.engine.options.python.KeepBytecodeInMemory=true",
+            ],
+            jvm_args,
+        )
+        # a polyglot.* system property would reach the compiler's engine too
+        self.assertFalse(any("polyglot." in value for value in args))
+
+    def test_debug_python_names_the_python_source_roots_of_a_project(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir).resolve() / "demo"
+            (project_dir / "app").mkdir(parents=True)
+            (project_dir / "checks").mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                "[project]\nname = 'demo'\nversion = '1.0'\n\n"
+                "[tool.pyronaut.sources]\npython = 'app'\npython-test = 'checks'\n",
+                encoding="utf-8",
+            )
+            roots = cli._debug_python_source_roots(["--project-dir", str(project_dir)])  # noqa: SLF001
+            self.assertEqual([project_dir / "app", project_dir / "checks"], roots)
+            self.assertEqual(
+                f"-Dgraalpy.context.source-roots={project_dir / 'app'},{project_dir / 'checks'}",
+                cli._debug_python_args(4711, roots)[-1],  # noqa: SLF001
+            )
+
+    def test_debug_python_names_the_directories_of_direct_sources(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "api").mkdir()
+            (work / "api" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                roots = cli._debug_python_source_roots(["api/hello.py"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([work, work / "api"], roots)
+
+    def test_debug_python_expands_a_source_pattern_the_shell_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            (work / "scripts").mkdir()
+            (work / "scripts" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                roots = cli._debug_python_source_roots(["../scripts/*.py"])  # noqa: SLF001
+                # in Java's glob syntax, which the launcher uses, braces are alternatives, and [^a] is a class
+                # of ^ and a, which selects a.py
+                braced = cli._debug_python_source_roots(["../scripts/{hello,world}*.py"])  # noqa: SLF001
+                (work / "scripts" / "hello.py").rename(work / "scripts" / "a.py")
+                caret = cli._debug_python_source_roots(["../scripts/[^a].py"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([work / "app", work / "scripts"], roots)
+        self.assertEqual([work / "app", work / "scripts"], braced)
+        self.assertEqual([work / "app", work / "scripts"], caret)
+
+    def test_debug_python_roots_a_directory_a_source_pattern_selects_at_that_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            for service in ("api-one", "api-two", "web"):
+                (work / "services" / service).mkdir(parents=True)
+                (work / "services" / service / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                roots = cli._debug_python_source_roots(["../services/api-*"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        # the launcher stages api-one/handler.py as handler.py: the debugger finds it under api-one
+        self.assertEqual([work / "app", work / "services" / "api-one", work / "services" / "api-two"], roots)
+
+    def test_debug_python_roots_a_directory_a_pattern_selects_in_another_unicode_normalization(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            # the directory's é is an e and a combining accent, the selector's a single character
+            service = work / "services" / unicodedata.normalize("NFD", "café-api")
+            service.mkdir(parents=True)
+            (service / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                selector = unicodedata.normalize("NFC", "../services/café-*")
+                # on macOS Java matches by canonical equivalence, ? included, which takes the e and its accent
+                matched = cli._expand_source_selector(selector, canonical_equivalence=True)  # noqa: SLF001
+                one_character = cli._expand_source_selector("../services/caf?-*", canonical_equivalence=True)  # noqa: SLF001
+                two_characters = cli._expand_source_selector("../services/caf??-*", canonical_equivalence=True)  # noqa: SLF001
+                # elsewhere it compares the characters as they are
+                exact = cli._expand_source_selector(selector, canonical_equivalence=False)  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual(1, len(matched), matched)
+        self.assertEqual(unicodedata.normalize("NFC", "café-api"), unicodedata.normalize("NFC", matched[0].name))
+        self.assertEqual(Path("../services"), matched[0].parent)
+        self.assertEqual(matched, one_character)
+        self.assertEqual([Path("../services/caf??-*")], two_characters)
+        self.assertEqual([Path(selector)], exact)
+
+    def test_debug_python_roots_a_directory_a_pattern_selects_in_another_case_on_windows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app").mkdir()
+            (work / "services" / "API").mkdir(parents=True)
+            (work / "services" / "API" / "handler.py").write_text("print('ok')\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(work / "app")
+            try:
+                # Java's Windows matcher ignores case, Unicode included; elsewhere it compares as written
+                windows = cli._expand_source_selector("../services/[a]pi", ignore_case=True)  # noqa: SLF001
+                accented = cli._java_glob_regex("café", ignore_case=True)  # noqa: SLF001
+                elsewhere = cli._expand_source_selector("../services/[a]pi", ignore_case=False)  # noqa: SLF001
+                with patch.object(cli, "_SOURCE_PATTERNS_IGNORE_CASE", True):
+                    roots = cli._debug_python_source_roots(["../services/[a]pi"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        self.assertEqual([Path("../services/API")], windows)
+        self.assertIsNotNone(accented.fullmatch("CAFÉ"))
+        self.assertEqual([Path("../services/[a]pi")], elsewhere)
+        self.assertEqual([work / "app", work / "services" / "API"], roots)
+
+    def test_source_patterns_match_as_the_java_glob_matcher_does(self):
+        names = ["a.py", "b.py", "^.py", "-.py", "a*.py", "ab.py", "*.py", ".py", "api-one", "web-x"]
+        # what java.nio's glob: path matcher selects, and None where it rejects the pattern
+        for glob, expected in (
+            ("[^a].py", ["a.py", "^.py"]),
+            ("[!a].py", ["b.py", "^.py", "-.py", "*.py"]),
+            ("[-a].py", ["a.py", "-.py"]),
+            ("{api,web}-*", ["api-one", "web-x"]),
+            ("a\\*.py", ["a*.py"]),
+            ("[*].py", ["*.py"]),
+            ("[.]py", [".py"]),
+            ("[]].py", None),
+            ("[c-a].py", None),
+            ("[^-].py", None),
+            ("{a,b", None),
+        ):
+            with self.subTest(glob=glob):
+                pattern = cli._java_glob_regex(glob)  # noqa: SLF001
+                self.assertEqual(expected, None if pattern is None else [name for name in names if pattern.fullmatch(name)])
+
+    def test_debug_python_does_not_read_option_values_as_sources(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            (work / "config").mkdir()
+            args = self._debug_python_direct_launch(
+                ["dev", "--debug-python", "app.py", "--property", "example.literal=[z-a]", "--config", "config"], work
+            )
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                roots = cli._debug_python_source_roots(["app.py", "--config", "config"])  # noqa: SLF001
+            finally:
+                os.chdir(previous)
+        # the property reaches the launcher unchanged, and a directory given as a value is not a source root
+        self.assertEqual(["--property", "example.literal=[z-a]"], args[args.index("--property"):args.index("--property") + 2])
+        self.assertEqual([work], roots)
+
+    def _debug_python_direct_launch(self, argv, cwd):
+        """Runs ``pyronaut dev`` on direct sources from cwd and returns the launcher's arguments."""
+        started = []
+        native_dev = Path(cwd) / "pyronaut-dev"
+        native_dev.write_text("", encoding="utf-8")
+        native_dev.chmod(0o755)
+
+        def auto_restart(executable_path, command, args, env, *rest, **kwargs):
+            started.append(list(args))
+            return 0
+
+        previous = Path.cwd()
+        os.chdir(cwd)
+        try:
+            with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+            ), patch.object(cli, "_run_direct_source_with_auto_restart", side_effect=auto_restart):
+                exit_code = cli.run(
+                    argv,
+                    runner_with_env=lambda command_line, env=None: 0,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/java-home",
+                )
+        finally:
+            os.chdir(previous)
+        self.assertEqual(0, exit_code)
+        return started[0]
+
+    def test_debug_python_leaves_the_application_arguments_alone(self):
+        self.assertIsNone(cli._extract_build_mode_flag(["app.py", "--", "--mode=preview"]))  # noqa: SLF001
+        self.assertIsNone(cli._extract_build_mode_flag(["app.py", "--", "--native"]))  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            args = self._debug_python_direct_launch(["dev", "--debug-python", "app.py", "--", "--mode=preview"], work)
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
+        self.assertEqual(["app.py", "--", "--mode=preview"], args[-3:])
+
+    def test_debug_python_passes_toolchain_flags_after_the_separator_to_the_application(self):
+        launched = []
+
+        class ExitedProcess:
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            (work / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            native_dev = work / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            previous = Path.cwd()
+            os.chdir(work)
+            try:
+                with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                    cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+                ), patch.object(cli, "_stop_direct_source_test_resources_server"):
+                    exit_code = cli.run(
+                        ["dev", "--debug-python", "app.py", "--", "--native", "--jvm", "--control-panel"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        process_runner=lambda command_line, env=None: launched.append(list(command_line)) or ExitedProcess(),
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        java_home_provider=lambda: "/tmp/java-home",
+                    )
+            finally:
+                os.chdir(previous)
+
+        self.assertEqual(0, exit_code)
+        child = launched[0]
+        # the child's own command line: the application's arguments arrive unchanged
+        self.assertEqual(["app.py", "--", "--native", "--jvm", "--control-panel"], child[-5:])
+        self.assertNotIn("--native", child[:-3])
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", child)
+
+    def test_debug_python_names_the_script_directory_when_processor_flags_precede_it(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work = Path(temp_dir).resolve()
+            project = work / "project"
+            (project / "src").mkdir(parents=True)
+            (project / "tests").mkdir()
+            (project / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+            (work / "scripts").mkdir()
+            (work / "scripts" / "hello.py").write_text("print('ok')\n", encoding="utf-8")
+            args = self._debug_python_direct_launch(
+                ["dev", "--debug-python", "--type-check=error", "../scripts/hello.py"], project
+            )
+        self.assertIn(f"-Dgraalpy.context.source-roots={project},{work / 'scripts'}", args)
+        self.assertEqual("../scripts/hello.py", args[-1])
+
+    def test_debug_python_help_does_not_need_its_port(self):
+        with patch.object(cli, "_check_port_available", return_value=(False, "already in use")) as check, \
+                redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()):
+            exit_code = cli.run(["dev", "--debug-python", "--help"], runner=self._runner_ok(), resolver=self._resolver(), platform_name="linux")
+
+        self.assertEqual(cli.SUCCESS, exit_code)
+        check.assert_not_called()
+        self.assertIn("--debug-python", stdout.getvalue())
+
+    def test_debug_python_is_refused_outside_dev_and_with_the_native_toolchain(self):
+        for argv, expected in (
+            (["run", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),
+            (["test", "--project-dir", "/tmp/demo", "--debug-python"], "pyronaut dev only"),
+            (["dev", "--project-dir", "/tmp/demo", "--native", "--debug-python"], "remove --native"),
+            (["dev", "--project-dir", "/tmp/demo", "--debug-python=port"], "Use a port number"),
+        ):
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                    exit_code = cli.run(argv, runner=self._runner_ok(), resolver=self._resolver(), platform_name="linux")
+                self.assertEqual(cli.USAGE_ERROR, exit_code)
+                self.assertIn(expected, stderr.getvalue())
+
+    def test_debug_python_fails_fast_when_its_port_is_busy(self):
+        stderr = io.StringIO()
+        with patch.object(cli, "_check_port_available", return_value=(False, "already in use")) as check:
+            with redirect_stderr(stderr):
+                exit_code = cli.run(
+                    ["dev", "--project-dir", "/tmp/demo", "--debug-python=5678"],
+                    runner=self._runner_ok(),
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                )
+
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        check.assert_called_once_with(5678)
+        self.assertIn("port 5678 is already in use", stderr.getvalue())
+
+    def test_dev_direct_source_debug_python_runs_the_jvm_launcher_with_the_debug_adapter(self):
+        started = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            native_dev = Path(temp_dir) / "pyronaut-dev"
+            native_dev.write_text("", encoding="utf-8")
+            native_dev.chmod(0o755)
+            source = Path(temp_dir) / "controller.py"
+            source.write_text("print('ok')\n", encoding="utf-8")
+
+            def auto_restart(executable_path, command, args, env, *rest, **kwargs):
+                started.append((executable_path, command, list(args)))
+                return 0
+
+            with patch.object(cli, "_check_port_available", return_value=(True, None)), patch.object(
+                cli, "_bundled_native_executable", side_effect=lambda name: native_dev if name == "pyronaut-dev" else None
+            ), patch.object(cli, "_run_direct_source_with_auto_restart", side_effect=auto_restart):
+                exit_code = cli.run(
+                    ["dev", "--debug-python", str(source)],
+                    runner_with_env=lambda command_line, env=None: 0,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/java-home",
+                )
+
+        self.assertEqual(0, exit_code)
+        executable_path, command, args = started[0]
+        self.assertEqual("dev", command)
+        # the JVM launcher, not the native image, which has no debug adapter
+        self.assertEqual(str(self._fake_dev_delegate_root / "bin" / "pyronaut-dev"), executable_path)
+        self.assertIn("-Dgraalpy.engine.options.dap=127.0.0.1:4711", args)
+        self.assertIn("-Dgraalpy.engine.options.dap.Suspend=false", args)
+        self.assertIn("-Dgraalpy.engine.options.python.KeepBytecodeInMemory=true", args)
+        # the working directory, then the directory of the source
+        self.assertIn(f"-Dgraalpy.context.source-roots={Path.cwd().resolve()},{Path(temp_dir).resolve()}", args)
+        self.assertNotIn("--debug-python", args)
+        self.assertEqual(str(source), args[-1])
 
     def test_run_restarts_after_src_change_and_replays_preflight(self):
         executed = []
@@ -5069,74 +7829,354 @@ additional-test-resources = ["test-fixtures"]
             self.assertTrue(preflight_entered.is_set())
             self.assertEqual(2, len(started))
 
-    def test_run_restart_aborts_when_refresh_preflight_fails(self):
-        executed = []
-        started = []
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_dir = Path(temp_dir) / "watched-fail-refresh"
-            src_dir = project_dir / "src"
-            src_dir.mkdir(parents=True, exist_ok=True)
-            source_file = src_dir / "controller.py"
-            source_file.write_text("print('v1')\n", encoding="utf-8")
-            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
-            self._write_manifests(project_dir)
+    def _dev_session(self, project_dir, edits, runner=None, on_start=None, args=()):
+        """
+        Runs dev with fake processes. Each edit runs on its tick and may look at the session; after the last edit the
+        running process ends, which ends the session.
+        """
+        session = types.SimpleNamespace(started=[], executed=[], stderr="")
+        if on_start is not None:
+            on_start(session)
 
-            class FakeProcess:
-                def __init__(self):
-                    self.terminated = False
-                    self.polls = 0
+        class FakeProcess:
+            def __init__(self):
+                self.terminated = False
+                self.finished = False
 
-                def poll(self):
-                    self.polls += 1
-                    return 0 if self.terminated else None
+            def poll(self):
+                return 0 if self.terminated or self.finished else None
 
-                def terminate(self):
-                    self.terminated = True
+            def terminate(self):
+                self.terminated = True
 
-                def wait(self, timeout=None):
-                    return 0
-
-                def kill(self):
-                    self.terminated = True
-
-            processes = [FakeProcess(), FakeProcess()]
-
-            def process_runner(command_line, env):
-                started.append((command_line, env))
-                return processes.pop(0)
-
-            def runner(command_line):
-                executed.append(command_line)
-                if len(executed) > 2 and "pyronaut-processor" in command_line[0]:
-                    return 7
+            def wait(self, timeout=None):
                 return 0
 
-            ticks = {"count": 0}
-            now = {"value": 0.0}
+            def kill(self):
+                self.terminated = True
 
-            def monotonic():
-                return now["value"]
+        def process_runner(command_line, env):
+            session.started.append(FakeProcess())
+            return session.started[-1]
 
-            def sleep(seconds):
-                now["value"] += seconds
-                ticks["count"] += 1
-                if ticks["count"] == 1:
-                    source_file.write_text("print('v2')\n", encoding="utf-8")
+        def default_runner(command_line, env):
+            session.executed.append(command_line)
+            return runner(command_line) if runner is not None else 0
 
-            exit_code = cli.run(
-                ["dev", "--project-dir", str(project_dir)],
-                runner=runner,
+        now = {"value": 0.0}
+        ticks = {"count": 0}
+        last = max(edits)
+
+        def sleep(seconds):
+            now["value"] += seconds
+            ticks["count"] += 1
+            edit = edits.get(ticks["count"])
+            if edit is not None:
+                edit()
+            if ticks["count"] == last:
+                session.started[-1].finished = True
+            if ticks["count"] > last + 100:
+                raise AssertionError("the session did not end")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            session.exit_code = cli.run(
+                ["dev", "--project-dir", str(project_dir), *args],
+                runner_with_env=default_runner,
                 process_runner=process_runner,
                 resolver=self._resolver(),
                 platform_name="linux",
                 watch_poll_interval=0.05,
                 watch_debounce_seconds=0.05,
-                monotonic=monotonic,
+                monotonic=lambda: now["value"],
                 sleep=sleep,
             )
+        session.stderr = stderr.getvalue()
+        return session
 
-            self.assertEqual(7, exit_code)
-            self.assertEqual(1, len(started))
+    def _dev_project(self, temp_dir):
+        project_dir = Path(temp_dir) / "broken-files"
+        (project_dir / "src").mkdir(parents=True)
+        (project_dir / "config").mkdir()
+        (project_dir / "src" / "controller.py").write_text("print('v1')\n", encoding="utf-8")
+        (project_dir / "pyproject.toml").write_text(
+            "[project]\nname = 'demo'\nversion = '1.0'\n\n[tool.pyronaut.sources]\npython = 'src'\nresources = 'config'\n",
+            encoding="utf-8",
+        )
+        (project_dir / "config" / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+        (project_dir / "__pyronaut__" / "classes").mkdir(parents=True)
+        self._write_manifests(project_dir)
+        return project_dir
+
+    def _assert_keeps_running_until_fixed(self, session, session_during, file_name, *, restarts=True):
+        self.assertFalse(session_during["terminated"], "the application was stopped for a file that cannot be read")
+        self.assertEqual(0, session_during["refreshes"], "the application was refreshed from a file that cannot be read")
+        self.assertEqual(0, session.exit_code)
+        self.assertIn(file_name, session.stderr)
+        self.assertEqual(1, session.stderr.count(file_name), session.stderr)
+        if restarts:
+            self.assertEqual(2, len(session.started))
+            self.assertEqual(1, sum("pyronaut-processor" in command[0] for command in session.executed)
+                             - session_during["processed"])
+
+    def test_dev_keeps_running_while_application_toml_cannot_be_parsed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            config = project_dir / "config" / "application.toml"
+            good = config.read_text(encoding="utf-8")
+            session, during = self._session_with_broken_file(
+                project_dir,
+                lambda: config.write_text(good + "\n[datasources.default\nbroken = \n", encoding="utf-8"),
+                lambda: config.write_text(good, encoding="utf-8"),
+            )
+            self._assert_keeps_running_until_fixed(session, during, "application.toml")
+            self.assertRegex(session.stderr, r"application\.toml.*line 4")
+
+    def test_dev_keeps_running_while_pyproject_toml_cannot_be_parsed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut\nbroken = \n", encoding="utf-8"),
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_keeps_running_until_fixed(session, during, "pyproject.toml")
+            self.assertRegex(session.stderr, r"pyproject\.toml.*line 9")
+
+    def test_dev_keeps_running_while_pyproject_toml_is_deleted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._session_with_broken_file(
+                project_dir,
+                manifest.unlink,
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_keeps_running_until_fixed(session, during, "pyproject.toml")
+
+    def test_dev_keeps_running_while_pyproject_toml_holds_an_invalid_toolchain(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut.toolchain]\ndistribution = 'nonsense'\n", encoding="utf-8"),
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_keeps_running_until_fixed(session, during, "pyproject.toml")
+            self.assertIn("toolchain", session.stderr)
+
+    def _session_with_broken_file(self, project_dir, break_it, fix_it, args=()):
+        """Breaks a file on tick 2, looks at the session on tick 7, fixes the file on tick 8, and runs on to tick 14."""
+        during = {}
+        sessions = []
+
+        def processed():
+            return sum("pyronaut-processor" in command[0] for command in sessions[0].executed)
+
+        def before():
+            during["processed"] = processed()
+            break_it()
+
+        def look():
+            during["terminated"] = sessions[0].started[0].terminated
+            during["refreshes"] = processed() - during["processed"]
+
+        session = self._dev_session(project_dir, {2: before, 7: look, 8: fix_it, 14: lambda: None}, on_start=sessions.append, args=args)
+        return session, during
+
+    def test_dev_keeps_running_while_pyproject_toml_holds_an_invalid_toolchain_type(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            good = manifest.read_text(encoding="utf-8")
+            session, during = self._session_with_broken_file(
+                project_dir,
+                lambda: manifest.write_text(good + "\n[tool.pyronaut.toolchain]\ntype = 'nonsense'\n", encoding="utf-8"),
+                lambda: manifest.write_text(good, encoding="utf-8"),
+            )
+            self._assert_keeps_running_until_fixed(session, during, "pyproject.toml")
+
+    def test_project_files_reads_the_configuration_of_every_resource_root_the_command_loads(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            manifest = project_dir / "pyproject.toml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8") + "additional-resources = ['extra']\ntest-resources = 'tests-config'\n",
+                encoding="utf-8",
+            )
+            (project_dir / "extra").mkdir()
+            (project_dir / "tests-config").mkdir()
+            test_config = project_dir / "tests-config" / "application-test.toml"
+            test_config.write_text("[broken\n", encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                # The test profile is inactive in dev mode.
+                self.assertFalse(cli._ProjectFiles(project_dir).unreadable())  # noqa: SLF001
+                self.assertTrue(cli._ProjectFiles(project_dir, tests=True).unreadable())  # noqa: SLF001
+                test_config.unlink()
+                (project_dir / "extra" / "application.toml").write_text("[broken\n", encoding="utf-8")
+                self.assertTrue(cli._ProjectFiles(project_dir).unreadable())  # noqa: SLF001
+                # nor the file of an environment that is not active
+                (project_dir / "extra" / "application.toml").unlink()
+                (project_dir / "config" / "application-production.toml").write_text("[broken\n", encoding="utf-8")
+                self.assertFalse(cli._ProjectFiles(project_dir).unreadable())  # noqa: SLF001
+
+    def test_dev_checks_active_profiles_in_test_resource_roots(self):
+        for extra_args, environ, active, inactive, resource_root in (
+            ((), "", "dev", "staging", "tests-config"),
+            ((), "local", "local", "staging", "extra-test"),
+            (("-Dmicronaut.environments=staging",), "", "staging", "dev", "extra-test"),
+            (("--property", "micronaut.environments=staging"), "", "staging", "dev", "tests-config"),
+        ):
+            with self.subTest(args=extra_args, active=active), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                manifest = project / "pyproject.toml"
+                with manifest.open("a", encoding="utf-8") as stream:
+                    stream.write("test-resources = 'tests-config'\nadditional-test-resources = ['extra-test']\n")
+                for root in ("tests-config", "extra-test"):
+                    (project / root).mkdir()
+                    (project / root / f"application-{inactive}.toml").write_text("[broken", encoding="utf-8")
+                config = project / resource_root / f"application-{active}.toml"
+                config.write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+                with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": environ}):
+                    session, during = self._session_with_broken_file(
+                        project,
+                        lambda: config.write_text("[broken", encoding="utf-8"),
+                        lambda: config.write_text("[micronaut.application]\nname = 'fixed'\n", encoding="utf-8"),
+                        args=extra_args,
+                    )
+                self._assert_keeps_running_until_fixed(session, during, config.name)
+                self.assertNotIn(f"application-{inactive}.toml", session.stderr)
+
+    def test_dev_recovers_from_a_source_only_edit_when_the_reload_process_has_stopped(self):
+        for edit_during_refresh in (False, True):
+            with self.subTest(edit_during_refresh=edit_during_refresh), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                manifest = project / "pyproject.toml"
+                source = project / "src" / "controller.py"
+                processed = 0
+
+                def fix_source():
+                    source.write_text("print('corrected')\n", encoding="utf-8")
+
+                def runner(command_line):
+                    nonlocal processed
+                    if "pyronaut-processor" in command_line[0]:
+                        processed += 1
+                        if processed == 2:
+                            if edit_during_refresh:
+                                fix_source()
+                            return 7
+                    return 0
+
+                def change_dependencies():
+                    with manifest.open("a", encoding="utf-8") as file:
+                        file.write("# changed dependency manifest\n")
+
+                with patch.object(cli, "_dev_reload_in_process", return_value=True), patch.object(
+                    cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})
+                ):
+                    session = self._dev_session(
+                        project, {2: change_dependencies, 9: (lambda: None) if edit_during_refresh else fix_source,
+                                  16: lambda: None}, runner=runner,
+                    )
+
+                self.assertEqual(0, session.exit_code)
+                self.assertEqual(2, len(session.started))
+                self.assertEqual(3, processed)
+                self.assertIn("exit code 7", session.stderr)
+
+    def test_dev_stays_up_when_a_retry_of_the_refresh_raises(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            source = project_dir / "src" / "controller.py"
+            seen = {"count": 0}
+
+            def runner(command_line):
+                if "pyronaut-processor" in command_line[0]:
+                    seen["count"] += 1
+                    if seen["count"] == 2:
+                        return 7
+                    if seen["count"] == 3:
+                        raise OSError("the processor went away")
+                return 0
+
+            session = self._dev_session(
+                project_dir,
+                {
+                    2: lambda: source.write_text("print('v2')\n", encoding="utf-8"),
+                    8: lambda: source.write_text("print('v3')\n", encoding="utf-8"),
+                    14: lambda: source.write_text("print('v4')\n", encoding="utf-8"),
+                    20: lambda: None,
+                },
+                runner=runner,
+            )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertIn("the processor went away", session.stderr)
+
+    def test_dev_stays_up_when_the_refresh_fails_and_tries_again_on_the_next_change(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            source = project_dir / "src" / "controller.py"
+            failures = {"left": 1}
+            processes = {"seen": 0}
+
+            def runner(command_line):
+                if "pyronaut-processor" in command_line[0]:
+                    processes["seen"] += 1
+                    if processes["seen"] == 2 and failures["left"]:
+                        failures["left"] -= 1
+                        return 7
+                return 0
+
+            session = self._dev_session(
+                project_dir,
+                {
+                    2: lambda: source.write_text("print('v2')\n", encoding="utf-8"),
+                    8: lambda: source.write_text("print('v3')\n", encoding="utf-8"),
+                    14: lambda: None,
+                },
+                runner=runner,
+            )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertIn("exit code 7", session.stderr)
+            self.assertIn("next change", session.stderr)
+
+    def test_dev_stays_up_when_validation_fails_on_a_refresh(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = self._dev_project(temp_dir)
+            config = project_dir / "config" / "application.toml"
+            good = config.read_text(encoding="utf-8")
+            validations = {"seen": 0}
+
+            def runner(command_line):
+                if "pyronaut-validate-config" in command_line[0]:
+                    validations["seen"] += 1
+                    if validations["seen"] == 2:
+                        return 10
+                return 0
+
+            session = self._dev_session(
+                project_dir,
+                {
+                    2: lambda: config.write_text(good + "\n[bad]\noption = 1\n", encoding="utf-8"),
+                    8: lambda: config.write_text(good, encoding="utf-8"),
+                    14: lambda: None,
+                },
+                runner=runner,
+            )
+
+            self.assertEqual(0, session.exit_code)
+            self.assertEqual(2, len(session.started))
+            self.assertIn("exit code 10", session.stderr)
 
     def test_run_restart_aborts_when_stop_fails(self):
         executed = []
@@ -5207,81 +8247,6 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual(cli.INTERNAL_ERROR, exit_code)
             self.assertEqual(1, len(started))
             self.assertIn("Failed to stop running process for restart", stderr.getvalue())
-
-    def test_run_restart_aborts_when_refresh_fails_after_initial_start(self):
-        executed = []
-        started = []
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_dir = Path(temp_dir) / "watched-refresh-fail-after-start"
-            src_dir = project_dir / "src"
-            src_dir.mkdir(parents=True, exist_ok=True)
-            source_file = src_dir / "controller.py"
-            source_file.write_text("print('v1')\n", encoding="utf-8")
-            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
-            self._write_manifests(project_dir)
-
-            class FakeProcess:
-                def __init__(self):
-                    self.terminated = False
-                    self.polls = 0
-
-                def poll(self):
-                    self.polls += 1
-                    return 0 if self.terminated else None
-
-                def terminate(self):
-                    self.terminated = True
-
-                def wait(self, timeout=None):
-                    return 0
-
-                def kill(self):
-                    self.terminated = True
-
-            processes = [FakeProcess(), FakeProcess()]
-            processor_calls = {"count": 0}
-
-            def process_runner(command_line, env):
-                started.append((command_line, env))
-                return processes.pop(0)
-
-            def runner(command_line):
-                executed.append(command_line)
-                if "pyronaut-processor" in command_line[0]:
-                    processor_calls["count"] += 1
-                    if processor_calls["count"] >= 2:
-                        return 7
-                return 0
-
-            now = {"value": 0.0}
-            ticks = {"count": 0}
-
-            def monotonic():
-                return now["value"]
-
-            def sleep(seconds):
-                now["value"] += seconds
-                ticks["count"] += 1
-                if ticks["count"] == 1:
-                    source_file.write_text("print('v2')\n", encoding="utf-8")
-
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                exit_code = cli.run(
-                    ["dev", "--project-dir", str(project_dir)],
-                    runner=runner,
-                    process_runner=process_runner,
-                    resolver=self._resolver(),
-                    platform_name="linux",
-                    watch_poll_interval=0.05,
-                    watch_debounce_seconds=0.05,
-                    monotonic=monotonic,
-                    sleep=sleep,
-                )
-
-            self.assertEqual(7, exit_code)
-            self.assertEqual(1, len(started))
-            self.assertIn("Failed to refresh artifacts for restart (exit code 7)", stderr.getvalue())
 
     def test_run_ignores_generated_output_changes_for_restart(self):
         executed = []
@@ -5480,9 +8445,10 @@ additional-test-resources = ["test-fixtures"]
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(4, len(executed))
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
@@ -5498,6 +8464,129 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("setuptools.build_meta", staged_manifest)
         self.assertIn("Wheel build complete", stderr.getvalue())
         self.assertIn("Install with:", stderr.getvalue())
+
+    def test_wheel_build_falls_back_to_uv_without_pip(self):
+        staging, dist = Path("/tmp/stage"), Path("/tmp/dist")
+        with patch.object(cli, "_python_has_pip", return_value=True):
+            self.assertEqual(
+                ["python3", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(dist), str(staging)],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+        # a uv tool install has no pip in its environment (#519)
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"):
+            self.assertEqual(
+                ["/bin/uv", "build", "--wheel", "--python", "python3", "--out-dir", str(dist), str(staging)],
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False),  # noqa: SLF001
+            )
+            self.assertIn(
+                "--offline",
+                cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=True),  # noqa: SLF001
+            )
+        with patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value=None):
+            self.assertIsNone(cli._wheel_build_command("python3", staging_dir=staging, dist_dir=dist, offline=False))  # noqa: SLF001
+
+    def test_wheel_build_without_pip_or_uv_says_how_to_fix_it(self):
+        stderr = io.StringIO()
+        staged = []
+        with redirect_stderr(stderr), patch.object(cli, "_wheel_build_command", return_value=None):
+            exit_code = cli._build_wheel(  # noqa: SLF001
+                lambda command_line, env: self.fail("nothing runs"),
+                "python3",
+                staging_dir=Path("/tmp/stage"),
+                dist_dir=Path("/tmp/dist"),
+                project_name="demo",
+                offline=False,
+                stage=lambda: staged.append(True),
+            )
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        self.assertEqual([], staged)
+        self.assertIn("uv tool install --with pip pyronaut", stderr.getvalue())
+
+    def test_python_has_pip_checks_the_interpreter_that_builds(self):
+        self.assertEqual(
+            importlib.util.find_spec("pip") is not None, _PYTHON_HAS_PIP(cli.sys.executable)
+        )
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        self.assertFalse(_PYTHON_HAS_PIP("/nonexistent/python"))
+
+    def test_python_has_pip_asks_another_environment_that_links_to_the_same_binary(self):
+        # Two virtual environments link to one Python binary and hold different packages: only the CLI's own
+        # path is answered in process, and the other environment is asked.
+        cli._probe_pip.cache_clear()  # noqa: SLF001
+        self.addCleanup(cli._probe_pip.cache_clear)  # noqa: SLF001
+        with tempfile.TemporaryDirectory() as temp_dir:
+            without_pip = Path(temp_dir) / "without-pip" / "bin" / "python"
+            without_pip.parent.mkdir(parents=True)
+            without_pip.symlink_to(os.path.realpath(cli.sys.executable))
+            probes = []
+
+            def run(command_line, **kwargs):
+                probes.append(command_line)
+                return subprocess.CompletedProcess(command_line, 1, b"", b"ModuleNotFoundError: No module named 'pip'")
+
+            with patch.object(cli.subprocess, "run", side_effect=run), \
+                    patch.object(cli.importlib.util, "find_spec", return_value=object()):
+                self.assertFalse(_PYTHON_HAS_PIP(str(without_pip)))
+                self.assertEqual([[str(without_pip), "-c", "import pip"]], probes)
+                # the CLI's own interpreter has pip, and is not asked
+                self.assertTrue(_PYTHON_HAS_PIP(cli.sys.executable))
+                self.assertEqual(1, len(probes))
+
+    def test_a_wheel_built_with_uv_is_installed_with_uv(self):
+        quote = cli.shlex.quote
+        dist = Path("/tmp/dist")
+        wheel = dist / "demo-1.0-py3-none-any.whl"
+        no_pip = (patch.object(cli, "_python_has_pip", return_value=False), patch.object(cli, "_find_uv", return_value="/bin/uv"))
+        with patch.object(cli.sys, "platform", "linux"):
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f"Install with: uv pip install --python /envs/tool/bin/python {quote(str(dist))}/*.whl",
+                    cli._wheel_install_hint("/envs/tool/bin/python", dist),  # noqa: SLF001
+                )
+            self.assertEqual(
+                f"Install with: python3 -m pip install {quote(str(dist))}/*.whl",
+                cli._wheel_install_hint("python3", dist),  # noqa: SLF001
+            )
+            # the wheel the build produced is named, so no shell has to expand a wildcard
+            self.assertEqual(
+                f"Install with: python3 -m pip install {quote(str(wheel))}",
+                cli._wheel_install_hint("python3", dist, wheel),  # noqa: SLF001
+            )
+            # a path with a space is quoted, with the wildcard outside the quotes so the shell still expands it
+            spaced = Path("/tmp/my project/dist")
+            with no_pip[0], no_pip[1]:
+                hint = cli._wheel_install_hint("/envs/my tool/bin/python", spaced)  # noqa: SLF001
+            self.assertEqual(
+                f"Install with: uv pip install --python '/envs/my tool/bin/python' {quote(str(spaced))}/*.whl", hint
+            )
+            self.assertEqual(
+                ["uv", "pip", "install", "--python", "/envs/my tool/bin/python", f"{spaced}/*.whl"],
+                cli.shlex.split(hint.removeprefix("Install with: ")),
+            )
+            self.assertEqual(
+                f"Install with: '/envs/my tool/bin/python' -m pip install {quote(str(spaced))}/*.whl",
+                cli._wheel_install_hint("/envs/my tool/bin/python", spaced),  # noqa: SLF001
+            )
+        # cmd.exe passes single quotes on and expands no wildcard: the wheel is named, in double quotes
+        windows_python = "C:\\Users\\me\\my tools\\python.exe"
+        windows_wheel = Path("/tmp/my project/dist/demo-1.0-py3-none-any.whl")
+        with patch.object(cli.sys, "platform", "win32"):
+            self.assertEqual(
+                f'Install with: "{windows_python}" -m pip install "{windows_wheel}"',
+                cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+            )
+            with no_pip[0], no_pip[1]:
+                self.assertEqual(
+                    f'Install with: uv pip install --python "{windows_python}" "{windows_wheel}"',
+                    cli._wheel_install_hint(windows_python, windows_wheel.parent, windows_wheel),  # noqa: SLF001
+                )
+            # cmd.exe reads & as an operator even in an argument without a space, so that is quoted too
+            ampersand_wheel = Path("C:\\work\\R&D\\dist\\demo-1.0-py3-none-any.whl")
+            self.assertEqual(
+                f'Install with: python.exe -m pip install "{ampersand_wheel}"',
+                cli._wheel_install_hint("python.exe", ampersand_wheel.parent, ampersand_wheel),  # noqa: SLF001
+            )
 
     def test_build_jar_delegates_with_ordered_classpath_and_normalized_output(self):
         executed = []
@@ -5809,7 +8898,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
@@ -5823,10 +8912,13 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("PYRONAUT_BUILD_MODE=jvm", docker_command)
         self.assertIn("PYRONAUT_PROJECT_NAME=demo-app", docker_command)
         self.assertIn("PYRONAUT_PROJECT_VERSION=1.2.3", docker_command)
-        self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i4", docker_command)
+        self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i6", docker_command)
         self.assertIn("-t", docker_command)
         self.assertIn("demo-app:1.2.3", docker_command)
-        self.assertIn('ENTRYPOINT ["/app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run", "--project-dir", "/app"]', captured["dockerfile"])
+        # the image starts from the AOT cache its build trained, when there is one (#528)
+        self.assertIn("RUN sh /tmp/pyronaut-aot-train.sh", captured["dockerfile"])
+        self.assertIn('exec /app/__pyronaut__/tools/pyronaut-run/bin/pyronaut-run --project-dir /app \\"$@\\"', captured["dockerfile"])
+        self.assertIn("pyronaut-aot-train.sh", captured["context_files"])
         self.assertIn("WORKDIR /app\nEXPOSE 8080\n", captured["dockerfile"])
         self.assertIn("COPY app/__pyronaut__/tools/shared /app/__pyronaut__/tools/shared", captured["dockerfile"])
         self.assertEqual("__pyronaut__/m2-repository/example/runtime.jar\n", captured["manifest"])
@@ -5918,7 +9010,7 @@ additional-test-resources = ["test-fixtures"]
                     platform_name="linux",
                 )
 
-        self.assertEqual(0, exit_code)
+        self.assertEqual(0, exit_code, stderr.getvalue())
         self.assertEqual(["/tmp/pyronaut-install", "--project-dir", str(project_dir.resolve())], executed[0][0])
         self.assertEqual(["/tmp/pyronaut-processor", "--project-dir", str(project_dir.resolve())], executed[1][0])
         self.assertEqual(
@@ -6075,7 +9167,7 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual(0, exit_code_jvm)
             self.assertEqual("Dockerfile.jvm", captured["dockerfile_name"])
             self.assertEqual("FROM ${PYRONAUT_JVM_BASE_IMAGE}\nARG PYRONAUT_PROJECT_NAME\n", captured["dockerfile"])
-            self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i4", captured["docker_command"])
+            self.assertIn("PYRONAUT_JVM_BASE_IMAGE=container-registry.oracle.com/graalvm/jdk:25i6", captured["docker_command"])
 
             captured.clear()
             executed.clear()
@@ -6089,7 +9181,84 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(0, exit_code_native)
         self.assertEqual("Dockerfile.native", captured["dockerfile_name"])
         self.assertEqual("FROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\nARG PYRONAUT_NATIVE_STATIC\n", captured["dockerfile"])
-        self.assertIn("PYRONAUT_NATIVE_BUILDER_IMAGE=container-registry.oracle.com/graalvm/native-image:25i4", captured["docker_command"])
+        self.assertIn("PYRONAUT_NATIVE_BUILDER_IMAGE=container-registry.oracle.com/graalvm/native-image:25i6", captured["docker_command"])
+
+    @patch.object(cli, "_ensure_project_virtualenv", return_value=cli.SUCCESS)
+    def test_build_docker_announces_the_builder_pull_only_for_a_dockerfile_that_uses_the_builder(self, _venv):
+        inspected = []
+        docker_builds = []
+
+        def runner_with_env(command_line, env):
+            if len(command_line) >= 2 and command_line[1] == "build":
+                docker_builds.append(command_line)
+            return 0
+
+        def capture(command_line, timeout=None):
+            if command_line[1:3] == ["image", "inspect"]:
+                inspected.append(command_line[3])
+                return 1, "[]\n", f"Error: No such image: {command_line[3]}\n"
+            return 0, f"{64 * 1024 ** 3}\n", ""
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch.object(cli.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(cli, "_doctor_capture", side_effect=capture):
+            root_dir = Path(temp_dir)
+            project_dir = root_dir / "custom-native-dockerfile"
+            (project_dir / "__pyronaut__" / "classes").mkdir(parents=True, exist_ok=True)
+            runtime_jar = project_dir / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar"
+            runtime_jar.parent.mkdir(parents=True, exist_ok=True)
+            runtime_jar.write_text("", encoding="utf-8")
+            (project_dir / "__pyronaut__" / "resolved-runtime-dependencies").write_text(
+                str(runtime_jar.resolve()) + "\n", encoding="utf-8"
+            )
+            (project_dir / "docker").mkdir(parents=True, exist_ok=True)
+            dockerfile = project_dir / "docker" / "DockerfileNative"
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "demo-app"\nversion = "1.2.3"\n\n'
+                '[tool.pyronaut.build.docker]\ndockerfile-native = "docker/DockerfileNative"\n',
+                encoding="utf-8",
+            )
+            run_executable = self._write_fake_install_dist(root_dir, "pyronaut-run")
+            native_executable = self._write_fake_install_dist(root_dir, "pyronaut-native-build")
+
+            def resolver(command_name):
+                return {"pyronaut-run": run_executable, "pyronaut-native-build": native_executable}.get(
+                    command_name, f"/tmp/{command_name}"
+                )
+
+            def build() -> str:
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    exit_code = cli._run_build(
+                        ["--native", "--docker", "--project-dir", str(project_dir)],
+                        runner=runner_with_env,
+                        resolver=resolver,
+                        no_cache=False,
+                        no_validate=True,
+                        java_home_provider=None,
+                        platform_name="linux",
+                        check_build_resources=True,
+                    )
+                self.assertEqual(0, exit_code, stderr.getvalue())
+                return stderr.getvalue()
+
+            # the project's Dockerfile builds from an image of its own: no notice, and Docker is not asked
+            dockerfile.write_text("FROM example.com/own-builder:1 AS builder\nRUN true\n", encoding="utf-8")
+            self.assertNotIn("native builder image", build())
+            self.assertEqual([], inspected)
+
+            # the same Dockerfile building from the builder Pyronaut passes in
+            dockerfile.write_text("ARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n", encoding="utf-8")
+            output = build()
+            self.assertEqual([cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE], inspected)
+            self.assertIn(f"The native builder image {cli._DEFAULT_DOCKER_NATIVE_BUILDER_IMAGE} is not among Docker's local images", output)
+
+            # a Latin-1 byte in a comment does not stop the build before Docker reads the file
+            docker_builds.clear()
+            dockerfile.write_bytes(
+                "# Gr\xe9goire's builder\nARG PYRONAUT_NATIVE_BUILDER_IMAGE\nFROM ${PYRONAUT_NATIVE_BUILDER_IMAGE} AS builder\n".encode("latin-1")
+            )
+            self.assertIn("native builder image", build())
+            self.assertTrue(docker_builds)
 
     def test_build_docker_reuses_configured_base_with_custom_runtime_dockerfile(self):
         captured: dict[str, object] = {}
@@ -6447,6 +9616,26 @@ additional-test-resources = ["test-fixtures"]
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar").exists())
             self.assertTrue((context_dir / "app" / "__pyronaut__" / "tools" / "pyronaut-native-build" / "bin" / "pyronaut-native-build").exists())
 
+    def test_the_built_wheel_of_a_mixed_case_project_is_found_beside_another_projects_wheel(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dist_dir = Path(temp_dir)
+            other = dist_dir / "another_app-1.0.0-py3-none-any.whl"
+            built = dist_dir / "my_app-1.0.0-py3-none-any.whl"
+            other.write_text("", encoding="utf-8")
+            built.write_text("", encoding="utf-8")
+            os.utime(other, (built.stat().st_mtime + 10, built.stat().st_mtime + 10))
+
+            # build tools lower-case the distribution name of My-App, and the file system may be case-sensitive
+            self.assertEqual(built, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            with patch.object(cli.sys, "platform", "linux"), patch.object(cli, "_python_has_pip", return_value=True):
+                hint = cli._wheel_install_hint("python3", dist_dir, cli._newest_built_wheel(dist_dir, "My-App"))  # noqa: SLF001
+            self.assertIn(built.name, hint)
+            self.assertNotIn(other.name, hint)
+
+            cli._remove_existing_built_wheels(dist_dir, "My-App")  # noqa: SLF001
+            self.assertFalse(built.exists())
+            self.assertTrue(other.exists())
+
     def test_remove_existing_built_wheels_cleans_matching_distribution_prefix(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             dist_dir = Path(temp_dir)
@@ -6636,6 +9825,210 @@ additional-test-resources = ["test-fixtures"]
                 raise RuntimeError("kill failure")
 
         self.assertFalse(cli._stop_managed_process(BrokenProcess()))
+
+    def test_windows_stop_managed_process_kills_the_process_tree(self):
+        process = Mock(pid=4321)
+        process.poll.return_value = None
+        taskkill = subprocess.CompletedProcess(["taskkill"], 0)
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.signal, "CTRL_BREAK_EVENT", 123, create=True),
+            patch.object(cli.subprocess, "run", return_value=taskkill) as run,
+        ):
+            self.assertTrue(cli._stop_managed_process(process))
+        process.send_signal.assert_called_once_with(123)
+        run.assert_called_once_with(
+            ["taskkill", "/F", "/T", "/PID", "4321"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+    def test_windows_dev_keyboard_interrupt_isolates_group_and_shuts_down_cleanly(self):
+        fake_process = Mock(pid=5678)
+        fake_process.poll.side_effect = [None, 0]
+        fake_process.wait.return_value = 0
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True),
+            patch.object(cli.subprocess, "Popen", return_value=fake_process) as popen,
+        ):
+            spawned = cli._spawn_subprocess(["C:\\jdk\\bin\\java.exe", "-version"])
+        self.assertIs(fake_process, spawned)
+        self.assertTrue(popen.call_args.kwargs["creationflags"] & 0x200)
+
+        dev_process = Mock(pid=6789, args=["C:\\jdk\\bin\\java.exe", "@args.txt"])
+        dev_process.poll.side_effect = [None, 0]
+        dev_process.wait.return_value = 0
+        taskkill = subprocess.CompletedProcess(["taskkill"], 0)
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.signal, "CTRL_BREAK_EVENT", 123, create=True),
+            patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler) as set_signal,
+            patch.object(cli.subprocess, "run", return_value=taskkill) as run_taskkill,
+        ):
+            project_dir = Path(temp_dir)
+            (project_dir / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+            with patch.object(cli, "_build_dev_delegate_invocation", return_value=(["C:\\jdk\\bin\\java.exe", "Main"], {})):
+                exit_code = cli._run_with_auto_restart(
+                    project_dir,
+                    run_args=("--project-dir", str(project_dir)),
+                    no_cache=False,
+                    execute=lambda cmd, env=None: 0,
+                    process_runner=lambda cmd, env=None: dev_process,
+                    resolver=lambda name: None,
+                    debug_vm=False,
+                    env_overrides=None,
+                    initial_preflight_done=True,
+                    poll_interval=0.25,
+                    debounce_seconds=0.0,
+                    snapshotter=lambda root: (),
+                    monotonic=lambda: 0.0,
+                    sleep=Mock(side_effect=KeyboardInterrupt),
+                    java_home_provider=None,
+                    local_repository=None,
+                    no_install=True,
+                )
+        self.assertEqual(130, exit_code)
+        dev_process.send_signal.assert_not_called()
+        run_taskkill.assert_called_once_with(
+            ["taskkill", "/F", "/T", "/PID", "6789"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        self.assertEqual(
+            [
+                (cli.signal.SIGINT, cli.signal.SIG_IGN),
+                (cli.signal.SIGINT, cli.signal.default_int_handler),
+            ],
+            [tuple(c.args) for c in set_signal.call_args_list],
+        )
+
+    def test_windows_dev_keyboard_interrupt_creates_aot_cache_for_training_process(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            jdk = root / "jdk"
+            (jdk / "bin").mkdir(parents=True)
+            java = jdk / "bin" / "java.exe"
+            java.write_text("", encoding="utf-8")
+            (jdk / "release").write_text('JAVA_VERSION="25.0.1"\n', encoding="utf-8")
+            jar = root / "app.jar"
+            jar.write_bytes(b"jar")
+            project_dir = root / "project"
+            project_dir.mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                "[project]\nname = 'demo'\n[tool.pyronaut.toolchain]\naot-cache = true\n",
+                encoding="utf-8",
+            )
+            cache_root = root / "aot-caches"
+
+            fake_child = Mock(pid=9876, args=[str(java), "-cp", str(jar), "example.Main"])
+            fake_child.poll.return_value = None
+
+            created_requests: list[Path] = []
+            spawned_commands: list[list[str]] = []
+            spawn_kwargs: list[dict[str, object]] = []
+            previous_project = cli._aot_cache_project_dir
+            cli._aot_cache_project_dir = project_dir
+            try:
+                with (
+                    patch.object(cli.sys, "platform", "win32"),
+                    patch.object(cli.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True),
+                    patch.object(cli._aot_cache.subprocess, "DETACHED_PROCESS", 0x8, create=True),
+                    patch.object(cli._aot_cache, "_WINDOWS", True),
+                    patch.object(cli._aot_cache, "cache_root", return_value=cache_root),
+                    patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler),
+                ):
+                    def fake_popen(command, **kwargs):
+                        if len(command) >= 2 and Path(command[1]).name == "aot_cache.py":
+                            created_requests.append(Path(command[2]))
+                            return Mock(pid=1111)
+                        spawned_commands.append(list(command))
+                        spawn_kwargs.append(dict(kwargs))
+                        return fake_child
+
+                    def finish_training(timeout=None):
+                        del timeout
+                        conf = Path(
+                            next(
+                                arg.split("=", 1)[1]
+                                for arg in spawned_commands[0]
+                                if arg.startswith("-XX:AOTConfiguration=")
+                            )
+                        )
+                        conf.write_bytes(b"aot-configuration")
+                        return 0
+
+                    fake_child.wait.side_effect = finish_training
+
+                    with (
+                        patch.object(cli.subprocess, "Popen", side_effect=fake_popen),
+                        patch.object(
+                            cli,
+                            "_build_dev_delegate_invocation",
+                            return_value=([str(java), "-cp", str(jar), "example.Main"], {}),
+                        ),
+                    ):
+                        exit_code = cli._run_with_auto_restart(
+                            project_dir,
+                            run_args=("--project-dir", str(project_dir)),
+                            no_cache=False,
+                            execute=lambda cmd, env=None: 0,
+                            process_runner=cli._spawn_subprocess,
+                            resolver=lambda name: None,
+                            debug_vm=False,
+                            env_overrides=None,
+                            initial_preflight_done=True,
+                            poll_interval=0.25,
+                            debounce_seconds=0.0,
+                            snapshotter=lambda _root: (),
+                            monotonic=lambda: 0.0,
+                            sleep=Mock(side_effect=KeyboardInterrupt),
+                            java_home_provider=None,
+                            local_repository=None,
+                            no_install=True,
+                        )
+            finally:
+                cli._aot_cache_project_dir = previous_project
+
+            self.assertEqual(130, exit_code)
+            self.assertEqual(1, len(spawn_kwargs))
+            self.assertFalse(spawn_kwargs[0].get("creationflags", 0) & 0x200)
+            fake_child.wait.assert_called_once_with(cli._aot_cache.TRAINING_STOP_TIMEOUT_SECONDS)
+            self.assertEqual(1, len(created_requests))
+
+            def run_create(command, **_kwargs):
+                if "-XX:AOTMode=create" in command:
+                    cache_arg = next(arg for arg in command if arg.startswith("-XX:AOTCache="))
+                    Path(cache_arg.split("=", 1)[1]).write_bytes(b"aot-cache")
+                    return subprocess.CompletedProcess(command, 0)
+                raise AssertionError(f"unexpected subprocess.run invocation: {command}")
+
+            with patch.object(cli._aot_cache.subprocess, "run", side_effect=run_create):
+                self.assertEqual(0, cli._aot_cache._create(created_requests[0]))
+            caches = list(cache_root.rglob("*.aot"))
+            self.assertEqual(1, len(caches))
+            self.assertEqual(b"aot-cache", caches[0].read_bytes())
+
+            timed_out = Mock(pid=9877, args=[str(java), "-cp", str(jar), "example.Main"])
+            timed_out.poll.side_effect = [None, 1]
+            timed_out.wait.side_effect = [subprocess.TimeoutExpired(str(java), 30), 1]
+            launch = cli._aot_cache.Launch([str(java)], None)
+            conf = root / "timed-out.aotconf"
+            conf.write_bytes(b"partial")
+            launch.training = cli._aot_cache.Training(conf, cache_root / "timed-out.aot", [str(java)], None)
+            managed = cli._aot_cache.ManagedProcess(timed_out, launch)
+            taskkill = subprocess.CompletedProcess(["taskkill"], 0)
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli.signal, "signal", return_value=cli.signal.default_int_handler),
+                patch.object(cli.subprocess, "run", return_value=taskkill) as run_taskkill,
+            ):
+                self.assertTrue(cli._stop_managed_process(managed, interrupted=True))
+            self.assertFalse(conf.exists())
+            run_taskkill.assert_called_once()
 
     def test_packaging_format_from_pyproject_defaults_to_native_wheel(self):
         executed = []
@@ -7479,6 +10872,59 @@ additional-test-resources = ["test-fixtures"]
         self.assertIn("--trace-object-instantiation=ch.qos.logback.classic.Logger", executed[3][0])
         self.assertEqual("wheel", executed[4][0][3])
 
+    def test_build_native_leaves_the_projects_native_image_args_to_the_native_build_and_validates_them(self):
+        executed = []
+
+        def runner_with_env(command_line, env):
+            executed.append((command_line, env))
+            if command_line and command_line[0] == "/tmp/pyronaut-native-build":
+                output = Path(command_line[command_line.index("--output") + 1])
+                output.write_text("binary", encoding="utf-8")
+            return 0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = Path(temp_dir) / "native-args"
+            cache_dir = project_dir / "__pyronaut__"
+            (cache_dir / "classes").mkdir(parents=True, exist_ok=True)
+            (cache_dir / "resolved-runtime-dependencies").write_text("/tmp/runtime.jar\n", encoding="utf-8")
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "native-args"\nversion = "0.1.0"\n\n'
+                '[tool.pyronaut.build]\nnative-image-args = ["-H:Preserve=package=oracle.jdbc.*", "-Ob"]\n',
+                encoding="utf-8",
+            )
+
+            exit_code = cli.run(
+                ["build", "--native", "--project-dir", str(project_dir), "--", "-O2"],
+                runner_with_env=runner_with_env,
+                resolver=self._resolver(),
+                platform_name="linux",
+                java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+            )
+
+            self.assertEqual(0, exit_code)
+            native = next(command for command, _ in executed if command[0] == "/tmp/pyronaut-native-build")
+            # pyronaut-native-build reads the project's arguments itself, on every build path, and gives them to
+            # native-image without parsing them as its own options; the CLI passes only the command line's
+            self.assertIn("-O2", native)
+            self.assertNotIn("-Ob", native)
+            self.assertNotIn("-H:Preserve=package=oracle.jdbc.*", native)
+
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "native-args"\nversion = "0.1.0"\n\n[tool.pyronaut.build]\nnative-image-args = "-Ob"\n',
+                encoding="utf-8",
+            )
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                exit_code = cli.run(
+                    ["build", "--native", "--project-dir", str(project_dir)],
+                    runner_with_env=runner_with_env,
+                    resolver=self._resolver(),
+                    platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
+                )
+            self.assertEqual(cli.USAGE_ERROR, exit_code)
+            self.assertIn("expected an array of strings", stderr.getvalue())
+
     def test_build_rejects_invalid_mode_flag_value(self):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
@@ -7719,6 +11165,66 @@ additional-test-resources = ["test-fixtures"]
         self.assertEqual(1, counts["gradle"])
         self.assertEqual(1, counts["download"])
 
+    def test_windows_graalvm_zip_is_installed_and_reused_from_sdks(self):
+        archive_root = "graalvm-windows-bundle"
+        nested_home = "graalvm-jdk-25.0.3_windows-x64_bin"
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as archive:
+            archive.writestr(f"{archive_root}/{nested_home}/bin/java.exe", b"java")
+            archive.writestr(f"{archive_root}/{nested_home}/bin/native-image.exe", b"native-image")
+            archive.writestr(
+                f"{archive_root}/{nested_home}/release",
+                'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Oracle Corporation"\n',
+            )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            jdks_root = Path(temp_dir) / ".pyronaut" / "sdks"
+            commands = []
+
+            def fake_java_version(command, **_kwargs):
+                commands.append(command)
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="",
+                    stderr='java version "25.0.3"\nJava(TM) SE Runtime Environment Oracle GraalVM 25.0.3\n',
+                )
+
+            with (
+                patch.object(cli, "sys", wraps=cli.sys) as windows_sys,
+                patch.object(cli.subprocess, "run", side_effect=fake_java_version),
+                patch.object(cli, "_graalvm_jdks_root", return_value=jdks_root),
+                patch.object(cli, "_legacy_graalvm_jdks_root", return_value=jdks_root / "legacy"),
+                patch.object(cli, "_read_env", return_value=None),
+                patch.object(cli, "_install_with_sdkman", return_value=None),
+                patch.object(cli, "_find_with_jenv", return_value=None),
+                patch.object(cli, "_find_with_gradle_jdks", return_value=None),
+                patch.object(
+                    cli,
+                    "_resolve_graalvm_archive_url",
+                    return_value="https://example.invalid/graalvm-windows.zip",
+                ),
+                patch.object(
+                    cli,
+                    "_download_graalvm_archive",
+                    side_effect=lambda _url, destination: Path(destination).write_bytes(payload.getvalue()),
+                ) as download,
+                patch.object(cli, "_provisioned_graalvm_home", None),
+            ):
+                windows_sys.platform = "win32"
+                first = cli._ensure_graalvm_java_home()
+                cli._provisioned_graalvm_home = None
+                second = cli._ensure_graalvm_java_home()
+
+            expected_home = jdks_root / nested_home
+            self.assertEqual(str(expected_home), first)
+            self.assertEqual(first, second)
+            self.assertTrue((expected_home / "bin" / "native-image.exe").is_file())
+            self.assertTrue((expected_home / "release").is_file())
+            self.assertEqual(1, download.call_count)
+            self.assertTrue(commands)
+            self.assertTrue(all(Path(command[0]).name == "java.exe" for command in commands))
+
     def test_release_tagged_toolchain_rejects_untagged_local_graalvm(self):
         metadata = cli._GraalVmMetadata("25.0.3", 25, "ee")
         spec = cli._ToolchainSpec("ee", None, 25, "jdk-25e1-25.0.3-ea.32", None, True)
@@ -7779,8 +11285,8 @@ download-url = "https://example.invalid/graalvm-dev.tar.gz"
         with patch.object(cli.platform, "system", return_value="Linux"), \
                 patch.object(cli.platform, "machine", return_value="aarch64"):
             url = cli._resolve_graalvm_archive_url(spec)
-        self.assertIn("gds.oracle.com/download/graal/25i4/latest/", url)
-        self.assertIn("graalvm-jdk-25i4-25_linux-aarch64_bin.tar.gz", url)
+        self.assertIn("gds.oracle.com/download/graal/25i6/latest/", url)
+        self.assertIn("graalvm-jdk-25i6-25_linux-aarch64_bin.tar.gz", url)
 
     def test_read_pyproject_toolchain_spec_uses_packaged_default_when_not_explicit(self):
         packaged = cli._ToolchainSpec("ee", None, 25, "jdk-25e1-25.0.3-ea.32", None, True)
@@ -8387,16 +11893,104 @@ java-version = 25
         self.assertEqual(("linux", "amd64"), cli._native_image_platform(platform_name="Linux", machine_name="x86_64"))
         self.assertEqual(("linux", "aarch64"), cli._native_image_platform(platform_name="linux", machine_name="arm64"))
         self.assertEqual(("macos", "aarch64"), cli._native_image_platform(platform_name="Darwin", machine_name="aarch64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="win32", machine_name="AMD64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="Windows", machine_name="x86_64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="windows-amd64"))
+        self.assertEqual(("windows", "amd64"), cli._native_image_platform(platform_name="windows-x86_64"))
         with self.assertRaises(RuntimeError):
-            cli._native_image_platform(platform_name="Windows", machine_name="x86_64")
+            cli._native_image_platform(platform_name="Windows", machine_name="aarch64")
+        with self.assertRaises(RuntimeError):
+            cli._native_image_platform(platform_name="freebsd", machine_name="x86_64")
+
+    def test_native_image_archive_preserves_windows_executable_and_skips_chmod(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive_path = root / "pyronaut-dev-windows-amd64.tar.gz"
+            payload = b"native Windows executable"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                member = tarfile.TarInfo("pyronaut-dev.exe")
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+            executable = root / "bundle" / "pyronaut-dev.exe"
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(Path, "chmod", side_effect=AssertionError("chmod called on Windows")),
+            ):
+                cli._extract_native_image_archive(archive_path, executable, "pyronaut-dev")
+            self.assertEqual(payload, executable.read_bytes())
+            with patch.object(cli, "_data_home", return_value=root):
+                self.assertEqual(
+                    root / "bin" / "1.2.3" / "windows-amd64" / "pyronaut-dev.exe",
+                    cli._native_image_cache_path(
+                        "pyronaut-dev", version="1.2.3", os_segment="windows", arch="amd64"
+                    ),
+                )
 
     def test_create_sdk_platform_maps_published_native_archives(self):
         self.assertEqual(("darwin", "amd64", "mn"), cli._create_sdk_platform("darwin", "x86_64"))
         self.assertEqual(("darwin", "aarch64", "mn"), cli._create_sdk_platform("darwin", "arm64"))
         self.assertEqual(("linux", "amd64", "mn"), cli._create_sdk_platform("linux", "amd64"))
         self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "AMD64"))
+        # no native mn is published for Linux arm64: the JVM distribution runs there (#520)
+        self.assertEqual(("jvm", "any", "mn"), cli._create_sdk_platform("linux", "aarch64"))
+        # Windows on ARM64 runs the x64 mn.exe under emulation, never mn.bat through cmd.exe
+        self.assertEqual(("win", "amd64", "mn.exe"), cli._create_sdk_platform("win32", "ARM64"))
         with self.assertRaises(cli._CreatePreconditionError):
-            cli._create_sdk_platform("linux", "aarch64")
+            cli._create_sdk_platform("win32", "x86")
+
+    @unittest.skipIf(os.name == "nt", "stages a POSIX shell script as mn")
+    def test_a_snapshot_staged_where_the_error_says_is_found_on_a_jvm_platform(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": str(home / "no-sdkman")}, clear=False):
+                with self.assertRaises(cli._CreatePreconditionError) as raised:
+                    cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                staging = Path(str(raised.exception).rsplit(" or ", 1)[1].rstrip("."))
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.3.0-SNAPSHOT-jvm" / "bin", staging)
+                staging.mkdir(parents=True)
+                (staging / "mn").write_text('#!/bin/sh\necho "Micronaut Version: 5.3.0-SNAPSHOT"\n', encoding="utf-8")
+                (staging / "mn").chmod(0o755)
+                self.assertEqual(
+                    staging / "mn", cli._ensure_micronaut_launch("5.3.0-SNAPSHOT", platform_name="linux", env=None)
+                )
+
+    @unittest.skipIf(os.name == "nt", "runs a POSIX shell script as mn")
+    def test_create_sdk_runs_the_jvm_distribution_on_the_setup_jdk_without_a_native_mn(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            downloaded = []
+
+            def download(url, destination, label, headers=None):
+                downloaded.append(url)
+                with zipfile.ZipFile(destination, "w") as archive:
+                    archive.writestr(
+                        "micronaut-cli-5.2.0/bin/mn",
+                        '#!/bin/sh\n[ -n "$JAVA_HOME" ] || exit 3\necho "Micronaut Version: 5.2.0"\n',
+                    )
+                    archive.writestr("micronaut-cli-5.2.0/lib/micronaut-cli-5.2.0.jar", "jar")
+
+            with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value="/opt/graalvm"), \
+                    patch.object(cli, "_download_url_with_progress", side_effect=download), redirect_stderr(io.StringIO()):
+                env = cli._micronaut_launch_env("linux")
+                self.assertEqual("/opt/graalvm", env["JAVA_HOME"])
+                executable = cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env)
+                # cached apart from a native mn, and found again without a download
+                self.assertEqual(home / ".pyronaut" / "sdks" / "micronaut" / "5.2.0-jvm" / "bin" / "mn", executable)
+                self.assertEqual(executable, cli._ensure_micronaut_launch("5.2.0", platform_name="linux", env=env))
+
+            self.assertEqual(
+                ["https://github.com/micronaut-projects/micronaut-starter/releases/download/v5.2.0/micronaut-cli-5.2.0.zip"],
+                downloaded,
+            )
+            with patch.object(cli.platform, "machine", return_value="x86_64"):
+                self.assertIsNone(cli._micronaut_launch_env("linux"))
+            with patch.object(cli.platform, "machine", return_value="aarch64"), \
+                    patch.object(cli, "_ensure_graalvm_java_home", return_value=None):
+                with self.assertRaisesRegex(cli._CreatePreconditionError, "pyronaut setup"):
+                    cli._micronaut_launch_env("linux")
 
     def test_create_sdk_prefers_exact_sdkman_candidate_and_ignores_mismatched_current(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -8410,9 +12004,18 @@ java-version = 25
             other_bin.parent.mkdir(parents=True)
             other_bin.write_text("#!/bin/sh\necho 'Micronaut Version: 5.1.3'\n", encoding="utf-8")
             other_bin.chmod(0o755)
-            (exact.parent.parent.parent / "current").symlink_to(other)
+            try:
+                (exact.parent.parent.parent / "current").symlink_to(other)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"symlink creation is unavailable: {exc}")
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
-                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False):
+                    patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", side_effect=lambda command, env=None: (
+                        0,
+                        "Micronaut Version: 5.2.0\n" if "5.2.0" in command[0] else "Micronaut Version: 5.1.3\n",
+                        "",
+                    )):
                 self.assertEqual(exact, cli._ensure_micronaut_launch("5.2.0", platform_name="darwin"))
 
     def test_create_sdk_reuses_pyronaut_cache_and_does_not_download_snapshot(self):
@@ -8424,6 +12027,8 @@ java-version = 25
             cached.chmod(0o755)
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
                     patch.dict(os.environ, {"SDKMAN_DIR": ""}, clear=False), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", return_value=(0, "Micronaut Version: 5.2.0-SNAPSHOT\n", "")), \
                     patch.object(cli, "_download_url_with_progress", side_effect=AssertionError("downloaded cached SDK")):
                 self.assertEqual(cached, cli._ensure_micronaut_launch("5.2.0-SNAPSHOT", platform_name="linux"))
 
@@ -8448,7 +12053,10 @@ java-version = 25
                     archive.writestr("mn-linux-amd64-v5.2.0/LICENSE", "license")
 
             with patch.object(cli.Path, "home", return_value=home), patch.object(cli.platform, "machine", return_value="x86_64"), \
-                    patch.object(cli, "_download_url_with_progress", side_effect=download), redirect_stderr(io.StringIO()) as stderr:
+                    patch.object(cli, "_download_url_with_progress", side_effect=download), \
+                    patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()), \
+                    patch.object(cli, "_capture_subprocess", return_value=(0, "Micronaut Version: 5.2.0\n", "")), \
+                    redirect_stderr(io.StringIO()) as stderr:
                 executable = cli._ensure_micronaut_launch("5.2.0", platform_name="linux")
 
             self.assertEqual(1, len(downloaded))
@@ -8457,8 +12065,9 @@ java-version = 25
                 downloaded[0][0],
             )
             self.assertEqual("Downloading Micronaut Launch SDK", downloaded[0][1])
-            self.assertEqual("Micronaut Version: 5.2.0", subprocess.check_output([str(executable), "--version"], text=True).strip())
-            self.assertTrue(executable.stat().st_mode & 0o111)
+            self.assertTrue(executable.is_file())
+            if os.name != "nt":
+                self.assertTrue(executable.stat().st_mode & 0o111)
             self.assertTrue((executable.parent.parent / "LICENSE").is_file())
             self.assertIn("Project Creation Tooling is being installed", stderr.getvalue())
 
@@ -8770,6 +12379,7 @@ java-version = 25
                 runner_with_env=runner_with_env,
                 resolver=self._resolver(),
                 platform_name="linux",
+                java_home_provider=lambda: "/tmp/graalvm-jdk-25",
             )
 
         self.assertEqual(0, exit_code)
@@ -8816,9 +12426,7 @@ java-version = 25
             project_dir.mkdir(parents=True, exist_ok=True)
             self._write_test_resources_enabled(project_dir, enabled=False)
             expected_project_dir = project_dir.resolve()
-            venv_bin = project_dir / ".venv" / "bin"
-            venv_bin.mkdir(parents=True, exist_ok=True)
-            (venv_bin / "python").write_text("", encoding="utf-8")
+            venv_bin, venv_python = _fake_project_venv(project_dir)
 
             with patch.dict(os.environ, {"PATH": "/usr/bin", "PYTHONHOME": "/tmp/python-home"}, clear=False):
                 exit_code = cli.run(
@@ -8826,6 +12434,7 @@ java-version = 25
                     runner_with_env=runner_with_env,
                     resolver=self._resolver(),
                     platform_name="linux",
+                    java_home_provider=lambda: "/tmp/graalvm-jdk-25",
                 )
 
         self.assertEqual(0, exit_code)
@@ -8835,11 +12444,11 @@ java-version = 25
         assert isinstance(env, dict)
         self.assertEqual(str(expected_project_dir / ".venv"), env.get("VIRTUAL_ENV"))
         self.assertEqual(
-            str(expected_project_dir / ".venv" / "bin" / "python"),
+            str(venv_python),
             env.get("PYRONAUT_PYTHON_EXECUTABLE"),
         )
         self.assertNotIn("PYTHONHOME", env)
-        self.assertTrue(env.get("PATH", "").startswith(str(expected_project_dir / ".venv" / "bin") + os.pathsep))
+        self.assertTrue(env.get("PATH", "").startswith(str(venv_bin) + os.pathsep))
 
     def test_tui_interactive_uses_native_run_toolchain(self):
         executed = []
@@ -9848,6 +13457,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
         ):
             exit_code = cli.run(
                 ["create", "demo", "--features", "data-jdbc,mysql"],
@@ -9886,6 +13496,7 @@ java-version = 25
                     with (
                         patch.object(cli, "_micronaut_platform_version", return_value="5.2.1"),
                         patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+                        patch.object(cli, "_micronaut_launch_env", return_value=None),
                         patch.object(cli, "_read_version_properties", return_value={"micronaut.core": "5.2.13"}),
                     ):
                         exit_code = cli.run(
@@ -9983,6 +13594,7 @@ java-version = 25
         with (
             patch.object(cli, "_micronaut_platform_version", return_value="5.2.0"),
             patch.object(cli, "_ensure_micronaut_launch", return_value=Path("/tmp/mn")),
+            patch.object(cli, "_micronaut_launch_env", return_value=None),
             patch.object(cli, "_capture_subprocess", return_value=(0, output, "")) as capture,
             redirect_stdout(io.StringIO()) as stdout,
         ):
@@ -9996,7 +13608,7 @@ java-version = 25
         capture.assert_called_once_with([
             "/tmp/mn", "create-app", "--list-features",
             "--lang", "python", "--build", "pyronaut", "--test", "pytest",
-        ])
+        ], None)
         self.assertIn("data-jdbc", stdout.getvalue())
         self.assertIn("micrometer-new-relic", stdout.getvalue())
         self.assertNotIn("jackson-databind", stdout.getvalue())
@@ -10037,7 +13649,7 @@ java-version = 25
             (package / "version.properties").write_text("pyronaut=1.2.3\n", encoding="utf-8")
 
             cache = root / "home" / ".pyronaut" / "tools" / "1.2.3" / "current"
-            executable = cache / "tools" / "pyronaut-run" / "bin" / "pyronaut-run"
+            executable = cache / "tools" / "pyronaut-run" / "bin" / cli._launcher_file_name("pyronaut-run")
             executable.parent.mkdir(parents=True)
             executable.write_text("#!/bin/sh\n", encoding="utf-8")
             artifact = cache / "tools" / "shared" / "lib" / "micronaut-pyronaut-run-1.0.jar"
@@ -10063,10 +13675,76 @@ java-version = 25
                 artifact.unlink()
                 corrupt = root / "corrupt.jar"
                 corrupt.write_bytes(b"corrupt")
-                artifact.symlink_to(corrupt)
+                try:
+                    artifact.symlink_to(corrupt)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"symlink creation is unavailable: {exc}")
                 self.assertIsNone(cli._resolved_tool_executable("pyronaut-run"))
                 artifact.unlink()
                 self.assertIsNone(cli._resolved_tool_executable("pyronaut-run"))
+
+    def test_resolved_tools_cache_complete_handles_java_properties_escaped_windows_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "package"
+            tools = package / "tools"
+            descriptor = tools / "pyronaut-run" / "bin" / "pyronaut-tool-classpath.tsv"
+            descriptor.parent.mkdir(parents=True)
+            descriptor.write_text(
+                "maven\tcom.example\tlib\t1.0\tjar\t\tlib-1.0.jar\n",
+                encoding="utf-8",
+            )
+            local_repository = root / "m2" / "repository"
+            source_jar = local_repository / "com" / "example" / "lib" / "1.0" / "lib-1.0.jar"
+            source_jar.parent.mkdir(parents=True)
+            source_jar.write_bytes(b"jar-bytes")
+
+            digest = hashlib.sha256()
+            digest.update(b"pyronaut-run\0")
+            digest.update(descriptor.read_bytes())
+            digest.update(b"\0")
+            descriptor_sha256 = digest.hexdigest()
+
+            (tools / "tool-runtime.properties").write_text(
+                f"sdk.version=1.2.3\ndescriptor.sha256={descriptor_sha256}\n",
+                encoding="iso-8859-1",
+            )
+
+            cache = root / "home" / ".pyronaut" / "tools" / "1.2.3" / "current"
+            bat_executable = cache / "tools" / "pyronaut-run" / "bin" / "pyronaut-run.bat"
+            bat_executable.parent.mkdir(parents=True)
+            bat_executable.write_text("@echo off\r\n", encoding="utf-8")
+            cached_jar = cache / "tools" / "shared" / "lib" / "lib-1.0.jar"
+            cached_jar.parent.mkdir(parents=True)
+            cached_jar.write_bytes(b"jar-bytes")
+
+            escaped_local_repo = str(local_repository).replace("\\", "\\\\").replace(":", "\\:")
+            (cache / "tool-runtime.properties").write_text(
+                f"sdk.version=1.2.3\n"
+                f"descriptor.sha256={descriptor_sha256}\n"
+                f"local.repository={escaped_local_repo}\n",
+                encoding="iso-8859-1",
+            )
+
+            self.assertEqual(
+                {"local.repository": "C:\\Users\\dev\\.m2\\repository"},
+                cli._parse_java_properties("local.repository=C\\:\\\\Users\\\\dev\\\\.m2\\\\repository\n"),
+            )
+
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli, "__file__", str(package / "cli.py")),
+                patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
+                patch.object(cli, "_data_home", return_value=root / "home" / ".pyronaut"),
+                patch.object(cli, "_maven_verification", return_value=None),
+                patch.object(cli, "_maven_settings_fingerprint", return_value=""),
+            ):
+                self.assertTrue(cli._resolved_tools_cache_complete(cache, tools, "1.2.3"))
+                self.assertEqual(bat_executable, cli._resolved_tool_executable("pyronaut-run"))
+                self.assertEqual(
+                    {"pyronaut-run": str(bat_executable.resolve())},
+                    cli._resolved_tool_executables(cache),
+                )
 
     def test_setup_repositories_default_to_maven_central_and_snapshots_for_snapshot_sdk(self):
         with (
@@ -10128,7 +13806,7 @@ java-version = 25
 
         self.assertEqual(cli._SETUP_REQUIRED_MESSAGE + "\n", stderr.getvalue())
 
-    def test_setup_provisions_all_components_and_publishes_validated_manifest(self):
+    def test_setup_provisions_all_components_and_publishes_windows_manifest(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             home = root / "home"
@@ -10140,7 +13818,9 @@ java-version = 25
                 "sdk.version=1.2.3\ndescriptor.sha256=tool-hash\n", encoding="utf-8"
             )
             tool_root = home / ".pyronaut" / "tools" / "1.2.3" / "current"
-            tool_executable = tool_root / "tools" / "pyronaut-run" / "bin" / "pyronaut-run"
+            tool_executable = (
+                tool_root / "tools" / "pyronaut-run" / "bin" / cli._launcher_file_name("pyronaut-run")
+            )
             tool_executable.parent.mkdir(parents=True)
             tool_executable.write_text("#!/bin/sh\n", encoding="utf-8")
             tool_executable.chmod(0o755)
@@ -10163,18 +13843,19 @@ java-version = 25
                     "pyronaut-dev/lib/control-panel" if kind == "control-panel" else "shared/lib"
                 ) / filename
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.symlink_to(source)
+                shutil.copy2(source, destination)
             tool_descriptor.write_text("\n".join(descriptor_entries) + "\n", encoding="utf-8")
+            escaped_local_repository = str(local_repository).replace("\\", "\\\\").replace(":", "\\:")
             (tool_root / "tool-runtime.properties").write_text(
-                f"sdk.version=1.2.3\ndescriptor.sha256=tool-hash\nlocal.repository={local_repository}\n",
+                f"sdk.version=1.2.3\ndescriptor.sha256=tool-hash\nlocal.repository={escaped_local_repository}\n",
                 encoding="utf-8",
             )
 
-            installer = root / "pyronaut-install"
-            installer.write_text("#!/bin/sh\n", encoding="utf-8")
+            installer = root / cli._launcher_file_name("pyronaut-install")
+            installer.write_text("@echo off\n", encoding="utf-8")
             installer.chmod(0o755)
             java_home = root / "graalvm"
-            java = java_home / "bin" / "java"
+            java = cli._graalvm_bin_executable(java_home, "java")
             java.parent.mkdir(parents=True)
             java.write_text("#!/bin/sh\n", encoding="utf-8")
             java.chmod(0o755)
@@ -10191,11 +13872,11 @@ java-version = 25
                     [("com.example", f"{image_name}-compiler", "1.0", f"{image_name}-compiler-1.0.jar")],
                 )[0].resolve()
 
-            manifest_path = home / ".pyronaut" / "setup" / "1.2.3" / "linux-amd64" / "setup.json"
+            manifest_path = home / ".pyronaut" / "setup" / "1.2.3" / "windows-amd64" / "setup.json"
             expectation = {
                 "schemaVersion": 1,
                 "sdkVersion": "1.2.3",
-                "platform": "linux-amd64",
+                "platform": "windows-amd64",
                 "localRepository": str((home / ".m2" / "repository").resolve()),
                 "repositories": ["mavenCentral", cli._SONATYPE_SNAPSHOTS_REPOSITORY],
                 "sdkDescriptorSha256": "sdk-hash",
@@ -10211,7 +13892,7 @@ java-version = 25
             provisioning_order = []
             graalpy_home = home / ".pyronaut" / "sdks" / "graalpy3.13-25.4.4"
             graalpy = cli._GraalPyInstallation(
-                executable=graalpy_home / "bin" / "graalpy",
+                executable=graalpy_home / "bin" / "graalpy.exe",
                 home=graalpy_home,
                 site_packages=str(graalpy_home / "lib" / "python3.13" / "site-packages"),
                 version_line="GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)",
@@ -10245,7 +13926,10 @@ java-version = 25
             stderr = io.StringIO()
             with (
                 patch.object(cli, "__file__", str(package / "cli.py")),
-                patch.object(cli, "_setup_manifest_path", return_value=manifest_path),
+                patch.object(cli, "_native_image_platform", return_value=("windows", "amd64")),
+                patch.object(cli, "_data_home", return_value=home / ".pyronaut"),
+                patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
+                patch.object(cli, "_is_executable_file", side_effect=lambda path: Path(path).is_file()),
                 patch.object(cli, "_setup_expectation", return_value=expectation),
                 patch.object(cli, "_read_valid_setup_manifest", side_effect=RuntimeError("missing")),
                 patch.object(cli, "_ensure_graalvm_java_home", side_effect=provision_jdk),
@@ -10305,6 +13989,7 @@ java-version = 25
                     patch.object(cli, "__file__", str(package / "cli.py")),
                     patch.object(cli, "_setup_manifest_path", return_value=manifest_path),
                     patch.object(cli, "_setup_expectation", return_value=expectation),
+                    patch.object(cli, "_installed_pyronaut_version", return_value="1.2.3"),
                     patch.object(cli, "_read_graalvm_metadata", return_value=metadata),
                     patch.object(cli, "_ensure_graalvm_java_home", side_effect=AssertionError("setup cache hit provisioned a JDK")),
                     patch("pathlib.Path.home", return_value=home),
@@ -10314,7 +13999,7 @@ java-version = 25
                     return cli._read_valid_setup_manifest([])
 
             graalpy.executable.parent.mkdir(parents=True)
-            graalpy.executable.write_text("#!/bin/sh\n", encoding="utf-8")
+            graalpy.executable.write_text("fake graalpy executable\n", encoding="utf-8")
             graalpy.executable.chmod(0o755)
             # The state is valid although no native launcher was downloaded.
             self.assertEqual(state, validate_manifest())
@@ -10477,6 +14162,127 @@ java-version = 25
                         cli._native_launcher_compile_classpath_entries(None)
                 with self.assertRaisesRegex(RuntimeError, "Missing native compiler classpath descriptor for pyronaut-run"):
                     cli._packaged_native_compile_descriptor_entries("pyronaut-run")
+
+    def test_native_launcher_from_another_release_is_reported_instead_of_stale_setup(self):
+        # A [native-images] override in settings.toml selected a pyronaut-dev
+        # launcher built for another release right after a successful setup;
+        # direct-source tests failed with a traceback asking to run setup again.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "package"
+            packaged_launcher = package / "tools" / "pyronaut-dev" / "bin" / "pyronaut-dev"
+            packaged_launcher.parent.mkdir(parents=True)
+            artifacts = self._write_native_compile_descriptor(
+                packaged_launcher,
+                root / "home",
+                [("com.example", "compiler", "1.0", "compiler-1.0.jar")],
+            )
+            other_launcher = root / "bin" / "0.2.0-SNAPSHOT" / "pyronaut-dev"
+            other_launcher.parent.mkdir(parents=True)
+            self._write_native_compile_descriptor(
+                other_launcher,
+                root / "home",
+                [("com.example", "compiler", "2.0", "compiler-2.0.jar")],
+            )
+            (root / "app.py").write_text("", encoding="utf-8")
+            with patch.object(cli, "__file__", str(package / "cli.py")):
+                entries = cli._packaged_native_compile_descriptor_entries("pyronaut-dev")
+                manifest = {
+                    "images": {
+                        "pyronaut-dev": {
+                            "descriptorSha256": cli._native_descriptor_hash(entries),
+                            "classpath": [str(artifacts[0])],
+                        }
+                    }
+                }
+                previous_cwd = Path.cwd()
+                stderr = io.StringIO()
+                try:
+                    os.chdir(root)
+                    with (
+                        patch.object(cli, "_setup_is_required", return_value=True),
+                        patch.object(cli, "_validated_setup_manifest", manifest),
+                        patch.object(cli, "_resolve_pyronaut_dev_native_executable", return_value=str(other_launcher)),
+                        redirect_stderr(stderr),
+                    ):
+                        with self.assertRaises(RuntimeError) as raised:
+                            cli._native_launcher_compile_classpath_entries(str(other_launcher))
+                        runner = Mock(return_value=0)
+                        exit_code = cli._delegate_direct_source(
+                            "test",
+                            ["test", "app.py"],
+                            runner,
+                            lambda _: None,
+                            java_home_provider=lambda: "/tmp/java-home",
+                        )
+                finally:
+                    os.chdir(previous_cwd)
+
+        message = str(raised.exception)
+        self.assertNotEqual(cli._SETUP_REQUIRED_MESSAGE, message)
+        self.assertIn(str(other_launcher), message)
+        self.assertIn("[native-images]", message)
+        self.assertIn("--jvm", message)
+        self.assertEqual(cli.PRECONDITION_FAILED, exit_code)
+        runner.assert_not_called()
+        self.assertIn(message, stderr.getvalue())
+
+    def test_direct_source_test_with_jvm_flag_runs_the_resolved_jvm_launcher(self):
+        # --jvm was stripped before the launcher was selected, so direct-source
+        # tests downloaded and ran the native launcher. The wheel's own JVM
+        # launcher lacks the Maven-provided jars (JUnit), and a launcher script
+        # only recognizes a direct test when "test" precedes the -D arguments.
+        captured = {}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "app.py").write_text("", encoding="utf-8")
+            incomplete = root / "package" / "tools" / "pyronaut-dev" / "bin" / "pyronaut-dev"
+            incomplete.parent.mkdir(parents=True)
+            incomplete.write_text("#!/bin/sh\n", encoding="utf-8")
+            resolved = root / "tools" / "0.1.2" / "current" / "pyronaut-dev" / "bin" / "pyronaut-dev"
+            resolved.parent.mkdir(parents=True)
+            resolved.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            def capture(command, env=None):
+                captured["command"] = command
+                return 0
+
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with (
+                    patch.object(cli, "_bundled_executable", return_value=incomplete),
+                    patch.object(
+                        cli,
+                        "_resolve_pyronaut_dev_native_executable",
+                        side_effect=AssertionError("native launcher selected"),
+                    ),
+                    patch.object(cli, "_build_direct_source_native_jvm_args", return_value=["-Dpyronaut.example=true"]),
+                ):
+                    exit_code = cli._delegate_direct_source(
+                        "test",
+                        ["test", "--jvm", "app.py", "--", "app_test.py"],
+                        capture,
+                        lambda name: str(resolved) if name == "pyronaut-dev" else None,
+                        java_home_provider=lambda: "/tmp/java-home",
+                    )
+            finally:
+                os.chdir(previous_cwd)
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual(
+            [str(resolved), "test", "-Dpyronaut.example=true", "app.py", "--", "app_test.py"],
+            captured["command"],
+        )
+
+    def test_direct_source_native_launcher_keeps_system_properties_first(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            launcher = Path(temp_dir) / "pyronaut-dev"
+            launcher.write_bytes(b"\xcf\xfa\xed\xfe")
+            self.assertEqual(
+                [str(launcher), "-Dpyronaut.example=true", "test", "app.py"],
+                cli._direct_source_command_line(str(launcher), ["-Dpyronaut.example=true"], ["test", "app.py"]),
+            )
 
     def test_bundled_pyronaut_maven_repository_stages_jars_and_bom_in_default_repository(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10855,6 +14661,415 @@ java-version = 25
         self.assertEqual(("install", java_home_provider), delegated[0])
         self.assertEqual(1, sum(1 for command, _ in delegated if command == "install"))
         self.assertEqual("test", delegated[-1][0])
+
+    def _native_access_checks(self):
+        """Record the native access checks of a CLI invocation, starting from none run in this process."""
+        checks: list[tuple[Path, tuple[str, ...]]] = []
+        cli._NATIVE_ACCESS_CHECKED.clear()  # noqa: SLF001
+        self.addCleanup(cli._NATIVE_ACCESS_CHECKED.clear)  # noqa: SLF001
+        patcher = patch.object(
+            cli,
+            "_warn_native_extensions_without_native_access",
+            side_effect=lambda project_dir, command, args=(), env_overrides=None: checks.append(
+                (project_dir, cli._launch_environments(command, args, env_overrides))
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return checks
+
+    def test_every_test_entry_path_checks_native_access_once_in_the_test_environment(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            # continuous testing in a new process per run: the first cycle reuses the install run() checked
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir, continuous="process")
+                keys = iter([" ", "q"])
+                with redirect_stdout(io.StringIO()):
+                    exit_code = cli.run(
+                        ["test", "--project-dir", str(project_dir), "--continuous"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=self._resolver(),
+                        platform_name="linux",
+                        input_reader=lambda _timeout: next(keys),
+                    )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test",))], checks)
+
+            # continuous testing in one JVM
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = self._continuous_test_project(temp_dir)
+                resolver, _ = self._continuous_test_resolver(temp_dir)
+                with redirect_stdout(io.StringIO()):
+                    cli.run(
+                        ["test", "--project-dir", str(project_dir), "-t", "-Dmicronaut.environments=integration"],
+                        runner_with_env=lambda command_line, env=None: 0,
+                        resolver=resolver,
+                        platform_name="linux",
+                        input_reader=lambda _timeout: "q",
+                    )
+                self.assertEqual([(project_dir.resolve(), ("test", "integration"))], checks)
+
+            # an external build, which installs through its own build
+            checks = self._native_access_checks()
+            with tempfile.TemporaryDirectory() as temp_dir:
+                project_dir = Path(temp_dir) / "external"
+                project_dir.mkdir()
+                (project_dir / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+                with patch.object(cli, "_delegate", return_value=0), patch.object(cli, "_run_lifecycle_validation", return_value=0):
+                    with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "ci"}):
+                        exit_code = cli.run(
+                            ["test", "--project-dir", str(project_dir)],
+                            runner_with_env=lambda command_line, env=None: 0,
+                            resolver=self._resolver(),
+                            platform_name="linux",
+                        )
+                self.assertEqual(0, exit_code)
+                self.assertEqual([(project_dir.resolve(), ("test", "ci"))], checks)
+
+    def test_windows_continuous_input_context_reads_keys_via_msvcrt(self):
+        events = iter([True, True, True, False])
+        keys = iter(["\xe0", "H", "\r"])
+        fake_msvcrt = type(
+            "_FakeMsvcrt",
+            (),
+            {
+                "kbhit": staticmethod(lambda: next(events, False)),
+                "getwch": staticmethod(lambda: next(keys)),
+            },
+        )()
+        fake_stdin = type(
+            "_FakeStdin",
+            (),
+            {"isatty": staticmethod(lambda: True), "fileno": staticmethod(lambda: 0)},
+        )()
+        with (
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.sys, "stdin", fake_stdin),
+            patch.dict(cli.sys.modules, {"msvcrt": fake_msvcrt}),
+        ):
+            with cli._continuous_input_context() as (read_key, interactive):
+                self.assertTrue(interactive)
+                self.assertEqual("\n", read_key(timeout=0.05))
+                self.assertIsNone(read_key(timeout=0.0))
+
+    def test_windows_native_wheel_staging_and_bundled_executable_use_exe_suffix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            package = root / "pkg"
+            (package / "cli.py").parent.mkdir(parents=True)
+            with (
+                patch.object(cli.sys, "platform", "win32"),
+                patch.object(cli, "__file__", str(package / "cli.py")),
+            ):
+                bundled = cli._bundled_native_executable("pyronaut-dev")
+                self.assertEqual(package / "tools" / "pyronaut-dev" / "native" / "pyronaut-dev.exe", bundled)
+
+            project = root / "app"
+            (project / "pyproject.toml").parent.mkdir(parents=True)
+            (project / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0"\n', encoding="utf-8")
+            (project / "__pyronaut__" / "classes").mkdir(parents=True)
+            (project / "__pyronaut__" / "native").mkdir(parents=True)
+            (project / "__pyronaut__" / "native" / "demo.exe").write_bytes(b"exe")
+            staging = root / "staging"
+            with patch.object(cli.sys, "platform", "win32"):
+                cli._prepare_build_wheel_staging(
+                    project_dir=project,
+                    staging_dir=staging,
+                    project_name="demo",
+                    project_version="1.0",
+                    mode="native",
+                    main_class="demo.App",
+                    runner_executable=None,
+                )
+            launcher_pkg = cli._launcher_package_name("demo")
+            self.assertTrue((staging / launcher_pkg / "app" / "__pyronaut__" / "native" / "demo.exe").is_file())
+            launcher = (staging / launcher_pkg / "launcher.py").read_text(encoding="utf-8")
+            self.assertIn("'demo.exe'", launcher)
+
+    def test_stage_manifest_artifacts_writes_posix_paths_for_docker_compatibility(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "app"
+            pyronaut_dir = root / "context" / "__pyronaut__"
+            pyronaut_dir.mkdir(parents=True)
+            jar = root / "repo" / "example-1.0.jar"
+            jar.parent.mkdir(parents=True)
+            jar.write_bytes(b"jar")
+            source = project / "__pyronaut__" / "resolved-runtime-dependencies"
+            source.parent.mkdir(parents=True)
+            source.write_text(f"{jar}\n", encoding="utf-8")
+            target = pyronaut_dir / "resolved-runtime-dependencies"
+            cli._stage_manifest_artifacts(
+                source=source,
+                target=target,
+                project_dir=project,
+                pyronaut_dir=pyronaut_dir,
+            )
+            lines = target.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(1, len(lines))
+            self.assertNotIn("\\", lines[0])
+            self.assertTrue(lines[0].startswith("__pyronaut__/m2-repository/"))
+
+    def test_helper_subprocess_wrappers_route_batch_commands_through_windows_launch(self):
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["cmd.bat"], {"shell": True})) as wl,
+            patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(["cmd.bat"], 0, "ok", "")) as run,
+        ):
+            code, out, err = cli._capture_subprocess(["cmd.bat", "--version"])
+            self.assertEqual((0, "ok", ""), (code, out, err))
+            code2, out2, err2 = cli._doctor_capture(["cmd.bat", "--version"], timeout=5)
+            self.assertEqual((0, "ok", ""), (code2, out2, err2))
+        self.assertEqual(2, wl.call_count)
+        self.assertTrue(all(call.kwargs.get("shell") is True for call in run.call_args_list))
+
+    def test_is_java_subprocess_recognizes_quoted_str_and_list_invocations(self):
+        self.assertTrue(cli._is_java_subprocess(Mock(args=['C:\\jdk\\bin\\java.exe', '@args'])))
+        self.assertTrue(cli._is_java_subprocess(Mock(args='"C:\\Program Files\\Java\\bin\\javaw.exe" -cp a.jar Main')))
+        self.assertFalse(cli._is_java_subprocess(Mock(args=['C:\\venv\\Scripts\\python.exe', '-m', 'pytest'])))
+        self.assertFalse(cli._is_java_subprocess(Mock(args=None)))
+
+    def test_windows_java_launcher_spills_long_delegated_arguments_into_argfile(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            script = bin_dir / "pyronaut-processor.bat"
+            script.write_text(
+                "@rem  pyronaut-processor startup script for Windows\r\n"
+                'set DEFAULT_JVM_OPTS="-Ddefault=1"\r\n'
+                "set CLASSPATH=%APP_HOME%\\lib\\app.jar\r\n"
+                'endlocal & "%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %PYRONAUT_PROCESSOR_OPTS% '
+                '-classpath "%CLASSPATH%" example.ProcessorMain %* & call :exitWithErrorLevel & goto exitWithErrorLevel\r\n',
+                encoding="utf-8",
+            )
+            long_cp = ";".join(f"C:\\m2\\dep-{i}.jar" for i in range(1200))
+            with patch.object(cli.sys, "platform", "win32"):
+                launched = cli._windows_java_launcher(
+                    [str(script), "--classpath", long_cp],
+                    {"JAVA_HOME": temp_dir},
+                )
+            self.assertIsNotNone(launched)
+            self.assertLess(len(launched), cli._WINDOWS_COMMAND_LINE_LIMIT)
+            at_token = next(part for part in launched.split() if part.startswith("@"))
+            args_file = Path(at_token[1:].strip('"'))
+            try:
+                content = args_file.read_text(encoding="utf-8")
+                self.assertIn("example.ProcessorMain", content)
+                self.assertIn('"--classpath"', content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+    def test_stage_runner_runtime_dependencies_writes_posix_manifest_entries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runner_dir = root / "runner"
+            (runner_dir / "bin").mkdir(parents=True)
+            (runner_dir / "lib").mkdir()
+            runner_exe = runner_dir / "bin" / "pyronaut-run"
+            runner_exe.write_text("", encoding="utf-8")
+            (runner_dir / "lib" / "helper-1.0.jar").write_bytes(b"jar")
+            pyronaut_dir = root / "app" / "__pyronaut__"
+            pyronaut_dir.mkdir(parents=True)
+            with patch.object(cli, "_delegate_lib_entries", return_value=[str(runner_dir / "lib" / "helper-1.0.jar")]):
+                cli._stage_runner_runtime_dependencies(pyronaut_dir, str(runner_exe))
+            entries = (pyronaut_dir / "resolved-runtime-dependencies").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(["__pyronaut__/m2-repository/helper-1.0.jar"], entries)
+
+    def test_probe_graalpy_and_run_showing_output_use_windows_launch(self):
+        spec = cli._GraalPySpec("graalpy3.13-25.6.5", "25.6.5.1", "graal-25.6.5")
+        probe_json = cli.json.dumps({"implementation": "graalpy", "prefix": "C:\\gp", "basePrefix": "C:\\gp", "sitePackages": "C:\\gp\\Lib\\site-packages"})
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["graalpy.bat", "--version"], {"shell": True})) as wl,
+            patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess(["graalpy.bat"], 0, "Python 3.13.14 (GraalPy 25.6.5.1)\n", ""),
+                    subprocess.CompletedProcess(["graalpy.bat"], 0, probe_json + "\n", ""),
+                ],
+            ) as run,
+        ):
+            info = cli._probe_graalpy(Path("C:\\gp\\bin\\graalpy.bat"), spec)
+        self.assertIsNotNone(info)
+        self.assertEqual(2, wl.call_count)
+        self.assertTrue(all(c.kwargs.get("shell") is True for c in run.call_args_list))
+
+        with (
+            patch.object(cli, "_windows_launch", return_value=(["pip.bat"], {"shell": True})) as wl2,
+            patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(["pip.bat"], 0, "", "")) as run2,
+        ):
+            code = cli._run_showing_output_on_failure(cli._run_subprocess, ["pip.bat", "list"], None)
+        self.assertEqual(0, code)
+        wl2.assert_called_once()
+        self.assertTrue(run2.call_args.kwargs.get("shell"))
+
+    def test_properties_helpers_unescape_windows_java_properties_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "build" / "pyronaut").mkdir(parents=True)
+            (root / "settings.gradle").write_text("", encoding="utf-8")
+            classes_dir = root / "café" / "build" / "classes"
+            resources_dir = root / "café" / "src" / "main" / "resources"
+            test_resources_dir = root / "café" / "src" / "test" / "resources"
+            classes_dir.mkdir(parents=True)
+            resources_dir.mkdir(parents=True)
+            test_resources_dir.mkdir(parents=True)
+            def _escape_prop(path: Path) -> str:
+                return str(path.resolve()).replace("\\", "\\\\").replace(":", "\\:")
+            (root / "build" / "pyronaut" / "project-layout.properties").write_text(
+                f"kind=gradle\n"
+                f"classes={_escape_prop(classes_dir)}\n"
+                f"mainResources={_escape_prop(resources_dir)}\n"
+                f"testResources={_escape_prop(test_resources_dir)}\n",
+                encoding="utf-8",
+            )
+            layout = cli._read_external_layout(root)
+            self.assertEqual(
+                {
+                    "classes": [str(classes_dir.resolve())],
+                    "mainResources": [str(resources_dir.resolve())],
+                    "testResources": [str(test_resources_dir.resolve())],
+                },
+                layout,
+            )
+            sources = cli._read_pyproject_sources(root)
+            self.assertEqual(str(resources_dir.resolve()), sources.resources_dir)
+            self.assertEqual(str(test_resources_dir.resolve()), sources.test_resources_dir)
+
+            props = root / "test-resources.properties"
+            props.write_text("server.uri=http\\://localhost\\:54321\nproject.dir=C\\:\\\\app\\\\demo\n", encoding="iso-8859-1")
+            self.assertEqual(
+                {"server.uri": "http://localhost:54321", "project.dir": "C:\\app\\demo"},
+                cli._parse_properties_file(props),
+            )
+
+    def test_windows_command_line_utf16_limit_spills_supplementary_unicode_characters(self):
+        supplementary_cp = "\U0001f600" * 20000
+        command_line = ["C:\\jdk\\bin\\java.exe", "-cp", supplementary_cp, "example.Main"]
+        # Code point count is well below 32767, but UTF-16 code units exceed 32767.
+        self.assertLess(len(subprocess.list2cmdline(command_line)), cli._WINDOWS_COMMAND_LINE_LIMIT)
+        self.assertGreater(cli._windows_command_line_utf16_length(command_line), cli._WINDOWS_COMMAND_LINE_LIMIT)
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+            patch.object(cli, "_windows_argfile_encoding", return_value="cp1252"),
+        ):
+            launched = cli._windows_java_command_argfile(command_line)
+            self.assertIsNotNone(launched)
+            self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+            self.assertTrue(launched[1].startswith("@"))
+            args_file = Path(launched[1][1:])
+            try:
+                content = args_file.read_text(encoding="utf-8")
+                self.assertIn("example.Main", content)
+                self.assertIn("\U0001f600", content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+        native_cp = "\U0001f600" * 4500
+        native_cmd = ["C:\\tools\\pyronaut-dev.cmd", "process", "--classpath", native_cp]
+        self.assertLess(len(subprocess.list2cmdline(native_cmd)), cli._WINDOWS_BATCH_COMMAND_LINE_LIMIT)
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+        ):
+            spilled, options = cli._windows_launch(native_cmd)
+            self.assertEqual({"shell": True}, options)
+            self.assertEqual("process", spilled[1])
+            self.assertTrue(spilled[2].startswith("@"))
+
+    def test_windows_java_argfile_preserves_unencodable_arguments_under_cp1252(self):
+        long_cp = ";".join(f"C:\\repo\\dep-{index:04d}.jar" for index in range(1700))
+        command_line = [
+            "C:\\jdk\\bin\\java.exe",
+            "-Dlabel=\U0001f600",
+            "-cp",
+            long_cp,
+            "example.Main",
+            "arg-\u65e5\u672c\u8a9e",
+        ]
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(cli.sys, "platform", "win32"),
+            patch.object(cli.tempfile, "gettempdir", return_value=temp_dir),
+            patch.object(cli, "_windows_argfile_encoding", return_value="cp1252"),
+        ):
+            launched = cli._windows_java_command_argfile(command_line)
+            self.assertIsNotNone(launched)
+            self.assertEqual("C:\\jdk\\bin\\java.exe", launched[0])
+            self.assertEqual("-Dlabel=\U0001f600", launched[1])
+            self.assertTrue(launched[2].startswith("@"))
+            self.assertEqual(["example.Main", "arg-\u65e5\u672c\u8a9e"], launched[3:])
+            args_file = Path(launched[2][1:])
+            try:
+                content = args_file.read_text(encoding="cp1252")
+                self.assertIn("dep-1699.jar", content)
+                self.assertNotIn("\U0001f600", content)
+            finally:
+                args_file.unlink(missing_ok=True)
+
+    def test_aot_cache_create_spills_long_classpath_on_windows(self):
+        import json
+        long_cp = ";".join(f"C:\\repo\\lib-{index:04d}.jar" for index in range(1700))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            request_file = root / "create-request.json"
+            temporary = root / "app.aot.tmp-1"
+            cache = root / "app.aot"
+            configuration = root / "app.aotconf"
+            configuration.write_bytes(b"aot-configuration")
+            command = [
+                "C:\\jdk\\bin\\java.exe",
+                "-XX:AOTMode=create",
+                f"-XX:AOTConfiguration={configuration}",
+                f"-XX:AOTCache={temporary}",
+                "-cp",
+                long_cp,
+            ]
+            request_file.write_text(
+                json.dumps({
+                    "command": command,
+                    "temporary": str(temporary),
+                    "cache": str(cache),
+                    "configuration": str(configuration),
+                }),
+                encoding="utf-8",
+            )
+            seen = {}
+
+            def run_create(spawned_command, **kwargs):
+                seen["command"] = list(spawned_command)
+                seen["shell"] = kwargs.get("shell")
+                args_file = Path(spawned_command[1][1:])
+                seen["args_exists_during_run"] = args_file.is_file()
+                seen["args_content"] = args_file.read_text(encoding="cp1252")
+                temporary.write_bytes(b"aot-cache")
+                return subprocess.CompletedProcess(spawned_command, 0)
+
+            with (
+                patch.object(cli._aot_cache.sys, "platform", "win32"),
+                patch.object(cli._aot_cache.tempfile, "gettempdir", return_value=temp_dir),
+                patch.object(cli._aot_cache, "_windows_argfile_encoding", return_value="cp1252"),
+                patch.object(cli._aot_cache.subprocess, "run", side_effect=run_create),
+            ):
+                exit_code = cli._aot_cache._create(request_file)
+
+            self.assertEqual(0, exit_code)
+            self.assertFalse(seen["shell"])
+            self.assertEqual("C:\\jdk\\bin\\java.exe", seen["command"][0])
+            self.assertTrue(seen["command"][1].startswith("@"))
+            self.assertTrue(seen["args_exists_during_run"])
+            self.assertIn("-XX:AOTMode=create", seen["args_content"])
+            self.assertIn("lib-1699.jar", seen["args_content"])
+            self.assertFalse(Path(seen["command"][1][1:]).exists())
+            self.assertTrue(cache.is_file())
+            self.assertEqual(b"aot-cache", cache.read_bytes())
 
     @staticmethod
     def _resolver():

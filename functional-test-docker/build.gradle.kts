@@ -1,4 +1,5 @@
 import io.micronaut.pyronaut.gradle.PyenvVersions
+import io.micronaut.pyronaut.gradle.PyronautTestHome
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.VersionCatalogsExtension
@@ -195,6 +196,7 @@ val stagedPyronautProjectPaths = listOf(
     ":micronaut-pyronaut-config-model",
     ":micronaut-pyronaut-logback",
     ":micronaut-pyronaut-pytest",
+    ":micronaut-pyronaut-report",
     ":micronaut-pyronaut-requests",
 )
 
@@ -277,6 +279,7 @@ fun Configuration.useJavaRuntimeClasspathAttributes() {
 
 fun defaultFixtureEnv(): Map<String, String> {
     val environment = linkedMapOf<String, String>()
+    environment.putAll(PyronautTestHome.environment(project))
     environment["VIRTUAL_ENV"] = venvDir.asFile.absolutePath
     environment["PYRONAUT_PYTHON_EXECUTABLE"] = venvPython.asFile.absolutePath
     resolveFixtureSitePackagesDir()?.let {
@@ -300,6 +303,7 @@ fun defaultFixtureEnv(): Map<String, String> {
 
 fun org.gradle.process.ExecSpec.configureFixtureEnvironment(extra: Map<String, String> = emptyMap()) {
     workingDir = fixtureAppDir.asFile
+    PyronautTestHome.unsetOverridesOfHome(environment)
     environment(defaultFixtureEnv() + extra)
 }
 
@@ -329,6 +333,7 @@ fun Project.runFixtureCommand(command: List<String>, extraEnvironment: Map<Strin
         .directory(fixtureAppDir.asFile)
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
         .redirectErrorStream(true)
+    PyronautTestHome.unsetOverridesOfHome(processBuilder.environment())
     processBuilder.environment().putAll(defaultFixtureEnv() + extraEnvironment)
     val process = processBuilder.start()
     val maxCapturedCommandOutputChars = 32 * 1024
@@ -372,6 +377,7 @@ fun Project.runFixtureCommandExpectingFailure(command: List<String>, extraEnviro
         .directory(fixtureAppDir.asFile)
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
         .redirectErrorStream(true)
+    PyronautTestHome.unsetOverridesOfHome(processBuilder.environment())
     processBuilder.environment().putAll(defaultFixtureEnv() + extraEnvironment)
     val process = processBuilder.start()
     val output = StringBuilder()
@@ -1570,7 +1576,12 @@ val installPytest by tasks.registering {
 val installApp by tasks.registering {
     group = "verification"
     description = "Resolves functional-test app dependencies into __pyronaut__."
+    // Resolves through the test home's Maven repository, so not while it is being published to
+    mustRunAfter(":publishToTestHomeRepository")
     dependsOn(publishFixtureArtifactsToMavenLocal, installFixtureLaunchers, installPytest)
+    // the app resolves through ~/.m2: wait for a core snapshot built from source to be published there, and
+    // for the download markers that would hide it to be dropped
+    mustRunAfter(":micronaut-pyronaut:prepareSdkMavenLocalEnvironment")
     inputs.files(
         fixtureAppDir.file("pyproject.toml"),
         fixtureAppDir.file("setup.py"),
@@ -1579,6 +1590,8 @@ val installApp by tasks.registering {
     inputs.property("pyronautExecutableMode", providers.provider { if (useNativeExecutables.get()) "native" else "jvm" })
     inputs.file(providers.provider { pyronautInstallExecutableFile() })
     inputs.dir(fixtureStagedRepoDir)
+    // Another test home (-Ppyronaut.test.home) resolves through another Maven repository and settings
+    PyronautTestHome.trackAsInputs(this)
     outputs.file(installAppMarker)
     outputs.upToDateWhen {
         !collectPyronautDevPgoProfile.get() && installAppMarker.get().asFile.isFile && installAppOutputsPresent()
@@ -1652,7 +1665,24 @@ val verifyEditorSupport by tasks.registering {
         )
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
-            "def Inject() -> Callable[[_T], _T]:",
+            "def Inject() -> _M:",
+            "Jakarta inject stubs"
+        )
+        // as a decorator a call takes the default of _M, an annotation that returns what it decorates with its type
+        // intact; as a default value it takes the type expected of it, which the unbound _M leaves to the type checker
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "_M = _TypeVarWithDefault(\"_M\", default=_Annotation)",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def __call__(self, target: _T, /) -> _T: ...",
+            "Jakarta inject stubs"
+        )
+        requireFixtureFileContains(
+            fixtureIdeStubsDir.file("jakarta/inject/__init__.pyi").asFile,
+            "def Inject(target: _T, /) -> _T:",
             "Jakarta inject stubs"
         )
         requireFixtureFileContains(
@@ -1662,7 +1692,7 @@ val verifyEditorSupport by tasks.registering {
         )
         requireFixtureFileContains(
             fixtureIdeStubsDir.file("pyronaut/test/__init__.pyi").asFile,
-            "def micronaut_test_fixture(request: Any, micronaut_test: MicronautTest | None = ...)",
+            "def micronaut_test_fixture(request: _typing.Any, micronaut_test: MicronautTest | None = ...)",
             "Pyronaut pytest support stubs"
         )
         requireFixtureFileContains(
@@ -1852,6 +1882,7 @@ val process by tasks.registering {
 tasks.register("test") {
     group = "verification"
     description = "Runs the functional-test app through pyronaut-test using local project launchers."
+    finalizedBy(":checkMavenLocalUntouched")
     onlyIf {
         if (!useDocker.get()) {
             logger.lifecycle("Skipping functional-test: Docker/Test Resources require -Pdocker=true.")

@@ -54,6 +54,8 @@ public class JUnitPytestTestListener implements PytestTestListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(JUnitPytestTestListener.class);
     private static final String FAILURE_OUTPUT_PROPERTY = "pyronaut.test.render-failure-output";
+    private static final String DESELECTED_REASON = "deselected by the pytest arguments";
+    private static final String NOT_RUN_REASON = "not run by pytest with the given arguments";
     private final EngineExecutionListener junitListener;
     private final Set<? extends TestDescriptor> children;
     private final List<TestDescriptor> allDescriptors;
@@ -67,6 +69,7 @@ public class JUnitPytestTestListener implements PytestTestListener {
     private final Map<String, TestStreamOutput> outputByTest = new LinkedHashMap<>();
     private final Map<String, TestExecutionResult> lifecycleFailures = new LinkedHashMap<>();
     private final Map<String, Long> testStartNanos = new HashMap<>();
+    private final Set<String> afterEachCompleted = new HashSet<>();
     private final Map<String, TestDescriptor> invocations = new LinkedHashMap<>();
     private final Set<PytestTestDescriptor> startedSources = new LinkedHashSet<>();
     private final Set<PytestTestDescriptor> finishedSources = new HashSet<>();
@@ -75,6 +78,10 @@ public class JUnitPytestTestListener implements PytestTestListener {
     private TestExecutionResult sessionResult = TestExecutionResult.successful();
     private boolean failedTestReported;
     private boolean nonTestFailureReported;
+    private boolean unrunTestsSkipped;
+    private boolean testsDeselected;
+    private final Set<String> collectedTests = new LinkedHashSet<>();
+    private final List<String> skippedUnrunTests = new ArrayList<>();
 
     public JUnitPytestTestListener(
         EngineExecutionListener junitListener,
@@ -160,11 +167,20 @@ public class JUnitPytestTestListener implements PytestTestListener {
     }
 
     @Override
+    public void beforeTeardown(String testId, Value item) {
+        // Micronaut afterEach callbacks must see the application context before
+        // fixture finalizers stop it; the result is reported after teardown.
+        if (invocation(testId) != null && afterEachCompleted.add(testId)) {
+            runAfterEach(testId, item);
+        }
+    }
+
+    @Override
     public void afterTest(String testId, Value item, TestExecutionResult result) {
         LOG.debug("Pytest finished test: {} with result: {}", testId, result);
         TestExecutionResult finalResult = mergeLifecycleFailure(testId, result);
         TestDescriptor testDescriptor = invocation(testId);
-        if (testDescriptor != null) {
+        if (testDescriptor != null && !afterEachCompleted.remove(testId)) {
             runAfterEach(testId, item);
         }
         finalResult = mergeLifecycleFailure(testId, finalResult);
@@ -212,6 +228,10 @@ public class JUnitPytestTestListener implements PytestTestListener {
         if (source == null) {
             return null;
         }
+        return invocation(testId, source);
+    }
+
+    private TestDescriptor invocation(String testId, PytestTestDescriptor source) {
         if (startedSources.add(source)) {
             junitListener.executionStarted(source);
         }
@@ -236,6 +256,11 @@ public class JUnitPytestTestListener implements PytestTestListener {
     public void onResult(TestExecutionResult result) {
         LOG.debug("Pytest session completed");
         recordSessionResult(result);
+        // before the totals and the reports: a test pytest did not run counts as skipped in them too
+        if (unrunTestsSkipped && !nonTestFailureReported
+            && (result.getStatus() == TestExecutionResult.Status.SUCCESSFUL || failedTestReported)) {
+            skipUnrunTests();
+        }
         long passed = outcomes.stream().filter(outcome -> outcome.result().getStatus() == TestExecutionResult.Status.SUCCESSFUL).count();
         long failed = outcomes.stream().filter(outcome -> outcome.result().getStatus() == TestExecutionResult.Status.FAILED).count();
         long skipped = outcomes.stream().filter(outcome -> outcome.result().getStatus() == TestExecutionResult.Status.ABORTED).count();
@@ -246,6 +271,66 @@ public class JUnitPytestTestListener implements PytestTestListener {
         payload.put("skipped", Long.toString(skipped));
         writeEvent("session_finished", null, result.getStatus().name(), payload);
         writeHtmlReport();
+    }
+
+    private void skipUnrunTests() {
+        // each collected test, each parameter case of a source that ran others included
+        for (String testId : collectedTests) {
+            PytestTestDescriptor source = invocations.containsKey(testId) ? null : findDescriptor(testId);
+            if (source != null) {
+                skip(testId, source, NOT_RUN_REASON);
+                skippedUnrunTests.add(testId);
+            }
+        }
+        // a source whose tests pytest did not report collecting
+        for (TestDescriptor descriptor : allDescriptors) {
+            if (descriptor instanceof PytestTestDescriptor source && !startedSources.contains(source)) {
+                skip(source.getPytestNodeId(), source, NOT_RUN_REASON);
+            }
+        }
+    }
+
+    @Override
+    public void collected(String testId) {
+        collectedTests.add(testId);
+    }
+
+    @Override
+    public void deselected(String testId) {
+        testsDeselected = true;
+        writeEvent("test_deselected", testId, null, Map.of());
+        // each deselected test, each parameter case included, is one skipped test
+        PytestTestDescriptor source = findDescriptor(testId);
+        if (source != null && !invocations.containsKey(testId)) {
+            skip(testId, source, DESELECTED_REASON);
+        }
+    }
+
+    @Override
+    public List<String> skippedUnrunTests() {
+        return List.copyOf(skippedUnrunTests);
+    }
+
+    @Override
+    public void stoppedEarly() {
+        // -x or --maxfail from the pytest configuration, with no pytest arguments: the tests it did not reach are skipped
+        unrunTestsSkipped = true;
+    }
+
+    /**
+     * @return Whether the pytest arguments deselected any test. pytest exits with status 5 when they deselect every
+     *         test, which is then not a failure of the run.
+     */
+    boolean hasDeselectedTests() {
+        return testsDeselected;
+    }
+
+    /**
+     * @param skipped Whether a test pytest did not run finishes as skipped, rather than with the result of the run:
+     *                true when pytest arguments, such as {@code -k} or {@code -x}, deselect tests or stop early.
+     */
+    public void reportUnrunTestsAsSkipped(boolean skipped) {
+        this.unrunTestsSkipped = skipped;
     }
 
     /**
@@ -262,6 +347,17 @@ public class JUnitPytestTestListener implements PytestTestListener {
                 junitListener.executionFinished(source, result);
             }
         }
+    }
+
+    /**
+     * Reports a test pytest did not run as a skipped test of its source, in the outcomes, the events and to JUnit.
+     * A skipped source container alone is not counted: test summaries count tests.
+     */
+    private void skip(String testId, PytestTestDescriptor source, String reason) {
+        TestDescriptor test = invocation(testId, source);
+        outcomes.add(new TestOutcome(testId, TestExecutionResult.aborted(new RuntimeException(reason)), -1));
+        writeEvent("test_finished", testId, TestExecutionResult.Status.ABORTED.name(), Map.of("reason", reason));
+        junitListener.executionSkipped(test, reason);
     }
 
     TestExecutionResult sessionResult() {

@@ -109,7 +109,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
     List<String> setupRepositories = List.of();
 
     @CommandLine.Parameters(arity = "0..*", paramLabel = "SOURCE", description = "Direct .java/.py source files, directories, or glob patterns")
-    List<Path> sources = List.of();
+    List<String> sources = List.of();
 
     private final PyprojectModelReader modelReader;
     private final MavenClasspathResolver resolver;
@@ -270,7 +270,7 @@ public final class PyronautInstallMain implements Callable<Integer> {
         InstallScope progressScope = InstallScope.BUILD;
         progressReporter.startScope(progressScope);
         try {
-            new NativeClasspathInstaller(resolver).install(
+            new NativeClasspathInstaller(resolver, ToolClasspathInstaller.packagedBundledArtifacts()).install(
                 setupModel,
                 descriptors.toAbsolutePath().normalize(),
                 resolveLocalRepository(root),
