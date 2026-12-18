@@ -8,6 +8,8 @@ dependencies {
     annotationProcessor(mnPicocli.picocli.codegen)
 
     implementation(project(":micronaut-pyronaut-config-model"))
+
+    implementation(project(":micronaut-pyronaut-config-python"))
     implementation(project(":micronaut-pyronaut-run"))
     implementation(project(":micronaut-pyronaut-run-python"))
     implementation(mnPicocli.picocli)

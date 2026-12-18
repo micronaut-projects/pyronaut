@@ -22,10 +22,12 @@ import io.micronaut.test.pytest.execution.ConsoleCapture;
 import io.micronaut.core.beans.BeanIntrospectionProviders;
 import io.micronaut.core.beans.BeanIntrospectionsProvider;
 import io.micronaut.pyronaut.config.classloader.ContextClassLoaderBeanIntrospectionsProvider;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.test.pytest.PytestTestEngine;
@@ -188,15 +190,15 @@ public final class PyronautTestMain implements Callable<Integer> {
     CommandLine.Model.CommandSpec commandSpec;
 
     private final ContextBootstrapper contextBootstrapper;
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
 
     public PyronautTestMain() {
-        this(new PyprojectModelReader(), (classLoader, applicationMain) ->
+        this(PythonProject.reader(), (classLoader, applicationMain) ->
             ApplicationGraalPyContextSettings.bootstrapReusableContext(classLoader, Map.of(), applicationMain)
         );
     }
 
-    PyronautTestMain(PyprojectModelReader modelReader, ContextBootstrapper contextBootstrapper) {
+    PyronautTestMain(ProjectModelReader modelReader, ContextBootstrapper contextBootstrapper) {
         this.modelReader = modelReader;
         this.contextBootstrapper = contextBootstrapper;
     }
@@ -232,15 +234,15 @@ public final class PyronautTestMain implements Callable<Integer> {
             System.err.println(TEST_EXECUTION_FAILED + e.getMessage());
             return 7;
         }
-        PyprojectModel model = project.model();
-        PyprojectModel.TestEngine testEngine = model == null
-            ? PyprojectModel.TestEngine.BOTH
-            : model.pyronaut().test().engine();
+        ProjectModel model = project.model();
+        PythonSettings.TestEngine testEngine = model == null
+            ? PythonSettings.TestEngine.BOTH
+            : PythonSettings.of(model).testEngine();
 
         // Application logs, GraalPy diagnostics and pytest's own terminal output
         // are captured into the test reports unless the user asked to stream
         // them; the reporter always writes to the real console.
-        boolean streamOutput = verboseLogger != null || (model != null && model.pyronaut().test().verboseEnabled());
+        boolean streamOutput = verboseLogger != null || (model != null && model.settings().test().verboseEnabled());
         PrintStream console = System.err;
         JvmState previous = JvmState.capture();
         Path resolvedPytestSourceDir = resolvePytestSourceDir(root, project.testsDir());
@@ -279,16 +281,16 @@ public final class PyronautTestMain implements Callable<Integer> {
             ExternalProjectLayout external = ExternalProjectLayout.read(root);
             ResolvedProjectLayout layout = resolveExternalProjectLayout(root, classesDir, testClassesDir, external);
             Path projectToml = root.resolve("project.toml");
-            PyprojectModel model = Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null;
+            ProjectModel model = Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
             return new ResolvedProject(model, layout, root.resolve(testsDir).normalize());
         }
-        PyprojectModel model = modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME));
-        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-        Path resolvedTestResourcesDir = root.resolve(model.pyronaut().sources().testResources()).normalize();
-        Path resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, model.pyronaut().sources().pythonTest(), "--tests-dir");
+        ProjectModel model = modelReader.readFile(root.resolve(PythonProject.FILE_NAME));
+        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.settings().sources().resources(), "--config-dir");
+        Path resolvedTestResourcesDir = root.resolve(model.settings().sources().testResources()).normalize();
+        Path resolvedTestsDir = resolveConfiguredPath(root, testsDir, DEFAULT_TESTS_DIR, PythonSettings.of(model).testSources(), "--tests-dir");
         ResolvedProjectLayout layout = resolveProjectLayout(root, classesDir, testClassesDir, resolvedConfigDir, resolvedTestResourcesDir,
-            resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources()),
-            resolveConfiguredPaths(root, model.pyronaut().sources().additionalTestResources()));
+            resolveConfiguredPaths(root, model.settings().sources().additionalResources()),
+            resolveConfiguredPaths(root, model.settings().sources().additionalTestResources()));
         return new ResolvedProject(model, layout, resolvedTestsDir);
     }
 
@@ -555,7 +557,7 @@ public final class PyronautTestMain implements Callable<Integer> {
         }
     }
 
-    static List<String> engineIds(PyprojectModel.TestEngine engine) {
+    static List<String> engineIds(PythonSettings.TestEngine engine) {
         return switch (engine) {
             case JUNIT -> List.of("junit-jupiter");
             case PYTEST -> List.of(PytestTestEngine.ENGINE_ID);
@@ -1137,13 +1139,16 @@ public final class PyronautTestMain implements Callable<Integer> {
             return classpathUrls;
         }
 
-        ClassLoader applicationClassLoader() {
+        // One loader for the run: a second one over the same URLs, with the first as its parent, would find each
+        // resource of the project twice
+        synchronized ClassLoader applicationClassLoader() {
             if (usesNativeSystemClassLoader()) {
                 return ClassLoader.getSystemClassLoader();
             }
-            URLClassLoader loader = new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader());
-            openedClassLoaders.add(loader);
-            return loader;
+            if (openedClassLoaders.isEmpty()) {
+                openedClassLoaders.add(new URLClassLoader(classpathUrls.toArray(URL[]::new), resolveApplicationClassLoader()));
+            }
+            return openedClassLoaders.getFirst();
         }
 
         @Override
@@ -1192,7 +1197,7 @@ public final class PyronautTestMain implements Callable<Integer> {
      * @param layout The project's layout
      * @param testsDir The Python tests directory
      */
-    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout, Path testsDir) {
+    private record ResolvedProject(ProjectModel model, ResolvedProjectLayout layout, Path testsDir) {
     }
 
     /**
@@ -1207,18 +1212,18 @@ public final class PyronautTestMain implements Callable<Integer> {
      * @param capture The console capture, null when the output streams
      */
     private record TestRun(Path root,
-                           PyprojectModel.TestEngine testEngine,
+                           PythonSettings.TestEngine testEngine,
                            Path testsDir,
                            Path pytestSourceDir,
                            boolean streamOutput,
                            PrintStream console,
                            ConsoleCapture capture) {
         boolean junitEnabled() {
-            return testEngine != PyprojectModel.TestEngine.PYTEST;
+            return testEngine != PythonSettings.TestEngine.PYTEST;
         }
 
         boolean pytestEnabled() {
-            return testEngine != PyprojectModel.TestEngine.JUNIT;
+            return testEngine != PythonSettings.TestEngine.JUNIT;
         }
     }
 

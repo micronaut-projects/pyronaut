@@ -9,6 +9,8 @@ dependencies {
     annotationProcessor(mnPicocli.picocli.codegen)
 
     implementation(project(":micronaut-pyronaut-config-model"))
+
+    implementation(project(":micronaut-pyronaut-config-python"))
     // the resolver and the lock, which serve every language
     api(project(":micronaut-pyronaut-resolve"))
     // the curated modules (from pyronaut import http, ...) the editor stubs describe

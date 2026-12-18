@@ -17,8 +17,8 @@ package io.micronaut.pyronaut.install;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -129,7 +129,7 @@ class MavenRepositoryCredentialsTest {
             "REPOSITORY_PASSWORD", PASSWORD
         );
         MavenClasspathResolver resolver = resolver(environment);
-        PyprojectModel model = model(List.of(rootUrl, unrelatedUrl), List.of(
+        ProjectModel model = model(List.of(rootUrl, unrelatedUrl), List.of(
             "example:root:1.0",
             "example:unrelated:1.0"
         ));
@@ -210,8 +210,8 @@ class MavenRepositoryCredentialsTest {
             password-env = "MISSING_PASSWORD"
             """.formatted(rootUrl));
 
-        PyprojectModel model = model(List.of(rootUrl), List.of());
-        PyprojectModelException missing = assertThrows(PyprojectModelException.class, () -> resolver(Map.of())
+        ProjectModel model = model(List.of(rootUrl), List.of());
+        ProjectModelException missing = assertThrows(ProjectModelException.class, () -> resolver(Map.of())
             .resolveToolArtifacts(model, List.of(new DefaultArtifact("example", "tool", "jar", "1.0")),
                 tempDir.resolve("missing-local"), false, false));
         assertTrue(missing.getMessage().contains("MISSING_USER"));
@@ -224,7 +224,7 @@ class MavenRepositoryCredentialsTest {
             username = "%s"
             password = "wrong-secret"
             """.formatted(rootUrl, USERNAME));
-        PyprojectModelException wrong = assertThrows(PyprojectModelException.class, () -> resolver(Map.of())
+        ProjectModelException wrong = assertThrows(ProjectModelException.class, () -> resolver(Map.of())
             .resolveToolArtifacts(model, List.of(new DefaultArtifact("example", "tool", "jar", "1.0")),
                 tempDir.resolve("wrong-local"), false, false));
         assertFalse(wrong.toString().contains("wrong-secret"));
@@ -246,7 +246,7 @@ class MavenRepositoryCredentialsTest {
             username-env = "REPOSITORY_USER"
             password-env = "REPOSITORY_PASSWORD"
             """.formatted(rootUrl));
-        PyprojectModel model = model(List.of(rootUrl), List.of());
+        ProjectModel model = model(List.of(rootUrl), List.of());
         Path local = tempDir.resolve("local");
 
         List<Path> online = resolver(Map.of(
@@ -378,7 +378,7 @@ class MavenRepositoryCredentialsTest {
         );
         for (String settings : invalidSettings) {
             writeSettings(settings);
-            assertThrows(PyprojectModelException.class, () -> MavenRepositoryConfiguration.load(settingsPath()));
+            assertThrows(ProjectModelException.class, () -> MavenRepositoryConfiguration.load(settingsPath()));
         }
     }
 
@@ -403,13 +403,13 @@ class MavenRepositoryCredentialsTest {
         Files.writeString(settingsPath(), contents, StandardCharsets.UTF_8);
     }
 
-    private static PyprojectModel model(List<String> repositories, List<String> runtime) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+    private static ProjectModel model(List<String> repositories, List<String> runtime) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
             null,
             null,
             repositories,
             null,
-            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
             null,
             null,
             null,
@@ -418,9 +418,8 @@ class MavenRepositoryCredentialsTest {
             null,
             null,
             null,
-            null,
-            null,
-            false
+            false,
+            null
         ));
     }
 

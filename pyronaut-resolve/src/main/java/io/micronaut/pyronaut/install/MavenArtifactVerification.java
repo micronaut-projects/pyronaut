@@ -17,7 +17,7 @@ package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.JsonMapper;
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 
@@ -77,12 +77,12 @@ final class MavenArtifactVerification {
         JsonNode configuredGroups = verification.isObject() ? verification.get("groups") : null;
         if (lockFile == null || !lockFile.isString() || lockFile.getStringValue().isBlank()
             || configuredGroups == null || !configuredGroups.isArray() || configuredGroups.size() == 0) {
-            throw new PyprojectModelException("[maven.verification] requires a non-empty lock-file string and groups array");
+            throw new ProjectModelException("[maven.verification] requires a non-empty lock-file string and groups array");
         }
         List<String> groups = new ArrayList<>();
         for (JsonNode group : configuredGroups.values()) {
             if (!group.isString() || !group.getStringValue().matches("[A-Za-z0-9_-]++(?:\\.[A-Za-z0-9_-]++)*+(?:\\.\\*)?")) {
-                throw new PyprojectModelException("[maven.verification].groups entries must be Maven group IDs, optionally ending in .*");
+                throw new ProjectModelException("[maven.verification].groups entries must be Maven group IDs, optionally ending in .*");
             }
             groups.add(group.getStringValue());
         }
@@ -91,7 +91,7 @@ final class MavenArtifactVerification {
         try {
             contents = Files.readAllBytes(file);
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading trusted Maven verification lock " + file, e);
+            throw new ProjectModelException("Failed reading trusted Maven verification lock " + file, e);
         }
         return new MavenArtifactVerification(file, List.copyOf(groups), readEntries(file, contents), contents);
     }
@@ -113,7 +113,7 @@ final class MavenArtifactVerification {
                 }
             }
         } catch (IllegalArgumentException e) {
-            throw new PyprojectModelException("Invalid Maven verification lock " + file + ": " + e.getMessage(), e);
+            throw new ProjectModelException("Invalid Maven verification lock " + file + ": " + e.getMessage(), e);
         }
         return Map.copyOf(entries);
     }
@@ -211,7 +211,7 @@ final class MavenArtifactVerification {
 
     void check() {
         if (!violations.isEmpty()) {
-            throw new PyprojectModelException("Maven bundle verification failed against " + file + ":\n  "
+            throw new ProjectModelException("Maven bundle verification failed against " + file + ":\n  "
                 + String.join("\n  ", violations.stream().limit(20).toList())
                 + "\nUse artifacts matching the trusted bundle, or an isolated local repository for that bundle.");
         }

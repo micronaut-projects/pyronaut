@@ -1,8 +1,9 @@
 package io.micronaut.pyronaut.test;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -31,7 +33,7 @@ class PyronautTestMainTest {
     Path tempDir;
 
     private PyronautTestMain newCommand() {
-        return new PyronautTestMain(new PyprojectModelReader(), (classLoader, applicationMain) -> { });
+        return new PyronautTestMain(PythonProject.reader(), (classLoader, applicationMain) -> { });
     }
 
     @Test
@@ -155,7 +157,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -178,7 +180,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -194,9 +196,9 @@ class PyronautTestMainTest {
 
     @Test
     void selectsConfiguredTestEngines() {
-        assertEquals(List.of("junit-jupiter"), PyronautTestMain.engineIds(PyprojectModel.TestEngine.JUNIT));
-        assertEquals(List.of("pyronaut-pytest"), PyronautTestMain.engineIds(PyprojectModel.TestEngine.PYTEST));
-        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestMain.engineIds(PyprojectModel.TestEngine.BOTH));
+        assertEquals(List.of("junit-jupiter"), PyronautTestMain.engineIds(PythonSettings.TestEngine.JUNIT));
+        assertEquals(List.of("pyronaut-pytest"), PyronautTestMain.engineIds(PythonSettings.TestEngine.PYTEST));
+        assertEquals(List.of("junit-jupiter", "pyronaut-pytest"), PyronautTestMain.engineIds(PythonSettings.TestEngine.BOTH));
     }
 
     @Test
@@ -208,7 +210,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -233,7 +235,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -257,7 +259,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> propertyDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> propertyDuringBootstrap.set(System.getProperty(property))
             );
             command.projectDir = project;
@@ -283,7 +285,7 @@ class PyronautTestMainTest {
             Path project = setupProject();
             AtomicReference<String> loggerConfigDuringBootstrap = new AtomicReference<>();
             PyronautTestMain command = new PyronautTestMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 (classLoader, applicationMain) -> loggerConfigDuringBootstrap.set(System.getProperty(loggerConfig))
             );
             command.projectDir = project;
@@ -650,6 +652,22 @@ class PyronautTestMainTest {
             }
         }
         return -1;
+    }
+
+    @Test
+    void aRunHasOneApplicationClassLoaderThatFindsEachResourceOnce() throws Exception {
+        Path classes = Files.createDirectories(tempDir.resolve("one-loader"));
+        Files.writeString(classes.resolve("fixture.txt"), "fixture");
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try (PyronautTestMain.ResolvedProjectLayout layout = new PyronautTestMain.ResolvedProjectLayout(classes, List.of(classes.toUri().toURL()))) {
+            ClassLoader loader = layout.applicationClassLoader();
+            // as call() installs it before the tests are bootstrapped and selected
+            Thread.currentThread().setContextClassLoader(loader);
+            assertSame(loader, layout.applicationClassLoader());
+            assertEquals(1, java.util.Collections.list(layout.applicationClassLoader().getResources("fixture.txt")).size());
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
     }
 
     @Test

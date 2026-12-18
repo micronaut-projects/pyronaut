@@ -88,6 +88,7 @@ dependencies {
     // CLI modules
     implementation(project(":micronaut-pyronaut-install"))
     implementation(project(":micronaut-pyronaut-config-model"))
+    implementation(project(":micronaut-pyronaut-config-python"))
     // TODO: this drags in a huge graph of dependencies so exclude for now
     implementation(project(":micronaut-pyronaut-run-python"))
     implementation(project(":micronaut-pyronaut-test"))

@@ -1,6 +1,7 @@
 package io.micronaut.pyronaut.tui.commands;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.python.cli.ui.Mode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -142,7 +143,7 @@ class TuiCommandBuilderTest {
         Files.writeString(list, "provided-1.0.jar\n");
 
         TuiCommandBuilder.ManagedCommand command = TuiCommandBuilder.buildManagedRunCommand(project, tempDir.resolve("unused"), nativeDev,
-            Set.of("run"), null, new PyprojectModelReader(), line -> { }, Optional.empty());
+            Set.of("run"), null, PythonProject.reader(), line -> { }, Optional.empty());
 
         assertNull(command.managementServerUri());
         // nothing guards the Control Panel of a TUI launch: it is off unless the project turns it on, ahead of the rest
@@ -167,7 +168,7 @@ class TuiCommandBuilderTest {
 
         manifest(project, "runtime", jar("deps/two-1.0.jar"));
         IllegalStateException noRunClasses = assertThrows(IllegalStateException.class, () -> TuiCommandBuilder.buildManagedRunCommand(project,
-            tempDir.resolve("unused"), nativeDev, Set.of("run"), null, new PyprojectModelReader(), line -> { }, Optional.empty()));
+            tempDir.resolve("unused"), nativeDev, Set.of("run"), null, PythonProject.reader(), line -> { }, Optional.empty()));
         assertTrue(noRunClasses.getMessage().startsWith("Missing processed classes directory: "), noRunClasses::getMessage);
     }
 
@@ -235,7 +236,7 @@ class TuiCommandBuilderTest {
 
     @Test
     void theControlPanelIsOnOnlyWhenTheProjectSaysSo() throws IOException {
-        PyprojectModelReader reader = new PyprojectModelReader();
+        ProjectModelReader reader = PythonProject.reader();
         List<String> logged = new ArrayList<>();
 
         assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add, null));
@@ -277,7 +278,7 @@ class TuiCommandBuilderTest {
 
     @Test
     void theEnvironmentTurnsTheControlPanelOnOrOffWhateverTheProjectSays() throws IOException {
-        PyprojectModelReader reader = new PyprojectModelReader();
+        ProjectModelReader reader = PythonProject.reader();
         List<String> logged = new ArrayList<>();
 
         assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/control-panel"),
@@ -329,7 +330,7 @@ class TuiCommandBuilderTest {
         System.setProperty("micronaut.environments", " local, ,dev,cloud ");
         try {
             TuiCommandBuilder.ManagedCommand command = TuiCommandBuilder.buildManagedRunCommand(project, executable, null, Set.of(), null,
-                new PyprojectModelReader(), line -> { }, Optional.empty());
+                PythonProject.reader(), line -> { }, Optional.empty());
 
             assertTrue(command.command().contains("-Dmicronaut.environments=local,dev,cloud"), command.command()::toString);
             assertTrue(command.managementServerUri().startsWith("http://127.0.0.1:"));
@@ -350,7 +351,7 @@ class TuiCommandBuilderTest {
         Path executable = tempDir.resolve("bare/bin/pyronaut-run");
 
         IllegalStateException missing = assertThrows(IllegalStateException.class, () -> TuiCommandBuilder.buildManagedRunCommand(project,
-            executable, null, Set.of(), null, new PyprojectModelReader(), line -> { }, Optional.empty()));
+            executable, null, Set.of(), null, PythonProject.reader(), line -> { }, Optional.empty()));
         assertTrue(missing.getMessage().startsWith("Missing delegate library directory: "), missing::getMessage);
     }
 

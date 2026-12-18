@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.tui.commands;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.python.cli.ui.Mode;
 
 import java.io.File;
@@ -138,7 +138,7 @@ final class TuiCommandBuilder {
                                                 Path nativeDevExecutable,
                                                 Set<String> nativeCommands,
                                                 String javaHome,
-                                                PyprojectModelReader modelReader,
+                                                ProjectModelReader modelReader,
                                                 Consumer<String> logger,
                                                 Optional<TuiTestResourcesMonitor.Connection> connection) throws IOException {
         if (nativeDevExecutable != null && nativeCommands.contains("run")) {
@@ -210,7 +210,7 @@ final class TuiCommandBuilder {
      * {@code [tool.pyronaut.control-panel]}. A configuration that cannot be read leaves it off.
      */
     static ControlPanelSettings controlPanelSettings(Path project,
-                                                     PyprojectModelReader modelReader,
+                                                     ProjectModelReader modelReader,
                                                      Consumer<String> logger) {
         return controlPanelSettings(project, modelReader, logger, System.getenv(CONTROL_PANEL_ENABLED_ENV));
     }
@@ -220,15 +220,15 @@ final class TuiCommandBuilder {
      * {@code PYRONAUT_CONTROL_PANEL_ENABLED}.
      */
     static ControlPanelSettings controlPanelSettings(Path project,
-                                                     PyprojectModelReader modelReader,
+                                                     ProjectModelReader modelReader,
                                                      Consumer<String> logger,
                                                      String environment) {
         Boolean enabled = environment == null || environment.isBlank() ? null : Boolean.valueOf(environment.strip());
         String path = DEFAULT_CONTROL_PANEL_PATH;
         if (project != null && Files.isRegularFile(project.resolve("pyproject.toml"))) {
             try {
-                PyprojectModel model = modelReader.readProjectDirectory(project);
-                PyprojectModel.ControlPanel panel = model.pyronaut() == null ? null : model.pyronaut().controlPanel();
+                ProjectModel model = modelReader.readProjectDirectory(project);
+                ProjectModel.ControlPanel panel = model.settings() == null ? null : model.settings().controlPanel();
                 if (panel != null) {
                     enabled = enabled == null ? panel.enabled() : enabled;
                     path = panel.path();
@@ -307,7 +307,7 @@ final class TuiCommandBuilder {
     }
 
     private static void addDevelopmentControlPanelJvmArgs(Path project,
-                                                          PyprojectModelReader modelReader,
+                                                          ProjectModelReader modelReader,
                                                           Consumer<String> logger,
                                                           List<String> jvmArgs) {
         ControlPanelSettings settings = controlPanelSettings(project, modelReader, logger);

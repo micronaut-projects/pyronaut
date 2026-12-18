@@ -15,13 +15,15 @@
  */
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.terminal.TerminalInfo;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
@@ -169,19 +171,19 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     @CommandLine.Spec
     CommandLine.Model.CommandSpec commandSpec;
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final PyronautCompilerExecutor compilerExecutor;
     private final boolean daemonRequest;
 
     public PyronautProcessorMain() {
-        this(new PyprojectModelReader(), new PyronautCompilerExecutor.Default(), false);
+        this(PythonProject.reader(), new PyronautCompilerExecutor.Default(), false);
     }
 
-    PyronautProcessorMain(PyprojectModelReader modelReader, PyronautCompilerExecutor compilerExecutor) {
+    PyronautProcessorMain(ProjectModelReader modelReader, PyronautCompilerExecutor compilerExecutor) {
         this(modelReader, compilerExecutor, false);
     }
 
-    PyronautProcessorMain(PyprojectModelReader modelReader,
+    PyronautProcessorMain(ProjectModelReader modelReader,
                           PyronautCompilerExecutor compilerExecutor,
                           boolean daemonRequest) {
         this.modelReader = modelReader;
@@ -193,11 +195,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
      * The type checking and static compilation settings of this run: an explicit flag, else the
      * project model, else the defaults, as {@code --incremental} resolves.
      */
-    ProcessorOptions.ProcessorSettings resolveSettings(Path root, ExternalProjectLayout externalLayout, PyprojectModel model) {
+    ProcessorOptions.ProcessorSettings resolveSettings(Path root, ExternalProjectLayout externalLayout, ProjectModel model) {
         requireNoContradictingFlags();
-        PyprojectModel.Processor processor = model == null ? null : model.pyronaut().processor();
-        PyprojectModel.TypeCheck configuredTypeCheck = processor == null || processor.typeCheck() == null ? PyprojectModel.TypeCheck.DEFAULT : processor.typeCheck();
-        PyprojectModel.StaticCompilation configuredStatic = processor == null || processor.staticCompilation() == null ? PyprojectModel.StaticCompilation.DEFAULT : processor.staticCompilation();
+        PythonSettings.Processor processor = model == null ? null : PythonSettings.of(model).processor();
+        PythonSettings.TypeCheck configuredTypeCheck = processor == null || processor.typeCheck() == null ? PythonSettings.TypeCheck.DEFAULT : processor.typeCheck();
+        PythonSettings.StaticCompilation configuredStatic = processor == null || processor.staticCompilation() == null ? PythonSettings.StaticCompilation.DEFAULT : processor.staticCompilation();
         String typeCheckMode = selectMode(noTypeCheck, typeCheck, configuredTypeCheck.mode());
         if (!List.of("off", "warn", "error").contains(typeCheckMode)) {
             throw new IllegalArgumentException("Unknown --type-check mode [" + typeCheckMode + "]; expected off, warn or error");
@@ -240,11 +242,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         return flag != null ? flag : configured;
     }
 
-    private Path staticCompilationReport(Path root, ExternalProjectLayout externalLayout, PyprojectModel.StaticCompilation configuredStatic) {
+    private Path staticCompilationReport(Path root, ExternalProjectLayout externalLayout, PythonSettings.StaticCompilation configuredStatic) {
         if (compileStaticReport != null && !compileStaticReport.isBlank()) {
             return root.resolve(compileStaticReport);
         }
-        if (externalLayout != null && PyprojectModel.StaticCompilation.DEFAULT.report().equals(configuredStatic.report())) {
+        if (externalLayout != null && PythonSettings.StaticCompilation.DEFAULT.report().equals(configuredStatic.report())) {
             // a Maven or Gradle project keeps the report with its other outputs, like the incremental cache
             return ExternalProjectLayout.outputDirectory(root).resolve("reports/static-compilation");
         }
@@ -266,7 +268,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         } catch (PyronautProcessorException e) {
             System.err.println(e.getMessage());
             return PyronautProcessorExitCode.PRECONDITION_FAILED.code();
-        } catch (PyprojectModelException e) {
+        } catch (ProjectModelException e) {
             System.err.println(e.getMessage());
             return PyronautProcessorExitCode.CONFIG_ERROR.code();
         } catch (IllegalArgumentException e) {
@@ -315,7 +317,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     private Integer process(Path root, RunState state) throws IOException {
         ExternalProjectLayout externalLayout = ExternalProjectLayout.isExternal(root)
             ? ExternalProjectLayout.read(root) : null;
-        PyprojectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PyprojectModelReader.FILE_NAME)) : readExternalConfiguration(root, modelReader);
+        ProjectModel model = externalLayout == null ? modelReader.readFile(root.resolve(PythonProject.FILE_NAME)) : readExternalConfiguration(root);
         Integer processedByDaemon = processInDaemon(root, model);
         if (processedByDaemon != null) {
             return processedByDaemon;
@@ -386,11 +388,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
     }
 
     // Hands the processing to the compiler daemon where the project asks for one: null where this process is to do it
-    private Integer processInDaemon(Path root, PyprojectModel model) {
+    private Integer processInDaemon(Path root, ProjectModel model) {
         boolean daemonEnabled = daemon != null
             ? daemon
-            : model != null && model.pyronaut() != null && model.pyronaut().processor() != null
-                && Boolean.TRUE.equals(model.pyronaut().processor().daemon());
+            : model != null && PythonSettings.of(model).processor() != null
+                && Boolean.TRUE.equals(PythonSettings.of(model).processor().daemon());
         CommandLine.ParseResult parseResult = commandSpec == null
             ? null
             : commandSpec.commandLine().getParseResult();
@@ -416,13 +418,13 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
     }
 
-    private Sources standardSources(Path root, PyprojectModel model) {
+    private Sources standardSources(Path root, ProjectModel model) {
         return new Sources(
-            resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, model.pyronaut().sources().python(), "--python-src"),
-            resolveConfiguredPath(root, javaSrc, DEFAULT_JAVA_SRC, model.pyronaut().sources().java(), "--java-src"),
+            resolveConfiguredPath(root, pythonSrc, DEFAULT_PYTHON_SRC, PythonSettings.of(model).sources(), "--python-src"),
+            resolveConfiguredPath(root, javaSrc, DEFAULT_JAVA_SRC, model.settings().sources().java(), "--java-src"),
             root.resolve(targetDir).normalize(),
-            resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, model.pyronaut().sources().pythonTest(), "--test-python-src"),
-            resolveConfiguredPath(root, testJavaSrc, DEFAULT_TEST_JAVA_SRC, model.pyronaut().sources().javaTest(), "--test-java-src"),
+            resolveConfiguredPath(root, testPythonSrc, DEFAULT_TEST_PYTHON_SRC, PythonSettings.of(model).testSources(), "--test-python-src"),
+            resolveConfiguredPath(root, testJavaSrc, DEFAULT_TEST_JAVA_SRC, model.settings().sources().javaTest(), "--test-java-src"),
             root.resolve(testTargetDir).normalize(),
             root.resolve(DEFAULT_TEST_SOURCES_DIR).normalize(),
             root.resolve(DEFAULT_PYRONAUT_DIR).normalize(),
@@ -458,22 +460,22 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         );
     }
 
-    private static boolean compilesPythonBytecode(PyprojectModel model) {
+    private static boolean compilesPythonBytecode(ProjectModel model) {
         return model != null
-            && model.pyronaut() != null
-            && Boolean.TRUE.equals(model.pyronaut().build().pythonBytecodeEnabled());
+            && Boolean.TRUE.equals(PythonSettings.of(model).bytecodeEnabled());
     }
 
-    private boolean compilesIncrementally(PyprojectModel model) {
+    private boolean compilesIncrementally(ProjectModel model) {
         return !noCache && (incremental != null
             ? incremental
-            : model != null && model.pyronaut() != null && Boolean.TRUE.equals(model.pyronaut().processor().incremental()));
+            : model != null && PythonSettings.of(model).processor() != null
+                && Boolean.TRUE.equals(PythonSettings.of(model).processor().incremental()));
     }
 
-    private static String configuredPythonIncrementalMode(PyprojectModel model) {
-        String rawPythonIncrementalMode = model == null || model.pyronaut() == null || model.pyronaut().processor() == null
+    private static String configuredPythonIncrementalMode(ProjectModel model) {
+        String rawPythonIncrementalMode = model == null || PythonSettings.of(model).processor() == null
             ? null
-            : model.pyronaut().processor().pythonIncrementalMode();
+            : PythonSettings.of(model).processor().pythonIncrementalMode();
         return rawPythonIncrementalMode == null || rawPythonIncrementalMode.isBlank()
             ? "conservative"
             : rawPythonIncrementalMode;
@@ -827,9 +829,9 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         return classpath;
     }
 
-    private static PyprojectModel readExternalConfiguration(Path root, PyprojectModelReader reader) {
+    private static ProjectModel readExternalConfiguration(Path root) {
         Path projectToml = root.resolve("project.toml");
-        return Files.isRegularFile(projectToml) ? reader.readProjectToml(projectToml) : null;
+        return Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null;
     }
 
     private static List<Path> externalProcessorSupportClasspath() {
