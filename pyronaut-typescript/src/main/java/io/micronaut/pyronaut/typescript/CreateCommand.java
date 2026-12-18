@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -76,6 +77,11 @@ final class CreateCommand {
     // of Core publishes it, and that of the snapshots of Maven Central
     private static final String SNAPSHOT_REPOSITORIES = "[\"mavenCentral\", \"mavenLocal\", \"https://central.sonatype.com/repository/maven-snapshots/\"]";
     private static final Pattern CLI_VERSION = Pattern.compile("(\"@micronaut(?:-projects)?/cli\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final String CLI_KEY = "\"@micronaut-projects/cli\"";
+    private static final String LEGACY_CLI_KEY = "\"@micronaut/cli\"";
+    // what refers in overrides to the version the project depends on under each name
+    private static final String CLI_REFERENCE = "\"$@micronaut-projects/cli\"";
+    private static final String LEGACY_CLI_REFERENCE = "$@micronaut/cli";
     private static final Pattern CORE_VERSION = Pattern.compile("(\"core\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern PLATFORM_VERSION = Pattern.compile("(\"platform\"\\s*:\\s*\")([^\"]*)(\")");
     private static final Pattern TYPESCRIPT_VERSION = Pattern.compile("(\"typescript\"\\s*:\\s*\")([^\"]*)(\")");
@@ -394,7 +400,8 @@ final class CreateCommand {
 
     // The package.json of a project of the offline starter, for this command and the Micronaut it was built with
     private static String packageJson(String name, boolean minimal) {
-        String cliVersion = ownVersion().orElse("0.0.2-spike");
+        // the package of the command this is, at its version: the one npm publishes
+        String cliVersion = ownVersion().orElse(CommandVersions.COMMAND);
         String scripts = minimal
             ? """
                 "dev": "micronaut dev",
@@ -411,11 +418,11 @@ final class CreateCommand {
             """;
         String devDependencies = minimal
             ? """
-                "@micronaut/cli": "%s",
+                "@micronaut-projects/cli": "%s",
                 "typescript": "%s"
             """.formatted(escapeJson(cliVersion), CommandVersions.TYPESCRIPT)
             : """
-                "@micronaut/cli": "%s",
+                "@micronaut-projects/cli": "%s",
                 "typescript": "%s",
                 "vitest": "5.1.0"
             """.formatted(escapeJson(cliVersion), CommandVersions.TYPESCRIPT);
@@ -608,7 +615,7 @@ final class CreateCommand {
     }
 
     /**
-     * Aligns {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
+     * Aligns {@code @micronaut-projects/cli}, named so where Launch wrote the older {@code @micronaut/cli}, {@code micronaut.core}, and optionally {@code micronaut.platform} versions.
      *
      * @param description the {@code package.json}
      * @param command     the CLI npm version, or null
@@ -635,7 +642,7 @@ final class CreateCommand {
      * @return the updated {@code package.json}
      */
     static String align(String description, String command, String core, String platform, String typescript) {
-        String aligned = command == null ? description : withVersion(description, CLI_VERSION, command);
+        String aligned = command == null ? description : withCommand(description, command);
         String compiler = keepsItsCore(aligned, core) ? null : typescript;
         for (String key : DEPENDENCY_KEYS) {
             aligned = withCompiler(aligned, key, compiler);
@@ -677,6 +684,131 @@ final class CreateCommand {
             return Json.parse(object) instanceof Map<?, ?> map && map.containsKey(key);
         } catch (IllegalArgumentException e) {
             return true;
+        }
+    }
+
+    // The text with the version of the command replaced on @micronaut-projects/cli, the package npm publishes it
+    // under, where the project depends on it: in its dependencies or its devDependencies, and not where overrides or
+    // another field names it, as "$@micronaut-projects/cli" in overrides refers to the version the project depends on.
+    // A text that names only the package npm published the command under before has that one renamed, in each of
+    // the two it is in, so that npm finds the version and fetches no package of the older name; one that names both
+    // keeps the older package as it is, whichever comes first.
+    private static String withCommand(String text, String version) {
+        MatchResult chosen = null;
+        List<MatchResult> older = new ArrayList<>();
+        for (String field : List.of("devDependencies", "dependencies")) {
+            int[] span = objectOfKey(text, field);
+            if (span.length == 0) {
+                continue;
+            }
+            Matcher found = CLI_VERSION.matcher(text).region(span[0], span[1]);
+            while (found.find()) {
+                if (preferred(chosen, found)) {
+                    chosen = found.toMatchResult();
+                }
+                if (found.group(1).startsWith(LEGACY_CLI_KEY)) {
+                    older.add(found.toMatchResult());
+                }
+            }
+        }
+        if (chosen == null) {
+            return text;
+        }
+        if (!chosen.group(1).startsWith(LEGACY_CLI_KEY)) {
+            return withRenamedReferences(text.substring(0, chosen.start(2)) + version + text.substring(chosen.end(2)), version, false);
+        }
+        // from the last, so that the offsets of those before it stand
+        older.sort(Comparator.comparingInt((MatchResult entry) -> entry.start(1)).reversed());
+        String aligned = text;
+        for (MatchResult entry : older) {
+            String renamed = CLI_KEY + entry.group(1).substring(LEGACY_CLI_KEY.length());
+            aligned = aligned.substring(0, entry.start(1)) + renamed + version + aligned.substring(entry.end(2));
+        }
+        return withRenamedReferences(aligned, version, true);
+    }
+
+    // Whether a dependency on the command found is the one to align rather than the one chosen so far: where none is
+    // chosen yet, or where it is under the name the command has now and the one chosen is not
+    private static boolean preferred(MatchResult chosen, Matcher found) {
+        return chosen == null || !chosen.group(1).startsWith(CLI_KEY) && found.group(1).startsWith(CLI_KEY);
+    }
+
+    // The text with what refers in overrides to the version of the command under its older name, at any depth,
+    // referring to it under the name it was renamed to: npm resolves "$@micronaut/cli" to the version the project
+    // depends on under that name, and with none it cannot apply the override. And an override of the command itself,
+    // a key of the overrides object under the older name, is renamed with the dependency, so that what it says of the
+    // command and of what the command depends on still applies; one the overrides have under both names stays as it
+    // is. A key below another package's stays: it is of what that package depends on. What such a renamed override
+    // gives the command itself, as its value or as the "." of its object, with a version range or without, is the
+    // version the project depended on, which npm requires an override of a direct dependency to be: a version written
+    // out is replaced by the reference to the dependency, which then follows its new version, as it is in an override
+    // the project has of the command under the name it depends on it by. An override whose key selects versions the
+    // version given is not in is of what other packages depend on, and what it gives stays. Without renaming, where
+    // the project depended on the command by the name it has now, nothing is renamed and only that is aligned.
+    private static String withRenamedReferences(String text, String version, boolean renaming) {
+        int[] span = objectOfKey(text, "overrides");
+        if (span.length == 0) {
+            return text;
+        }
+        OverridesRewrite rewrite = new OverridesRewrite(version, renaming,
+            !overridesTheCommand(text.substring(span[0], span[1]), decoded(CLI_KEY)));
+        StringBuilder out = new StringBuilder(text.substring(0, span[0]));
+        int at = span[0];
+        while (at < span[1]) {
+            char c = text.charAt(at);
+            int end = c == '"' ? stringEnd(text, at) : -1;
+            if (end < 0 || end >= span[1]) {
+                rewrite.punctuation(c);
+                out.append(c);
+                at++;
+            } else {
+                int next = skipWhitespace(text, end + 1);
+                boolean value = next >= text.length() || text.charAt(next) != ':';
+                out.append(rewrite.token(text.substring(at, end + 1), value));
+                at = end + 1;
+            }
+        }
+        return out.append(text.substring(span[1])).toString();
+    }
+
+    // Whether a key of overrides is one of the package named, with or without the versions it selects
+    private static boolean overrideKeyOf(String key, String name) {
+        return key != null && (key.equals(name) || key.startsWith(name + "@"));
+    }
+
+    // Whether what follows the name of a package in a key of overrides selects the version given: nothing, or "@"
+    // and a range it is in: "@*" selects a prerelease too, and another range, "@x" among them, one only where it
+    // names a prerelease of its version, as npm reads it. A range npm does not read, or a version that is none, is taken to select it, as
+    // npm then requires the override to agree with the dependency.
+    private static boolean selects(String selector, String version) {
+        if (selector.isEmpty()) {
+            return true;
+        }
+        String range = selector.substring(1).strip();
+        if (range.isEmpty() || range.equals("*")) {
+            // any version, a prerelease too, as npm reads a key that ends with "@": it reads "x" as another range
+            return true;
+        }
+        return NpmRange.parse(range).flatMap(versions -> versions.includes(version)).orElse(true);
+    }
+
+    // Whether an overrides object has a key of its own for the package named, with or without a version; an object
+    // that cannot be read is taken to have one, so that nothing of it is renamed
+    private static boolean overridesTheCommand(String overrides, String name) {
+        try {
+            return !(Json.parse(overrides) instanceof Map<?, ?> keys)
+                || keys.keySet().stream().anyMatch(key -> key instanceof String selector && (selector.equals(name) || selector.startsWith(name + "@")));
+        } catch (IllegalArgumentException _) {
+            return true;
+        }
+    }
+
+    // What a string of JSON, quotes included, holds once its escapes are read; null where it is no string
+    private static String decoded(String token) {
+        try {
+            return Json.parse(token) instanceof String string ? string : null;
+        } catch (IllegalArgumentException _) {
+            return null;
         }
     }
 
@@ -1177,6 +1309,55 @@ final class CreateCommand {
                 throw new IllegalArgumentException("No name for the project");
             }
             return new Request(name, parent, List.copyOf(features), list, help);
+        }
+    }
+
+    // Where a walk through the overrides object of withRenamedReferences is, and what it writes for each string of it
+    private static final class OverridesRewrite {
+        private final String version;
+        private final boolean renaming;
+        private final boolean renameKeys;
+        private final String legacyName = decoded(LEGACY_CLI_KEY);
+        private final String name = decoded(CLI_KEY);
+        private int depth;
+        // where the value that follows is what a renamed override gives the command itself
+        private boolean ofTheCommand;
+        // the depth of the object of a renamed override of the command, or 0 outside of one
+        private int commandObject;
+
+        OverridesRewrite(String version, boolean renaming, boolean renameKeys) {
+            this.version = version;
+            this.renaming = renaming;
+            this.renameKeys = renameKeys;
+        }
+
+        // A character outside of a string: what follows a key of the command is its value no longer once anything
+        // else comes, and an object that follows it is the command's own
+        void punctuation(char c) {
+            depth += depthChange(c);
+            if (ofTheCommand && c == '{') {
+                commandObject = depth;
+                ofTheCommand = false;
+            } else if (ofTheCommand && !Character.isWhitespace(c) && c != ':') {
+                ofTheCommand = false;
+            }
+            if (depth < commandObject) {
+                commandObject = 0;
+            }
+        }
+
+        // What to write for a string, quotes included, a value or a key
+        String token(String token, boolean value) {
+            String decoded = decoded(token);
+            if (!value && renaming && renameKeys && depth == 1 && overrideKeyOf(decoded, legacyName)) {
+                ofTheCommand = selects(decoded.substring(legacyName.length()), version);
+                return Json.write(name + decoded.substring(legacyName.length())).strip();
+            }
+            boolean reference = value && (renaming && LEGACY_CLI_REFERENCE.equals(decoded)
+                || ofTheCommand && decoded != null && !decoded.startsWith("$"));
+            ofTheCommand = !value && (depth == 1 && overrideKeyOf(decoded, name) && selects(decoded.substring(name.length()), version)
+                || commandObject > 0 && depth == commandObject && ".".equals(decoded));
+            return reference ? CLI_REFERENCE : token;
         }
     }
 }

@@ -1,9 +1,0 @@
-{
-  "name": "@micronaut/cli-linux-arm64",
-  "version": "0.0.2-spike",
-  "description": "The micronaut command for Linux on arm64 (spike)",
-  "license": "Apache-2.0",
-  "os": ["linux"],
-  "cpu": ["arm64"],
-  "files": ["bin", "lib"]
-}
