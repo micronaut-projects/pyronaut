@@ -26,6 +26,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -48,11 +50,11 @@ public final class FatJarPackager {
     static final String ARCHIVE_ROOT = "PYRONAUT-INF/";
     static final String CLASSPATH_INDEX = ARCHIVE_ROOT + "classpath.idx";
     static final String APPLICATION_CLASS_INDEX = "META-INF/pyronaut/application-classes.idx";
+    static final String MICRONAUT_SERVICES = "META-INF/micronaut/";
     private static final String APP_CLASSES_ROOT = ARCHIVE_ROOT + "app/classes/";
     private static final String RESOURCE_ROOT = ARCHIVE_ROOT + "app/resources/";
     private static final String LIB_ROOT = ARCHIVE_ROOT + "lib/";
     private static final String LAUNCHER_PACKAGE = "io/micronaut/pyronaut/jarbuild/launcher/";
-    static final String MICRONAUT_SERVICES = "META-INF/micronaut/";
     private static final long REPRODUCIBLE_TIMESTAMP = 0L;
 
     /**
@@ -138,6 +140,9 @@ public final class FatJarPackager {
                 writeMicronautServiceIndex(zip, written, roots);
                 archiveEntries = written.size();
             }
+            // a temporary file is readable by its owner alone: the jar has what any file written there has, as the
+            // umask of the build gives it
+            permissionsOfANewFile(temporary);
             move(temporary, output);
         } finally {
             Files.deleteIfExists(temporary);
@@ -479,6 +484,29 @@ public final class FatJarPackager {
         ZipEntry entry = new ZipEntry(name);
         entry.setTime(REPRODUCIBLE_TIMESTAMP);
         return entry;
+    }
+
+    /**
+     * Gives a file the permissions that a file created in its directory gets, which the umask of the process decides.
+     *
+     * @param file the file
+     * @throws IOException if the permissions cannot be read or set
+     */
+    static void permissionsOfANewFile(Path file) throws IOException {
+        PosixFileAttributeView posix = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+        if (posix == null) {
+            return;
+        }
+        // a name of its own, as another build may be probing beside it, and not the file's name lengthened, which a
+        // name as long as a file system allows would take over its limit; created as any file is, not as a
+        // temporary file, which Files.createTempFile makes readable by its owner alone whatever the umask
+        Path probe = file.resolveSibling("." + UUID.randomUUID() + ".mode");
+        Files.createFile(probe);
+        try {
+            posix.setPermissions(Files.getPosixFilePermissions(probe));
+        } finally {
+            Files.deleteIfExists(probe);
+        }
     }
 
     private static void move(Path source, Path target) throws IOException {
