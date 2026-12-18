@@ -423,6 +423,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mainSourceCount = ProcessorSourceCache.countSources(resolvedMainPythonSrc, ".py")
                             + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
                     }
+                    clearStaticCompilationReportsWithoutSources(resolvedCacheDir, "main", mainSourceCount);
                     if (!noCache
                         && ProcessorSourceCache.cacheHit(
                             resolvedCacheDir,
@@ -448,6 +449,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             prepareGeneratedOutputDirectory(resolvedMainTargetDir);
                             deleteTree(mainIncrementalCache);
                         }
+                        Path mainReport = ProcessorOptions.staticCompilationReport(mainOptions);
+                        StaticCompilationReports.DecisionsState mainReportBefore = StaticCompilationReports.stateOf(mainReport);
                         compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
                             resolvedMainPythonSrc,
                             resolvedMainJavaSrc,
@@ -474,6 +477,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 incrementalCompilation || compilePythonBytecode ? resolvedMainTargetDir : null
                             );
                         }
+                        recordStaticCompilationReport(resolvedCacheDir, "main", mainSourceCount, mainReport, mainReportBefore,
+                            ProcessorSourceCache.MAIN_HASH_FILE);
                         progressReporter.finishPass("main", mainSourceCount);
                         StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
                         renderStaticCompilationReport(mainOptions, progressReporter, false);
@@ -538,6 +543,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                         deleteTree(testIncrementalCache);
                         syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
+                        StaticCompilationReports.clear(resolvedCacheDir, "test");
                         progressReporter.noSources("test");
                         testStatus = "no sources";
                     } else {
@@ -567,6 +573,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                                 deleteTree(testIncrementalCache);
                             }
+                            Path testReport = ProcessorOptions.staticCompilationReport(testOptions);
+                            StaticCompilationReports.DecisionsState testReportBefore = StaticCompilationReports.stateOf(testReport);
                             compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
                                 mergedTestPythonSrc,
                                 mergedTestJavaSrc,
@@ -594,6 +602,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 );
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
+                            recordStaticCompilationReport(resolvedCacheDir, "test", testSourceCount, testReport, testReportBefore,
+                                ProcessorSourceCache.TEST_HASH_FILE);
                             progressReporter.finishPass("test", testSourceCount);
                             StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
                             renderStaticCompilationReport(testOptions, progressReporter, false);
@@ -686,6 +696,43 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         }
         String name = fileName.toString();
         return name.startsWith(artifactId + "-") && name.endsWith(".jar");
+    }
+
+    /**
+     * Removes the static compilation reports the earlier compilations of a pass wrote when it has no sources now, so
+     * that they are not shown as the current ones.
+     *
+     * @param stateDirectory The directory of the processor's state
+     * @param pass           The pass, {@code main} or {@code test}
+     * @param sourceCount    The number of sources of the pass
+     */
+    private static void clearStaticCompilationReportsWithoutSources(Path stateDirectory, String pass, long sourceCount) {
+        if (sourceCount == 0L) {
+            StaticCompilationReports.clear(stateDirectory, pass);
+        }
+    }
+
+    /**
+     * Records the static compilation report a compilation of a pass wrote. A pass without sources records none: the
+     * compiler writes no report then, and one in its directory is another's. When the record cannot be written, the
+     * pass's fingerprint is dropped, so that the next run compiles again and records the report.
+     *
+     * @param stateDirectory  The directory of the processor's state
+     * @param pass            The pass, {@code main} or {@code test}
+     * @param sourceCount     The number of sources of the pass
+     * @param reportDirectory The report directory the pass's options name, or {@code null}
+     * @param before          The decisions in the directory before the compilation
+     * @param hashFile        The file of the pass's fingerprint
+     */
+    private static void recordStaticCompilationReport(Path stateDirectory,
+                                                      String pass,
+                                                      long sourceCount,
+                                                      Path reportDirectory,
+                                                      StaticCompilationReports.DecisionsState before,
+                                                      String hashFile) {
+        if (sourceCount > 0L && !StaticCompilationReports.recordWritten(stateDirectory, pass, reportDirectory, before)) {
+            ProcessorSourceCache.invalidate(stateDirectory, hashFile);
+        }
     }
 
     /**
