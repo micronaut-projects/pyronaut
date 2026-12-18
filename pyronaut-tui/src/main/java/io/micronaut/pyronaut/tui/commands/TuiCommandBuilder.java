@@ -212,7 +212,17 @@ final class TuiCommandBuilder {
     static ControlPanelSettings controlPanelSettings(Path project,
                                                      PyprojectModelReader modelReader,
                                                      Consumer<String> logger) {
-        String environment = System.getenv(CONTROL_PANEL_ENABLED_ENV);
+        return controlPanelSettings(project, modelReader, logger, System.getenv(CONTROL_PANEL_ENABLED_ENV));
+    }
+
+    /**
+     * Whether the TUI's launches run the development Control Panel, with {@code environment} as the value of
+     * {@code PYRONAUT_CONTROL_PANEL_ENABLED}.
+     */
+    static ControlPanelSettings controlPanelSettings(Path project,
+                                                     PyprojectModelReader modelReader,
+                                                     Consumer<String> logger,
+                                                     String environment) {
         Boolean enabled = environment == null || environment.isBlank() ? null : Boolean.valueOf(environment.strip());
         String path = DEFAULT_CONTROL_PANEL_PATH;
         if (project != null && Files.isRegularFile(project.resolve("pyproject.toml"))) {

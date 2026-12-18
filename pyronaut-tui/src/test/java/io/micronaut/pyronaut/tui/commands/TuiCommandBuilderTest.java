@@ -238,7 +238,7 @@ class TuiCommandBuilderTest {
         PyprojectModelReader reader = new PyprojectModelReader();
         List<String> logged = new ArrayList<>();
 
-        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add));
+        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add, null));
 
         Path project = Files.createDirectories(tempDir.resolve("project"));
         Files.writeString(project.resolve("pyproject.toml"), """
@@ -247,7 +247,7 @@ class TuiCommandBuilderTest {
 
             [tool.pyronaut]
             """);
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, null).enabled());
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
@@ -256,7 +256,7 @@ class TuiCommandBuilderTest {
             [tool.pyronaut.control-panel]
             enabled = false
             """);
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, null).enabled());
 
         Files.writeString(project.resolve("pyproject.toml"), """
             [project]
@@ -267,12 +267,46 @@ class TuiCommandBuilderTest {
             path = "/panel"
             """);
         assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/panel"),
-            TuiCommandBuilder.controlPanelSettings(project, reader, logged::add));
+            TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, null));
         assertTrue(logged.isEmpty(), logged::toString);
 
         Files.writeString(project.resolve("pyproject.toml"), "[project\nname = ");
-        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add).enabled());
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, null).enabled());
         assertTrue(logged.getFirst().startsWith("[control-panel] failed reading configuration: "), logged::toString);
+    }
+
+    @Test
+    void theEnvironmentTurnsTheControlPanelOnOrOffWhateverTheProjectSays() throws IOException {
+        PyprojectModelReader reader = new PyprojectModelReader();
+        List<String> logged = new ArrayList<>();
+
+        assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/control-panel"),
+            TuiCommandBuilder.controlPanelSettings(null, reader, logged::add, "true"));
+        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add, "false"));
+        // a blank value is no value
+        assertEquals(TuiCommandBuilder.ControlPanelSettings.disabled(), TuiCommandBuilder.controlPanelSettings(null, reader, logged::add, " "));
+
+        Path project = Files.createDirectories(tempDir.resolve("environment"));
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "panel"
+
+            [tool.pyronaut.control-panel]
+            enabled = false
+            path = "/panel"
+            """);
+        assertEquals(new TuiCommandBuilder.ControlPanelSettings(true, "/panel"),
+            TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, " true "));
+
+        Files.writeString(project.resolve("pyproject.toml"), """
+            [project]
+            name = "panel"
+
+            [tool.pyronaut.control-panel]
+            enabled = true
+            """);
+        assertFalse(TuiCommandBuilder.controlPanelSettings(project, reader, logged::add, "false").enabled());
+        assertTrue(logged.isEmpty(), logged::toString);
     }
 
     @Test
