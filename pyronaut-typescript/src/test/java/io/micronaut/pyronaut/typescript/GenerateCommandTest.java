@@ -18,7 +18,10 @@ package io.micronaut.pyronaut.typescript;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -210,6 +213,37 @@ class GenerateCommandTest {
 
         assertEquals(2, GenerateCommand.run(concat(List.of("resource"), project)));
         assertEquals(8, GenerateCommand.run(List.of("bean", "orders", "--project-dir", directory.resolve("none").toString())));
+    }
+
+    @Test
+    void aProjectCreatedWithNoTestsIsToldHowToAddThemWhereATestIsWritten(@TempDir Path directory) throws IOException {
+        Path minimal = directory.resolve("minimal");
+        CreateCommand.createOfflineStarter(minimal, CreateCommand.Request.parse(List.of("minimal", "--minimal")));
+        Path tested = directory.resolve("tested");
+        CreateCommand.createOfflineStarter(tested, CreateCommand.Request.parse(List.of("tested")));
+        Path unlisted = directory.resolve("unlisted");
+        CreateCommand.createOfflineStarter(unlisted, CreateCommand.Request.parse(List.of("unlisted", "--minimal")));
+        Files.delete(unlisted.resolve(AddCommand.FEATURES_FILE));
+        String note = "note: the project was created with no tests: `micronaut add tests`";
+
+        assertTrue(generated(List.of("controller", "orders", "--dry-run", "--project-dir", minimal.toString())).contains(note));
+        // a client has no test written for it
+        assertFalse(generated(List.of("client", "orders", "--dry-run", "--project-dir", minimal.toString())).contains(note));
+        assertFalse(generated(List.of("controller", "orders", "--dry-run", "--project-dir", tested.toString())).contains(note));
+        assertFalse(generated(List.of("controller", "orders", "--dry-run", "--project-dir", unlisted.toString())).contains(note));
+    }
+
+    // What the command says, where it ends well
+    private static String generated(List<String> args) throws IOException {
+        PrintStream original = System.out;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+        try {
+            assertEquals(0, GenerateCommand.run(args));
+        } finally {
+            System.setOut(original);
+        }
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     private static List<String> concat(List<String> first, List<String> second) {
