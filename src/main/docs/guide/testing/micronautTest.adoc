@@ -67,7 +67,7 @@ def test_repository(my_context):
 
 def test_environment(my_context):
     env = my_context["io.micronaut.context.env.Environment"]
-    assert "test" in env.getActiveNames()
+    assert "test" in env.active_names
 
 
 def test_environment_by_java_type(my_context):
@@ -81,7 +81,7 @@ You can also delegate directly to the underlying Micronaut context:
 [source,python]
 ----
 def test_context_running(my_context):
-    assert my_context.isRunning()
+    assert my_context.running
 ----
 
 == Embedded server
@@ -92,7 +92,7 @@ When `start_application=True`, an `EmbeddedServer` is available from the context
 ----
 def test_server_port(my_context):
     server = my_context["io.micronaut.runtime.server.EmbeddedServer"]
-    assert server.getPort() > 0
+    assert server.port > 0
 ----
 
 For HTTP tests, bind `requests` to the context so relative URLs target the embedded server:

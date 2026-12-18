@@ -292,6 +292,20 @@ final class PyronautDevMainTest {
     }
 
     @Test
+    void pytestArgumentsAfterTheSeparatorKeepAProjectTestRun() {
+        List<String> calls = new ArrayList<>();
+        PyronautDevMain.DelegateInvoker invoker = (command, args) -> {
+            calls.add(command.name() + " " + String.join(" ", args));
+            return 0;
+        };
+
+        assertEquals(0, PyronautDevMain.execute(new String[]{"test", "--", "-k", "create_book"}, invoker));
+        assertEquals(0, PyronautDevMain.execute(new String[]{"test", "--tests", "*books*", "--", "-x"}, invoker));
+
+        assertEquals(List.of("TEST -- -k create_book", "TEST --tests *books* -- -x"), calls);
+    }
+
+    @Test
     void directTestWithoutApplicationSourcesReturnsUsageError() {
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
         PrintStream originalErr = System.err;
@@ -896,7 +910,7 @@ final class PyronautDevMainTest {
     }
 
     @Test
-    void directPythonTestsConvertPythonObjectsToTheirGeneratedTypes(@TempDir Path tempDir) throws IOException {
+    void directPythonTestsSelectTheGeneratedModuleWhenItsNameMatchesAClass(@TempDir Path tempDir) throws IOException {
         Path source = tempDir.resolve("app.py");
         Path test = tempDir.resolve("test_app.py");
         Files.writeString(source, """
@@ -915,10 +929,15 @@ final class PyronautDevMainTest {
             from jakarta.inject import Inject
             from micronaut.context import ApplicationContext
             from micronaut.core.reflect import ClassUtils
-            from micronaut.test.extensions.junit5.annotation import MicronautTest
+            from micronaut.test.extensions.junit5.annotation import (
+                MicronautTest,
+            )
             from app import Item
 
             MicronautTest()
+
+            class TestApp:
+                pass
 
             context: Annotated[ApplicationContext, Inject]
 
@@ -937,6 +956,7 @@ final class PyronautDevMainTest {
             );
             String testOutput = output.toString(StandardCharsets.UTF_8);
             assertEquals(0, exit, testOutput);
+            assertTrue(testOutput.contains("TestAppModule."), testOutput);
             assertTrue(testOutput.contains("1 test passed in"), testOutput);
         } finally {
             System.setOut(previousOut);

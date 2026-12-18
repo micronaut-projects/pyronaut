@@ -29,6 +29,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InstallScopeTest {
 
+    @Test
+    void theThinServerIsUsedFromTheVersionThatPublishesIt() {
+        String thin = "io.micronaut.testresources:micronaut-test-resources-server-thin";
+        String fat = "io.micronaut.testresources:micronaut-test-resources-server";
+        for (String version : new String[] {"4.2.0", "4.3.1", "4.10.0", "5.0.0-M1", "4.2", "5", "", " ", "latest"}) {
+            assertEquals(thin, InstallScope.testResourcesServerModule(version), version);
+        }
+        assertEquals(thin, InstallScope.testResourcesServerModule(null));
+        for (String version : new String[] {"2.9.0", "4.1.0", "4.1.0-RC1", "4.0.0-M1", "3", "4"}) {
+            assertEquals(fat, InstallScope.testResourcesServerModule(version), version);
+        }
+        assertTrue(InstallScope.testResourcesServerDefaults("4.1.0").contains(fat));
+        assertFalse(InstallScope.testResourcesServerDefaults("4.1.0").contains(thin));
+        assertEquals(InstallScope.TEST_RESOURCES_SERVER.defaultDependencies(), InstallScope.testResourcesServerDefaults("4.3.1"));
+    }
+
     @TempDir
     Path tempDir;
 
@@ -39,7 +55,7 @@ class InstallScopeTest {
                 "io.micronaut:micronaut-http-server",
                 "io.micronaut.testresources:micronaut-test-resources-core",
                 "io.micronaut.testresources:micronaut-test-resources-control-panel",
-                "io.micronaut.testresources:micronaut-test-resources-server",
+                "io.micronaut.testresources:micronaut-test-resources-server-thin",
                 "io.micronaut.serde:micronaut-serde-jackson",
                 "ch.qos.logback:logback-classic",
                 "org.slf4j:jul-to-slf4j",

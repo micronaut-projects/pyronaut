@@ -75,8 +75,9 @@ class DevReloadFilesTest {
                 return null;
             }
         };
+        Path classes = pyronautDir.resolve("classes");
         Map<SourceKind, SourceCompiler> compilers = DevReloadFiles.forgettingProcessorState(
-            Map.of(SourceKind.PYTHON, compiler, SourceKind.JAVA, compiler), pyronautDir, "main");
+            Map.of(SourceKind.PYTHON, compiler, SourceKind.JAVA, compiler), pyronautDir, Set.of(classes), "main");
         // one compiler for both languages stays one compiler
         assertSame(compilers.get(SourceKind.PYTHON), compilers.get(SourceKind.JAVA));
 
@@ -84,7 +85,8 @@ class DevReloadFilesTest {
             // pyronaut process ran between two compilations of the runtime and recorded its fingerprint
             Files.createDirectories(incremental);
             Files.writeString(fingerprint, "revision A");
-            compilers.get(SourceKind.PYTHON).compile(null);
+            compilers.get(SourceKind.PYTHON).compile(new CompilationRequest(SourceKind.PYTHON, List.of(), Set.of(), Set.of(),
+                true, List.of(), List.of(), classes, pyronautDir.resolve("generated"), List.of()));
             assertFalse(Files.exists(fingerprint));
             assertFalse(Files.exists(incremental));
         }

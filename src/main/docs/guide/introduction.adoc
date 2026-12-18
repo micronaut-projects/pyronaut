@@ -15,7 +15,7 @@ A Pyronaut application can start from a single file. Create `app.py`:
 from pyronaut import http
 
 
-@http.Get("/")
+@http.get("/")
 def index() -> dict[str, str]:
     return {"Hello": "World"}
 ----
@@ -98,13 +98,14 @@ checked when the source is processed, before the server starts.
 |Add-on packages such as Marshmallow or WTForms
 |Pydantic models
 |Dataclasses with constraints in `Annotated`, such as `Annotated[str, NotBlank]`. Invalid input returns
-`400 Bad Request`.
+`422 Unprocessable Entity` with the invalid fields.
 
 |Database access
 |Add-on packages such as SQLAlchemy
 |Add-on packages such as SQLAlchemy or SQLModel
-|Micronaut Data repositories or JDBC from Python, or pure-Python database libraries. Connection pools and transactions
-come from configuration.
+|Micronaut Data repositories or JDBC from Python. Connection pools and transactions come from configuration.
+SQLAlchemy failed to import with GraalPy 25.4.4 and has not been retested with 25.6; see
+<<pythonCompatibility,What Works Inside an Application>>.
 
 |Testing
 |pytest with the Flask test client

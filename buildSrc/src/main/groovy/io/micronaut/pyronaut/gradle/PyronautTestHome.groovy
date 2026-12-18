@@ -1,7 +1,9 @@
 package io.micronaut.pyronaut.gradle
 
 import org.gradle.api.Project
+import org.gradle.api.Task
 import org.gradle.api.logging.Logger
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Internal
 import org.gradle.process.CommandLineArgumentProvider
 
@@ -58,6 +60,31 @@ final class PyronautTestHome {
      */
     static File mavenRepository(Project project) {
         new File(directory(project), ".m2/repository")
+    }
+
+    /**
+     * Makes a task that runs against the test home out of date when another test home is selected or the settings
+     * that Pyronaut and Maven read in it change. It tracks the {@value #PROPERTY} property as given rather than the
+     * directory's absolute path, which would put this checkout into the task's build cache key.
+     *
+     * @param task a task that runs tests or Pyronaut tools against the test home
+     */
+    static void trackAsInputs(Task task) {
+        Project project = task.project
+        File home = directory(project)
+        task.inputs.property("pyronautTestHome", project.providers.gradleProperty(PROPERTY).orElse(""))
+        // Which of these exist selects the settings layout Pyronaut reads
+        task.inputs.property("pyronautTestHomeLayout", project.providers.provider {
+            [".pyronaut", ".config/pyronaut"].findAll { new File(home, it).isDirectory() }.join(",")
+        })
+        [
+            pyronautTestHomeSettings   : ".pyronaut/settings.toml",
+            pyronautTestHomeXdgSettings: ".config/pyronaut/settings.toml",
+            pyronautTestHomeMavenSettings: ".m2/settings.xml"
+        ].each { name, path ->
+            task.inputs.files(new File(home, path)).withPropertyName(name)
+                .withPathSensitivity(PathSensitivity.NONE).optional()
+        }
     }
 
     /**

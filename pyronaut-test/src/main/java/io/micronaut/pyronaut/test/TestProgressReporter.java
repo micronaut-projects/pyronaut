@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.test;
 import io.micronaut.pyronaut.config.terminal.Glyphs;
 import io.micronaut.pyronaut.config.terminal.LiveRegion;
 import io.micronaut.pyronaut.config.terminal.Terminal;
+import io.micronaut.test.pytest.PythonAssertionError;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -311,44 +312,83 @@ public final class TestProgressReporter implements TestExecutionListener, AutoCl
     }
 
     static List<String> failureLines(Throwable throwable) {
-        List<String> lines = new ArrayList<>();
+        List<String> messageLines = new ArrayList<>();
+        boolean python = isPythonFailure(throwable);
+        addMessageLines(messageLines, throwable, python);
+        List<String> frameLines = new ArrayList<>();
+        if (throwable instanceof PythonAssertionError pythonFailure) {
+            addPythonFrameLines(frameLines, pythonFailure.pythonFrames());
+        }
+        if (!python) {
+            addJavaFrameLines(frameLines, throwable.getStackTrace());
+        }
+        // A long message, or the server-side exceptions attached to it, never hides where the test failed
+        int messageBudget = MAX_FAILURE_LINES - frameLines.size();
+        List<String> lines = new ArrayList<>(MAX_FAILURE_LINES + 1);
+        if (messageLines.size() > messageBudget) {
+            lines.addAll(messageLines.subList(0, messageBudget));
+            lines.add("  ... (" + (messageLines.size() - messageBudget) + " more lines in the report)");
+        } else {
+            lines.addAll(messageLines);
+        }
+        lines.addAll(frameLines);
+        return lines;
+    }
+
+    private static boolean isPythonFailure(Throwable throwable) {
+        String type = throwable.getClass().getName();
+        return type.contains("Python") || type.contains("pytest");
+    }
+
+    private static void addMessageLines(List<String> lines, Throwable throwable, boolean python) {
         String message = throwable.getMessage();
         if (message == null || message.isBlank()) {
             lines.add(throwable.toString());
+        } else if (!python && !message.startsWith(throwable.getClass().getSimpleName())) {
+            lines.add(throwable.getClass().getSimpleName() + ": " + message.lines().findFirst().orElse(""));
+            message.lines().skip(1).forEach(lines::add);
         } else {
-            boolean python = throwable.getClass().getName().contains("Python") || throwable.getClass().getName().contains("pytest");
-            if (!python && !message.startsWith(throwable.getClass().getSimpleName())) {
-                lines.add(throwable.getClass().getSimpleName() + ": " + message.lines().findFirst().orElse(""));
-                message.lines().skip(1).forEach(lines::add);
-            } else {
-                message.lines().forEach(lines::add);
-            }
+            message.lines().forEach(lines::add);
         }
-        // Frames from the JUnit platform, the JDK and the test tooling say
-        // nothing about the failure; keep the first frames inside the project.
+    }
+
+    /**
+     * Where the Python code failed, innermost first: the path and the line of the failing statement.
+     */
+    private static void addPythonFrameLines(List<String> lines, List<PythonAssertionError.PythonFrame> pythonFrames) {
+        for (int i = pythonFrames.size() - 1, shown = 0; i >= 0; i--, shown++) {
+            if (shown == MAX_STACK_FRAMES) {
+                lines.add("  ...");
+                return;
+            }
+            lines.add("  at " + pythonFrames.get(i).location());
+        }
+    }
+
+    /**
+     * Frames from the JUnit platform, the JDK and the test tooling say nothing about the failure: keep the first
+     * frames inside the project.
+     */
+    private static void addJavaFrameLines(List<String> lines, StackTraceElement[] stackTrace) {
         int frames = 0;
-        boolean pythonFailure = throwable.getClass().getName().contains("Python") || throwable.getClass().getName().contains("pytest");
-        for (StackTraceElement element : pythonFailure ? new StackTraceElement[0] : throwable.getStackTrace()) {
-            String className = element.getClassName();
-            if (className.startsWith("org.junit.") || className.startsWith("java.") || className.startsWith("jdk.")
-                || className.startsWith("com.gradle.") || className.startsWith("org.gradle.") || className.startsWith("worker.")
-                || className.startsWith("io.micronaut.test.pytest.") || className.startsWith("io.micronaut.pyronaut.test.")
-                || className.startsWith("com.oracle.") || className.startsWith("org.graalvm.")) {
+        for (StackTraceElement element : stackTrace) {
+            if (isToolingFrame(element.getClassName())) {
                 continue;
             }
             if (frames == MAX_STACK_FRAMES) {
                 lines.add("  ...");
-                break;
+                return;
             }
             lines.add("  at " + element);
             frames++;
         }
-        if (lines.size() > MAX_FAILURE_LINES) {
-            List<String> trimmed = new ArrayList<>(lines.subList(0, MAX_FAILURE_LINES));
-            trimmed.add("  ... (" + (lines.size() - MAX_FAILURE_LINES) + " more lines in the report)");
-            return trimmed;
-        }
-        return lines;
+    }
+
+    private static boolean isToolingFrame(String className) {
+        return className.startsWith("org.junit.") || className.startsWith("java.") || className.startsWith("jdk.")
+            || className.startsWith("com.gradle.") || className.startsWith("org.gradle.") || className.startsWith("worker.")
+            || className.startsWith("io.micronaut.test.pytest.") || className.startsWith("io.micronaut.pyronaut.test.")
+            || className.startsWith("com.oracle.") || className.startsWith("org.graalvm.");
     }
 
     /**
@@ -381,7 +421,6 @@ public final class TestProgressReporter implements TestExecutionListener, AutoCl
     private Glyphs glyphs() {
         return region.glyphs();
     }
-
 
     private List<String> frameLines(LiveRegion region, int spinnerFrame, int width) {
         List<String> lines = new ArrayList<>();

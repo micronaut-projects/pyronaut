@@ -29,6 +29,32 @@ cd hello-pyronaut
 ----
 
 Add `--features data-jdbc,mysql` to the `pyronaut create` command when you need those Micronaut features.
+With `data-jdbc` or `data-r2dbc` and no migration feature such as `flyway`, the generated `config/application.toml`
+sets `schema-generate = 'CREATE_DROP'`, which drops and recreates the tables each time the application starts. When no
+database driver feature is selected, it also points the default datasource at an in-memory H2 database. A driver
+feature such as `mysql` selects that database instead, and its server comes from test resources unless you configure
+one. `CREATE_DROP` suits tests, but the development data is lost whenever `pyronaut dev` restarts the application. To
+keep it, make two changes before you store data you need: set `schema-generate = 'CREATE'`, which only creates missing
+tables, and use a database that outlives the application, such as a file-backed H2 database or a MySQL server of your
+own:
+
+[source,toml]
+----
+[datasources.default]
+url = 'jdbc:h2:file:./devDb;LOCK_TIMEOUT=10000'
+schema-generate = 'CREATE'
+----
+
+With `data-r2dbc`, change the R2DBC datasource instead:
+
+[source,toml]
+----
+[r2dbc.datasources.default]
+url = 'r2dbc:h2:file:///./devDb'
+schema-generate = 'CREATE'
+----
+
+`CREATE` alone keeps nothing while the database itself is in memory.
 The generated project includes `src/main.py` for logging setup, `tests/test_application.py` as a starter test, and
 `config/application.toml` for application settings. The following steps add an HTTP route, configure its port, and
 replace the starter test. <<completeProjectTree,A complete project>> shows the full file tree of a project like this
@@ -65,7 +91,7 @@ library guidance.
 == Step 4: Add an HTTP route
 
 An HTTP route maps an HTTP method and path to a Python function. This example declares a module-level route function; it
-does not define a controller class annotated with `@http.Controller`.
+does not define a controller class annotated with `@http.controller`.
 
 `src/main.py` configures logging. Leave it in place and create `src/hello_pyronaut/controllers.py` with:
 
@@ -74,14 +100,14 @@ does not define a controller class annotated with `@http.Controller`.
 from pyronaut import http
 
 
-@http.Get(value="/", produces=http.TEXT_PLAIN)
+@http.get(value="/", produces=http.TEXT_PLAIN)
 def index() -> str:
     return "Hello from Pyronaut"
 ----
 
-The `@http.Get` decorator maps `GET /` to the `index` function. `pyronaut.http` is one of the Pyronaut facades, which
+The `@http.get` decorator maps `GET /` to the `index` function. `pyronaut.http` is one of the Pyronaut facades, which
 gather Micronaut's annotations and types into a few Python modules; see <<facades,Pyronaut Facades>>. Group routes in a
-`@http.Controller` class when they share a prefix or need injected services. See <<httpApis,Building HTTP APIs>> for more options.
+`@http.controller` class when they share a prefix or need injected services. See <<httpApis,Building HTTP APIs>> for more options.
 
 == Step 5: Add application configuration
 

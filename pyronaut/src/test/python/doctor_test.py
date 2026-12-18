@@ -1,13 +1,17 @@
 import importlib.util
+import http.server
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
+import venv as venv_module
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -38,9 +42,28 @@ def _result(check_id, status, detail="detail", fix=None):
 
 def _write_executable(path: Path, content: str = "#!/bin/sh\nexit 0\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt" and path.suffix == ".bat" and content.startswith("#!/bin/sh"):
+        content = "@echo off\r\nexit /b 0\r\n"
     path.write_text(content, encoding="utf-8")
-    path.chmod(0o755)
+    if os.name != "nt":
+        path.chmod(0o755)
     return path
+
+
+def _write_venv_python(project: Path) -> Path:
+    if os.name == "nt":
+        return _write_executable(project / ".venv" / "Scripts" / "python.bat")
+    return _write_executable(project / ".venv" / "bin" / "python")
+
+
+def _write_graalpy(home: Path) -> Path:
+    executable = home / ("graalpy.exe" if os.name == "nt" else "graalpy")
+    return _write_executable(executable)
+
+
+def _layout_paths(*paths):
+    """Paths as ExternalProjectLayout writes them: escaped for java.util.Properties, joined by the path separator."""
+    return os.pathsep.join(str(path).replace("\\", "\\\\").replace("=", "\\=") for path in paths)
 
 
 class DoctorModelTest(unittest.TestCase):
@@ -451,7 +474,8 @@ class DoctorChecksTest(unittest.TestCase):
 
     def _install_pyenv_graalpy(self, name="graalpy3.13-25.4.4", root=None):
         pyenv_root = root or (self.home / ".pyenv")
-        return _write_executable(pyenv_root / "versions" / name / "bin" / "graalpy")
+        executable = pyenv_root / "versions" / name / "bin" / ("graalpy.exe" if os.name == "nt" else "graalpy")
+        return _write_executable(executable)
 
     def test_graalpy_check_recognises_the_global_pyenv_version_file(self):
         # Issue #62: the global selection lives in ~/.pyenv/version when
@@ -494,6 +518,20 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("pyenv install graalpy3.13-25.4.4", result.fix)
         self.assertEqual(str(executable), result.data["executable"])
 
+    def test_graalpy_check_resolves_windows_pyenv_executable_from_pyenv_version(self):
+        pyenv_root = self.root / "pyenv-root"
+        version = "graalpy3.13-25.6.5"
+        executable = _write_executable(pyenv_root / "versions" / version / "bin" / "graalpy.exe")
+        with (
+            patch.dict(os.environ, {"PYENV_ROOT": str(pyenv_root), "PYENV_VERSION": version}),
+            patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.6.5)\n", "")),
+            patch.object(cli, "_read_version_properties", return_value={"graalpy": "25.6.5"}),
+            patch.object(shutil, "which", return_value=None),
+        ):
+            result = cli._doctor_check_graalpy(None)
+        self.assertEqual(doctor.PASS, result.status, result.detail)
+        self.assertEqual(str(executable), result.data["executable"])
+
     def test_graalpy_check_reports_selected_but_uninstalled_pyenv_version(self):
         (self.home / ".pyenv").mkdir()
         (self.home / ".pyenv" / "version").write_text("graalpy3.13-25.4.4\n", encoding="utf-8")
@@ -507,7 +545,7 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("pyenv install", result.fix)
 
     def test_graalpy_check_falls_back_to_path_and_warns_when_absent(self):
-        on_path = _write_executable(self.root / "bin" / "graalpy")
+        on_path = _write_graalpy(self.root / "bin")
         with (
             patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)\n", "")),
             patch.object(cli, "_read_version_properties", return_value={"graalpy": "25.4.4.1.1", "graalpy.pyenv": "graalpy3.13-25.4.4"}),
@@ -535,7 +573,7 @@ class DoctorChecksTest(unittest.TestCase):
 
     def test_graalpy_check_inspects_the_project_virtualenv(self):
         project = self.root / "app"
-        venv_python = _write_executable(project / ".venv" / "bin" / "python")
+        venv_python = _write_venv_python(project)
         (project / ".venv" / "pyvenv.cfg").write_text("home = /opt/graalpy/bin\nversion = 3.13.14\n", encoding="utf-8")
         with (
             patch.object(cli, "_doctor_capture", return_value=(0, "GraalPy 3.13.14 (Oracle GraalVM Native 25.4.4.1.1)\n", "")),
@@ -559,7 +597,18 @@ class DoctorChecksTest(unittest.TestCase):
         ):
             uv_cpython = cli._doctor_check_graalpy(project)
         self.assertEqual(doctor.FAIL, uv_cpython.status)
-        self.assertIn(f"uv venv --clear --python /opt/graalpy/bin/graalpy {project / '.venv'} && uv run pyronaut install", uv_cpython.fix)
+        self.assertIn(
+            shlex.join([
+                "uv",
+                "venv",
+                "--clear",
+                "--python",
+                str(Path("/opt/graalpy/bin/graalpy")),
+                str(project / ".venv"),
+            ])
+            + " && uv run pyronaut install",
+            uv_cpython.fix,
+        )
 
     def test_graalpy_check_warns_when_project_has_no_virtualenv_but_graalpy_exists(self):
         project = self.root / "app"
@@ -640,12 +689,29 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("[native-images].version", broken.detail)
         self.assertIn("settings.toml", broken.fix)
 
-        with patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)), patch.object(
-            cli, "_native_image_platform", side_effect=RuntimeError("Native Pyronaut images are not available for platform 'win32'. Supported platforms are Linux and macOS.")
+        with (
+            patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)),
+            patch.object(cli, "_native_image_platform", return_value=("windows", "amd64")),
+            patch.object(cli, "_setup_is_required", return_value=False),
+        ):
+            windows = cli._doctor_check_native_launchers()
+        self.assertEqual(doctor.WARN, windows.status)
+        self.assertEqual("windows-amd64", windows.data["platform"])
+
+        with (
+            patch.object(cli, "_native_image_configuration", return_value=("x", "1.2.3", None)),
+            patch.object(
+                cli,
+                "_native_image_platform",
+                side_effect=RuntimeError(
+                    "Native Pyronaut images are not available for platform 'freebsd'. "
+                    "Supported platforms are Linux, macOS, and Windows x86_64."
+                ),
+            ),
         ):
             unsupported = cli._doctor_check_native_launchers()
         self.assertEqual(doctor.FAIL, unsupported.status)
-        self.assertIn("Use macOS or Linux", unsupported.fix)
+        self.assertIn("Windows x86_64", unsupported.fix)
 
     # -- project checks ------------------------------------------------------
 
@@ -714,7 +780,7 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertIn("no project virtualenv", no_venv.detail)
         self.assertEqual("Run pyronaut install to create .venv with GraalPy and install pytest", no_venv.fix)
 
-        venv_python = _write_executable(project / ".venv" / "bin" / "python")
+        venv_python = _write_venv_python(project)
         probes = []
 
         def capture(command_line, timeout=None):
@@ -776,6 +842,7 @@ class DoctorChecksTest(unittest.TestCase):
             maven = cli._doctor_check_proxy()
         self.assertEqual("https://proxy.example.com:7443 from ~/.m2/settings.xml, bypass localhost|127.*", maven.detail)
 
+    @unittest.skipIf(os.name == "nt", "Windows environment variables are case-insensitive")
     def test_proxy_check_flags_conflicts_incomplete_tables_and_malformed_urls(self):
         os.environ["HTTPS_PROXY"] = "http://proxy.example.com:3128"
         os.environ["https_proxy"] = "http://old-proxy.example.com:3128"
@@ -851,6 +918,238 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual([["/usr/local/bin/docker", "version", "--format", "{{.Server.Version}}"]], probes)
         self.assertEqual("27.1.1", up.data["serverVersion"])
 
+    def test_test_resources_stop_early_when_docker_is_not_running(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with patch.dict(os.environ, clean_env, clear=True):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                problem = cli._test_resources_docker_problem()
+            self.assertEqual(
+                "Test resources need Docker to start their containers, but Docker is not running: daemon not reachable via "
+                "/usr/local/bin/docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
+                "Start Docker Desktop (macOS) or the docker service (Linux); set DOCKER_HOST if the runtime uses a custom socket, "
+                "or pass --disable-test-resources to run without test resources.",
+                problem,
+            )
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=(0, "27.1.1\n", "")):
+                self.assertIsNone(cli._test_resources_docker_problem())
+            # without the docker CLI another container runtime may serve Testcontainers
+            with patch.object(shutil, "which", return_value=None):
+                self.assertIsNone(cli._test_resources_docker_problem())
+        # a shared test-resources server needs no local Docker
+        with patch.dict(os.environ, {"MICRONAUT_TEST_RESOURCES_SERVER_URI": "http://localhost:9999"}):
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                self.assertIsNone(cli._test_resources_docker_problem())
+
+    def test_a_live_server_in_the_settings_file_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test")
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # no settings file: the session starts a server of its own, which needs Docker
+                self.assertIsNotNone(cli._test_resources_start_problem(session))
+                settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+                settings_file.parent.mkdir(parents=True)
+                settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+                # pyronaut dev left a server running: pyronaut test attaches to it, with Docker stopped since
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # the server named there is gone: the session would start its own
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
+    def test_the_owner_exiting_after_the_preflight_still_stops_the_session_before_it_starts_a_server(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            settings_file = project_dir / ".micronaut" / "test-resources" / "test-resources.properties"
+            settings_file.parent.mkdir(parents=True)
+            settings_file.write_text("server.uri=http\\://127.0.0.1\\:61234\nserver.access.token=running\n", encoding="utf-8")
+            session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+            started = []
+            with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                # the preflight sees the server pyronaut dev left running
+                with patch.object(cli, "_test_resources_server_available", return_value=True):
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                # pyronaut dev exits before the session starts: it would start a server of its own, with Docker down
+                with patch.object(cli, "_test_resources_server_available", return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, "Test resources need Docker"):
+                        session.ensure_started(runner=lambda command, env: started.append(command) or 0, resolver=lambda name: None)
+            self.assertEqual([], started)
+
+    def test_a_live_shared_server_needs_no_local_docker(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_TEST_RESOURCES_SERVER_URI"}
+        down = (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True):
+            home = Path(temp_dir) / "home"
+            project_dir = Path(temp_dir) / "demo"
+            project_dir.mkdir()
+            (project_dir / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\n\n[tool.pyronaut.test-resources]\nenabled = true\n'
+                'shared-server = true\nshared-server-namespace = "team"\n',
+                encoding="utf-8",
+            )
+            with patch("pathlib.Path.home", return_value=home):
+                session = cli._OwnedTestResourcesSession(project_dir=project_dir, owner_command="pyronaut test", quiet=True)
+                shared_settings = home / ".micronaut" / "test-resources-team" / "test-resources.properties"
+                with patch.object(shutil, "which", return_value="/usr/local/bin/docker"), patch.object(cli, "_doctor_capture", return_value=down):
+                    # no shared server yet: the launcher would start one, which needs Docker
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    shared_settings.parent.mkdir(parents=True)
+
+                    def serve(status, content_type, body):
+                        """A local HTTP server answering every GET as given; returns its port."""
+                        tokens = []
+
+                        class Handler(http.server.BaseHTTPRequestHandler):
+                            def do_GET(self):
+                                tokens.append(self.headers.get("Access-Token"))
+                                payload = body.encode("utf-8")
+                                self.send_response(status)
+                                self.send_header("Content-Type", content_type)
+                                self.send_header("Content-Length", str(len(payload)))
+                                self.end_headers()
+                                self.wfile.write(payload)
+
+                            def log_message(self, *args):
+                                pass
+
+                        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                        threading.Thread(target=server.serve_forever, daemon=True).start()
+                        self.addCleanup(server.server_close)
+                        self.addCleanup(server.shutdown)
+                        shared_settings.write_text(
+                            f"server.uri=http\\://127.0.0.1\\:{server.server_address[1]}\nserver.access.token=shared\n",
+                            encoding="utf-8",
+                        )
+                        return tokens
+
+                    # stale shared settings whose port another service took since: the port accepts connections,
+                    # but the launcher rejects that service and starts a server, which needs Docker
+                    serve(200, "text/html", "<html>another service</html>")
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    serve(404, "application/json", "{}")
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+                    # a server that stops partway through its answer: a failed probe, so the Docker check applies
+                    class Truncating(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", "100")
+                            self.end_headers()
+                            self.wfile.write(b'["datasources')
+                            self.wfile.flush()
+                            self.close_connection = True
+
+                        def log_message(self, *args):
+                            pass
+
+                    truncating = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Truncating)
+                    threading.Thread(target=truncating.serve_forever, daemon=True).start()
+                    self.addCleanup(truncating.server_close)
+                    self.addCleanup(truncating.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{truncating.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertIsNotNone(cli._test_resources_start_problem(session))
+
+                    # a redirect is not followed: the access token never reaches the address it names
+                    elsewhere = serve(200, "application/json", '["datasources.default.url"]')
+                    elsewhere_port = int(shared_settings.read_text(encoding="utf-8").split("\\:")[-1].split()[0])
+
+                    class Redirecting(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            self.send_response(307)
+                            self.send_header("Location", f"http://127.0.0.1:{elsewhere_port}/requirements/entries")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+
+                        def log_message(self, *args):
+                            pass
+
+                    redirecting = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+                    threading.Thread(target=redirecting.serve_forever, daemon=True).start()
+                    self.addCleanup(redirecting.server_close)
+                    self.addCleanup(redirecting.shutdown)
+                    shared_settings.write_text(
+                        f"server.uri=http\\://127.0.0.1\\:{redirecting.server_address[1]}\nserver.access.token=shared\n",
+                        encoding="utf-8",
+                    )
+                    self.assertFalse(session.attaches_to_running_server())
+                    self.assertEqual([], elsewhere)
+
+                    # a test-resources server the launcher reuses, asked with the settings' access token
+                    tokens = serve(200, "application/json", '["datasources.default.url"]')
+                    self.assertTrue(session.attaches_to_running_server())
+                    self.assertIsNone(cli._test_resources_start_problem(session))
+                    self.assertIn("shared", tokens)
+
+    def test_the_direct_source_tui_honours_the_test_resources_opt_out_with_docker_down(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
+            os.environ, {"PYRONAUT_TEST_RESOURCES_DISABLED": "true"}
+        ), patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "ensure_started", side_effect=AssertionError("session started")):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # no pyproject.toml, but the opt-out holds: no session, so no Docker check stops the TUI
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
+
+    def test_the_direct_source_tui_starts_without_docker_when_the_script_may_need_no_container(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYRONAUT_TEST_RESOURCES_DISABLED"}
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, clean_env, clear=True), \
+                patch.object(cli, "_test_resources_docker_problem", return_value="Test resources need Docker"), \
+                patch.object(cli, "_resolve_required_tui_executable", return_value="/tmp/pyronaut-tui"), \
+                patch.object(cli, "_build_java_home_env", return_value={}), \
+                patch.object(cli._OwnedTestResourcesSession, "_delegate_test_resources_server", return_value=cli.SUCCESS) as server, \
+                patch.object(cli._OwnedTestResourcesSession, "_report_started_server"), \
+                patch.object(cli._OwnedTestResourcesSession, "_register_shutdown"):
+            project_dir = Path(temp_dir) / "scripts"
+            project_dir.mkdir()
+            (project_dir / "main.py").write_text("print(42)\n", encoding="utf-8")
+            launched = []
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                code = cli._run_tamboui_tui(  # noqa: SLF001
+                    project_dir=project_dir,
+                    initial_mode="dev",
+                    report_dir=project_dir / "reports",
+                    trace_delegation=False,
+                    runner=lambda command_line, env: launched.append(command_line) or 0,
+                    resolver=lambda name: f"/tmp/{name}",
+                    direct_dev_executable="/tmp/pyronaut-dev",
+                    direct_args=["main.py"],
+                )
+            # only the launcher knows whether main.py needs a container, so Docker being down does not stop the TUI
+            self.assertNotEqual(cli.PRECONDITION_FAILED, code)
+            self.assertNotIn("Docker", stderr.getvalue())
+            self.assertEqual(["start", "stop"], [call.args[0][0] for call in server.call_args_list])
+            self.assertTrue(any(command and command[0] == "/tmp/pyronaut-tui" for command in launched), launched)
+
     # -- probes --------------------------------------------------------------
 
     def test_doctor_capture_never_raises(self):
@@ -898,16 +1197,25 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         ``site-packages`` exactly like a project ``.venv``.
         """
         venv = self.project / ".venv"
-        bin_dir = venv / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        link = bin_dir / "python"
-        if not link.exists():
-            link.symlink_to(python or sys.executable)
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        if os.name == "nt":
+            venv_module.EnvBuilder(with_pip=False).create(venv)
+            scripts = venv / "Scripts"
+            link = scripts / "python.exe"
+            self.site_packages = venv / "Lib" / "site-packages"
+        else:
+            bin_dir = venv / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            link = bin_dir / "python"
+            if not link.exists():
+                try:
+                    link.symlink_to(python or sys.executable)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"symlink creation is unavailable: {exc}")
+            self.site_packages = venv / "lib" / f"python{version}" / "site-packages"
         (venv / "pyvenv.cfg").write_text(
             f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\nversion = {version}.0\n", encoding="utf-8"
         )
-        self.site_packages = venv / "lib" / f"python{version}" / "site-packages"
         self.site_packages.mkdir(parents=True, exist_ok=True)
         return link
 
@@ -1034,7 +1342,7 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertEqual(doctor.FAIL, missing.status)
         self.assertIn("is not an executable file", missing.detail)
 
-        cpython = _write_executable(self.root / "cpython" / "bin" / "python")
+        cpython = _write_venv_python(self.root / "cpython")
         os.environ["PYRONAUT_PYTHON_EXECUTABLE"] = str(cpython)
         not_graalpy = cli._doctor_check_interpreter(None)
         self.assertEqual(doctor.WARN, not_graalpy.status)
@@ -1042,11 +1350,11 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         os.environ.pop("PYRONAUT_PYTHON_EXECUTABLE")
 
         graalpy_home = self.root / "graalpy-25.4" / "bin"
-        _write_executable(graalpy_home / "graalpy")
-        _write_executable(self.project / ".venv" / "bin" / "python")
+        graalpy = _write_graalpy(graalpy_home)
+        _write_venv_python(self.project)
         (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {graalpy_home}\n", encoding="utf-8")
         os.environ["VIRTUAL_ENV"] = str(self.root / "other-venv")
-        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy_home / "graalpy", "PATH")):
+        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy, "PATH")):
             other = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.WARN, other.status)
         self.assertIn("is not the project .venv", other.detail)
@@ -1055,20 +1363,20 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
 
     def test_interpreter_check_compares_venv_base_with_selected_graalpy(self):
         graalpy_home = self.root / "graalpy-25.4" / "bin"
-        _write_executable(graalpy_home / "graalpy")
-        _write_executable(self.project / ".venv" / "bin" / "python")
+        graalpy = _write_graalpy(graalpy_home)
+        _write_venv_python(self.project)
         (self.project / ".venv" / "pyvenv.cfg").write_text(f"home = {graalpy_home}\n", encoding="utf-8")
-        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy_home / "graalpy", "PATH")):
+        with patch.object(cli, "_find_global_graalpy", return_value=(graalpy, "PATH")):
             matching = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.PASS, matching.status, matching.detail)
         self.assertIn("matches the selected GraalPy", matching.detail)
 
         newer_home = self.root / "graalpy-26.0" / "bin"
-        _write_executable(newer_home / "graalpy")
-        with patch.object(cli, "_find_global_graalpy", return_value=(newer_home / "graalpy", "pyenv version graalpy3.14-26.0 selected by PYENV_VERSION")):
+        newer = _write_graalpy(newer_home)
+        with patch.object(cli, "_find_global_graalpy", return_value=(newer, "pyenv version graalpy3.14-26.0 selected by PYENV_VERSION")):
             switched = cli._doctor_check_interpreter(self.project)
         self.assertEqual(doctor.WARN, switched.status)
-        self.assertIn(f"created from {graalpy_home} but the selected GraalPy is {newer_home / 'graalpy'}", switched.detail)
+        self.assertIn(f"created from {graalpy_home} but the selected GraalPy is {newer}", switched.detail)
         self.assertIn("Recreate .venv", switched.fix)
 
         shutil.rmtree(graalpy_home.parent)
@@ -1186,6 +1494,8 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertIn("not-installed-xyz (nix: ImportError: cannot import name 'x')", broken.detail)
 
         probe["not-installed-xyz"]["errors"] = {}
+        self._write_config("[graalpy.context]\nallow-native-access = true\n")
+        config = cli._doctor_runtime_config(self.project)
         with patch.object(cli, "_doctor_probe_packages", return_value=({"packages": probe}, "")):
             native = cli._doctor_check_packages(self.project, config)
         self.assertEqual(doctor.WARN, native.status)
@@ -1197,6 +1507,304 @@ class DoctorRuntimeChecksTest(unittest.TestCase):
         self.assertEqual(doctor.FAIL, crashed.status)
         self.assertIn("package probe failed", crashed.detail)
         self.assertIn("Segmentation fault", crashed.detail)
+
+    def test_packages_check_warns_when_native_extensions_meet_disabled_native_access(self):
+        self._fake_venv()
+        probe = {
+            "requests": {"installed": True, "version": "2.32.3", "modules": ["requests"], "native": False, "errors": {}},
+            "attrs": {"installed": True, "version": "25.1.0", "modules": ["attr"], "native": True, "errors": {}},
+            "not-installed-xyz": {"installed": True, "version": "1", "modules": ["nix"], "native": False, "errors": {}},
+        }
+        config_file = self.project / "config" / "application.toml"
+
+        def check():
+            with patch.object(cli, "_doctor_probe_packages", return_value=({"packages": probe}, "")):
+                return cli._doctor_check_packages(self.project, cli._doctor_runtime_config(self.project))
+
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GRAALPY_CONTEXT_")}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self._write_config("[micronaut.python.pool]\nenabled = false\n")
+            blocked = check()
+            self.assertEqual(doctor.WARN, blocked.status)
+            self.assertIn(f"attrs contain native extensions, but {config_file} does not set graalpy.context.allow-native-access = true", blocked.detail)
+            self.assertIn("Cannot run any C extensions because native access is not allowed", blocked.detail)
+            self.assertTrue(blocked.fix.startswith(f"Add to {config_file}:\n[graalpy.context]\nallow-native-access = true\n"), blocked.fix)
+            self.assertIn("https://pyronaut.io/docs/#packagesWithCExtensions", blocked.fix)
+            self.assertEqual("disabled", blocked.data["nativeAccess"])
+
+            self._write_config("[graalpy.context]\nallow-all-access = true\n")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+            config_file.unlink()
+            properties = self.project / "config" / "application.properties"
+            properties.write_text("micronaut.application.name=demo\n", encoding="utf-8")
+            self.assertTrue(check().fix.startswith(f"Add to {properties}:\ngraalpy.context.allow-native-access=true\n"))
+            properties.write_text("graalpy.context.allow-native-access=true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+            properties.unlink()
+            yml = self.project / "config" / "application.yml"
+            yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+            unknown = check()
+            self.assertEqual("unknown", unknown.data["nativeAccess"])
+            self.assertIn("doctor cannot tell whether application.yml sets graalpy.context.allow-native-access = true", unknown.detail)
+            self.assertTrue(unknown.fix.startswith(f"Add to {yml}:\ngraalpy:\n  context:\n    allow-native-access: true\n"), unknown.fix)
+
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "true"}):
+                self.assertIn("which are experimental on GraalPy", check().detail)
+
+            # the environment variable overrides a file that enables native access, and the fix names it
+            yml.unlink()
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
+                overridden = check()
+            self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", overridden.detail)
+            self.assertTrue(overridden.fix.startswith("Set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true\n"), overridden.fix)
+            # a file that disables it explicitly is the one to change
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            explicit = check()
+            self.assertIn(f"but {config_file} sets graalpy.context.allow-native-access to false", explicit.detail)
+            self.assertTrue(explicit.fix.startswith(f"Change it in {config_file} to:\n[graalpy.context]\nallow-native-access = true\n"), explicit.fix)
+            # a malformed file of an active environment may set the flag, so doctor reports it and names no file to add to
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            prod = self.project / "config" / "application-prod.toml"
+            prod.write_text("[graalpy.context\n", encoding="utf-8")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                malformed = check()
+            self.assertEqual("unknown", malformed.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} does not parse", malformed.detail)
+            self.assertTrue(malformed.fix.startswith(f"Fix the syntax of {prod}\n"), malformed.fix)
+            self.assertNotIn("Add to", malformed.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} does not parse") for problem in runtime.problems), runtime.problems)
+            # a file that is not UTF-8, such as a Latin-1 comment, is reported the same way, with its encoding to fix
+            prod.write_bytes("# caf\u00e9\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                undecodable = check()
+            self.assertEqual("unknown", undecodable.data["nativeAccess"])
+            self.assertIn(f"doctor cannot tell whether native access is allowed because {prod} is not valid UTF-8", undecodable.detail)
+            self.assertTrue(undecodable.fix.startswith(f"Save {prod} as UTF-8\n"), undecodable.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod} is not valid UTF-8") for problem in runtime.problems), runtime.problems)
+            prod.unlink()
+            # a properties file is ISO-8859-1, as Micronaut reads it, so a Latin-1 comment is valid and its setting applies
+            prod_properties = self.project / "config" / "application-prod.properties"
+            prod_properties.write_bytes("# caf\u00e9\ngraalpy.context.allow-native-access=false\n".encode("latin-1"))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                latin1 = check()
+            self.assertEqual("disabled", latin1.data["nativeAccess"])
+            self.assertIn(f"but {prod_properties} sets graalpy.context.allow-native-access to false", latin1.detail)
+            self.assertFalse(any("does not parse" in problem for problem in runtime.problems), runtime.problems)
+            # Properties.load rejects a malformed \\u escape, so doctor reports the file instead of reading the setting
+            prod_properties.write_text("app.name=\\u12xz\ngraalpy.context.allow-native-access=true\n", encoding="iso-8859-1")
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                runtime = cli._doctor_runtime_config(self.project)
+                escape = check()
+            self.assertEqual("unknown", escape.data["nativeAccess"])
+            self.assertIn(f"because {prod_properties} does not parse: malformed \\uxxxx escape \\u12xz", escape.detail)
+            self.assertTrue(escape.fix.startswith(f"Fix the syntax of {prod_properties}\n"), escape.fix)
+            self.assertTrue(any(problem.startswith(f"application configuration does not parse: {prod_properties}") for problem in runtime.problems), runtime.problems)
+            prod_properties.unlink()
+            config_file.unlink()
+            yml.write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+
+            # a Gradle build may list a generated resource directory before src/main/resources:
+            # each file is the first of its name on the recorded roots, in classpath order
+            yml.unlink()
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            generated = self.project / "build" / "generated-resources"
+            main_resources = self.project / "src" / "main" / "resources"
+            generated.mkdir(parents=True)
+            main_resources.mkdir(parents=True)
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={_layout_paths(generated, main_resources)}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertIn(f"but {(main_resources / 'application.toml').resolve()} does not set", check().detail)
+            # Micronaut loads the first file of each format, so a properties file on another root still applies
+            (generated / "application.properties").write_text("graalpy.context.allow-native-access=true\n", encoding="utf-8")
+            self.assertIn("which are experimental on GraalPy", check().detail)
+
+    def _native_record(self, venv_dir, dist_info, files):
+        site = venv_dir / "lib" / "python3.13" / "site-packages" / dist_info
+        site.mkdir(parents=True)
+        (site / "RECORD").write_text("".join(f"{name},,\n" for name in files), encoding="utf-8")
+
+    def test_launch_warns_when_installed_c_extensions_cannot_load(self):
+        venv_dir = self.project / ".venv"
+        self._native_record(venv_dir, "numpy-2.2.0.dist-info", ["numpy/__init__.py", "numpy/_core/_multiarray_umath.graalpy254-darwin.so"])
+        self._native_record(venv_dir, "requests-2.32.3.dist-info", ["requests/__init__.py"])
+        self.assertEqual(["numpy"], cli._installed_native_distributions(venv_dir))
+
+        class Console:
+            def __init__(self):
+                self.lines = []
+
+            def warn(self, message):
+                self.lines.append(("warn", message))
+
+            def hint(self, message):
+                self.lines.append(("hint", message))
+
+        def launch_messages(command="run", args=()):
+            console = Console()
+            with patch.object(cli, "_progress_console", return_value=console):
+                cli._warn_native_extensions_without_native_access(self.project, command, args)
+            return console.lines
+
+        docs = "(see https://pyronaut.io/docs/#packagesWithCExtensions)"
+        # the CLI names a file by its relative Path, with the platform's separators
+        toml = Path("config", "application.toml")
+        ci_properties = Path("config", "application-ci.properties")
+        properties = Path("config", "application.properties")
+
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GRAALPY_CONTEXT_")}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self._write_config("[micronaut.application]\nname = 'demo'\n")
+            messages = launch_messages()
+            self.assertEqual(5, len(messages), messages)
+            self.assertEqual("warn", messages[0][0])
+            self.assertIn(f"numpy ships C extensions, but {toml} does not set graalpy.context.allow-native-access = true", messages[0][1])
+            self.assertIn("Cannot run any C extensions because native access is not allowed", messages[0][1])
+            # a TOML table header keeps its own line, so the snippet pastes as it reads
+            self.assertEqual(
+                [
+                    ("hint", f"fix: add to {toml}:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", "     (see https://pyronaut.io/docs/#packagesWithCExtensions)"),
+                ],
+                messages[1:],
+            )
+
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            self.assertEqual([], launch_messages())
+
+            # the environment variable overrides the file, as Micronaut orders them, and the fix names it
+            with patch.dict(os.environ, {"GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS": "false"}):
+                messages = launch_messages()
+                self.assertIn("but GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=false disables graalpy.context.allow-native-access", messages[0][1])
+                self.assertEqual(("hint", f"fix: set GRAALPY_CONTEXT_ALLOW_NATIVE_ACCESS=true {docs}"), messages[1])
+                # a system property of the launch overrides the variable
+                self.assertEqual([], launch_messages("test", ["-Dgraalpy.context.allow-native-access=true"]))
+
+            # a system property of the launch overrides a file that disables native access
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            self.assertEqual([], launch_messages("test", ["-t", "-Dgraalpy.context.allow-native-access=true"]))
+            self.assertEqual(
+                [
+                    ("hint", f"fix: set in {toml}:"),
+                    ("hint", "     [graalpy.context]"),
+                    ("hint", "     allow-native-access = true"),
+                    ("hint", f"     {docs}"),
+                ],
+                launch_messages()[1:],
+            )
+            self._write_config("[graalpy.context]\nallow-native-access = true\n")
+            messages = launch_messages("run", ["-Dgraalpy.context.allow-native-access=false"])
+            self.assertEqual(
+                ("hint", f"fix: pass -Dgraalpy.context.allow-native-access=true instead of -Dgraalpy.context.allow-native-access=false {docs}"),
+                messages[1],
+            )
+
+            # allow-all-access applies only where allow-native-access is set nowhere
+            self._write_config("[graalpy.context]\nallow-all-access = true\nallow-native-access = false\n")
+            self.assertEqual(5, len(launch_messages()))
+            self._write_config("[graalpy.context]\nallow-all-access = true\n")
+            self.assertEqual([], launch_messages())
+
+            # a file of an environment the launch activates, later environments first; a test runs in test first
+            self._write_config("[micronaut.application]\nname = 'demo'\n")
+            (self.project / "config" / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual(5, len(launch_messages()))
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual([], launch_messages("test", ["-Dmicronaut.environments=integration"]))
+            (self.project / "config" / "application-ci.properties").write_text("graalpy.context.allow-native-access=false\n", encoding="utf-8")
+            messages = launch_messages("test", ["-Dmicronaut.environments=ci"])
+            self.assertIn(f"but {ci_properties} disables graalpy.context.allow-native-access", messages[0][1])
+            self.assertEqual(
+                ("hint", f"fix: set graalpy.context.allow-native-access=true in {ci_properties} {docs}"),
+                messages[1],
+            )
+            self.assertEqual([], launch_messages("dev", ["-Dmicronaut.environments=ci,test"]))
+            (self.project / "config" / "application-test.toml").unlink()
+            (self.project / "config" / "application-ci.properties").unlink()
+
+            # the test resources are on the test classpath, after the application's
+            test_resources = cli._launch_resource_roots(self.project, "test")[-1]
+            self.assertNotEqual(self.project / "config", test_resources)
+            test_resources.mkdir(parents=True, exist_ok=True)
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(5, len(launch_messages("run")))
+            # the first file of a name on the classpath is the one Micronaut reads
+            (self.project / "config" / "application-test.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            self.assertEqual(5, len(launch_messages("test")))
+            (self.project / "config" / "application-test.toml").unlink()
+            (test_resources / "application-test.toml").unlink()
+
+            # a file the CLI cannot parse above the setting could change it, so nothing is predicted
+            self._write_config("[graalpy.context]\nallow-native-access = false\n")
+            (test_resources / "application-test.yml").write_text("graalpy:\n  context:\n    allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            self.assertEqual(5, len(launch_messages("run")))
+            (test_resources / "application-test.yml").unlink()
+
+            # the fix is given in the format of the file it names
+            (self.project / "config" / "application.toml").unlink()
+            (self.project / "config" / "application.properties").write_text("micronaut.application.name=demo\n", encoding="utf-8")
+            self.assertEqual(
+                ("hint", f"fix: add graalpy.context.allow-native-access=true to {properties} "
+                         "(see https://pyronaut.io/docs/#packagesWithCExtensions)"),
+                launch_messages()[1],
+            )
+            # read as java.util.Properties reads it, with any separator it accepts
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access: true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages())
+            (self.project / "config" / "application.properties").write_text("graalpy.context.allow-native-access false\n", encoding="utf-8")
+            self.assertEqual(2, len(launch_messages()))
+
+            # a Gradle build records its resource directories in the layout the launcher's classpath uses
+            (self.project / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+            main_resources = self.project / "gradle-main-resources"
+            test_resources = self.project / "gradle-test-resources"
+            main_resources.mkdir()
+            test_resources.mkdir()
+            layout = self.project / "build" / "pyronaut" / "project-layout.properties"
+            layout.parent.mkdir(parents=True)
+            layout.write_text(f"kind=gradle\nmainResources={_layout_paths(main_resources)}\ntestResources={_layout_paths(test_resources)}\n", encoding="utf-8")
+            (main_resources / "application.toml").write_text("[micronaut.application]\nname = 'demo'\n", encoding="utf-8")
+            (test_resources / "application-test.toml").write_text("[graalpy.context]\nallow-native-access = true\n", encoding="utf-8")
+            self.assertEqual([], launch_messages("test"))
+            messages = launch_messages("run")
+            self.assertIn(f"but {Path('gradle-main-resources', 'application.toml')} does not set graalpy.context.allow-native-access = true", messages[0][1])
+
+    def test_launch_environments_follow_the_command_property_and_variable(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "MICRONAUT_ENVIRONMENTS"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(("test",), cli._launch_environments("test", []))
+            self.assertEqual(("dev",), cli._launch_environments("dev", []))
+            self.assertEqual((), cli._launch_environments("run", []))
+            self.assertEqual(("test", "integration"), cli._launch_environments("test", ["-Dmicronaut.environments=integration"]))
+            self.assertEqual(("test", "ci"), cli._launch_environments("test", [], {"MICRONAUT_ENVIRONMENTS": "ci, test"}))
+            with patch.dict(os.environ, {"MICRONAUT_ENVIRONMENTS": "prod"}):
+                self.assertEqual(("prod",), cli._launch_environments("run", []))
+
+    def test_multi_line_fix_renders_each_line_as_a_hint(self):
+        hints = []
+
+        class Console:
+            def warn(self, message):
+                pass
+
+            def hint(self, message):
+                hints.append(message)
+
+        doctor.render_row(Console(), doctor.CheckResult("packages", "Python packages", doctor.WARN, "detail", "Add:\n[a]\nb = true"))
+        self.assertEqual(["fix: Add:", "     [a]", "     b = true"], hints)
 
     # -- GraalPy compatibility ------------------------------------------------
 
