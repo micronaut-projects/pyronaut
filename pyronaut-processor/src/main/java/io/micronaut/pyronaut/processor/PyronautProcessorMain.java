@@ -24,7 +24,6 @@ import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
-import io.micronaut.pyronaut.processor.report.StaticCompilationDecisions;
 import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import io.micronaut.python.compiler.PythonIncrementalMode;
 import picocli.CommandLine;
@@ -425,7 +424,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
                     }
                     if (mainSourceCount == 0L) {
-                        clearStaticCompilationReports(passReportDirectories(root, model, mainOptions, settings, false));
+                        StaticCompilationReports.clear(resolvedCacheDir, "main");
                     }
                     if (!noCache
                         && ProcessorSourceCache.cacheHit(
@@ -452,6 +451,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             prepareGeneratedOutputDirectory(resolvedMainTargetDir);
                             deleteTree(mainIncrementalCache);
                         }
+                        Path mainReport = ProcessorOptions.staticCompilationReport(mainOptions);
+                        StaticCompilationReports.DecisionsState mainReportBefore = StaticCompilationReports.stateOf(mainReport);
                         compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
                             resolvedMainPythonSrc,
                             resolvedMainJavaSrc,
@@ -477,6 +478,12 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 mainFingerprint,
                                 incrementalCompilation || compilePythonBytecode ? resolvedMainTargetDir : null
                             );
+                        }
+                        // without sources the compiler writes no report, and one in its directory is another's
+                        if (mainSourceCount > 0L
+                            && !StaticCompilationReports.recordWritten(resolvedCacheDir, "main", mainReport, mainReportBefore)) {
+                            // compile again next time, so that the report is recorded
+                            ProcessorSourceCache.invalidate(resolvedCacheDir, ProcessorSourceCache.MAIN_HASH_FILE);
                         }
                         progressReporter.finishPass("main", mainSourceCount);
                         StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
@@ -542,7 +549,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                         deleteTree(testIncrementalCache);
                         syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                        clearStaticCompilationReports(passReportDirectories(root, model, testOptions, settings, true));
+                        StaticCompilationReports.clear(resolvedCacheDir, "test");
                         progressReporter.noSources("test");
                         testStatus = "no sources";
                     } else {
@@ -572,6 +579,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                                 deleteTree(testIncrementalCache);
                             }
+                            Path testReport = ProcessorOptions.staticCompilationReport(testOptions);
+                            StaticCompilationReports.DecisionsState testReportBefore = StaticCompilationReports.stateOf(testReport);
                             compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
                                 mergedTestPythonSrc,
                                 mergedTestJavaSrc,
@@ -599,6 +608,10 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 );
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
+                            if (!StaticCompilationReports.recordWritten(resolvedCacheDir, "test", testReport, testReportBefore)) {
+                                // compile again next time, so that the report is recorded
+                                ProcessorSourceCache.invalidate(resolvedCacheDir, ProcessorSourceCache.TEST_HASH_FILE);
+                            }
                             progressReporter.finishPass("test", testSourceCount);
                             StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
                             renderStaticCompilationReport(testOptions, progressReporter, false);
@@ -717,65 +730,6 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         } catch (IOException e) {
             System.err.println("Unable to render the static compilation report in " + directory + ": " + e.getMessage());
             return null;
-        }
-    }
-
-    /**
-     * The directories the static compilation report of a pass is, or was, written to.
-     *
-     * @param root     The project root
-     * @param model    The project model, or {@code null}
-     * @param options  The options of the pass
-     * @param settings The settings of this run
-     * @param testPass Whether the test pass is meant
-     * @return The directory the options name; when they name none, as static compilation is off in this run but may
-     *     have been on in an earlier one, the pass's directory under the configured report, the directory the
-     *     application configuration names and the default its setting writes to otherwise
-     */
-    static List<Path> passReportDirectories(Path root,
-                                            PyprojectModel model,
-                                            List<String> options,
-                                            ProcessorOptions.ProcessorSettings settings,
-                                            boolean testPass) {
-        Path directory = ProcessorOptions.staticCompilationReport(options);
-        if (directory != null) {
-            return List.of(directory);
-        }
-        List<Path> directories = new ArrayList<>();
-        if (settings.staticCompilationReport() != null) {
-            directories.add(settings.staticCompilationReport().resolve(testPass ? "test" : "main"));
-        }
-        Path application = ProcessorOptions.applicationStaticCompilationReport(root, model);
-        if (application != null) {
-            directories.add(application);
-        }
-        directories.add(ProcessorOptions.staticCompilationReportDirectory(root, testPass));
-        return directories;
-    }
-
-    /**
-     * Removes the static compilation report of a pass that has no sources, so that the report of an earlier
-     * compilation is not shown as the current one. A file that cannot be removed is reported.
-     *
-     * @param directories The report directories of the pass
-     */
-    static void clearStaticCompilationReports(List<Path> directories) {
-        for (Path directory : directories) {
-            clearStaticCompilationReport(directory);
-        }
-    }
-
-    private static void clearStaticCompilationReport(Path directory) {
-        for (String file : List.of(
-            StaticCompilationDecisions.DECISIONS_FILE,
-            StaticCompilationSummary.SUMMARY_FILE,
-            StaticCompilationReportPage.PAGE_FILE)) {
-            Path stale = directory.resolve(file);
-            try {
-                Files.deleteIfExists(stale);
-            } catch (IOException e) {
-                System.err.println("Unable to remove the static compilation report " + stale + " of an earlier compilation: " + e.getMessage());
-            }
         }
     }
 

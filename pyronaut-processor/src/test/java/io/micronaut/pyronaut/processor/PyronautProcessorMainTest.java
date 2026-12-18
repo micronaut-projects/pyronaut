@@ -1,6 +1,5 @@
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.processor.report.StaticCompilationReportPage;
 import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.python.compiler.PythonIncrementalMode;
@@ -788,42 +787,6 @@ class PyronautProcessorMainTest {
         aPassWithoutSourcesClearsTheStaticCompilationReport("project-static-report-no-sources-off", true);
     }
 
-    @Test
-    void aPassWithoutSourcesClearsTheReportFolderOfTheApplicationConfigurationAfterStaticCompilationIsSwitchedOff() throws Exception {
-        Path project = tempDir.resolve("project-static-report-application-folder");
-        setupProjectWithSourcesAndCaches(project);
-        Files.delete(project.resolve("src/sample.py"));
-        Files.delete(project.resolve("tests/sample_test.py"));
-        // the resources directory of a Pyronaut project
-        Path resources = Files.createDirectories(project.resolve("config"));
-        Path report = project.resolve("custom-report").toAbsolutePath();
-        Files.writeString(resources.resolve("application.toml"), "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \""
-            + report.toString().replace('\\', '/') + "\"\n");
-        // what a run with static compilation switched on in the application configuration left there
-        Files.createDirectories(report);
-        Files.writeString(report.resolve("decisions.jsonl"), DECISIONS, StandardCharsets.UTF_8);
-        Files.writeString(report.resolve("summary.txt"), "1 compiled\n", StandardCharsets.UTF_8);
-        StaticCompilationReportPage.write(report);
-        Path unrelated = Files.writeString(report.resolve("notes.txt"), "kept\n", StandardCharsets.UTF_8);
-
-        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), request -> {
-            try {
-                Files.createDirectories(request.targetDir());
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-        });
-        command.projectDir = project;
-        command.progress = "off";
-        command.noCompileStatic = true;
-        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
-
-        for (String file : List.of("decisions.jsonl", "summary.txt", "index.html")) {
-            assertFalse(Files.exists(report.resolve(file)), file);
-        }
-        assertTrue(Files.exists(unrelated), "only the report's own files are removed");
-    }
-
     private void aPassWithoutSourcesClearsTheStaticCompilationReport(String name, boolean switchOff) throws Exception {
         Path project = tempDir.resolve(name);
         setupProjectWithSourcesAndCaches(project);
@@ -839,21 +802,131 @@ class PyronautProcessorMainTest {
             assertTrue(Files.isRegularFile(reports.resolve(pass).resolve("index.html")), pass);
         }
 
-        // static compilation switched on in the application configuration writes beside the pass directories, and
-        // switched off now no option names where
-        List<Path> applicationReports = switchOff ? List.of(
-            project.resolve("__pyronaut__/reports/static-compilation"),
-            project.resolve("__pyronaut__/reports/static-compilation-tests")) : List.of();
-        for (Path report : applicationReports) {
-            Files.createDirectories(report);
-            Files.writeString(report.resolve("decisions.jsonl"), DECISIONS, StandardCharsets.UTF_8);
-            StaticCompilationReportPage.write(report);
-        }
-
         // without sources the compiler writes no report, so the last one would be shown as this build's
         Files.delete(project.resolve("src/sample.py"));
         Files.delete(project.resolve("tests/sample_test.py"));
-        command = new PyronautProcessorMain(new PyprojectModelReader(), request -> {
+        command = noSourcesCommand(project);
+        command.noCompileStatic = switchOff;
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        for (String pass : List.of("main", "test")) {
+            for (String file : REPORT_FILES) {
+                assertFalse(Files.exists(reports.resolve(pass).resolve(file)), pass + "/" + file);
+            }
+        }
+        assertFalse(Files.exists(project.resolve("__pyronaut__").resolve(StaticCompilationReports.RECORD_FILE)));
+    }
+
+    @Test
+    void aPassWithoutSourcesClearsTheReportOfAFolderTheRunNoLongerNames() throws Exception {
+        Path project = tempDir.resolve("project-static-report-former-folder");
+        setupProjectWithSourcesAndCaches(project);
+        Path custom = project.resolve("custom").toAbsolutePath();
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), new DecisionsExecutor(DECISIONS));
+        command.projectDir = project;
+        command.progress = "off";
+        command.compileStatic = "all";
+        command.compileStaticReport = custom.toString();
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        Path unrelated = Files.writeString(custom.resolve("main/notes.txt"), "kept\n", StandardCharsets.UTF_8);
+        for (String pass : List.of("main", "test")) {
+            assertTrue(Files.isRegularFile(custom.resolve(pass).resolve("decisions.jsonl")), pass);
+        }
+
+        // the last source is gone and the next run switches static compilation off without naming the folder again
+        Files.delete(project.resolve("src/sample.py"));
+        Files.delete(project.resolve("tests/sample_test.py"));
+        command = noSourcesCommand(project);
+        command.noCompileStatic = true;
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+
+        for (String pass : List.of("main", "test")) {
+            for (String file : REPORT_FILES) {
+                assertFalse(Files.exists(custom.resolve(pass).resolve(file)), pass + "/" + file);
+            }
+        }
+        assertTrue(Files.exists(unrelated), "only the report's own files are removed");
+    }
+
+    @Test
+    void aPassWithoutSourcesKeepsReportFilesTheProcessorNeverWrote() throws Exception {
+        Path project = tempDir.resolve("project-static-report-never-written");
+        setupProjectWithSourcesAndCaches(project);
+        Files.delete(project.resolve("src/sample.py"));
+        Files.delete(project.resolve("tests/sample_test.py"));
+        // files of the report's names in the folders a report would go to, which no compilation of the project wrote
+        Path resources = Files.createDirectories(project.resolve("config"));
+        Path configured = project.resolve("custom-report").toAbsolutePath();
+        Files.writeString(resources.resolve("application.toml"), "[micronaut.python.compile]\n\"static.report\" = \""
+            + configured.toString().replace('\\', '/') + "\"\n");
+        List<Path> folders = List.of(
+            configured,
+            project.resolve("__pyronaut__/reports/static-compilation/main"),
+            project.resolve("__pyronaut__/reports/static-compilation/test"));
+        for (Path folder : folders) {
+            Files.createDirectories(folder);
+            for (String file : REPORT_FILES) {
+                Files.writeString(folder.resolve(file), "not Pyronaut's\n", StandardCharsets.UTF_8);
+            }
+        }
+
+        for (boolean switchOff : List.of(false, true)) {
+            PyronautProcessorMain command = noSourcesCommand(project);
+            command.noCompileStatic = switchOff;
+            assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        }
+
+        for (Path folder : folders) {
+            for (String file : REPORT_FILES) {
+                assertTrue(Files.exists(folder.resolve(file)), folder.resolve(file).toString());
+            }
+        }
+    }
+
+    @Test
+    void aPassWithoutSourcesKeepsTheReportAnotherPassWroteToTheSameFolder() throws Exception {
+        Path project = tempDir.resolve("project-static-report-shared-folder");
+        setupProjectWithSourcesAndCaches(project);
+        // the application configuration names one folder, so both passes write their report to it
+        Path resources = Files.createDirectories(project.resolve("config"));
+        Path shared = project.resolve("shared-report").toAbsolutePath();
+        Files.writeString(resources.resolve("application.toml"), "[micronaut.python.compile]\nstatic = \"all\"\n\"static.report\" = \""
+            + shared.toString().replace('\\', '/') + "\"\n");
+        // the compiler's options the processor discovered, which the application configuration may set
+        Files.writeString(project.resolve("__pyronaut__/annotation-processor-options.properties"),
+            "options=micronaut.python.compile.static,micronaut.python.compile.static.report\n", StandardCharsets.UTF_8);
+        DecisionsExecutor executor = new DecisionsExecutor(DECISIONS);
+
+        // main compiles, then test writes the folder over
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        assertEquals(List.of(shared, shared), executor.requests.stream()
+            .map(request -> ProcessorOptions.staticCompilationReport(request.options()).toAbsolutePath().normalize())
+            .toList());
+
+        // only test sources are left: the test pass's report is current, whatever the main pass finds
+        Files.delete(project.resolve("src/sample.py"));
+        command = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        command.projectDir = project;
+        command.progress = "off";
+        command.pass = "test";
+        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        // the main pass still compiles without sources, and again when the cache is bypassed
+        for (boolean noCache : List.of(false, true)) {
+            command = noSourcesCommand(project);
+            command.pass = "main";
+            command.noCache = noCache;
+            assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
+        }
+
+        for (String file : List.of("decisions.jsonl", "index.html")) {
+            assertTrue(Files.exists(shared.resolve(file)), file);
+        }
+    }
+
+    private static PyronautProcessorMain noSourcesCommand(Path project) {
+        PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), request -> {
             try {
                 Files.createDirectories(request.targetDir());
             } catch (IOException e) {
@@ -862,18 +935,7 @@ class PyronautProcessorMainTest {
         });
         command.projectDir = project;
         command.progress = "off";
-        command.noCompileStatic = switchOff;
-        assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
-        for (String pass : List.of("main", "test")) {
-            for (String file : List.of("decisions.jsonl", "summary.txt", "index.html")) {
-                assertFalse(Files.exists(reports.resolve(pass).resolve(file)), pass + "/" + file);
-            }
-        }
-        for (Path report : applicationReports) {
-            for (String file : List.of("decisions.jsonl", "index.html")) {
-                assertFalse(Files.exists(report.resolve(file)), report.resolve(file).toString());
-            }
-        }
+        return command;
     }
 
     @Test
@@ -1236,6 +1298,8 @@ class PyronautProcessorMainTest {
             }
         }
     }
+
+    private static final List<String> REPORT_FILES = List.of("decisions.jsonl", "summary.txt", "index.html");
 
     private static final String DECISIONS = """
         {"record":"plan","mode":"all","coverage":"full","written":"2026-09-28T09:15:30Z"}
