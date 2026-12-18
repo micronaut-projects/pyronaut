@@ -55,7 +55,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Set up GraalPy
         uses: ./.github/actions/setup-graalpy-pyenv
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder
