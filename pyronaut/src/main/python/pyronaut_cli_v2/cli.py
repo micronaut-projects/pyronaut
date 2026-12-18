@@ -7309,6 +7309,10 @@ def _snapshot_if_readable(
         return None
 
 
+# The configuration formats the validation of an application reads.
+_VALIDATION_CONFIG_SUFFIXES = (".toml", ".properties", ".yml", ".yaml", ".json")
+
+
 class _ProjectFiles:
     """The files that decide how the application runs, which a watch must be able to read before it acts on a change."""
 
@@ -7371,7 +7375,9 @@ class _ProjectFiles:
         return tuple(problems)
 
 
-    def _validation_configs(self, layout: _ProjectLayout) -> set[Path]:
+    def _validation_configs(self, layout: _ProjectLayout, suffixes: Sequence[str] = (".toml",)) -> set[Path]:
+        """The configuration files of the dev validation profile, in the formats given: TOML by default, the format
+        read to report a file that cannot be parsed."""
         if not self._validate_dev:
             return set()
         external = _is_external_build_project(self._project_dir)
@@ -7393,13 +7399,14 @@ class _ProjectFiles:
         else:
             roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs") or (*main_roots, "src/main/resources")
         profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
-        names = ("application.toml", *(f"application-{name}.toml" for name in profiles))
+        names = [f"{base}{suffix}" for base in ("application", *(f"application-{name}" for name in profiles)) for suffix in suffixes]
         return {_resolve_layout_dir(self._project_dir, root) / name for root in roots for name in names}
 
     def validation_snapshot(self, *, honor_restart_excludes: bool = False) -> tuple[tuple[str, int, int], ...]:
         if not self._validate_dev:
             return ()
-        paths = self._validation_configs(_read_pyproject_sources(self._project_dir))
+        # every format validation reads, so that fixing any of them brings the application back
+        paths = self._validation_configs(_read_pyproject_sources(self._project_dir), _VALIDATION_CONFIG_SUFFIXES)
         if _is_external_build_project(self._project_dir):
             paths.add(self._project_dir / "project.toml")
         excludes = _read_dev_restart_excludes(self._project_dir) if honor_restart_excludes else ()

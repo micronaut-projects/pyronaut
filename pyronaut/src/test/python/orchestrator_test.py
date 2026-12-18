@@ -8340,6 +8340,19 @@ additional-test-resources = ["test-fixtures"]
             self.assertEqual(1, len(session.started))
             self.assertNotEqual(recovery_before_edit, project_files.validation_snapshot())
 
+    def test_dev_watches_every_format_of_the_validation_profile(self):
+        for name in ("application.properties", "application-dev.yml", "application.yaml", "application-dev.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                project_files = cli._ProjectFiles(project.resolve(), validate_dev=True)
+                before = project_files.validation_snapshot()
+                config = project / "config" / name
+                config.parent.mkdir(exist_ok=True)
+                config.write_text("micronaut.application.name=fixed\n", encoding="utf-8")
+                self.assertNotEqual(before, project_files.validation_snapshot())
+                # only TOML is parsed to report a file that cannot be read
+                self.assertFalse(project_files.unreadable())
+
     def test_dev_no_validate_skips_the_validation_profile_on_restart(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._dev_project(temp_dir)
