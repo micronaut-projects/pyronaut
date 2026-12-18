@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;

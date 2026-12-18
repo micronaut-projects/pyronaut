@@ -44,7 +44,8 @@ class DevLaunchManifestTest {
     void theDevelopmentRuntimeReadsWhatWasWritten() throws IOException {
         Path state = project.resolve(".state/dev");
         Path sources = Files.createDirectories(project.resolve("src"));
-        Path resources = Files.createDirectories(project.resolve("resources"));
+        // a directory may have a comma in its name, which a value of the manifest is split at
+        Path resources = Files.createDirectories(project.resolve("resources, and more"));
         Path classes = project.resolve(".state/classes");
         Path library = Files.createFile(project.resolve("library.jar"));
         DevLaunchManifest described = DevLaunchManifest.in(state, project).set("main-class", "example.Main");
@@ -70,6 +71,7 @@ class DevLaunchManifestTest {
         assertEquals(List.of("--tsc", "/opt/a path, with a comma/tsc"), manifest.compileOptions(SourceKind.TYPESCRIPT));
         assertTrue(manifest.isCompiledAtStart(SourceKind.TYPESCRIPT));
         assertEquals(List.of(resources), manifest.resourceRoots().stream().map(root -> root.path()).toList());
+        assertEquals(List.of(classes, resources), manifest.reloadableRoots());
         // the generations are kept beside the manifest, and not below the build directory of a build tool
         assertEquals(state.toAbsolutePath().normalize().resolve("generations"), manifest.generations());
     }

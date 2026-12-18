@@ -17,6 +17,8 @@ package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout.ProjectKind;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 import io.micronaut.testresources.buildtools.MavenDependency;
 import io.micronaut.testresources.buildtools.TestResourcesClasspath;
 import io.micronaut.testresources.buildtools.VersionInfo;

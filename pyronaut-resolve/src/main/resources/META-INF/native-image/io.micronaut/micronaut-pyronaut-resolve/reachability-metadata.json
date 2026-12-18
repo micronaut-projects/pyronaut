@@ -4,35 +4,6 @@
       "type": "groovy.lang.Closure"
     },
     {
-      "type": "io.micronaut.pyronaut.install.PyronautInstallMain",
-      "fields": [
-        {
-          "name": "color"
-        },
-        {
-          "name": "dependencies"
-        },
-        {
-          "name": "offline"
-        },
-        {
-          "name": "progress"
-        },
-        {
-          "name": "projectDir"
-        },
-        {
-          "name": "localRepository"
-        },
-        {
-          "name": "refresh"
-        },
-        {
-          "name": "scope"
-        }
-      ]
-    },
-    {
       "type": "java.lang.Boolean",
       "jniAccessible": true,
       "methods": [
@@ -141,17 +112,6 @@
       "allPublicMethods": true
     },
     {
-      "type": "picocli.CommandLine$AutoHelpMixin",
-      "fields": [
-        {
-          "name": "helpRequested"
-        },
-        {
-          "name": "versionRequested"
-        }
-      ]
-    },
-    {
       "type": "sun.security.provider.MD5",
       "methods": [
         {
@@ -182,6 +142,15 @@
     },
     {
       "type": "sun.security.provider.SHA2$SHA256",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "sun.security.provider.SHA5$SHA512",
       "methods": [
         {
           "name": "<init>",

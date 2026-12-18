@@ -18,6 +18,10 @@ package io.micronaut.pyronaut.install;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 
@@ -29,7 +33,6 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
 import java.nio.file.Files;
@@ -49,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /** Materializes the non-installer launcher classpaths omitted from the SDK wheel. */
 final class ToolClasspathInstaller {
@@ -71,6 +75,10 @@ final class ToolClasspathInstaller {
 
     ToolClasspathInstaller() {
         this(new MavenClasspathResolver(), findPackagedTools(), findCacheBase());
+    }
+
+    ToolClasspathInstaller(MavenClasspathResolver resolver) {
+        this(resolver, findPackagedTools(), findCacheBase());
     }
 
     ToolClasspathInstaller(MavenClasspathResolver resolver, Path packagedTools, Path cacheBase) {
@@ -117,7 +125,7 @@ final class ToolClasspathInstaller {
                  FileLock ignored = channel.lock()) {
                 Path current = versionRoot.resolve("current");
                 if (!refresh && completeLayout(current, descriptors, sdkVersion, descriptorHash, localRepository)) {
-                    if (DependencyLock.current().requiresResolution() || MavenArtifactVerification.requiresResolution()) {
+                    if (resolver.lock().requiresResolution() || MavenArtifactVerification.requiresResolution()) {
                         // Recording or enforcing a dependency lock has to observe
                         // every artifact, also when the layout is already complete.
                         resolver.resolveToolArtifacts(model == null ? defaultModel() : model, mavenArtifacts(descriptors),
@@ -346,7 +354,7 @@ final class ToolClasspathInstaller {
                 verification.verifyArtifact(entry.artifact().setPath(artifact));
             }
             return matches;
-        } catch (IOException e) {
+        } catch (IOException _) {
             return false;
         }
     }
@@ -358,84 +366,103 @@ final class ToolClasspathInstaller {
     static void updateCurrentLink(Path versionRoot, Path layoutName, SymbolicLinkCreator symbolicLinkCreator) throws IOException {
         Path current = versionRoot.resolve("current");
         Path pending = versionRoot.resolve(".current-" + ProcessHandle.current().pid());
-        boolean directoryJunction = false;
         Files.deleteIfExists(pending);
         try {
             symbolicLinkCreator.create(pending, layoutName);
-        } catch (FileSystemException | UnsupportedOperationException e) {
-            if (!isWindows()) {
-                throw e;
-            }
             try {
-                createDirectoryJunction(pending, versionRoot.resolve(layoutName));
-                directoryJunction = true;
-            } catch (IOException junctionException) {
-                e.addSuppressed(junctionException);
-                throw e;
+                Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException _) {
+                Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | UnsupportedOperationException _) {
+            Files.deleteIfExists(pending);
+            Path target = versionRoot.resolve(layoutName);
+            if (!isWindows() || !tryCreateJunction(pending, target)) {
+                copyDirectory(target, pending);
+            }
+            replaceDirectory(pending, current);
+        }
+    }
+
+    private static boolean tryCreateJunction(Path link, Path target) {
+        // cmd.exe parses its command line again, so a junction is made only for paths it reads as they are written
+        if (!isPlainWindowsPath(link.toString()) || !isPlainWindowsPath(target.toString())) {
+            return false;
+        }
+        try {
+            // /d: no AutoRun command of the registry runs first, which could say something, change what is run, or fail
+            Process process = new ProcessBuilder(windowsCommandProcessor(), "/d", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true)
+                .start();
+            try (InputStream in = process.getInputStream()) {
+                in.readAllBytes();
+            }
+            return process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
+        } catch (IOException _) {
+            return false;
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    // A junction at a path to a directory, on Windows, or the reason there is none
+    static void createDirectoryJunction(Path junction, Path target) throws IOException {
+        if (!tryCreateJunction(junction.toAbsolutePath().normalize(), target.toAbsolutePath().normalize())) {
+            throw new IOException("Unable to create directory junction " + junction + " -> " + target);
+        }
+    }
+
+    static boolean isPlainWindowsPath(String path) {
+        if (path.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            boolean plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '\\' || c == '/' || c == ':' || c == '.' || c == '_' || c == '-' || c == ' ';
+            if (!plain) {
+                return false;
             }
         }
-        if (directoryJunction) {
-            moveDirectoryJunctionIntoPlace(versionRoot, pending, current);
+        return true;
+    }
+
+    static void replaceDirectory(Path source, Path destination) throws IOException {
+        if (!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+            moveAtomically(source, destination);
             return;
         }
+        Path backup = Files.createTempDirectory(destination.getParent(), ".current-old-");
+        Path movedOld = backup.resolve("old");
+        moveAtomically(destination, movedOld);
         try {
-            Files.move(pending, current, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(pending, current, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void moveDirectoryJunctionIntoPlace(Path versionRoot, Path pending, Path current) throws IOException {
-        Path previous = versionRoot.resolve(".current-old-" + ProcessHandle.current().pid());
-        Files.deleteIfExists(previous);
-        boolean movedCurrent = false;
-        if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-            Files.move(current, previous);
-            movedCurrent = true;
-        }
-        try {
-            moveAtomically(pending, current);
-        } catch (IOException e) {
-            if (movedCurrent) {
-                try {
-                    Files.move(previous, current);
-                } catch (IOException restoreException) {
-                    e.addSuppressed(restoreException);
-                }
+            moveAtomically(source, destination);
+        } catch (IOException | RuntimeException e) {
+            // the previous layout is the only working one: put it back, and keep the backup if that fails too
+            try {
+                moveAtomically(movedOld, destination);
+            } catch (IOException | RuntimeException restoreFailure) {
+                e.addSuppressed(restoreFailure);
+                throw e;
             }
+            deleteDirectory(backup);
             throw e;
         }
-        if (movedCurrent) {
-            Files.deleteIfExists(previous);
-        }
+        deleteDirectory(backup);
     }
 
-    static void createDirectoryJunction(Path junction, Path target) throws IOException {
-        Path absoluteJunction = junction.toAbsolutePath().normalize();
-        Path absoluteTarget = target.toAbsolutePath().normalize();
-        Path parent = absoluteJunction.getParent();
-        if (parent == null || !parent.equals(absoluteTarget.getParent())) {
-            throw new IOException("Directory junction target must be a sibling of the junction: " + target);
+    /**
+     * @param path a directory
+     * @return whether it is a link or, on Windows, a junction, which Java reads as a directory: either leads elsewhere
+     * @throws IOException if where it leads cannot be read
+     */
+    static boolean isLinkOrJunction(Path path) throws IOException {
+        if (Files.isSymbolicLink(path)) {
+            return true;
         }
-        Process process = new ProcessBuilder(
-            "cmd.exe", "/d", "/c", "mklink", "/J",
-            absoluteJunction.getFileName().toString(), absoluteTarget.getFileName().toString()
-        ).directory(parent.toFile()).redirectErrorStream(true).start();
-        String output;
-        try (InputStream stream = process.getInputStream()) {
-            output = new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim();
-        }
-        int exitCode;
-        try {
-            exitCode = process.waitFor();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while creating directory junction " + junction, e);
-        }
-        if (exitCode != 0) {
-            throw new IOException("Unable to create directory junction " + junction + " -> " + target
-                + (output.isEmpty() ? "" : ": " + output));
-        }
+        Path parent = path.toAbsolutePath().getParent();
+        return parent != null && !path.toRealPath().equals(parent.toRealPath().resolve(path.getFileName()));
     }
 
     static boolean isWindows() {
@@ -608,10 +635,10 @@ final class ToolClasspathInstaller {
         Files.createDirectories(target.getParent());
         try {
             symbolicLinkCreator.create(target, source.toAbsolutePath().normalize());
-        } catch (UnsupportedOperationException | IOException e) {
+        } catch (UnsupportedOperationException | IOException _) {
             try {
                 hardLinkCreator.create(target, source);
-            } catch (UnsupportedOperationException | IOException ignored) {
+            } catch (UnsupportedOperationException | IOException _) {
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
             }
         }
@@ -620,13 +647,24 @@ final class ToolClasspathInstaller {
     private static void moveAtomically(Path source, Path target) throws IOException {
         try {
             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
+        } catch (AtomicMoveNotSupportedException _) {
             Files.move(source, target);
         }
     }
 
-    private static void deleteDirectory(Path directory) throws IOException {
+    // Deletes a directory and what is in it, and of a link or a junction in it only the link: on Windows `current` is a
+    // junction to a layout, which a walk would otherwise enter, deleting the layout it leads to
+    static void deleteDirectory(Path directory) throws IOException {
         Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                if (!dir.equals(directory) && isLinkOrJunction(dir)) {
+                    Files.delete(dir);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 Files.deleteIfExists(file);
@@ -684,7 +722,7 @@ final class ToolClasspathInstaller {
                 }
                 parent = parent.getParent();
             }
-        } catch (URISyntaxException | RuntimeException ignored) {
+        } catch (URISyntaxException | RuntimeException _) {
             // Development installDist layouts do not contain wheel descriptors.
         }
         return null;
@@ -718,6 +756,18 @@ final class ToolClasspathInstaller {
 
     private static String safePathSegment(String value) {
         return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    // The command processor of Windows where Windows installs it, before one that the PATH may name elsewhere
+    private static String windowsCommandProcessor() {
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot != null && !systemRoot.isBlank()) {
+            Path installed = Path.of(systemRoot, "System32", "cmd.exe");
+            if (Files.isExecutable(installed)) {
+                return installed.toString();
+            }
+        }
+        return "cmd.exe";
     }
 
     @FunctionalInterface

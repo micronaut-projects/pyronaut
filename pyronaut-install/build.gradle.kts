@@ -19,24 +19,19 @@ dependencies {
     implementation(mnSerde.micronaut.serde.jackson)
     implementation(mnPicocli.picocli)
 
-    implementation(libs.maven.resolver.api)
-    implementation(libs.maven.resolver.util)
-    implementation(libs.maven.resolver.impl)
-    implementation(libs.maven.resolver.connector.basic)
-    implementation(libs.maven.resolver.transport.file)
-    implementation(libs.maven.resolver.transport.jdk)
-    implementation(libs.maven.resolver.supplier.mvn3) {
-        exclude(group = "org.apache.maven.resolver", module = "maven-resolver-transport-apache")
-    }
     implementation(libs.micronaut.test.resources.build.tools)
     implementation(libs.micronaut.test.resources.core)
-    implementation(libs.micronaut.toml)
     implementation(libs.javaparser.core)
 
     implementation(project(":micronaut-pyronaut-logback"))
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)
+    testImplementation(libs.maven.resolver.supplier.mvn3) {
+        exclude(group = "org.apache.maven.resolver", module = "maven-resolver-transport-apache")
+    }
+    testImplementation(libs.maven.resolver.transport.file)
+    testImplementation(libs.networknt.json.schema.validator)
 }
 
 application {
