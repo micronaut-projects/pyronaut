@@ -268,6 +268,63 @@ class DockerPythonTest(unittest.TestCase):
         self.assertEqual("index=2\n", (app / "external-resources/2-shared-resources/resource-2.properties").read_text(encoding="utf-8"))
         # the sources are left as they were
         self.assertEqual(["resource-1.properties"], sorted(path.name for path in inside[1].iterdir()))
+        # and the image copies each root from where it was staged
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+        self.assertEqual([
+            "COPY app/src/main/resources/ /app/src/main/resources/",
+            "COPY app/custom-resources/ /app/custom-resources/",
+            "COPY app/external-resources/2-shared-resources/ /app/external-resources/2-shared-resources/",
+        ], copies)
+        dockerfile = self.context / "Dockerfile"
+        cli._write_bundled_application_dockerfile(
+            target=dockerfile, runtime_image="runtime", runner_name="run",
+            runtime_copies=[], resource_copies=copies,
+        )
+        for copy in copies:
+            self.assertIn(copy, dockerfile.read_text(encoding="utf-8"))
+
+    def test_resource_copies_of_paths_with_spaces_use_the_json_form(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["shared resources"]\n',
+            encoding="utf-8")
+        (self.project / "shared resources").mkdir()
+        (self.project / "shared resources/a.properties").write_text("a=1\n", encoding="utf-8")
+        cli._prepare_common_docker_app_context(self.project, self.context)
+
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+
+        self.assertEqual(['COPY ["app/shared resources/", "/app/shared resources/"]'], copies)
+        dockerfile = self.context / "Dockerfile"
+        cli._write_native_dockerfile(target=dockerfile, builder_image="builder", runtime_image="runtime",
+                                     project_name="demo", main_class="example.Main", include_python=False,
+                                     verbose=False, static_native=False, passthrough_args=[],
+                                     runtime_copies=[], resource_copies=copies)
+        self.assertIn('COPY ["app/shared resources/", "/workspace/app/shared resources/"]', dockerfile.read_text(encoding="utf-8"))
+
+    def test_common_context_stages_a_project_root_resource_root_as_the_application_directory(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = "."\n', encoding="utf-8")
+        (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertTrue((app / "application.toml").is_file())
+        self.assertFalse((app / "external-resources").exists())
+        # a copy of the whole application would replace the configuration filtered for a native build
+        self.assertEqual([], cli._additional_resource_docker_copy_lines(self.project, self.context))
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
+        shared = self.project / "shared-config"
+        shared.mkdir()
+        (shared / "application.toml").write_text("[app]\nname = 'demo'\n", encoding="utf-8")
+        (self.project / "config").symlink_to(shared, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertTrue((app / "config/application.toml").is_file())
+        self.assertFalse((app / "shared-config").exists())
+        self.assertEqual([], cli._additional_resource_docker_copy_lines(self.project, self.context))
 
     def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
         target = self.context / "Dockerfile"

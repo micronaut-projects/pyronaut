@@ -5300,13 +5300,28 @@ def _manifest_docker_copy_lines(context_dir: Path, *, destination_root: str = "/
     return lines
 
 
-def _additional_resource_docker_copy_lines(context_dir: Path, *, destination_root: str = "/app") -> list[str]:
-    layout = _read_pyproject_sources(context_dir / "app")
+def _additional_resource_docker_copy_lines(project_dir: Path, context_dir: Path, *, destination_root: str = "/app") -> list[str]:
+    """
+    A ``COPY`` for each resource root staged in the context besides ``config``,
+    which every image copies, and the project directory itself, whose copy
+    would replace the configuration filtered for a native build: read from the
+    project, since the context does not hold the layout an external build
+    generated.
+    """
+    layout = _read_pyproject_sources(project_dir)
+    staged_dirs = _staged_layout_dirs(project_dir, (layout.resources_dir, *layout.additional_resources_dirs))
     return [
-        f"COPY app/{resource_dir}/ {destination_root}/{resource_dir}/"
-        for resource_dir in layout.additional_resources_dirs
-        if (context_dir / "app" / resource_dir).is_dir()
+        _docker_copy_line(f"app/{staged}/", f"{destination_root}/{staged}/")
+        for staged in dict.fromkeys(staged for _, staged in staged_dirs)
+        if staged not in {"config", "."} and (context_dir / "app" / staged).is_dir()
     ]
+
+
+def _docker_copy_line(source: str, destination: str) -> str:
+    # the JSON form for a path the shell form would split
+    if any(character.isspace() for character in source + destination):
+        return f"COPY {json.dumps([source, destination])}"
+    return f"COPY {source} {destination}"
 
 
 # The AOT cache of a docker-jvm image and the script that trains it during the image build (#528)
@@ -5463,7 +5478,9 @@ def _write_native_dockerfile(
     if static_native:
         build_command.extend(["--static", "--libc=musl"])
     builder_runtime_copies = "\n".join(line.replace(" /app/", " /workspace/app/") for line in runtime_copies)
-    builder_resource_copies = "\n".join(line.replace(" /app/", " /workspace/app/") for line in resource_copies)
+    builder_resource_copies = "\n".join(
+        line.replace(" /app/", " /workspace/app/").replace('"/app/', '"/workspace/app/') for line in resource_copies
+    )
     dockerfile = f"""\
 FROM {builder_image} AS builder
 WORKDIR /workspace
@@ -5914,7 +5931,7 @@ def _run_docker_build(
                     static_native=static_native,
                     passthrough_args=_extract_native_build_passthrough_args(args),
                     pgo_profiles=container_pgo_profiles,
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     bundled_only=False,
                 )
                 announce_builder_image(dockerfile, builder_image)
@@ -5966,7 +5983,7 @@ def _run_docker_build(
                     runtime_image=runtime_image,
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                 )
             elif selected_native_base is not None:
                 bundled = context_dir / "bundled-base" / runner_name
@@ -6001,7 +6018,7 @@ def _run_docker_build(
                     runtime_image=runtime_image,
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                 )
             elif (base_image := docker_config.get("base_image")) is not None:
                 with _preparing_docker_context():
@@ -6022,7 +6039,7 @@ def _run_docker_build(
                         target=dockerfile,
                         base_image=base_image,
                         runner_name=runner_name,
-                        resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                        resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     )
             else:
                 with _preparing_docker_context():
@@ -6047,7 +6064,7 @@ def _run_docker_build(
                         static_native=static_native,
                         passthrough_args=[*_extract_native_build_passthrough_args(args), *_native_user_package_args(project_dir)],
                         runtime_copies=_manifest_docker_copy_lines(context_dir),
-                        resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                        resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     )
         else:
             with _preparing_docker_context():
@@ -6501,22 +6518,38 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
 
 
 def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
-    for index, configured_dir in enumerate(configured_dirs):
-        source_dir = _resolve_layout_dir(project_dir, configured_dir)
-        _copytree_if_exists(source_dir, _staged_layout_dir(project_dir, source_dir, app_dir, index))
+    for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
+        _copytree_if_exists(source_dir, app_dir / staged)
 
 
-def _staged_layout_dir(project_dir: Path, source_dir: Path, app_dir: Path, index: int) -> Path:
+def _staged_layout_dirs(project_dir: Path, configured_dirs: Sequence[str]) -> list[tuple[Path, str]]:
     """
-    Where a resource root is staged in the application directory: at its path
-    in the project, also when an external build's layout names it by its
+    Each resource root with where it is staged in the application directory,
+    relative to it: at its path in the project as configured, a symlinked
+    root included, also when an external build's layout names it by its
     absolute path, and under ``external-resources`` when it lies outside the
     project, so that it never resolves back to the source.
     """
-    try:
-        return app_dir / source_dir.resolve().relative_to(project_dir.resolve())
-    except ValueError:
-        return app_dir / "external-resources" / f"{index}-{source_dir.name}"
+    project = Path(os.path.normpath(project_dir.absolute()))
+    roots = (project, project_dir.resolve())
+    staged_dirs = []
+    for index, configured_dir in enumerate(configured_dirs):
+        source_dir = _resolve_layout_dir(project_dir, configured_dir)
+        configured = Path(configured_dir)
+        # the configured path, not the one a symlink leads to, is where the application looks for it
+        lexical = Path(os.path.normpath(configured if configured.is_absolute() else project / configured))
+        candidates = [(lexical, root) for root in roots] + [(source_dir, roots[1])]
+        staged = f"external-resources/{index}-{source_dir.name}"
+        for candidate, root in candidates:
+            try:
+                relative = candidate.relative_to(root)
+            except ValueError:
+                continue
+            # the project directory itself is staged as the application directory
+            staged = relative.as_posix()
+            break
+        staged_dirs.append((source_dir, staged))
+    return staged_dirs
 
 
 def _normalize_toolchain_distribution(value: str) -> str:
