@@ -575,9 +575,17 @@ public class PyronautRunMain implements Callable<Integer> {
         LinkedHashSet<URL> urls = new LinkedHashSet<>();
         addManifestEntries(urls, root, resolveRunManifest(pyronautDir));
         addPathIfDirectory(urls, resolvedClassesDir);
-        addPathIfDirectory(urls, root.resolve(configDir).normalize());
-        addResourceDirectories(urls, additionalResourceDirs);
+        // the roots a packaged application lists come in their order, after only a configuration directory named
+        // on the command line, so that a resource in two of them resolves as it did in the project
+        boolean explicitConfigDir = isExplicitlyConfigured("--config-dir");
+        if (explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
         addResourceDirectories(urls, packagedResourceDirectories(root, pyronautDir));
+        if (!explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
+        addResourceDirectories(urls, additionalResourceDirs);
         return new ResolvedProjectLayout(resolvedClassesDir, List.copyOf(urls));
     }
 

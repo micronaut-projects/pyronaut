@@ -5303,17 +5303,15 @@ def _manifest_docker_copy_lines(context_dir: Path, *, destination_root: str = "/
 def _additional_resource_docker_copy_lines(project_dir: Path, context_dir: Path, *, destination_root: str = "/app") -> list[str]:
     """
     A ``COPY`` for each resource root staged in the context besides ``config``,
-    which every image copies, and the project directory itself, whose copy
-    would replace the configuration filtered for a native build: read from the
-    project, since the context does not hold the layout an external build
-    generated.
+    which every image copies, and for the list of them: read from the project,
+    since the context does not hold the layout an external build generated.
     """
     layout = _read_pyproject_sources(project_dir)
     staged_dirs = _staged_layout_dirs(project_dir, (layout.resources_dir, *layout.additional_resources_dirs))
     copies = [
         _docker_copy_line(f"app/{staged}/", f"{destination_root}/{staged}/")
         for staged in dict.fromkeys(staged for _, staged in staged_dirs)
-        if staged not in {"config", "."} and (context_dir / "app" / staged).is_dir()
+        if staged != "config" and (context_dir / "app" / staged).is_dir()
     ]
     if (context_dir / "app" / _PACKAGED_RESOURCE_DIRECTORIES).is_file():
         copies.append(f"COPY app/{_PACKAGED_RESOURCE_DIRECTORIES} {destination_root}/{_PACKAGED_RESOURCE_DIRECTORIES}")
@@ -6525,6 +6523,10 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
 
 # Lists the staged resource roots for the packaged runtime, which holds no layout naming them
 _PACKAGED_RESOURCE_DIRECTORIES = "__pyronaut__/resource-directories"
+# Where a resource root that is the project directory itself is staged, apart from the rest of the application
+_PROJECT_RESOURCES_DIR = "__pyronaut__/project-resources"
+# What a project-directory resource root leaves out: build output and environments, not resources
+_PROJECT_RESOURCES_IGNORED = ("__pyronaut__", ".git", ".venv", "venv")
 
 
 def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
@@ -6536,7 +6538,14 @@ def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str]
     """
     listed = []
     for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
-        if source_dir.is_dir():
+        if staged == _PROJECT_RESOURCES_DIR:
+            shutil.copytree(source_dir, app_dir / staged, dirs_exist_ok=True,
+                            ignore=lambda directory, names: [
+                                name for name in names
+                                if Path(directory) == source_dir and name in _PROJECT_RESOURCES_IGNORED
+                            ])
+            listed.append(staged)
+        elif source_dir.is_dir():
             _copytree_if_exists(source_dir, app_dir / staged)
             listed.append(staged)
     listing = app_dir / _PACKAGED_RESOURCE_DIRECTORIES
@@ -6567,8 +6576,8 @@ def _staged_layout_dirs(project_dir: Path, configured_dirs: Sequence[str]) -> li
                 relative = candidate.relative_to(root)
             except ValueError:
                 continue
-            # the project directory itself is staged as the application directory
-            staged = relative.as_posix()
+            # the project directory itself is staged apart, where an image copies it without the whole application
+            staged = relative.as_posix() if relative.parts else _PROJECT_RESOURCES_DIR
             break
         staged_dirs.append((source_dir, staged))
     return staged_dirs
