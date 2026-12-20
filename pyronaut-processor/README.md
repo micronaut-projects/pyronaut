@@ -51,7 +51,11 @@ under `main/` and `test/`, by default in `__pyronaut__/reports/static-compilatio
 `pyproject.toml` hold the same settings; a flag wins over the table. Both travel to the compiler as
 `-A` options and are part of the source cache fingerprint, so changing a mode re-processes the
 sources. After a pass that compiled statically, one line reports how many methods compiled, how many
-were skipped, the most common reason and where the summary is.
+were skipped, the most common reason and where the summary is. A pass without sources removes the
+report its own earlier compilation wrote (`decisions.jsonl`, `summary.txt` and `index.html`), so
+that it is not shown as the current one. The processor records each report it writes in
+`__pyronaut__/static-compilation-reports`, so it finds that report wherever it went, keeps one that
+another pass wrote to the same directory since and never removes files it did not write.
 
 ## Compilation cache
 
