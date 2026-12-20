@@ -443,7 +443,19 @@ class FatJarPackagerTest {
                 @Override
                 public void configure(io.micronaut.context.ApplicationContextBuilder builder) {
                     System.out.println("packaged-application-discovered");
-                    System.exit(0);
+                    builder.singletons(new Started());
+                }
+
+                public static final class Started
+                    implements io.micronaut.context.event.ApplicationEventListener<io.micronaut.context.event.StartupEvent> {
+                    @Override
+                    public void onApplicationEvent(io.micronaut.context.event.StartupEvent event) {
+                        // once the context has started, past where the launcher loaded every class
+                        System.out.println("packaged-application-started");
+                        System.out.flush();
+                        // halt rather than exit: the shutdown hook would wait for the start this runs in
+                        Runtime.getRuntime().halt(0);
+                    }
                 }
             }
             """), source("real/Unused.java", """
@@ -474,6 +486,7 @@ class FatJarPackagerTest {
         String processOutput = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, process.waitFor(), processOutput);
         assertTrue(processOutput.contains("packaged-application-discovered"), processOutput);
+        assertTrue(processOutput.contains("packaged-application-started"), processOutput);
         assertFalse(processOutput.contains("unused-class-initialized"), processOutput);
     }
 
