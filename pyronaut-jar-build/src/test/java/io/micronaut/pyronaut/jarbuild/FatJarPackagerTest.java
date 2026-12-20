@@ -479,12 +479,20 @@ class FatJarPackagerTest {
         Path runDirectory = Files.createDirectory(temporaryDirectory.resolve("real-run-directory"));
         write(runDirectory.resolve("pom.xml"), "<project/>");
         write(runDirectory.resolve("__pyronaut__/classes/rogue/Stale.class"), "not-a-class");
+        // to a file, so that a launcher that never reaches the listener and keeps running fails the test, not hangs it
+        Path log = temporaryDirectory.resolve("real-run.log");
         Process process = new ProcessBuilder(javaExecutable(), "-Dmicronaut.server.port=-1", "-jar", output.toString())
             .directory(runDirectory.toFile())
             .redirectErrorStream(true)
+            .redirectOutput(log.toFile())
             .start();
-        String processOutput = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertEquals(0, process.waitFor(), processOutput);
+        boolean exited = process.waitFor(2, java.util.concurrent.TimeUnit.MINUTES);
+        if (!exited) {
+            process.destroyForcibly().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        String processOutput = Files.readString(log, StandardCharsets.UTF_8);
+        assertTrue(exited, "The packaged application did not exit after startup:\n" + processOutput);
+        assertEquals(0, process.exitValue(), processOutput);
         assertTrue(processOutput.contains("packaged-application-discovered"), processOutput);
         assertTrue(processOutput.contains("packaged-application-started"), processOutput);
         assertFalse(processOutput.contains("unused-class-initialized"), processOutput);
