@@ -313,18 +313,18 @@ class DockerPythonTest(unittest.TestCase):
 
     def test_resource_copies_match_pattern_characters_in_a_path_literally(self):
         self.pyproject.write_text(
-            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["assets[1]", "what?*"]\n',
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["assets[1]"]\n',
             encoding="utf-8")
-        for name in ("assets[1]", "what?*"):
-            (self.project / name).mkdir()
-            (self.project / name / "a.txt").write_text("a\n", encoding="utf-8")
+        (self.project / "assets[1]").mkdir()
+        (self.project / "assets[1]/a.txt").write_text("a\n", encoding="utf-8")
         cli._prepare_common_docker_app_context(self.project, self.context)
 
         copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
 
         # Docker would read app/assets[1]/ as a pattern that matches app/assets1/
         self.assertEqual("COPY app/assets[[]1]/ /app/assets[1]/", copies[0])
-        self.assertEqual("COPY app/what[?][*]/ /app/what?*/", copies[1])
+        # Windows names no directory with ? or *, so those are checked on the line alone
+        self.assertEqual("COPY app/what[?][*]/ /app/what?*/", cli._docker_copy_line("app/what?*/", "/app/what?*/"))
 
     def test_resource_copies_refuse_a_path_a_dockerfile_would_rewrite(self):
         for name in ("assets\\v1", "cost$HOME"):
