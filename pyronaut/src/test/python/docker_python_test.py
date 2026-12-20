@@ -311,6 +311,27 @@ class DockerPythonTest(unittest.TestCase):
                                      runtime_copies=[], resource_copies=copies)
         self.assertIn('COPY ["app/shared resources/", "/workspace/app/shared resources/"]', dockerfile.read_text(encoding="utf-8"))
 
+    def test_resource_copies_match_pattern_characters_in_a_path_literally(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["assets[1]", "what?*"]\n',
+            encoding="utf-8")
+        for name in ("assets[1]", "what?*"):
+            (self.project / name).mkdir()
+            (self.project / name / "a.txt").write_text("a\n", encoding="utf-8")
+        cli._prepare_common_docker_app_context(self.project, self.context)
+
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+
+        # Docker would read app/assets[1]/ as a pattern that matches app/assets1/
+        self.assertEqual("COPY app/assets[[]1]/ /app/assets[1]/", copies[0])
+        self.assertEqual("COPY app/what[?][*]/ /app/what?*/", copies[1])
+
+    def test_resource_copies_refuse_a_path_a_dockerfile_would_rewrite(self):
+        for name in ("assets\\v1", "cost$HOME"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, "cannot copy a resource directory"):
+                    cli._docker_copy_line(f"app/{name}/", f"/app/{name}/")
+
     def test_common_context_stages_a_project_root_resource_root_where_every_image_copies_it(self):
         self.pyproject.write_text(
             '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = "."\n', encoding="utf-8")

@@ -5319,6 +5319,11 @@ def _additional_resource_docker_copy_lines(project_dir: Path, context_dir: Path,
 
 
 def _docker_copy_line(source: str, destination: str) -> str:
+    # a backslash escapes and a dollar sign expands a variable in a Dockerfile, however it is quoted
+    if any(character in "\\$" for character in source + destination):
+        raise RuntimeError(f"Docker images cannot copy a resource directory whose path holds \\ or $: {source}")
+    # Docker matches a source as a pattern: each pattern character in a class of its own matches only itself
+    source = "".join(f"[{character}]" if character in "*?[" else character for character in source)
     # the JSON form for a path the shell form would split
     if any(character.isspace() for character in source + destination):
         return f"COPY {json.dumps([source, destination])}"
