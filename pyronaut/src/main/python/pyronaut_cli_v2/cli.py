@@ -6531,6 +6531,11 @@ _PROJECT_RESOURCE_PREFIXES = ("application.", "application-", "bootstrap.", "boo
 _PROJECT_RESOURCE_SUFFIXES = (".properties", ".yml", ".yaml", ".json", ".toml")
 
 
+def _contains_project(directory: Path, project: Path) -> bool:
+    """Whether a resolved directory is the resolved project directory or holds it."""
+    return directory == project or directory in project.parents
+
+
 def _is_project_resource(entry: Path) -> bool:
     name = entry.name
     if name == "logback.xml":
@@ -6550,18 +6555,25 @@ def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str]
     roots of a source project from its layout, which a wheel or an image does
     not hold for an external build or a root outside the project.
     """
+    project = project_dir.resolve()
     listed = []
     for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
-        if staged == _PROJECT_RESOURCES_DIR:
-            target = app_dir / staged
+        if not source_dir.is_dir():
+            continue
+        target = app_dir / staged
+        if _contains_project(source_dir, project):
+            # the project itself, by "." or "..", an absolute path or a symlink: only its application
+            # configuration, never the sources, environments and secrets around it
             target.mkdir(parents=True, exist_ok=True)
             for entry in sorted(source_dir.iterdir()):
                 if _is_project_resource(entry):
                     shutil.copy2(entry, target / entry.name)
-            listed.append(staged)
-        elif source_dir.is_dir():
-            _copytree_if_exists(source_dir, app_dir / staged)
-            listed.append(staged)
+        else:
+            # nor through a symlink inside the root that leads back to the project
+            shutil.copytree(source_dir, target, dirs_exist_ok=True, ignore=lambda directory, names: [
+                name for name in names if _contains_project((Path(directory) / name).resolve(), project)
+            ])
+        listed.append(staged)
     listing = app_dir / _PACKAGED_RESOURCE_DIRECTORIES
     listing.parent.mkdir(parents=True, exist_ok=True)
     listing.write_text("".join(f"{staged}\n" for staged in dict.fromkeys(listed)), encoding="utf-8")

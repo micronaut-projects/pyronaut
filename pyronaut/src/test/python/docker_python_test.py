@@ -351,6 +351,54 @@ class DockerPythonTest(unittest.TestCase):
         self.assertIn("COPY app/__pyronaut__/project-resources/ /workspace/app/__pyronaut__/project-resources/", text)
         self.assertNotIn("COPY app/./", text)
 
+    def _write_project_secrets(self):
+        (self.project / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.project / "app.py").write_text("print()\n", encoding="utf-8")
+
+    def _staged_files(self, app):
+        return sorted(
+            path.relative_to(app).as_posix() for path in app.rglob("*")
+            if path.is_file() and not path.relative_to(app).as_posix().startswith("__pyronaut__/resource-directories")
+        )
+
+    def test_common_context_stages_only_the_configuration_of_a_root_that_holds_the_project(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = ".."\n', encoding="utf-8")
+        self._write_project_secrets()
+        (self.root / "application.yml").write_text("a: 1\n", encoding="utf-8")
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # the parent holds the project, its sources and secrets: only its configuration is staged
+        staged = [path for path in self._staged_files(app) if path != "pyproject.toml"]
+        self.assertEqual([f"external-resources/0-{self.root.name}/application.yml"], staged)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stages_only_the_configuration_of_a_root_symlinked_to_the_project(self):
+        self._write_project_secrets()
+        (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "linked-application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "application-dev.toml").symlink_to(self.project / "linked-application.toml")
+        (self.project / "config").symlink_to(self.project, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # a symlinked configuration file is skipped too
+        self.assertEqual(["config/application.toml"],
+                         [path for path in self._staged_files(app) if path.startswith("config/")])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_skips_a_link_inside_a_resource_root_back_to_the_project(self):
+        self._write_project_secrets()
+        (self.project / "config").mkdir()
+        (self.project / "config/application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "config/everything").symlink_to(self.project, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual(["config/application.toml"],
+                         [path for path in self._staged_files(app) if path.startswith("config/")])
+
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
     def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
         shared = self.project / "shared-config"
