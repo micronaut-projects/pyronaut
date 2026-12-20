@@ -274,7 +274,17 @@ class DockerPythonTest(unittest.TestCase):
             "COPY app/src/main/resources/ /app/src/main/resources/",
             "COPY app/custom-resources/ /app/custom-resources/",
             "COPY app/external-resources/2-shared-resources/ /app/external-resources/2-shared-resources/",
+            "COPY app/__pyronaut__/resource-directories /app/__pyronaut__/resource-directories",
         ], copies)
+        # which the packaged runtime reads, in class path order, since the image holds no layout naming them
+        self.assertEqual(
+            "src/main/resources\ncustom-resources\nexternal-resources/2-shared-resources\n",
+            (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"),
+        )
+        jvm = self.context / "Dockerfile.jvm"
+        cli._write_jvm_dockerfile(target=jvm, base_image="jdk", runner_name="run", runtime_copies=[], resource_copies=copies)
+        for copy in copies:
+            self.assertIn(copy, jvm.read_text(encoding="utf-8"))
         dockerfile = self.context / "Dockerfile"
         cli._write_bundled_application_dockerfile(
             target=dockerfile, runtime_image="runtime", runner_name="run",
@@ -293,7 +303,7 @@ class DockerPythonTest(unittest.TestCase):
 
         copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
 
-        self.assertEqual(['COPY ["app/shared resources/", "/app/shared resources/"]'], copies)
+        self.assertEqual('COPY ["app/shared resources/", "/app/shared resources/"]', copies[0])
         dockerfile = self.context / "Dockerfile"
         cli._write_native_dockerfile(target=dockerfile, builder_image="builder", runtime_image="runtime",
                                      project_name="demo", main_class="example.Main", include_python=False,
@@ -311,7 +321,10 @@ class DockerPythonTest(unittest.TestCase):
         self.assertTrue((app / "application.toml").is_file())
         self.assertFalse((app / "external-resources").exists())
         # a copy of the whole application would replace the configuration filtered for a native build
-        self.assertEqual([], cli._additional_resource_docker_copy_lines(self.project, self.context))
+        self.assertEqual(
+            ["COPY app/__pyronaut__/resource-directories /app/__pyronaut__/resource-directories"],
+            cli._additional_resource_docker_copy_lines(self.project, self.context),
+        )
 
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
     def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
@@ -324,7 +337,7 @@ class DockerPythonTest(unittest.TestCase):
 
         self.assertTrue((app / "config/application.toml").is_file())
         self.assertFalse((app / "shared-config").exists())
-        self.assertEqual([], cli._additional_resource_docker_copy_lines(self.project, self.context))
+        self.assertEqual("config\n", (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"))
 
     def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
         target = self.context / "Dockerfile"

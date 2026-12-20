@@ -645,6 +645,44 @@ class PyronautRunMainTest {
     }
 
     @Test
+    void addsTheResourceDirectoriesAPackagedApplicationListsToTheClassPath() throws Exception {
+        // a staged wheel or image: no pyproject.toml, its resource roots listed where staging put them
+        Path project = tempDir.resolve("packaged-resources");
+        Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Files.createDirectories(project.resolve("src/main/resources"));
+        Files.createDirectories(project.resolve("external-resources/1-shared"));
+        Files.writeString(
+            project.resolve("__pyronaut__/" + PyronautRunMain.PACKAGED_RESOURCE_DIRECTORIES),
+            "src/main/resources\nexternal-resources/1-shared\n\nmissing\n",
+            StandardCharsets.UTF_8
+        );
+
+        AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
+            (loadedClass, appArgs) -> false
+        );
+        runMain.projectDir = project;
+
+        assertEquals(0, runMain.call());
+        List<String> urls = java.util.Arrays.stream(applicationClassLoader.get().getURLs()).map(java.net.URL::toString).toList();
+        int main = indexOfEnding(urls, "src/main/resources/");
+        int shared = indexOfEnding(urls, "external-resources/1-shared/");
+        assertTrue(main >= 0 && shared > main, urls.toString());
+        assertTrue(urls.stream().noneMatch(url -> url.endsWith("missing/")), urls.toString());
+    }
+
+    private static int indexOfEnding(List<String> urls, String suffix) {
+        for (int i = 0; i < urls.size(); i++) {
+            if (urls.get(i).endsWith(suffix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Test
     void passesConfiguredBannerSettingToApplicationStarter() throws Exception {
         Path project = tempDir.resolve("project-no-banner");
         Files.createDirectories(project.resolve("__pyronaut__/classes"));

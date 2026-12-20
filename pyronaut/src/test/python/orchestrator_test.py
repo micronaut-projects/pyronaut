@@ -9922,6 +9922,8 @@ additional-test-resources = ["test-fixtures"]
             launcher_pkg = staging_dir / "demo_app_launcher"
             self.assertTrue((launcher_pkg / "launcher.py").exists())
             self.assertTrue((launcher_pkg / "app" / "__pyronaut__" / "classes").is_dir())
+            # the packaged runtime reads the resource roots from the list, the wheel holding no layout
+            self.assertEqual("config\n", (launcher_pkg / "app" / "__pyronaut__" / "resource-directories").read_text(encoding="utf-8"))
             self.assertTrue((launcher_pkg / "app" / "__pyronaut__" / "m2-repository").is_dir())
             self.assertTrue((launcher_pkg / "app" / "__pyronaut__" / "m2-repository" / "example" / "runtime.jar").exists())
             manifest = (launcher_pkg / "app" / "__pyronaut__" / "resolved-runtime-dependencies").read_text(encoding="utf-8")

@@ -5310,11 +5310,14 @@ def _additional_resource_docker_copy_lines(project_dir: Path, context_dir: Path,
     """
     layout = _read_pyproject_sources(project_dir)
     staged_dirs = _staged_layout_dirs(project_dir, (layout.resources_dir, *layout.additional_resources_dirs))
-    return [
+    copies = [
         _docker_copy_line(f"app/{staged}/", f"{destination_root}/{staged}/")
         for staged in dict.fromkeys(staged for _, staged in staged_dirs)
         if staged not in {"config", "."} and (context_dir / "app" / staged).is_dir()
     ]
+    if (context_dir / "app" / _PACKAGED_RESOURCE_DIRECTORIES).is_file():
+        copies.append(f"COPY app/{_PACKAGED_RESOURCE_DIRECTORIES} {destination_root}/{_PACKAGED_RESOURCE_DIRECTORIES}")
+    return copies
 
 
 def _docker_copy_line(source: str, destination: str) -> str:
@@ -5399,13 +5402,15 @@ exit 0
 
 
 def _write_jvm_dockerfile(*, target: Path, base_image: str, runner_name: str,
-                          runtime_copies: Sequence[str], aot_cache: bool = True) -> None:
+                          runtime_copies: Sequence[str], aot_cache: bool = True,
+                          resource_copies: Sequence[str] = ()) -> None:
     runner = f"/app/__pyronaut__/tools/{runner_name}/bin/{runner_name}"
     application = f"""\
 FROM {base_image}{" AS pyronaut-application" if aot_cache else ""}
 WORKDIR /app
 EXPOSE 8080
 COPY app/config/ /app/config/
+{chr(10).join(resource_copies)}
 COPY app/__pyronaut__/classes /app/__pyronaut__/classes
 COPY app/__pyronaut__/tools/shared /app/__pyronaut__/tools/shared
 COPY app/__pyronaut__/tools/{runner_name} /app/__pyronaut__/tools/{runner_name}
@@ -6084,6 +6089,7 @@ def _run_docker_build(
                     base_image=build_args["PYRONAUT_JVM_BASE_IMAGE"],
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     aot_cache=_read_pyproject_docker_aot_cache(project_dir),
                 )
 
@@ -6517,9 +6523,25 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
     return path.resolve() if path.is_absolute() else (project_dir / path).resolve()
 
 
+# Lists the staged resource roots for the packaged runtime, which holds no layout naming them
+_PACKAGED_RESOURCE_DIRECTORIES = "__pyronaut__/resource-directories"
+
+
 def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
+    """
+    Stages each resource root that exists in the application directory, and
+    lists where, in class path order, for the packaged runtime: it reads the
+    roots of a source project from its layout, which a wheel or an image does
+    not hold for an external build or a root outside the project.
+    """
+    listed = []
     for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
-        _copytree_if_exists(source_dir, app_dir / staged)
+        if source_dir.is_dir():
+            _copytree_if_exists(source_dir, app_dir / staged)
+            listed.append(staged)
+    listing = app_dir / _PACKAGED_RESOURCE_DIRECTORIES
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    listing.write_text("".join(f"{staged}\n" for staged in dict.fromkeys(listed)), encoding="utf-8")
 
 
 def _staged_layout_dirs(project_dir: Path, configured_dirs: Sequence[str]) -> list[tuple[Path, str]]:
