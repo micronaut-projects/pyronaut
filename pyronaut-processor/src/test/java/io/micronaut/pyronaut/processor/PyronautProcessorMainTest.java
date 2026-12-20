@@ -798,7 +798,7 @@ class PyronautProcessorMainTest {
         assertEquals(PyronautProcessorExitCode.SUCCESS.code(), command.call());
         Path reports = project.resolve("__pyronaut__/reports/static-compilation");
         for (String pass : List.of("main", "test")) {
-            Files.writeString(reports.resolve(pass).resolve("summary.txt"), "1 compiled\n", StandardCharsets.UTF_8);
+            assertTrue(Files.isRegularFile(reports.resolve(pass).resolve("summary.txt")), pass);
             assertTrue(Files.isRegularFile(reports.resolve(pass).resolve("index.html")), pass);
         }
 
@@ -1307,7 +1307,7 @@ class PyronautProcessorMainTest {
         """;
 
     /**
-     * Writes the decisions of a static compilation to the report directory the options name, as the Python annotation
+     * Writes the decisions and summary of a static compilation to the report directory the options name, as the Python annotation
      * processor does.
      */
     private static final class DecisionsExecutor implements PyronautCompilerExecutor {
@@ -1327,6 +1327,7 @@ class PyronautProcessorMainTest {
                 assertNotNull(report, request.options().toString());
                 Files.createDirectories(report);
                 Files.writeString(report.resolve("decisions.jsonl"), decisions, StandardCharsets.UTF_8);
+                Files.writeString(report.resolve("summary.txt"), "1 compiled\n", StandardCharsets.UTF_8);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

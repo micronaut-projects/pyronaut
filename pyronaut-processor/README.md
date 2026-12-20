@@ -55,7 +55,9 @@ were skipped, the most common reason and where the summary is. A pass without so
 report its own earlier compilation wrote (`decisions.jsonl`, `summary.txt` and `index.html`), so
 that it is not shown as the current one. The processor records each report it writes in
 `__pyronaut__/static-compilation-reports`, so it finds that report wherever it went, keeps one that
-another pass wrote to the same directory since and never removes files it did not write.
+another pass wrote to the same directory since and never removes a file it did not write or that
+was replaced since. A directory inside the project is recorded relative to it, so a copy of the project
+clears its own reports and never the original's.
 
 ## Compilation cache
 

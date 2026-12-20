@@ -423,7 +423,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         mainSourceCount = ProcessorSourceCache.countSources(resolvedMainPythonSrc, ".py")
                             + ProcessorSourceCache.countSources(resolvedMainJavaSrc, ".java");
                     }
-                    clearStaticCompilationReportsWithoutSources(resolvedCacheDir, "main", mainSourceCount);
+                    clearStaticCompilationReportsWithoutSources(root, resolvedCacheDir, "main", mainSourceCount);
                     if (!noCache
                         && ProcessorSourceCache.cacheHit(
                             resolvedCacheDir,
@@ -435,7 +435,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         )) {
                         progressReporter.cacheHit("main", mainSourceCount);
                         // the decisions are those of the last compilation, but its page may be missing
-                        renderStaticCompilationReport(mainOptions, progressReporter, true);
+                        renderMissingStaticCompilationReportPage(root, resolvedCacheDir, "main", mainOptions, progressReporter);
                         mainStatus = "cache hit";
                     } else {
                         if (noCache) {
@@ -477,11 +477,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 incrementalCompilation || compilePythonBytecode ? resolvedMainTargetDir : null
                             );
                         }
-                        recordStaticCompilationReport(resolvedCacheDir, "main", mainSourceCount, mainReport, mainReportBefore,
-                            ProcessorSourceCache.MAIN_HASH_FILE);
                         progressReporter.finishPass("main", mainSourceCount);
                         StaticCompilationSummary.report(progressReporter, mainSettings.passReportDirectory());
                         renderStaticCompilationReport(mainOptions, progressReporter, false);
+                        recordStaticCompilationReport(root, resolvedCacheDir, "main", mainSourceCount, mainReport, mainReportBefore,
+                            ProcessorSourceCache.MAIN_HASH_FILE);
                         mainStatus = "processed";
                     }
                     if (externalLayout != null) {
@@ -543,7 +543,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                         prepareGeneratedOutputDirectory(resolvedTestTargetDir);
                         deleteTree(testIncrementalCache);
                         syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                        StaticCompilationReports.clear(resolvedCacheDir, "test");
+                        StaticCompilationReports.clear(root, resolvedCacheDir, "test");
                         progressReporter.noSources("test");
                         testStatus = "no sources";
                     } else {
@@ -559,7 +559,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                             )) {
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
                             progressReporter.cacheHit("test", testSourceCount);
-                            renderStaticCompilationReport(testOptions, progressReporter, true);
+                            renderMissingStaticCompilationReportPage(root, resolvedCacheDir, "test", testOptions, progressReporter);
                             testStatus = "cache hit";
                         } else {
                             if (noCache) {
@@ -602,11 +602,11 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                                 );
                             }
                             syncProcessedTestSources(resolvedTestTargetDir, resolvedTestSourcesDir, resolvedTestPythonSrc);
-                            recordStaticCompilationReport(resolvedCacheDir, "test", testSourceCount, testReport, testReportBefore,
-                                ProcessorSourceCache.TEST_HASH_FILE);
                             progressReporter.finishPass("test", testSourceCount);
                             StaticCompilationSummary.report(progressReporter, testSettings.passReportDirectory());
                             renderStaticCompilationReport(testOptions, progressReporter, false);
+                            recordStaticCompilationReport(root, resolvedCacheDir, "test", testSourceCount, testReport, testReportBefore,
+                                ProcessorSourceCache.TEST_HASH_FILE);
                             testStatus = "processed";
                         }
                     }
@@ -702,21 +702,52 @@ public final class PyronautProcessorMain implements Callable<Integer> {
      * Removes the static compilation reports the earlier compilations of a pass wrote when it has no sources now, so
      * that they are not shown as the current ones.
      *
-     * @param stateDirectory The directory of the processor's state
-     * @param pass           The pass, {@code main} or {@code test}
-     * @param sourceCount    The number of sources of the pass
+     * @param projectDirectory The project directory
+     * @param stateDirectory   The directory of the processor's state
+     * @param pass             The pass, {@code main} or {@code test}
+     * @param sourceCount      The number of sources of the pass
      */
-    private static void clearStaticCompilationReportsWithoutSources(Path stateDirectory, String pass, long sourceCount) {
+    private static void clearStaticCompilationReportsWithoutSources(Path projectDirectory,
+                                                                    Path stateDirectory,
+                                                                    String pass,
+                                                                    long sourceCount) {
         if (sourceCount == 0L) {
-            StaticCompilationReports.clear(stateDirectory, pass);
+            StaticCompilationReports.clear(projectDirectory, stateDirectory, pass);
         }
     }
 
     /**
-     * Records the static compilation report a compilation of a pass wrote. A pass without sources records none: the
+     * Renders the page of the report of a pass's last compilation when it is missing or stale, and records it with
+     * that report. A page that cannot be recorded is removed again, so that it is not left behind by the report.
+     *
+     * @param projectDirectory The project directory
+     * @param stateDirectory   The directory of the processor's state
+     * @param pass             The pass, {@code main} or {@code test}
+     * @param options          The options of the pass
+     * @param progressReporter Where the page is announced
+     */
+    private static void renderMissingStaticCompilationReportPage(Path projectDirectory,
+                                                                 Path stateDirectory,
+                                                                 String pass,
+                                                                 List<String> options,
+                                                                 ProcessorProgressReporter progressReporter) {
+        Path html = renderStaticCompilationReport(options, progressReporter, true);
+        if (html != null && !StaticCompilationReports.recordPage(projectDirectory, stateDirectory, pass, html.getParent())) {
+            // a page left unrecorded would outlive its report: the next run renders it again and records it
+            try {
+                Files.deleteIfExists(html);
+            } catch (IOException e) {
+                System.err.println("Unable to remove the unrecorded static compilation report page " + html + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Records the static compilation report a compilation of a pass wrote, its page included. A pass without sources records none: the
      * compiler writes no report then, and one in its directory is another's. When the record cannot be written, the
      * pass's fingerprint is dropped, so that the next run compiles again and records the report.
      *
+     * @param projectDirectory The project directory
      * @param stateDirectory  The directory of the processor's state
      * @param pass            The pass, {@code main} or {@code test}
      * @param sourceCount     The number of sources of the pass
@@ -724,13 +755,14 @@ public final class PyronautProcessorMain implements Callable<Integer> {
      * @param before          The decisions in the directory before the compilation
      * @param hashFile        The file of the pass's fingerprint
      */
-    private static void recordStaticCompilationReport(Path stateDirectory,
+    private static void recordStaticCompilationReport(Path projectDirectory,
+                                                      Path stateDirectory,
                                                       String pass,
                                                       long sourceCount,
                                                       Path reportDirectory,
                                                       StaticCompilationReports.DecisionsState before,
                                                       String hashFile) {
-        if (sourceCount > 0L && !StaticCompilationReports.recordWritten(stateDirectory, pass, reportDirectory, before)) {
+        if (sourceCount > 0L && !StaticCompilationReports.recordWritten(projectDirectory, stateDirectory, pass, reportDirectory, before)) {
             ProcessorSourceCache.invalidate(stateDirectory, hashFile);
         }
     }
