@@ -6527,8 +6527,7 @@ _PACKAGED_RESOURCE_DIRECTORIES = "__pyronaut__/resource-directories"
 _PROJECT_RESOURCES_DIR = "__pyronaut__/project-resources"
 # What a project-directory resource root stages: its application configuration files, never the rest of the
 # project, which holds sources, environments and secrets that a published wheel or image must not carry
-_PROJECT_RESOURCE_PREFIXES = ("application.", "application-", "bootstrap.", "bootstrap-")
-_PROJECT_RESOURCE_SUFFIXES = (".properties", ".yml", ".yaml", ".json", ".toml")
+_PROJECT_RESOURCE_NAME = re.compile(r"(?:application|bootstrap)(?:-[A-Za-z0-9_-]+)?\.(?:properties|yml|yaml|json|toml)")
 
 
 def _contains_project(directory: Path, project: Path) -> bool:
@@ -6537,15 +6536,38 @@ def _contains_project(directory: Path, project: Path) -> bool:
 
 
 def _is_project_resource(entry: Path) -> bool:
+    """
+    Whether a file at the top of a resource root that holds the project is application configuration: named
+    ``application``, ``bootstrap`` or either with ``-<environment>``, with a configuration extension, or
+    ``logback.xml``; never a symlink, which could lead anywhere.
+    """
     name = entry.name
-    if name == "logback.xml":
-        return entry.is_file() and not entry.is_symlink()
     return (
-        name.startswith(_PROJECT_RESOURCE_PREFIXES)
-        and name.endswith(_PROJECT_RESOURCE_SUFFIXES)
+        (name == "logback.xml" or _PROJECT_RESOURCE_NAME.fullmatch(name) is not None)
         and entry.is_file()
         and not entry.is_symlink()
     )
+
+
+def _links_leaving(root: Path):
+    """
+    A ``copytree`` ignore that leaves out each symlink that leads outside the
+    resolved resource root, where sources, environments and secrets may lie,
+    or back to a directory the copy is in, which would never end.
+    """
+    def ignored(directory: str, names: list[str]) -> list[str]:
+        here = Path(directory).resolve()
+        left_out = []
+        for name in names:
+            entry = Path(directory) / name
+            if not entry.is_symlink():
+                continue
+            target = entry.resolve()
+            inside = target == root or root in target.parents
+            if not inside or target == here or target in here.parents:
+                left_out.append(name)
+        return left_out
+    return ignored
 
 
 def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
@@ -6569,10 +6591,7 @@ def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str]
                 if _is_project_resource(entry):
                     shutil.copy2(entry, target / entry.name)
         else:
-            # nor through a symlink inside the root that leads back to the project
-            shutil.copytree(source_dir, target, dirs_exist_ok=True, ignore=lambda directory, names: [
-                name for name in names if _contains_project((Path(directory) / name).resolve(), project)
-            ])
+            shutil.copytree(source_dir, target, dirs_exist_ok=True, ignore=_links_leaving(source_dir))
         listed.append(staged)
     listing = app_dir / _PACKAGED_RESOURCE_DIRECTORIES
     listing.parent.mkdir(parents=True, exist_ok=True)

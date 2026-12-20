@@ -317,6 +317,10 @@ class DockerPythonTest(unittest.TestCase):
         (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
         (self.project / "application-prod.yml").write_text("a: 1\n", encoding="utf-8")
         (self.project / "logback.xml").write_text("<configuration/>", encoding="utf-8")
+        # names that only begin or end like configuration are not
+        (self.project / "application.secret.properties").write_text("s=1\n", encoding="utf-8")
+        (self.project / "application-prod.yml.bak").write_text("a: 1\n", encoding="utf-8")
+        (self.project / "applications.toml").write_text("[a]\n", encoding="utf-8")
         (self.project / "__pyronaut__/classes").mkdir(parents=True)
         (self.project / ".venv").mkdir()
         (self.project / ".env").write_text("SECRET=1\n", encoding="utf-8")
@@ -398,6 +402,25 @@ class DockerPythonTest(unittest.TestCase):
 
         self.assertEqual(["config/application.toml"],
                          [path for path in self._staged_files(app) if path.startswith("config/")])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_follows_only_links_that_stay_inside_a_resource_root(self):
+        self._write_project_secrets()
+        config = self.project / "config"
+        (config / "views").mkdir(parents=True)
+        (config / "views/index.html").write_text("<p/>", encoding="utf-8")
+        (config / "templates").symlink_to(config / "views", target_is_directory=True)
+        (config / "home.html").symlink_to(config / "views/index.html")
+        (config / "secret").symlink_to(self.project / ".env")
+        (config / "views/loop").symlink_to(config, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # links within the root are copied; one to the project's secrets, or back up the tree, is not
+        self.assertEqual(
+            ["config/home.html", "config/templates/index.html", "config/views/index.html"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
 
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
     def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
