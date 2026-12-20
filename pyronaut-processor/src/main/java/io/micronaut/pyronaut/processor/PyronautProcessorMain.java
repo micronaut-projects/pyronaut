@@ -504,6 +504,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         ProcessorSourceCache.InputSnapshot snapshot = noCache ? null : snapshot(processing, main);
         long mainSourceCount = snapshot == null ? countSources(main) : snapshot.sourceCount();
         String mainFingerprint = snapshot == null ? null : snapshot.fingerprint();
+        clearStaticCompilationReportsWithoutSources(sources.cacheDir(), "main", mainSourceCount);
         String mainStatus;
         if (cacheHit(processing, main, mainFingerprint)) {
             progressReporter.cacheHit("main", mainSourceCount);
@@ -585,6 +586,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
         prepareGeneratedOutputDirectory(test.target());
         deleteTree(test.incrementalCache());
         syncProcessedTestSources(test.target(), sources.testSources(), sources.testPython());
+        StaticCompilationReports.clear(sources.cacheDir(), "test");
         processing.progressReporter().noSources("test");
         return "no sources";
     }
@@ -658,6 +660,8 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             prepareGeneratedOutputDirectory(pass.target());
             deleteTree(pass.incrementalCache());
         }
+        Path report = ProcessorOptions.staticCompilationReport(pass.options());
+        StaticCompilationReports.DecisionsState reportBefore = StaticCompilationReports.stateOf(report);
         compilerExecutor.compile(new PyronautCompilerExecutor.CompileRequest(
             pass.pythonSource(),
             pass.javaSource(),
@@ -684,6 +688,7 @@ public final class PyronautProcessorMain implements Callable<Integer> {
                 processing.keepsOutputs() ? pass.target() : null
             );
         }
+        recordStaticCompilationReport(cacheDir, pass.name(), sourceCount, report, reportBefore, pass.hashFile());
     }
 
     /**
@@ -730,6 +735,43 @@ public final class PyronautProcessorMain implements Callable<Integer> {
             && name.length() > prefix.length()
             && Character.isDigit(name.charAt(prefix.length()))
             && name.endsWith(".jar");
+    }
+
+    /**
+     * Removes the static compilation reports the earlier compilations of a pass wrote when it has no sources now, so
+     * that they are not shown as the current ones.
+     *
+     * @param stateDirectory The directory of the processor's state
+     * @param pass           The pass, {@code main} or {@code test}
+     * @param sourceCount    The number of sources of the pass
+     */
+    private static void clearStaticCompilationReportsWithoutSources(Path stateDirectory, String pass, long sourceCount) {
+        if (sourceCount == 0L) {
+            StaticCompilationReports.clear(stateDirectory, pass);
+        }
+    }
+
+    /**
+     * Records the static compilation report a compilation of a pass wrote. A pass without sources records none: the
+     * compiler writes no report then, and one in its directory is another's. When the record cannot be written, the
+     * pass's fingerprint is dropped, so that the next run compiles again and records the report.
+     *
+     * @param stateDirectory  The directory of the processor's state
+     * @param pass            The pass, {@code main} or {@code test}
+     * @param sourceCount     The number of sources of the pass
+     * @param reportDirectory The report directory the pass's options name, or {@code null}
+     * @param before          The decisions in the directory before the compilation
+     * @param hashFile        The file of the pass's fingerprint
+     */
+    private static void recordStaticCompilationReport(Path stateDirectory,
+                                                      String pass,
+                                                      long sourceCount,
+                                                      Path reportDirectory,
+                                                      StaticCompilationReports.DecisionsState before,
+                                                      String hashFile) {
+        if (sourceCount > 0L && !StaticCompilationReports.recordWritten(stateDirectory, pass, reportDirectory, before)) {
+            ProcessorSourceCache.invalidate(stateDirectory, hashFile);
+        }
     }
 
     /**
