@@ -6525,8 +6525,22 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
 _PACKAGED_RESOURCE_DIRECTORIES = "__pyronaut__/resource-directories"
 # Where a resource root that is the project directory itself is staged, apart from the rest of the application
 _PROJECT_RESOURCES_DIR = "__pyronaut__/project-resources"
-# What a project-directory resource root leaves out: build output and environments, not resources
-_PROJECT_RESOURCES_IGNORED = ("__pyronaut__", ".git", ".venv", "venv")
+# What a project-directory resource root stages: its application configuration files, never the rest of the
+# project, which holds sources, environments and secrets that a published wheel or image must not carry
+_PROJECT_RESOURCE_PREFIXES = ("application.", "application-", "bootstrap.", "bootstrap-")
+_PROJECT_RESOURCE_SUFFIXES = (".properties", ".yml", ".yaml", ".json", ".toml")
+
+
+def _is_project_resource(entry: Path) -> bool:
+    name = entry.name
+    if name == "logback.xml":
+        return entry.is_file() and not entry.is_symlink()
+    return (
+        name.startswith(_PROJECT_RESOURCE_PREFIXES)
+        and name.endswith(_PROJECT_RESOURCE_SUFFIXES)
+        and entry.is_file()
+        and not entry.is_symlink()
+    )
 
 
 def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
@@ -6539,11 +6553,11 @@ def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str]
     listed = []
     for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
         if staged == _PROJECT_RESOURCES_DIR:
-            shutil.copytree(source_dir, app_dir / staged, dirs_exist_ok=True,
-                            ignore=lambda directory, names: [
-                                name for name in names
-                                if Path(directory) == source_dir and name in _PROJECT_RESOURCES_IGNORED
-                            ])
+            target = app_dir / staged
+            target.mkdir(parents=True, exist_ok=True)
+            for entry in sorted(source_dir.iterdir()):
+                if _is_project_resource(entry):
+                    shutil.copy2(entry, target / entry.name)
             listed.append(staged)
         elif source_dir.is_dir():
             _copytree_if_exists(source_dir, app_dir / staged)

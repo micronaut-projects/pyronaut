@@ -315,16 +315,23 @@ class DockerPythonTest(unittest.TestCase):
         self.pyproject.write_text(
             '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = "."\n', encoding="utf-8")
         (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "application-prod.yml").write_text("a: 1\n", encoding="utf-8")
+        (self.project / "logback.xml").write_text("<configuration/>", encoding="utf-8")
         (self.project / "__pyronaut__/classes").mkdir(parents=True)
         (self.project / ".venv").mkdir()
+        (self.project / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.project / "server.pem").write_text("key\n", encoding="utf-8")
+        (self.project / "app.py").write_text("print()\n", encoding="utf-8")
+        (self.project / "src").mkdir()
 
         app = cli._prepare_common_docker_app_context(self.project, self.context)
 
         staged = app / "__pyronaut__/project-resources"
-        self.assertTrue((staged / "application.toml").is_file())
-        # build output and environments are not resources
-        self.assertFalse((staged / "__pyronaut__").exists())
-        self.assertFalse((staged / ".venv").exists())
+        # only its application configuration: the rest of the project must not reach a published image
+        self.assertEqual(
+            ["application-prod.yml", "application.toml", "logback.xml"],
+            sorted(path.name for path in staged.iterdir()),
+        )
         self.assertEqual("__pyronaut__/project-resources\n", (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"))
         copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
         self.assertEqual([

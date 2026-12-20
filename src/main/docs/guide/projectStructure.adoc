@@ -83,6 +83,9 @@ It adds the `test-resources` directory only for tests.
 Use `additional-resources` for application resource directories that Pyronaut should make available in run, test, JVM wheel, and Docker packaging flows.
 Use `additional-test-resources` for test-only resource directories.
 
+A resources directory that is the project directory itself (`"."`) packages only its application configuration files (`application.*`, `application-*`, `bootstrap.*`, `bootstrap-*` and `logback.xml`) into wheels and Docker images, never the rest of the project, so that sources, environments and secrets stay out of published artifacts.
+Put other resources in a directory of their own.
+
 [source,toml]
 ----
 [tool.pyronaut.sources]
