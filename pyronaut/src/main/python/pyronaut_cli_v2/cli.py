@@ -6553,10 +6553,21 @@ def _links_leaving(root: Path):
     """
     A ``copytree`` ignore that leaves out each symlink that leads outside the
     resolved resource root, where sources, environments and secrets may lie,
-    or back to a directory the copy is in, which would never end.
+    or to a directory already on the path being copied, however the copy got
+    there, which would never end.
     """
     def ignored(directory: str, names: list[str]) -> list[str]:
-        here = Path(directory).resolve()
+        # the directories the copy is in, each as it resolves, through a sibling's symlink too, and the
+        # directories of the root that hold them, which a symlink several levels down skipped
+        active = set()
+        current = Path(directory)
+        while True:
+            resolved = current.resolve()
+            active.add(resolved)
+            active.update(parent for parent in resolved.parents if parent == root or root in parent.parents)
+            if current == root or current.parent == current:
+                break
+            current = current.parent
         left_out = []
         for name in names:
             entry = Path(directory) / name
@@ -6564,7 +6575,7 @@ def _links_leaving(root: Path):
                 continue
             target = entry.resolve()
             inside = target == root or root in target.parents
-            if not inside or target == here or target in here.parents:
+            if not inside or target in active:
                 left_out.append(name)
         return left_out
     return ignored

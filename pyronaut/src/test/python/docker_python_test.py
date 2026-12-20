@@ -423,6 +423,40 @@ class DockerPythonTest(unittest.TestCase):
         )
 
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stops_a_cycle_between_sibling_resource_directories(self):
+        config = self.project / "config"
+        (config / "a").mkdir(parents=True)
+        (config / "b").mkdir()
+        (config / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (config / "a/x.txt").write_text("x\n", encoding="utf-8")
+        (config / "b/y.txt").write_text("y\n", encoding="utf-8")
+        (config / "a/to-b").symlink_to(config / "b", target_is_directory=True)
+        (config / "b/to-a").symlink_to(config / "a", target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # each link is followed once, and stops where it would enter a directory the copy is already in
+        self.assertEqual(
+            ["config/a/to-b/y.txt", "config/a/x.txt", "config/application.toml", "config/b/to-a/x.txt", "config/b/y.txt"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_does_not_copy_a_directory_again_through_a_link_that_skipped_into_it(self):
+        config = self.project / "config"
+        (config / "a/b").mkdir(parents=True)
+        (config / "a/b/z.txt").write_text("z\n", encoding="utf-8")
+        (config / "start").symlink_to(config / "a/b", target_is_directory=True)
+        (config / "a/b/up").symlink_to(config / "a", target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual(
+            ["config/a/b/z.txt", "config/start/z.txt"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
     def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
         shared = self.project / "shared-config"
         shared.mkdir()
