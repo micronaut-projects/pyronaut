@@ -248,6 +248,27 @@ class DockerPythonTest(unittest.TestCase):
         for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
             self.assertTrue((app / name).is_file(), name)
 
+    def test_common_context_stages_each_absolute_resource_root_of_an_external_build(self):
+        (self.project / "pom.xml").write_text("<project/>", encoding="utf-8")
+        inside = [self.project / "src/main/resources", self.project / "custom-resources"]
+        outside = self.root / "shared-resources"
+        for index, root in enumerate((*inside, outside)):
+            root.mkdir(parents=True)
+            (root / f"resource-{index}.properties").write_text(f"index={index}\n", encoding="utf-8")
+        # the layout the Maven and Gradle plugins write names every root by its absolute path
+        layout = self.project / "target/pyronaut/project-layout.properties"
+        layout.parent.mkdir(parents=True)
+        roots = os.pathsep.join(str(root) for root in (*inside, outside)).replace("\\", "\\\\").replace(":", "\\:")
+        layout.write_text(f"kind=MAVEN\nmainResources={roots}\n", encoding="utf-8")
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual("index=0\n", (app / "src/main/resources/resource-0.properties").read_text(encoding="utf-8"))
+        self.assertEqual("index=1\n", (app / "custom-resources/resource-1.properties").read_text(encoding="utf-8"))
+        self.assertEqual("index=2\n", (app / "external-resources/2-shared-resources/resource-2.properties").read_text(encoding="utf-8"))
+        # the sources are left as they were
+        self.assertEqual(["resource-1.properties"], sorted(path.name for path in inside[1].iterdir()))
+
     def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
         target = self.context / "Dockerfile"
         cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])

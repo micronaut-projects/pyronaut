@@ -4169,9 +4169,7 @@ def _prepare_build_wheel_staging(
             project_dir / "__pyronaut__/classes/META-INF/GRAALPY-VFS/micronaut-application/venv/pyronaut-packaged.txt"
         ).is_file()),
     )
-    _copy_layout_dir_if_exists(project_dir, layout.resources_dir, app_dir)
-    for resource_dir in layout.additional_resources_dirs:
-        _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
+    _copy_layout_dirs_if_exist(project_dir, (layout.resources_dir, *layout.additional_resources_dirs), app_dir)
 
     if mode == "native":
         binary_name = f"{project_name}.exe" if sys.platform == "win32" else project_name
@@ -4813,9 +4811,7 @@ def _prepare_common_docker_app_context(project_dir: Path, context_dir: Path) -> 
     pyronaut_dir.mkdir(parents=True, exist_ok=True)
     (app_dir / "config").mkdir(parents=True, exist_ok=True)
     layout = _read_pyproject_sources(project_dir)
-    _copy_layout_dir_if_exists(project_dir, layout.resources_dir, app_dir)
-    for resource_dir in layout.additional_resources_dirs:
-        _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
+    _copy_layout_dirs_if_exist(project_dir, (layout.resources_dir, *layout.additional_resources_dirs), app_dir)
     for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
         if (project_dir / name).is_file():
             shutil.copy2(project_dir / name, app_dir / name)
@@ -6504,10 +6500,23 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
     return path.resolve() if path.is_absolute() else (project_dir / path).resolve()
 
 
-def _copy_layout_dir_if_exists(project_dir: Path, configured_dir: str, app_dir: Path) -> None:
-    source_dir = _resolve_layout_dir(project_dir, configured_dir)
-    target_dir = app_dir / Path(configured_dir)
-    _copytree_if_exists(source_dir, target_dir)
+def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
+    for index, configured_dir in enumerate(configured_dirs):
+        source_dir = _resolve_layout_dir(project_dir, configured_dir)
+        _copytree_if_exists(source_dir, _staged_layout_dir(project_dir, source_dir, app_dir, index))
+
+
+def _staged_layout_dir(project_dir: Path, source_dir: Path, app_dir: Path, index: int) -> Path:
+    """
+    Where a resource root is staged in the application directory: at its path
+    in the project, also when an external build's layout names it by its
+    absolute path, and under ``external-resources`` when it lies outside the
+    project, so that it never resolves back to the source.
+    """
+    try:
+        return app_dir / source_dir.resolve().relative_to(project_dir.resolve())
+    except ValueError:
+        return app_dir / "external-resources" / f"{index}-{source_dir.name}"
 
 
 def _normalize_toolchain_distribution(value: str) -> str:
