@@ -198,7 +198,7 @@ class ProjectTest {
             Files.writeString(file, Files.readString(file).replace("5.2.4", "5.2.5"));
             Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_700_000_005_000L));
         });
-        assertTrue(main.endedToRestart(ended, file, main.projectWritten(), null));
+        assertTrue(main.restartsAfter(ended));
     }
 
     @Test
@@ -274,6 +274,21 @@ class ProjectTest {
         // beside each other they are two directories, whatever their names begin with
         Files.writeString(directory.resolve("package.json"), "{ \"micronaut\": { \"platform\": \"5.2.4\", \"sources\": { \"typescript\": \"src\", \"typescriptTest\": \"src-test\" } } }");
         assertEquals(directory.toAbsolutePath().normalize().resolve("src-test"), Project.load(directory).tests());
+    }
+
+    @Test
+    void aDependencyNoPackageIsInstalledUnderIsNone() throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "dependencies": { "zod": "^4.1.0", "../../outside": "1.0.0", "@acme/codec": "1.0.0", "@acme/../../outside": "1.0.0" },
+              "devDependencies": { "vitest": "^5.1.0", "..": "1.0.0", "C:outside": "1.0.0" },
+              "micronaut": { "platform": "5.2.4" }
+            }
+            """);
+        Project project = Project.load(directory);
+        assertEquals(List.of("zod", "@acme/codec"), project.npmDependencies());
+        assertEquals(List.of("vitest"), project.npmDevelopment());
     }
 
     @Test
