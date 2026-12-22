@@ -240,7 +240,8 @@ final class IndexedJarClassLoader extends SecureClassLoader implements AutoClose
     private Map<String, Set<String>> buildDirectoryIndex() {
         Map<String, Set<String>> byPrefix = new HashMap<>();
         for (Root root : roots) {
-            byPrefix.put(root.prefix(), new HashSet<>());
+            // every root holds itself, even an empty one, as a directory on a class path does
+            byPrefix.put(root.prefix(), new HashSet<>(Set.of("")));
         }
         Enumeration<JarEntry> entries = jarFile.entries();
         while (entries.hasMoreElements()) {
