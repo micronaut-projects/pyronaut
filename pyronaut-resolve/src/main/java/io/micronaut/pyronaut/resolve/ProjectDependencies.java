@@ -23,6 +23,9 @@ import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,12 +40,26 @@ import java.util.concurrent.Future;
 public final class ProjectDependencies {
 
     private final GuestLanguage language;
+    private Set<InstallScope> documented = Set.of();
 
     /**
      * @param language the language of the project
      */
     public ProjectDependencies(GuestLanguage language) {
         this.language = language;
+    }
+
+    /**
+     * Has the jars of sources of some scopes resolved beside their artifacts, for a tool that tells an editor of
+     * the documentation of the Java API. An artifact that publishes no sources has none, and a lock file does not
+     * list them: nothing runs what they hold.
+     *
+     * @param scopes the scopes
+     * @return this
+     */
+    public ProjectDependencies withSources(Set<InstallScope> scopes) {
+        this.documented = Set.copyOf(scopes);
+        return this;
     }
 
     /**
@@ -76,23 +93,35 @@ public final class ProjectDependencies {
     public Resolved resolve(Request request) throws IOException {
         Path root = request.projectDirectory().toAbsolutePath().normalize();
         DependencyLock.Tool tool = new DependencyLock.Tool(request.tool(), request.updateCommand(), request.renewCommand());
-        DependencyLock lock = DependencyLock.keep(root.resolve(request.lockFile()), tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
+        Path lockFile = root.resolve(request.lockFile());
+        DependencyLock lock = request.lock() == Lock.CHECK ? DependencyLock.checking(lockFile, tool)
+            : DependencyLock.keep(lockFile, tool, request.lock() == Lock.LOCKED, request.lock() == Lock.RENEW);
         MavenRepositoryConfiguration sharedConfiguration = MavenRepositoryConfiguration.load();
         RepositorySystem sharedSystem = AetherSessionFactory.newRepositorySystem();
         try (var _ = ChecksumWarningFilter.install()) {
             Map<InstallScope, Future<List<Path>>> resolving = new EnumMap<>(InstallScope.class);
             Map<InstallScope, Future<List<Path>>> elsewhere = new EnumMap<>(InstallScope.class);
             Map<InstallScope, List<Path>> resolved = new EnumMap<>(InstallScope.class);
+            Map<InstallScope, List<Path>> sources = new ConcurrentHashMap<>();
             try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (InstallScope scope : request.scopes()) {
-                    MavenClasspathResolver resolver = MavenClasspathResolver.sharing(sharedSystem)
+                    boolean withSources = documented.contains(scope);
+                    MavenClasspathResolver baseResolver = MavenClasspathResolver.sharing(sharedSystem)
                         .language(language)
-                        .withoutEditorArtifacts()
                         .withLock(lock)
                         .withConfiguration(sharedConfiguration);
-                    resolving.put(scope, executor.submit(() -> resolver.resolveScopeDetails(request.model(), scope, request.localRepository(),
-                        request.offline(), false, null, root).classpath()));
-                    if (request.lock() != Lock.LOCKED && !MavenClasspathResolver.samePlatforms(scope)) {
+                    MavenClasspathResolver resolver = withSources ? baseResolver : baseResolver.withoutEditorArtifacts();
+                    resolving.put(scope, executor.submit(() -> {
+                        MavenClasspathResolver.ResolvedScopeDetails details = resolver.resolveScopeDetails(request.model(), scope, request.localRepository(),
+                            request.offline(), false, null, root);
+                        if (withSources) {
+                            sources.put(scope, details.editorArtifacts().stream().map(MavenClasspathResolver.ResolvedEditorArtifact::sourceJar)
+                                .filter(Objects::nonNull).distinct().sorted().toList());
+                        }
+                        return details.classpath();
+                    }));
+                    // what another platform resolves is resolved for the lock alone, which a check does not write
+                    if (request.lock() != Lock.LOCKED && request.lock() != Lock.CHECK && !MavenClasspathResolver.samePlatforms(scope)) {
                         MavenClasspathResolver every = MavenClasspathResolver.sharing(sharedSystem)
                             .language(language)
                             .withoutEditorArtifacts()
@@ -115,9 +144,13 @@ public final class ProjectDependencies {
                     }
                 }
             }
+            if (request.lock() == Lock.CHECK) {
+                lock.check();
+                return new Resolved(resolved, List.of(), List.of(), List.of(), Map.copyOf(sources));
+            }
             DependencyLock.Change change = lock.change();
             lock.write();
-            return new Resolved(resolved, change.added(), change.removed(), change.republished());
+            return new Resolved(resolved, change.added(), change.removed(), change.republished(), Map.copyOf(sources));
         } finally {
             sharedSystem.shutdown();
         }
@@ -151,7 +184,13 @@ public final class ProjectDependencies {
         /** Every artifact has to be listed, and be the file that is listed. The lock file is not written. */
         LOCKED,
         /** The lock file is written anew from what was resolved, and what it listed is not checked. */
-        RENEW
+        RENEW,
+        /**
+         * What the lock file lists is checked, a snapshot as a release, and the file is not written: a resolution of
+         * a part of what the project resolves, as one of a run that leaves test resources out, leaves the lock of the
+         * whole as it is, and so cannot take a snapshot that was published again under its version.
+         */
+        CHECK
     }
 
     /**
@@ -180,8 +219,22 @@ public final class ProjectDependencies {
      * @param added       the coordinates of the artifacts that were added to the lock file
      * @param removed     the coordinates of the artifacts that were taken out of the lock file
      * @param republished the coordinates of the snapshots that are other files than the lock file listed
+     * @param sources     the jars of sources of the scopes they were asked for, see {@link #withSources}
      */
-    public record Resolved(Map<InstallScope, List<Path>> classpaths, List<String> added, List<String> removed, List<String> republished) {
+    public record Resolved(Map<InstallScope, List<Path>> classpaths, List<String> added, List<String> removed, List<String> republished,
+                           Map<InstallScope, List<Path>> sources) {
+
+        /**
+         * What was resolved where no sources were asked for.
+         *
+         * @param classpaths  the class path of each scope
+         * @param added       the coordinates added to the lock file
+         * @param removed     the coordinates taken out of the lock file
+         * @param republished the coordinates of the snapshots that are other files
+         */
+        public Resolved(Map<InstallScope, List<Path>> classpaths, List<String> added, List<String> removed, List<String> republished) {
+            this(classpaths, added, removed, republished, Map.of());
+        }
 
         /**
          * @return whether the lock file is as it was
