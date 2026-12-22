@@ -1,0 +1,11 @@
+{
+  "name": "create-micronaut",
+  "version": "0.0.2-spike",
+  "description": "Creates a Micronaut application written in TypeScript: npm create micronaut <name> (spike: names are placeholders)",
+  "license": "Apache-2.0",
+  "bin": { "create-micronaut": "bin/create-micronaut.js" },
+  "files": ["bin"],
+  "dependencies": {
+    "@micronaut/cli": "0.0.2-spike"
+  }
+}

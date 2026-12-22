@@ -21,6 +21,7 @@ import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.dev.launch.RelaunchMarker;
 import io.micronaut.pyronaut.resolve.GuestLanguage;
 import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import io.micronaut.pyronaut.resolve.ProjectDependencies;
 import io.micronaut.pyronaut.jarbuild.FatJarPackager;
 import io.micronaut.pyronaut.jarbuild.FatJarRequest;
@@ -101,6 +102,7 @@ public final class MicronautMain {
     private static final String USAGE = """
         Usage: micronaut <command> [options] [-- arguments of the application]
 
+          create  Creates a project: micronaut create --help
           sync    Resolves the Java dependencies, brings micronaut.lock up to date with them, and writes
                   the declarations of the Java API with the tsconfig.json an editor reads
           build   Compiles the sources and writes dist/<name>-<version>.jar
@@ -177,6 +179,9 @@ public final class MicronautMain {
     }
 
     static int run(String[] args) {
+        if (args.length > 0 && args[0].equals("create")) {
+            return create(List.of(args).subList(1, args.length));
+        }
         Options options;
         try {
             options = Options.parse(args);
@@ -232,6 +237,19 @@ public final class MicronautMain {
             }
             return 4;
         } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return 130;
+        }
+    }
+
+    // There is no project yet: the options of create are its own
+    private static int create(List<String> args) {
+        try {
+            return CreateCommand.run(args);
+        } catch (IOException e) {
+            System.err.println(ERROR_PREFIX + e.getMessage());
+            return 1;
+        } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return 130;
         }
@@ -558,6 +576,37 @@ public final class MicronautMain {
             Files.createDirectories(schema.getParent());
             Files.writeString(schema, described);
         }
+        // and the schema of the application's configuration, which a configuration in JSON names: one that names
+        // none is given the entry, as Pyronaut gives a configuration in TOML its line
+        Path configuration = ConfigurationSchema.write(schema.getParent(), classpath(RUNTIME));
+        List<Path> roots = new ArrayList<>(project.resourceRoots());
+        roots.addAll(project.testResourceRoots());
+        for (Path root : roots) {
+            if (configuration != null) {
+                for (Path named : ConfigurationSchema.name(root, configuration)) {
+                    System.err.println(LOG_PREFIX + shown(project.directory(), named) + " names the schema of its configuration now, for an editor");
+                }
+            } else {
+                // no jar describes the configuration any more, and the schema that was written is gone
+                Path removed = schema.getParent().resolve(MicronautApplicationJsonSchemaBundler.SCHEMA_FILE_NAME);
+                for (Path unnamed : ConfigurationSchema.unname(root, removed)) {
+                    System.err.println(LOG_PREFIX + shown(project.directory(), unnamed) + " names no schema of its configuration now: no dependency describes it");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param directory the directory of the project
+     * @param file      a file
+     * @return the file as it is said: relative to the project, or as it is where it cannot be, as on another drive
+     */
+    static String shown(Path directory, Path file) {
+        try {
+            return directory.relativize(file).toString();
+        } catch (IllegalArgumentException e) {
+            return file.toAbsolutePath().toString();
+        }
     }
 
     /**
@@ -755,7 +804,7 @@ public final class MicronautMain {
         // compile here either. The tests are compiled against what they have beside.
         DevLaunchManifest described = manifest(directory, RUNTIME);
         described.testMode()
-            .classpath("test.compile-classpath", "test-compile.argfile", classpath("test"))
+            .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
             // the options of the test sources are their own: the compiler and the npm packages are the application's
             .testSources("typescript", project.tests(), project.classes("dev-test"), described.argumentFile("test-options.argfile", project.compilerOptions(false)))
             .roots("test.resources.config", project.testResourceRoots())
@@ -814,7 +863,7 @@ public final class MicronautMain {
         List<Path> resources = project.resourceRoots();
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
-            .classpath("compile-classpath", "compile.argfile", classpath(scope))
+            .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath(BUILD)))
             .sources("typescript", project.sources(), project.classes("dev"), manifest.argumentFile("options.argfile", project.compilerOptions(true)))
             // nothing compiled before the launcher starts: it brings what the last session left up to date itself
             .set("compile.typescript.at-start", "true")
@@ -986,7 +1035,10 @@ public final class MicronautMain {
         command.add("-Dslf4j.internal.verbosity=ERROR");
         command.add(COMPILE_TOOL);
         command.addAll(List.of("--incremental", "true", "--sources", sources.toString(),
-            "--classpath", String.join(File.pathSeparator, against.stream().map(Path::toString).toList()),
+            // What the project names for its build is compiled against as well. An annotation that the build alone
+            // reads, as those of OpenAPI, is imported by the sources and is in no jar the application runs with: it
+            // needs its declarations, and the Java types of the classes that carry it need its class.
+            "--classpath", String.join(File.pathSeparator, withBuildScope(against, classpath(BUILD)).stream().map(Path::toString).toList()),
             "--output", project.classes(kind).toString(), "--work", project.work(kind).toString()));
         // of the sources of the application, a test file among them is none of it
         command.addAll(project.compilerOptions(application));
@@ -1428,7 +1480,10 @@ public final class MicronautMain {
                 return RESTART;
             }
             trace(command);
-            Process process = process(command).inheritIO().start();
+            ProcessBuilder application = process(command);
+            // what the project's .env file says of the environment, where the environment does not say it itself
+            DotEnv.read(project.directory()).forEach(application.environment()::putIfAbsent);
+            Process process = application.inheritIO().start();
             Thread ending = endingWithCommand(process);
             boolean changed;
             try {
