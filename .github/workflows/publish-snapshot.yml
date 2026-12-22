@@ -16,6 +16,9 @@ jobs:
           unset JAVA_HOME
           export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/lib/jvm' | paste -sd:)
       - uses: actions/checkout@v7
+        with:
+          # a snapshot of Micronaut Core, as gradle.properties may pin, is built from the micronaut-core checkout
+          submodules: true
       - uses: actions/cache@v6
         with:
           path: ~/.gradle/caches

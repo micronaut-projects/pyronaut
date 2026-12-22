@@ -477,7 +477,9 @@ public record PyprojectModel(Project project,
             } else {
                 var normalized = new java.util.LinkedHashMap<String, List<String>>();
                 artifactExclusions.forEach((key, value) -> normalized.put(key, value == null ? List.of() : List.copyOf(value)));
-                artifactExclusions = Map.copyOf(normalized);
+                // in the order the file gives them, as Map.copyOf would not keep it from one run to the next: the
+                // text of the model is what a command compares a run with the one before by
+                artifactExclusions = java.util.Collections.unmodifiableMap(normalized);
             }
         }
 

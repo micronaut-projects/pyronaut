@@ -108,7 +108,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         "io.netty:netty-transport-classes-epoll", "4.1.99.Final",
         "io.netty:netty-resolver-dns-classes-macos", "4.1.74.Final"
     );
-    private static final Pattern NATIVE_IMAGE_STAGE =Pattern.compile("^\\[(\\d+)/(\\d+)\\]\\s+(.+?)\\.{3}.*$");
+    private static final Pattern NATIVE_IMAGE_STAGE = Pattern.compile("^\\[(\\d+)/(\\d+)\\]\\s+(.+?)\\.{3}.*$");
 
     @CommandLine.Option(names = "--project-dir", defaultValue = ".", description = "Project directory")
     Path projectDir = Path.of(".");

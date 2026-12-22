@@ -30,13 +30,13 @@ import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
-import io.micronaut.pyronaut.logback.PyronautLauncherLogging;
 import io.micronaut.runtime.Micronaut;
 import picocli.CommandLine;
 
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -193,8 +193,13 @@ public class PyronautRunMain implements Callable<Integer> {
         String previousPythonEnabledProperty = System.getProperty(MICRONAUT_PYTHON_ENABLED);
         String previousLoggerConfigProperty = System.getProperty(LOGGER_CONFIG_PROPERTY);
         BeanIntrospectionsProvider previousBeanIntrospectionsProvider = null;
+        // the loader of the application is closed with the run, so that its jars are not held open after it
+        URLClassLoader openedClassLoader = null;
         try (layout) {
             ClassLoader applicationClassLoader = layout.applicationClassLoader();
+            if (applicationClassLoader instanceof URLClassLoader opened) {
+                openedClassLoader = opened;
+            }
             Thread.currentThread().setContextClassLoader(applicationClassLoader);
             if (!isPackagedJar() && ExternalProjectLayout.isExternal(root)) {
                 applyExternalPythonDefault(applicationClassLoader, System.getenv());
@@ -210,7 +215,7 @@ public class PyronautRunMain implements Callable<Integer> {
             previousBeanIntrospectionsProvider = BeanIntrospectionProviders.set(new ContextClassLoaderBeanIntrospectionsProvider());
             contextBootstrapper.bootstrap(applicationClassLoader);
             if (verboseLogger != null) {
-                PyronautLauncherLogging.reapplyVerboseLoggerDefaults(verboseLogger);
+                runConfigurer.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
                     model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
@@ -233,6 +238,13 @@ public class PyronautRunMain implements Callable<Integer> {
             restoreSystemProperty(MICRONAUT_INTROSPECTIONS_USE_CONTEXT_CLASSLOADER, previousIntrospectionClassLoaderProperty);
             restoreSystemProperty(MICRONAUT_PYTHON_ENABLED, previousPythonEnabledProperty);
             restoreSystemProperty(LOGGER_CONFIG_PROPERTY, previousLoggerConfigProperty);
+            if (openedClassLoader != null) {
+                try {
+                    openedClassLoader.close();
+                } catch (IOException e) {
+                    System.err.println("Could not close the application class loader: " + e.getMessage());
+                }
+            }
         }
     }
 
@@ -638,7 +650,7 @@ public class PyronautRunMain implements Callable<Integer> {
             if (trimmed.isEmpty()) {
                 continue;
             }
-            if (includeClasspathEntry(trimmed)) {
+            if (excludeClasspathEntry(trimmed)) {
                 continue;
             }
             Path entry = Path.of(trimmed);
@@ -649,6 +661,21 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
+    /**
+     * @param name an entry of the runtime dependencies manifest
+     * @return whether the entry is left off the application class path; by default what
+     *     {@link #includeClasspathEntry(String)} answers, so that a subclass overriding that hook keeps working
+     */
+    protected boolean excludeClasspathEntry(String name) {
+        return includeClasspathEntry(name);
+    }
+
+    /**
+     * @param name an entry of the runtime dependencies manifest
+     * @return whether the entry is left off the application class path
+     * @deprecated misnamed: returning {@code true} excludes the entry. Override {@link #excludeClasspathEntry(String)}.
+     */
+    @Deprecated(since = "0.2.0")
     protected boolean includeClasspathEntry(String name) {
         return false;
     }
@@ -669,10 +696,10 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    @FunctionalInterface
     /**
      * Runs the application in the reloading development runtime.
      */
+    @FunctionalInterface
     public interface DevelopmentRuntime {
         /**
          * Starts the application, returning once its first generation started.

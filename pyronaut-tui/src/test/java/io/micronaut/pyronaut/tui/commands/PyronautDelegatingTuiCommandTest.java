@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -123,11 +124,7 @@ class PyronautDelegatingTuiCommandTest {
         Files.writeString(java, "", StandardCharsets.UTF_8);
         java.toFile().setExecutable(true);
 
-        PyronautDelegatingTuiCommand command = new PyronautDelegatingTuiCommand();
-        assertEquals(
-            java.toAbsolutePath().normalize().toString(),
-            invoke(command, "resolveJavaExecutable", new Class<?>[]{String.class, boolean.class}, javaHome.toString(), true)
-        );
+        assertEquals(java.toAbsolutePath().normalize().toString(), TuiCommandBuilder.resolveJavaExecutable(javaHome.toString(), true));
     }
 
     @Test
@@ -147,22 +144,23 @@ class PyronautDelegatingTuiCommandTest {
         ).start();
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
         try {
-            while (!Files.exists(descendantPidFile) && parent.isAlive() && System.nanoTime() < deadline) {
+            // the file is there before the parent has written the pid into it
+            while (writtenPid(descendantPidFile) == null && parent.isAlive() && System.nanoTime() < deadline) {
                 Thread.sleep(25);
             }
-            assertTrue(Files.exists(descendantPidFile), "Parent did not start its descendant");
-            long descendantPid = Long.parseLong(Files.readString(descendantPidFile, StandardCharsets.UTF_8));
+            Long written = writtenPid(descendantPidFile);
+            assertTrue(written != null, "Parent did not start its descendant");
+            long descendantPid = written;
 
-            invoke(new PyronautDelegatingTuiCommand(), "shutdownWindowsProcessTree",
-                new Class<?>[]{Process.class}, parent);
+            PyronautDelegatingTuiCommand.destroyProcessTree(parent, true);
 
             assertFalse(parent.isAlive());
             assertFalse(ProcessHandle.of(descendantPid).map(ProcessHandle::isAlive).orElse(false));
         } finally {
             parent.destroyForcibly();
-            if (Files.exists(descendantPidFile)) {
-                long descendantPid = Long.parseLong(Files.readString(descendantPidFile, StandardCharsets.UTF_8));
-                ProcessHandle.of(descendantPid).ifPresent(ProcessHandle::destroyForcibly);
+            Long written = writtenPid(descendantPidFile);
+            if (written != null) {
+                ProcessHandle.of(written).ifPresent(ProcessHandle::destroyForcibly);
             }
         }
     }
@@ -1048,6 +1046,11 @@ class PyronautDelegatingTuiCommandTest {
         var method = target.getClass().getDeclaredMethod(name, parameterTypes);
         method.setAccessible(true);
         return method.invoke(target, args);
+    }
+
+    private static Long writtenPid(Path file) throws IOException {
+        String text = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8).strip() : "";
+        return text.isEmpty() ? null : Long.valueOf(text);
     }
 
     private static Path currentJavaExecutable() {
