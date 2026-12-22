@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
 import org.junit.jupiter.api.Test;
 
@@ -32,12 +32,12 @@ class MavenClasspathResolverScopeTest {
 
     private static final String RUNTIME_OSX = "io.micronaut:micronaut-runtime-osx";
 
-    private static PyprojectModel model() {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(),
-            new PyprojectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
+    private static ProjectModel model() {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static List<String> coordinates(InstallScope scope) {
@@ -63,16 +63,16 @@ class MavenClasspathResolverScopeTest {
 
     private static final String MICRONAUT_DEV = "io.micronaut:micronaut-dev";
 
-    private static List<String> projectCoordinates(PyprojectModel.Project project, InstallScope scope) {
-        PyprojectModel base = model();
+    private static List<String> projectCoordinates(ProjectModel.Project project, InstallScope scope) {
+        ProjectModel base = model();
         return new MavenClasspathResolver().coordinatesForScope(
-            new PyprojectModel(project, null, base.pyronaut()), scope,
+            new ProjectModel(project, null, base.settings()), scope,
             Map.of(MICRONAUT_DEV, "5.3.0", MICRONAUT_DEV + "-test-report", "5.3.0", MICRONAUT_DEV + "-livereload", "5.3.0"));
     }
 
     @Test
     void addsTheReloadingRuntimeToTheDevelopmentRuntimeOfAProjectOnly() {
-        PyprojectModel.Project project = new PyprojectModel.Project("demo", "1.0.0", List.of());
+        ProjectModel.Project project = new ProjectModel.Project("demo", "1.0.0", List.of());
         assertTrue(projectCoordinates(project, InstallScope.DEVELOPMENT_RUNTIME).contains(MICRONAUT_DEV + ":5.3.0"));
         // the live test report of test mode, and the LiveReload server that serves it
         assertTrue(projectCoordinates(project, InstallScope.DEVELOPMENT_RUNTIME).contains(MICRONAUT_DEV + "-test-report:5.3.0"));
@@ -86,10 +86,10 @@ class MavenClasspathResolverScopeTest {
     private static final String PROBLEM_JSON = "io.micronaut.problem:micronaut-problem-json";
 
     private static List<String> problemJsonCoordinates(List<String> runtime, List<String> exclusions, InstallScope scope) {
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(),
-            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of(), List.of(), exclusions, Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of(), List.of(), exclusions, Map.of()),
+            null, null, null, null, null, null, null, null, false, null));
         return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(PROBLEM_JSON, "5.1.0")).stream()
             .filter(c -> c.startsWith(PROBLEM_JSON))
             .toList();
@@ -106,10 +106,10 @@ class MavenClasspathResolverScopeTest {
                                                  List<String> test,
                                                  List<String> exclusions,
                                                  InstallScope scope) {
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(),
-            new PyprojectModel.Dependencies(runtime, developmentRuntime, List.of(), test, List.of(), exclusions, Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(), null,
+            new ProjectModel.Dependencies(runtime, developmentRuntime, List.of(), test, List.of(), exclusions, Map.of()),
+            null, null, null, null, null, null, null, null, false, null));
         return new MavenClasspathResolver().coordinatesForScope(model, scope, Map.of(CONTEXT_PYTHON_NETTY, "5.3.0")).stream()
             .filter(c -> c.startsWith(CONTEXT_PYTHON_NETTY + ":") || c.equals(CONTEXT_PYTHON_NETTY))
             .toList();

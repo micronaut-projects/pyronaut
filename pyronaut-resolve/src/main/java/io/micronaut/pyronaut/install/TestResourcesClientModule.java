@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.graph.Exclusion;
 
@@ -51,8 +51,8 @@ final class TestResourcesClientModule {
      * @param model the project model
      * @return the client coordinates the project declares as runtime dependencies, as generated projects do
      */
-    static List<String> declaredAtRuntime(PyprojectModel model) {
-        PyprojectModel.Dependencies dependencies = model.pyronaut() == null ? null : model.pyronaut().dependencies();
+    static List<String> declaredAtRuntime(ProjectModel model) {
+        ProjectModel.Dependencies dependencies = model.settings() == null ? null : model.settings().dependencies();
         if (dependencies == null || dependencies.runtime() == null) {
             return List.of();
         }
@@ -67,7 +67,7 @@ final class TestResourcesClientModule {
      * @param disabledByEnvironment whether the environment disables Test Resources
      * @return the coordinates, with the client where it was requested
      */
-    static List<String> withClientIf(boolean requested, List<String> coordinates, PyprojectModel model,
+    static List<String> withClientIf(boolean requested, List<String> coordinates, ProjectModel model,
                                      Map<String, String> managedVersions, boolean disabledByEnvironment) {
         if (!requested) {
             return coordinates;
@@ -87,7 +87,7 @@ final class TestResourcesClientModule {
      * @param managedVersions the managed versions
      * @param disabledByEnvironment whether the environment disables Test Resources
      */
-    static void addTo(Set<String> coordinates, PyprojectModel model, Map<String, String> managedVersions,
+    static void addTo(Set<String> coordinates, ProjectModel model, Map<String, String> managedVersions,
                       boolean disabledByEnvironment) {
         if (coordinates.stream().anyMatch(TestResourcesClientModule::isClient)) {
             return;
@@ -103,11 +103,11 @@ final class TestResourcesClientModule {
         }
     }
 
-    private static String defaultCoordinate(PyprojectModel model, Map<String, String> managedVersions) {
-        if (model.pyronaut() == null || model.pyronaut().testResources() == null) {
+    private static String defaultCoordinate(ProjectModel model, Map<String, String> managedVersions) {
+        if (model.settings() == null || model.settings().testResources() == null) {
             return null;
         }
-        PyprojectModel.TestResources testResources = model.pyronaut().testResources();
+        ProjectModel.TestResources testResources = model.settings().testResources();
         if (!Boolean.TRUE.equals(testResources.enabled())) {
             return null;
         }

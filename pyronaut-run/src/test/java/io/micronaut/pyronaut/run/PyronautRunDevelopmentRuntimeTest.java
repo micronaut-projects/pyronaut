@@ -1,7 +1,7 @@
 package io.micronaut.pyronaut.run;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,10 +46,10 @@ class PyronautRunDevelopmentRuntimeTest {
             version = "1.0.0"
             """);
         Path classes = Files.createDirectories(project.resolve("__pyronaut__/classes"));
-        PyprojectModel model = new PyprojectModelReader().readFile(project.resolve("pyproject.toml"));
+        ProjectModel model = PythonProject.reader().readFile(project.resolve("pyproject.toml"));
         List<Path> started = new ArrayList<>();
         List<List<String>> developmentArgs = new ArrayList<>();
-        PyronautRunMain runMain = new PyronautRunMain(new PyprojectModelReader(), classLoader -> { }, (classesDir, args) -> {
+        PyronautRunMain runMain = new PyronautRunMain(PythonProject.reader(), classLoader -> { }, (classesDir, args) -> {
             started.add(classesDir);
             return true;
         }) {

@@ -1,7 +1,7 @@
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -359,7 +359,7 @@ final class DependencyLockTest {
         lock.check();
 
         lock.artifactResolved(unresolved.setPath(tempDir.resolve("missing.jar")), null);
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class, lock::check);
+        ProjectModelException failure = assertThrows(ProjectModelException.class, lock::check);
         assertTrue(failure.getMessage().contains("Unable to compute the checksum of com.example:app:jar:1.0"), failure.getMessage());
     }
 
@@ -373,7 +373,7 @@ final class DependencyLockTest {
             lock.artifactResolved(new org.eclipse.aether.artifact.DefaultArtifact("com.example:lib" + i + ":1.0").setPath(jar), null);
         }
 
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class, lock::check);
+        ProjectModelException failure = assertThrows(ProjectModelException.class, lock::check);
         assertTrue(failure.getMessage().contains("(+5 more)"), failure.getMessage());
     }
 
@@ -422,7 +422,7 @@ final class DependencyLockTest {
 
     private int install(Path project, CommandCustomizer customizer) throws Exception {
         PyronautInstallMain command = new PyronautInstallMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             new MavenClasspathResolver(),
             new PyprojectEditorSupport(),
             new PythonEditorSupport(),
@@ -555,7 +555,7 @@ final class DependencyLockTest {
                 for (Path project : List.of(app, dep)) {
                     running.add(pool.submit(() -> {
                         start.await();
-                        return dependencies.resolve(new ProjectDependencies.Request(new PyprojectModelReader().readProjectDirectory(project), project,
+                        return dependencies.resolve(new ProjectDependencies.Request(PythonProject.reader().readProjectDirectory(project), project,
                             tempDir.resolve("local"), false, List.of(InstallScope.RUNTIME), DependencyLock.FILE_NAME, ProjectDependencies.Lock.RECORD));
                     }));
                 }

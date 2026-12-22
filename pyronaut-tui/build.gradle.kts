@@ -21,6 +21,7 @@ dependencies {
 
     implementation(project(":micronaut-pyronaut-logback"))
     implementation(project(":micronaut-pyronaut-config-model"))
+    implementation(project(":micronaut-pyronaut-config-python"))
     implementation(mnPicocli.picocli)
     implementation(mnSerde.micronaut.serde.jackson)
 

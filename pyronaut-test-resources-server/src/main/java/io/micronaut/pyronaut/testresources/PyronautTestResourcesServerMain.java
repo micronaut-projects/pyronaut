@@ -15,10 +15,11 @@
  */
 package io.micronaut.pyronaut.testresources;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.testresources.buildtools.ServerFactory;
 import io.micronaut.testresources.buildtools.ServerSettings;
@@ -67,19 +68,19 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     @CommandLine.Option(names = "--owner-pid", hidden = true, description = "Internal: the server exits when this process does")
     Long ownerPid;
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final ServerManager serverManager;
     private final Function<String, String> envReader;
 
     public PyronautTestResourcesServerMain() {
-        this(new PyprojectModelReader(), new DefaultServerManager(), System::getenv);
+        this(PythonProject.reader(), new DefaultServerManager(), System::getenv);
     }
 
-    PyronautTestResourcesServerMain(PyprojectModelReader modelReader, ServerManager serverManager) {
+    PyronautTestResourcesServerMain(ProjectModelReader modelReader, ServerManager serverManager) {
         this(modelReader, serverManager, System::getenv);
     }
 
-    PyronautTestResourcesServerMain(PyprojectModelReader modelReader,
+    PyronautTestResourcesServerMain(ProjectModelReader modelReader,
                                     ServerManager serverManager,
                                     Function<String, String> envReader) {
         this.modelReader = modelReader;
@@ -109,8 +110,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         try {
             // External builds and direct-source projects (no pyproject.toml) use
             // the project-local defaults that DirectSourceTestResourcesSession uses.
-            PyprojectModel.TestResources config = ExternalProjectLayout.isExternal(root) || !Files.isRegularFile(root.resolve("pyproject.toml"))
-                ? defaultTestResourcesConfig() : modelReader.readProjectDirectory(root).pyronaut().testResources();
+            ProjectModel.TestResources config = ExternalProjectLayout.isExternal(root) || !Files.isRegularFile(root.resolve("pyproject.toml"))
+                ? defaultTestResourcesConfig() : modelReader.readProjectDirectory(root).settings().testResources();
             Path settingsDir = resolveSettingsDir(root, config);
             Path logsDir = resolveLogsDir(root, settingsDir, config);
             Path portFile = settingsDir.resolve("server.port");
@@ -121,10 +122,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 case STATUS -> status(settingsDir);
                 case STOP -> stop(settingsDir, sessionFile);
             };
-        } catch (PyprojectModelException e) {
-            System.err.println(e.getMessage());
-            return PRECONDITION_FAILED;
-        } catch (IllegalStateException e) {
+        } catch (ProjectModelException | IllegalStateException e) {
             System.err.println(e.getMessage());
             return PRECONDITION_FAILED;
         } catch (Exception e) {
@@ -133,13 +131,13 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         }
     }
 
-    private static PyprojectModel.TestResources defaultTestResourcesConfig() {
-        return new PyprojectModel.TestResources(true, true, null, null, true, List.of(),
+    private static ProjectModel.TestResources defaultTestResourcesConfig() {
+        return new ProjectModel.TestResources(true, true, null, null, true, List.of(),
             DirectSourceTestResourcesSession.DEFAULT_CLIENT_TIMEOUT_SECONDS,
             false, null, null, null, java.util.Map.of(), java.util.Map.of(), false, null, "none", List.of());
     }
 
-    private java.util.Map<String, String> serverSystemProperties(PyprojectModel.TestResources config) {
+    private java.util.Map<String, String> serverSystemProperties(ProjectModel.TestResources config) {
         if (ownerPid == null) {
             return config.serverSystemProperties();
         }
@@ -151,7 +149,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return properties;
     }
 
-    private Integer start(Path root, Path settingsDir, Path logsDir, Path portFile, PyprojectModel.TestResources config) throws IOException {
+    private Integer start(Path root, Path settingsDir, Path logsDir, Path portFile, ProjectModel.TestResources config) throws IOException {
         if (isTestResourcesDisabledViaEnvironment()) {
             System.out.println("Test resources server startup skipped (PYRONAUT_TEST_RESOURCES_DISABLED=true).");
             return SUCCESS;
@@ -299,7 +297,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return false;
     }
 
-    private static Path resolveSettingsDir(Path root, PyprojectModel.TestResources config) {
+    private static Path resolveSettingsDir(Path root, ProjectModel.TestResources config) {
         boolean shared = config.sharedServer() != null && config.sharedServer();
         if (shared) {
             return ServerUtils.getDefaultSharedSettingsPath(config.sharedServerNamespace());
@@ -307,7 +305,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return root.resolve(".micronaut/test-resources").normalize();
     }
 
-    private static Path resolveLogsDir(Path root, Path settingsDir, PyprojectModel.TestResources config) {
+    private static Path resolveLogsDir(Path root, Path settingsDir, ProjectModel.TestResources config) {
         String configured = config.logsDir();
         if (configured != null && !configured.isBlank()) {
             Path configuredPath = Path.of(configured.trim());
@@ -393,7 +391,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return PyronautTestResourcesServerMain.class.getClassLoader().getResource(LOGBACK_CONFIGURATION_RESOURCE);
     }
 
-    private static String accessToken(PyprojectModel.TestResources config) {
+    private static String accessToken(ProjectModel.TestResources config) {
         boolean shared = config.sharedServer() != null && config.sharedServer();
         if (shared && config.explicitPort() != null) {
             return null;
@@ -417,7 +415,7 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
         return ownerToken != null && !ownerToken.isBlank();
     }
 
-    private static OptimizationResolution resolveOptimization(Path root, PyprojectModel.TestResources config) {
+    private static OptimizationResolution resolveOptimization(Path root, ProjectModel.TestResources config) {
         String mode = config.startupOptimization() == null ? "none" : config.startupOptimization().trim().toLowerCase(java.util.Locale.ROOT);
         Path cdsDir = (ExternalProjectLayout.isExternal(root)
             ? ExternalProjectLayout.outputDirectory(root)

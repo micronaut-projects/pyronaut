@@ -23,7 +23,8 @@ import io.micronaut.dev.compile.SourceKind;
 import io.micronaut.dev.loader.DevClassLoader;
 import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.ResourceRoot;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
 import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -97,12 +98,12 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
     @Override
     public void start(Path root,
                       PyronautRunMain.ResolvedProjectLayout layout,
-                      PyprojectModel model,
+                      ProjectModel model,
                       List<String> appArgs,
                       Callable<Boolean> launcher) throws IOException {
         Path classes = layout.processedClassesRoot().toAbsolutePath().normalize();
-        PyprojectModel.Sources sources = model.pyronaut().sources();
-        Path python = DevReloadFiles.resolve(root, sources.python());
+        ProjectModel.Sources sources = model.settings().sources();
+        Path python = DevReloadFiles.resolve(root, PythonSettings.of(model).sources());
         Path java = DevReloadFiles.resolve(root, sources.java());
         Set<Path> additionalResources = new LinkedHashSet<>();
         for (String resource : sources.additionalResources()) {
@@ -145,7 +146,7 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         List<Path> processorPath = DevReloadFiles.withoutNativeProvidedArtifacts(buildDependencies);
         // and javac compiles what they generate against the compiler jars the image was built with, as pyronaut process
         List<Path> compileClasspath = DevReloadFiles.withNativeCompilerClasspath(runtime);
-        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options, model.pyronaut().processor().pythonIncrementalMode());
+        Path manifestFile = writeManifest(root, devDir, classes, python, java, config, additional, compileClasspath, processorPath, options, PythonSettings.of(model).processor().pythonIncrementalMode());
 
         // the context class loader of the runtime's threads, and of those they start in turn, such as the event loop
         // threads a stopping server starts as it closes its connections: the run command's own loader also holds the
