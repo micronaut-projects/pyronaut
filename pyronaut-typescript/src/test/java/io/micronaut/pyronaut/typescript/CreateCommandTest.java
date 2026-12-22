@@ -369,7 +369,7 @@ class CreateCommandTest {
     @Test
     void aDescriptionWithoutAMicronautObjectHasOnlyTheCommandAligned() {
         String written = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
-        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.3.0\"}}", CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6"));
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}", CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6"));
         assertEquals("{\"micronaut\": {}}", CreateCommand.align("{\"micronaut\": {}}", "0.3.0", "5.4.0", "5.2.6"));
         // a platform that Launch wrote newer than the command's stays
         String newer = "{\"micronaut\": {\"core\": \"5.2.1\", \"platform\": \"9.0.0\"}}";
@@ -461,7 +461,7 @@ class CreateCommandTest {
             """;
         String aligned = CreateCommand.align(written, "0.3.0", "5.4.0", "5.2.6");
         assertTrue(aligned.contains("\"dependencies\": {\n    \"core\": \"1.0.0\"\n  }"), aligned);
-        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"@micronaut-projects/cli\": \"0.3.0\""), aligned);
         assertTrue(aligned.contains("\"core\": \"5.4.0\""), aligned);
         assertTrue(aligned.contains("\"platform\": \"5.2.6\""), aligned);
     }
@@ -548,6 +548,10 @@ class CreateCommandTest {
         assertTrue(Files.isRegularFile(fullDir.resolve("resources/application.json")));
         assertTrue(Files.isRegularFile(fullDir.resolve("resources/logback.xml")));
         assertTrue(Files.isRegularFile(fullDir.resolve("tsconfig.json")));
+        // the command is the package npm publishes, at the version of this command
+        String fullManifest = Files.readString(fullDir.resolve("package.json"));
+        assertTrue(fullManifest.contains("\"@micronaut-projects/cli\": \"" + CommandVersions.COMMAND + "\""), fullManifest);
+        assertFalse(fullManifest.contains("\"@micronaut/cli\""), fullManifest);
 
         Path minimalDir = tempDir.resolve("try-min");
         CreateCommand.createOfflineStarter(minimalDir, CreateCommand.Request.parse(List.of("try-min", "--minimal")));
@@ -556,6 +560,7 @@ class CreateCommandTest {
         assertTrue(Files.isRegularFile(minimalDir.resolve("src/main.ts")));
         assertFalse(Files.exists(minimalDir.resolve("src/hello/hello.ts")));
         assertFalse(Files.exists(minimalDir.resolve("test")));
+        assertTrue(Files.readString(minimalDir.resolve("package.json")).contains("\"@micronaut-projects/cli\": \"" + CommandVersions.COMMAND + "\""));
         String minimalMain = Files.readString(minimalDir.resolve("src/main.ts"));
         assertTrue(minimalMain.contains("@Controller"));
     }
@@ -566,7 +571,7 @@ class CreateCommandTest {
             {
               "name": "library",
               "devDependencies": {
-                "@micronaut/cli": "0.0.1",
+                "@micronaut-projects/cli": "0.0.1",
                 "vitest": "5.1.0"
               },
               "micronaut": {
@@ -577,7 +582,7 @@ class CreateCommandTest {
             """;
 
         String aligned = CreateCommand.align(written, "0.3.0", "5.3.0-SNAPSHOT");
-        assertTrue(aligned.contains("\"@micronaut/cli\": \"0.3.0\""), aligned);
+        assertTrue(aligned.contains("\"@micronaut-projects/cli\": \"0.3.0\""), aligned);
         assertTrue(aligned.contains("\"core\": \"5.3.0-SNAPSHOT\""), aligned);
         // and nothing else of it is other than it was, but the repositories of a snapshot of Core, which Maven Central
         // does not have
@@ -593,6 +598,132 @@ class CreateCommandTest {
         // newer than the command's stays
         assertEquals(written, CreateCommand.align(written, null, "5.2.0"));
         assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+    }
+
+    @Test
+    void aProjectLaunchWroteForTheOlderNameOfTheCommandAsksForTheCommandUnderItsName() {
+        String written = """
+            {
+              "devDependencies": {
+                "@micronaut/cli": "0.0.1"
+              },
+              "micronaut": {
+                "core": "5.2.1"
+              }
+            }
+            """;
+        assertEquals(written.replace("@micronaut/cli\": \"0.0.1", "@micronaut-projects/cli\": \"0.3.0").replace("5.2.1", "5.3.0"),
+            CreateCommand.align(written, "0.3.0", "5.3.0"));
+        // a command that is not installed from npm leaves the name as it is
+        assertEquals(written, CreateCommand.align(written, null, "5.2.1"));
+        // and where both names are there, in either order, the package npm publishes the command under has the
+        // version and the older one stays as it was
+        assertEquals("{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}", "0.3.0", null));
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\", \"@micronaut/cli\": \"0.0.1\"}}",
+            CreateCommand.align("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.0.2\", \"@micronaut/cli\": \"0.0.1\"}}", "0.3.0", null));
+        // and the older name alone, in the dependencies and the devDependencies, is renamed in both: npm would
+        // otherwise still fetch the package of the older name
+        assertEquals("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"dependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}", "0.3.0", null));
+    }
+
+    @Test
+    void anOverrideThatRefersToTheCommandUnderItsOlderNameRefersToItUnderItsName() {
+        String written = """
+            {
+              "overrides": {
+                "@micronaut/cli": "$@micronaut/cli",
+                "some-tool": { "@micronaut/cli": "$@micronaut/cli", "other": "\\u0024@micronaut/cli" },
+                "kept": "@micronaut/cli"
+              },
+              "devDependencies": { "@micronaut/cli": "0.0.1" }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", null);
+        // the override of the command itself is renamed with it, and one of what another package depends on stays
+        assertEquals("""
+            {
+              "overrides": {
+                "@micronaut-projects/cli": "$@micronaut-projects/cli",
+                "some-tool": { "@micronaut/cli": "$@micronaut-projects/cli", "other": "$@micronaut-projects/cli" },
+                "kept": "@micronaut/cli"
+              },
+              "devDependencies": { "@micronaut-projects/cli": "0.3.0" }
+            }
+            """, aligned);
+        // an override of what the command depends on is renamed with it, with a version or without, and an
+        // override object that has the command under both names keeps them as they are
+        String nested = "{\"overrides\": {\"@micronaut/cli\": {\"semver\": \"7\"}, \"@micronaut/cli@0.0.1\": {\"ws\": \"8\"}}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals("{\"overrides\": {\"@micronaut-projects/cli\": {\"semver\": \"7\"}, \"@micronaut-projects/cli@0.0.1\": {\"ws\": \"8\"}}, \"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align(nested, "0.3.0", null));
+        String twice = "{\"overrides\": {\"@micronaut/cli\": {\"semver\": \"7\"}, \"@micronaut-projects/cli\": {\"semver\": \"6\"}}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals(twice.replace("\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}", "\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}"),
+            CreateCommand.align(twice, "0.3.0", null));
+        // a version of the command written out in its renamed override, as its value or as the "." of its object, is
+        // the reference to the dependency, which npm requires it to agree with
+        String pinned = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli\": \"0.0.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(pinned, "0.3.0", null));
+        String pinnedObject = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli\": {\".\": \"0.0.1\", \"semver\": \"7\", \"ws\": {\".\": \"8\"}}, \"other\": \"1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": {\".\": \"$@micronaut-projects/cli\", \"semver\": \"7\", \"ws\": {\".\": \"8\"}}, \"other\": \"1\"}}",
+            CreateCommand.align(pinnedObject, "0.3.0", null));
+        String pinnedRange = "{\"devDependencies\": {\"@micronaut/cli\": \"0.0.1\"}, \"overrides\": {\"@micronaut/cli@*\": \"0.0.1\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(pinnedRange, "0.3.0", null));
+        // an override whose key selects versions the new one is not in is of what other packages depend on, and
+        // what it gives them stays
+        String transitive = "{\"devDependencies\": {\"@micronaut/cli\": \"2.0.0\"}, \"overrides\": {\"@micronaut/cli@^1\": \"1.9.9\", \"@micronaut/cli@^3\": \"2.0.0\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"3.0.0\"}, \"overrides\": {\"@micronaut-projects/cli@^1\": \"1.9.9\", \"@micronaut-projects/cli@^3\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(transitive, "3.0.0", null));
+        // a prerelease is selected by "@*", and by another range only where it names a prerelease of its version
+        String prerelease = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"0.2.0\", \"@micronaut-projects/cli@^0.3.0-0\": \"0.2.0\", \"@micronaut-projects/cli@^0.2\": \"0.2.1\", \"@micronaut-projects/cli@>=0.2.0 <1.0.0\": \"0.2.2\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0-RC1\"}, \"overrides\": {\"@micronaut-projects/cli@*\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.3.0-0\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.2\": \"0.2.1\", \"@micronaut-projects/cli@>=0.2.0 <1.0.0\": \"0.2.2\"}}",
+            CreateCommand.align(prerelease, "0.3.0-RC1", null));
+        // "@x" is a range as another is, which a prerelease is not in, where "@*" selects it
+        String anyRelease = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli@x\": \"0.2.0\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0-RC1\"}, \"overrides\": {\"@micronaut-projects/cli@x\": \"0.2.0\"}}",
+            CreateCommand.align(anyRelease, "0.3.0-RC1", null));
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli@x\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(anyRelease, "0.3.0", null));
+        // a key that ends with "@" is one for any version, a prerelease too
+        String bare = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli@\": \"0.2.0\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0-RC1\"}, \"overrides\": {\"@micronaut-projects/cli@\": \"$@micronaut-projects/cli\"}}",
+            CreateCommand.align(bare, "0.3.0-RC1", null));
+        // a project that depends on the command by its name now has its override of it aligned too
+        String current = "{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.2.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"0.2.0\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}";
+        assertEquals("{\"devDependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}, \"overrides\": {\"@micronaut-projects/cli\": \"$@micronaut-projects/cli\", \"@micronaut-projects/cli@^0.1\": \"0.1.5\", \"x\": \"$@micronaut/cli\"}}",
+            CreateCommand.align(current, "0.3.0", null));
+        // where the project keeps the older name beside the newer one, what refers to it stays
+        String both = "{\"overrides\": {\"x\": \"$@micronaut/cli\"}, \"devDependencies\": {\"@micronaut/cli\": \"0.0.1\", \"@micronaut-projects/cli\": \"0.0.2\"}}";
+        assertEquals(both.replace("0.0.2", "0.3.0"), CreateCommand.align(both, "0.3.0", null));
+    }
+
+    @Test
+    void onlyTheDependencyOnTheCommandIsAlignedAndAnOverrideThatRefersToItIsKept() {
+        String written = """
+            {
+              "overrides": { "@micronaut-projects/cli": "$@micronaut-projects/cli" },
+              "devDependencies": { "@micronaut-projects/cli": "0.0.2" }
+            }
+            """;
+        String aligned = CreateCommand.align(written, "0.3.0", null);
+        assertTrue(aligned.contains("\"devDependencies\": { \"@micronaut-projects/cli\": \"0.3.0\" }"), aligned);
+        assertTrue(aligned.contains("\"overrides\": { \"@micronaut-projects/cli\": \"$@micronaut-projects/cli\" }"), aligned);
+        // in either order: the override after the dependency is the one an earlier version took for it
+        String overrideLast = """
+            {
+              "devDependencies": { "@micronaut-projects/cli": "0.0.2" },
+              "overrides": { "@micronaut-projects/cli": "$@micronaut-projects/cli" }
+            }
+            """;
+        assertEquals(overrideLast.replace("0.0.2", "0.3.0"), CreateCommand.align(overrideLast, "0.3.0", null));
+        // and one in dependencies is aligned as one in devDependencies is
+        assertEquals("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.3.0\"}}",
+            CreateCommand.align("{\"dependencies\": {\"@micronaut-projects/cli\": \"0.0.2\"}}", "0.3.0", null));
+        // a text that depends on no command is left as it is
+        String overridden = "{\"overrides\": {\"@micronaut-projects/cli\": \"0.0.2\"}}";
+        assertEquals(overridden, CreateCommand.align(overridden, "0.3.0", null));
     }
 
     @Test

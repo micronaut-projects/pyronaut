@@ -219,7 +219,7 @@ class AddCommandTest {
             {
               "name": "notes",
               "scripts": { "dev": "micronaut dev" },
-              "devDependencies": { "@micronaut/cli": "1.0.0" },
+              "devDependencies": { "@micronaut-projects/cli": "1.0.0" },
               "micronaut": {
                 "dependencies": {
                   "runtime": ["io.micronaut:micronaut-http-server-netty"]
@@ -233,7 +233,7 @@ class AddCommandTest {
             {
               "name": "notes",
               "scripts": { "dev": "micronaut dev", "test": "micronaut test", "test:watch": "micronaut test --watch" },
-              "devDependencies": { "@micronaut/cli": "1.0.0", "vitest": "5.1.0" },
+              "devDependencies": { "@micronaut-projects/cli": "1.0.0", "vitest": "5.1.0" },
               "micronaut": {
                 "dependencies": {
                   "runtime": ["io.micronaut:micronaut-http-server-netty"],
@@ -261,7 +261,7 @@ class AddCommandTest {
         assertEquals(List.of(), result.left());
         Map<?, ?> written = (Map<?, ?>) Json.parse(Files.readString(project.resolve("package.json")));
         assertEquals(Map.of("dev", "micronaut dev --verbose", "test", "micronaut test", "test:watch", "micronaut test --watch"), written.get("scripts"));
-        assertEquals(Map.of("@micronaut/cli", "1.0.0", "vitest", "5.1.0"), written.get("devDependencies"));
+        assertEquals(Map.of("@micronaut-projects/cli", "1.0.0", "vitest", "5.1.0"), written.get("devDependencies"));
         assertEquals(List.of("io.micronaut:micronaut-http-client"), ((Map<?, ?>) ((Map<?, ?>) written.get("micronaut")).get("dependencies")).get("test"));
         assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\n", Files.readString(project.resolve("micronaut-cli.yml")));
         assertFalse(Files.exists(project.resolve("src/main.ts")));
