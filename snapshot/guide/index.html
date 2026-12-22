@@ -5629,6 +5629,14 @@ It adds the <code>test-resources</code> directory only for tests.</p>
 <p>Use <code>additional-resources</code> for application resource directories that Pyronaut should make available in run, test, JVM wheel, and Docker packaging flows.
 Use <code>additional-test-resources</code> for test-only resource directories.</p>
 </div>
+<div class="paragraph">
+<p>A resources directory that is the project directory itself or holds it (<code>"."</code>, <code>".."</code>, or a path or symlink that leads there) packages only the application configuration files at its top level into wheels and Docker images: files named <code>application</code>, <code>application-&lt;environment&gt;</code>, <code>bootstrap</code> or <code>bootstrap-&lt;environment&gt;</code> with a <code>.properties</code>, <code>.yml</code>, <code>.yaml</code>, <code>.json</code> or <code>.toml</code> extension, and <code>logback.xml</code>.
+An <code>&lt;environment&gt;</code> holds only letters, digits, <code>-</code> and <code>_</code>.
+Symlinked files are skipped, and so is anything else in the directory, so that sources, environments and secrets stay out of published artifacts.
+Inside any other resources directory, wheels and Docker images follow only symlinks that point within that directory; a symlink that leads outside it, or back up to a directory that holds it, is not packaged.
+The resources directory itself may be a symlink.
+Put other resources in a directory of their own.</p>
+</div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlightjs highlight"><code class="language-toml hljs" data-lang="toml">[tool.pyronaut.sources]
