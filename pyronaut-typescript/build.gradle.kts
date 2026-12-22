@@ -39,6 +39,7 @@ val commandVersions = tasks.register("commandVersions") {
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
     val metadata = libs.versions.graalvm.reachability.metadata
+    val command = project.version.toString()
     val typescript = providers.gradleProperty("pyronaut.typescript.compiler.version")
     // the compiler a checkout of Core that is built from source pins, which it accepts alone
     val corePackage = (gradle.extra.properties["pyronaut.micronaut.core.checkout"] as File?)
@@ -47,6 +48,7 @@ val commandVersions = tasks.register("commandVersions") {
     inputs.property("core", core)
     inputs.property("platform", platform)
     inputs.property("metadata", metadata)
+    inputs.property("command", command)
     inputs.property("typescript", typescript)
     if (corePackage != null) {
         inputs.file(corePackage).withPropertyName("corePackage").withPathSensitivity(PathSensitivity.NONE)
@@ -66,8 +68,9 @@ val commandVersions = tasks.register("commandVersions") {
         file.parentFile.mkdirs()
         file.writeText(
             "package io.micronaut.pyronaut.typescript;\n\n" +
-                "/** The versions of Micronaut, and of the TypeScript compiler it works with, this command was built with. Written by the build. */\n" +
+                "/** The version of this command, the versions of Micronaut it was built with, and the TypeScript compiler that Micronaut works with. Written by the build. */\n" +
                 "final class CommandVersions {\n" +
+                "    static final String COMMAND = \"${command}\";\n" +
                 "    static final String CORE = \"${core.get()}\";\n" +
                 "    static final String PLATFORM = \"${platform.get()}\";\n" +
                 "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n" +

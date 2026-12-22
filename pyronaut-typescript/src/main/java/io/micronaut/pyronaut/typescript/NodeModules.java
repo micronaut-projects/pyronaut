@@ -96,6 +96,32 @@ final class NodeModules {
     }
 
     /**
+     * Resolves an installed npm package across the project's {@code node_modules} hierarchy without mutating
+     * {@code .micronaut/node_modules}.
+     *
+     * @param project     the project directory
+     * @param packageName the npm package name (e.g. {@code vitest} or {@code @scope/pkg})
+     * @return the resolved package directory if found, or {@code null}
+     */
+    static Path resolvePackage(Path project, String packageName) {
+        if (packageName == null || packageName.isBlank() || packageName.contains("\\") || packageName.contains("..")) {
+            return null;
+        }
+        Path candidateRelative = Path.of(packageName);
+        if (candidateRelative.isAbsolute()) {
+            return null;
+        }
+        for (Path root : installations(project)) {
+            Path normalizedRoot = root.normalize();
+            Path candidate = normalizedRoot.resolve(candidateRelative).normalize();
+            if (candidate.startsWith(normalizedRoot) && Files.isDirectory(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
      * @param project the directory of a project
      * @param state   the directory the command keeps what it writes for the project in
      * @return the one directory that has the packages of the project

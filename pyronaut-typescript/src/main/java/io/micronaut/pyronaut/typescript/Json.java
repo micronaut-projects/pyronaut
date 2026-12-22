@@ -26,11 +26,17 @@ import java.util.Map;
  * of.
  */
 final class Json {
+    private static final int MAX_DEPTH = 512;
+    private static final java.util.regex.Pattern RFC_NUMBER = java.util.regex.Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
+
     private final String text;
     private int at;
 
     private Json(String text) {
         this.text = text;
+        if (text.startsWith("\uFEFF")) {
+            this.at = 1;
+        }
     }
 
     /**
@@ -40,7 +46,7 @@ final class Json {
      */
     static Object parse(String text) {
         Json json = new Json(text);
-        Object value = json.value();
+        Object value = json.value(0);
         json.space();
         if (json.at != text.length()) {
             throw json.unexpected();
@@ -59,6 +65,16 @@ final class Json {
         return text.append('\n').toString();
     }
 
+    /**
+     * @param value a string
+     * @return the string as JSON, in quotes and with what JSON escapes escaped
+     */
+    static String quote(String value) {
+        StringBuilder text = new StringBuilder();
+        quote(value, text);
+        return text.toString();
+    }
+
     private static void write(Object value, String indent, StringBuilder text) {
         if (value instanceof Map<?, ?> object) {
             writeObject(object, indent, text);
@@ -66,6 +82,16 @@ final class Json {
             writeArray(array, indent, text);
         } else if (value instanceof String string) {
             quote(string, text);
+        } else if (value instanceof Double d) {
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("Non-finite JSON number: " + d);
+            }
+            text.append(d);
+        } else if (value instanceof Float f) {
+            if (!Float.isFinite(f)) {
+                throw new IllegalArgumentException("Non-finite JSON number: " + f);
+            }
+            text.append(f);
         } else {
             text.append(value);
         }
@@ -129,7 +155,10 @@ final class Json {
         text.append('"');
     }
 
-    private Object value() {
+    private Object value(int depth) {
+        if (depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("JSON nesting exceeds limit of " + MAX_DEPTH);
+        }
         space();
         if (at >= text.length()) {
             throw unexpected();
@@ -137,11 +166,11 @@ final class Json {
         char c = text.charAt(at);
         if (c == '{') {
             at++;
-            return object();
+            return object(depth);
         }
         if (c == '[') {
             at++;
-            return array();
+            return array(depth);
         }
         if (c == '"') {
             return string();
@@ -162,7 +191,7 @@ final class Json {
     }
 
     // An object, its opening brace read
-    private Map<String, Object> object() {
+    private Map<String, Object> object(int depth) {
         Map<String, Object> object = new LinkedHashMap<>();
         space();
         if (peek('}')) {
@@ -173,7 +202,7 @@ final class Json {
             String key = string();
             space();
             expect(':');
-            object.put(key, value());
+            object.put(key, value(depth + 1));
             space();
         } while (peek(','));
         expect('}');
@@ -181,14 +210,14 @@ final class Json {
     }
 
     // An array, its opening bracket read
-    private List<Object> array() {
+    private List<Object> array(int depth) {
         List<Object> array = new ArrayList<>();
         space();
         if (peek(']')) {
             return array;
         }
         do {
-            array.add(value());
+            array.add(value(depth + 1));
             space();
         } while (peek(','));
         expect(']');
@@ -204,8 +233,22 @@ final class Json {
             throw unexpected();
         }
         String number = text.substring(start, at);
+        if (!RFC_NUMBER.matcher(number).matches()) {
+            throw unexpected();
+        }
         try {
-            return number.matches("-?\\d+") ? (Object) Long.valueOf(number) : (Object) Double.valueOf(number);
+            if (number.indexOf('.') < 0 && number.indexOf('e') < 0 && number.indexOf('E') < 0) {
+                try {
+                    return Long.valueOf(number);
+                } catch (NumberFormatException _) {
+                    // Fall through to finite double for integers outside long range.
+                }
+            }
+            double parsed = Double.parseDouble(number);
+            if (!Double.isFinite(parsed)) {
+                throw unexpected();
+            }
+            return parsed;
         } catch (NumberFormatException _) {
             throw unexpected();
         }
@@ -215,37 +258,69 @@ final class Json {
         expect('"');
         StringBuilder value = new StringBuilder();
         while (true) {
-            if (at >= text.length()) {
-                throw unexpected();
-            }
-            char c = text.charAt(at++);
+            char c = next();
             if (c == '"') {
                 return value.toString();
             }
-            if (c != '\\') {
-                value.append(c);
-                continue;
-            }
-            if (at >= text.length()) {
+            if (c < 0x20) {
                 throw unexpected();
             }
-            char escaped = text.charAt(at++);
-            switch (escaped) {
-                case 'n' -> value.append('\n');
-                case 't' -> value.append('\t');
-                case 'r' -> value.append('\r');
-                case 'b' -> value.append('\b');
-                case 'f' -> value.append('\f');
-                case 'u' -> {
-                    if (at + 4 > text.length()) {
-                        throw unexpected();
-                    }
-                    value.append((char) Integer.parseInt(text.substring(at, at + 4), 16));
-                    at += 4;
-                }
-                default -> value.append(escaped);
-            }
+            value.append(c == '\\' ? escaped() : c);
         }
+    }
+
+    // The character that follows, which there must be
+    private char next() {
+        if (at >= text.length()) {
+            throw unexpected();
+        }
+        return text.charAt(at++);
+    }
+
+    // The character an escape past its backslash stands for
+    private char escaped() {
+        char escaped = next();
+        return switch (escaped) {
+            case '"', '\\', '/' -> escaped;
+            case 'n' -> '\n';
+            case 't' -> '\t';
+            case 'r' -> '\r';
+            case 'b' -> '\b';
+            case 'f' -> '\f';
+            case 'u' -> unicode();
+            default -> throw unexpected();
+        };
+    }
+
+    // The character the four hexadecimal digits of a unicode escape stand for
+    private char unicode() {
+        if (at + 4 > text.length()) {
+            throw unexpected();
+        }
+        int code = 0;
+        for (int i = 0; i < 4; i++) {
+            int digit = hexDigit(text.charAt(at + i));
+            if (digit < 0) {
+                throw unexpected();
+            }
+            code = code * 16 + digit;
+        }
+        at += 4;
+        return (char) code;
+    }
+
+    // The value of an ASCII hexadecimal digit, or -1 for any other character
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
     }
 
     private void space() {
