@@ -36,6 +36,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -43,11 +44,13 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -128,6 +131,7 @@ public final class MicronautMain {
     private static final String CHILD_THREAD = "micronaut-child";
     private static final String NATIVE_IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
     private static final String VITEST = "vitest";
+    private static final String TSCONFIG = "tsconfig.json";
     // the configuration the compile tool writes for an editor beside the declarations of a compilation
     private static final String EDITOR_CONFIGURATION = "tsconfig.editor.json";
     private static final String ARTIFACT = "artifact";
@@ -673,7 +677,7 @@ public final class MicronautMain {
     // What an editor reads: a tsconfig.json that extends the one the compile tool writes beside its declarations.
     // A project that has its own is left alone.
     private void writeEditorConfiguration() throws IOException {
-        Path file = project.directory().resolve("tsconfig.json");
+        Path file = project.directory().resolve(TSCONFIG);
         Path generated = project.work("main").resolve(EDITOR_CONFIGURATION);
         String extended = "./" + project.directory().relativize(generated).toString().replace(File.separatorChar, '/');
         if (!Files.exists(file) && Files.isRegularFile(generated)) {
@@ -685,7 +689,7 @@ public final class MicronautMain {
         // The tests have declarations of their own, of what they have beside the application: an editor takes the
         // tsconfig.json nearest to a file, so their directory has one. It names the sources of the application
         // themselves, where the compilation of the tests has their declarations as they were when it ran.
-        Path tests = project.tests().resolve("tsconfig.json");
+        Path tests = project.tests().resolve(TSCONFIG);
         Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
         if (Files.isDirectory(project.tests()) && !Files.exists(tests) && Files.isRegularFile(testing)) {
             Files.writeString(tests, testConfiguration(project.tests(), project.sources(), testing));
@@ -772,7 +776,9 @@ public final class MicronautMain {
         return path.startsWith(".") ? path : "./" + path;
     }
 
-    private int build() throws IOException, InterruptedException {
+    // What a build and a run start from: the project in step with its file, its sources compiled, the modules of
+    // its npm packages written and its front end bundled
+    private int compiledWithFrontEnd() throws IOException, InterruptedException {
         int status = sync(false);
         if (status == 0) {
             status = compile("main", project.sources(), classpath(RUNTIME), true);
@@ -780,6 +786,11 @@ public final class MicronautMain {
         if (status == 0) {
             status = npmModules("main", project.npmDependencies(), project.npmDependencies());
         }
+        return status == 0 ? frontEnd(true, false, false) : status;
+    }
+
+    private int build() throws IOException, InterruptedException {
+        int status = compiledWithFrontEnd();
         if (status != 0) {
             return status;
         }
@@ -794,7 +805,7 @@ public final class MicronautMain {
         if (Files.isDirectory(project.npmModules("main"))) {
             resources.add(project.npmModules("main"));
         }
-        resources.addAll(resourceRoots());
+        resources.addAll(resourceRoots(false));
         // A jar is written when what goes into it changed: the classes, the resources, the class path, and the
         // command that writes it. A build that changed nothing leaves the file as it is, with the time it has.
         List<Path> packagedRoots = new ArrayList<>(resources);
@@ -959,7 +970,7 @@ public final class MicronautMain {
         Path executable = project.directory().resolve("dist").resolve(name.substring(0, name.length() - ".jar".length()) + (windows ? ".exe" : ""));
         Files.createDirectories(executable.getParent());
         List<Path> runtime = classpath(RUNTIME);
-        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        List<Path> classpath = new ArrayList<>(applicationRoots("main", false));
         classpath.addAll(runtime);
         // what the build plugins of GraalVM add for the libraries of an application: without it Netty is
         // initialized as the image is built, and the build fails on the loggers it then holds
@@ -1272,10 +1283,19 @@ public final class MicronautMain {
         return String.join(".", group) + ":" + relative.getName(names - 3) + ":" + relative.getName(names - 2);
     }
 
-    // The directories of resources of the application: its own, and after them, where the project has no logging
-    // configuration and runs with Logback, one of the command's with a configuration that logs at INFO
-    private List<Path> resourceRoots() throws IOException {
-        List<Path> roots = new ArrayList<>(project.resourceRoots());
+    // The directories of resources of the application: the bundles of its front end, then its own, and after them,
+    // where the project has no logging configuration and runs with Logback, one of the command's with a
+    // configuration that logs at INFO
+    private List<Path> resourceRoots(boolean development) throws IOException {
+        List<Path> roots = new ArrayList<>();
+        Path bundles = project.webOutput(development);
+        if (project.web() != null && Files.isDirectory(bundles)) {
+            // the bundles of the front end, which the command wrote: those of a build, or those of the tests. They
+            // come first, as the first resource of a name is the one the application loads: a file of the project's
+            // resources by the name of a bundle does not stand in for the bundle the command just wrote.
+            roots.add(bundles);
+        }
+        roots.addAll(project.resourceRoots());
         boolean configured = roots.stream().anyMatch(root -> Files.isRegularFile(root.resolve("logback.xml")) || Files.isRegularFile(root.resolve("logback-test.xml")));
         if (!configured && Files.isRegularFile(project.classpathFile(RUNTIME)) && classpath(RUNTIME).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("logback-classic"))) {
             roots.add(defaultLogging(project));
@@ -1297,6 +1317,124 @@ public final class MicronautMain {
 
     // The options of the compile tool: those of the project, and where a debugger is asked for, that each module
     // carries its source map, by which the debugger shows the TypeScript and stops in it
+    // The front end of the project, where it has one: its pages are checked against the client the build of the
+    // server wrote, by the compiler of the project, and bundled for the server and for the browser. A command
+    // that leaves the compiling to the launcher compiles first where a source is newer than the client, so that a
+    // page is checked against the routes as they are. In development mode what does not compile is said and the
+    // command goes on: the page is being edited.
+    private int frontEnd(boolean compiled, boolean development, boolean lenient) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null) {
+            return 0;
+        }
+        if (!Files.isDirectory(web)) {
+            throw new IllegalArgumentException("The front end of the project, " + project.directory().relativize(web) + ", is not there");
+        }
+        long started = System.nanoTime();
+        // each step goes on from one that failed in development mode, and the first that failed ends the others
+        int status = compiled ? 0 : clientCompiled();
+        if (status == 0 || lenient) {
+            status = frontEndChecked(web);
+        }
+        if (status == 0 || lenient) {
+            status = bundled(web, development, lenient);
+        }
+        if (status != 0 && !lenient) {
+            return status;
+        }
+        timed("front end", started);
+        return 0;
+    }
+
+    // The sources compiled where the client of the front end, which the build writes from them, is older than one of
+    // them or than one of the libraries the project works on
+    private int clientCompiled() throws IOException, InterruptedException {
+        if (writesClient() && FrontEnd.clientStale(project, libraries())) {
+            return compile("main", project.sources(), classpath(RUNTIME), true);
+        }
+        return 0;
+    }
+
+    // Whether the build writes the client the pages import, from the routes: where it has the module that does
+    private boolean writesClient() throws IOException {
+        return classpath(BUILD).stream().anyMatch(entry -> entry.getFileName().toString().startsWith("micronaut-http-browser-client"));
+    }
+
+    // The pages checked by the compiler of the project, where the front end has a configuration of it
+    private int frontEndChecked(Path web) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(web.resolve(TSCONFIG))) {
+            return 0;
+        }
+        int status = execute(FrontEnd.check(project.tsc(), web, false));
+        if (status != 0) {
+            System.err.println(LOG_PREFIX + "The front end does not compile");
+        }
+        return status;
+    }
+
+    // The bundle of the server and that of the browser, each of the entry of its name. A bundle whose entry was
+    // taken away is no part of the application any more, and neither is what a bundle wrote beside it before and
+    // does not now, as the stylesheet of CSS its entry no longer imports. Each is written apart first, into a
+    // directory of this run's own that another command bundling at the same time does not touch: what was written
+    // before stays where a bundle fails.
+    private int bundled(Path web, boolean development, boolean lenient) throws IOException, InterruptedException {
+        int failed = 0;
+        for (boolean server : List.of(true, false)) {
+            String name = server ? "server" : "client";
+            Path entry = FrontEnd.entry(web, name);
+            // development mode and the tests write bundles of their own, which a build never packages
+            Path bundles = project.webOutput(development);
+            Path output = bundles.resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+            Path record = project.state().resolve(development ? "web-dev-outputs" : "web-outputs").resolve(name + ".txt");
+            int status = 0;
+            if (entry == null) {
+                FrontEnd.replaceOutputs(bundles, output, null, record);
+            } else {
+                Path staged = Files.createTempDirectory(Files.createDirectories(project.state().resolve("web-staging")), name + "-");
+                try {
+                    status = execute(FrontEnd.bundle(project.esbuild(), entry, staged.resolve(output.getFileName()), server, development, false));
+                    if (status == 0) {
+                        FrontEnd.replaceOutputs(bundles, output, staged, record);
+                    }
+                } finally {
+                    deleteRecursively(staged);
+                }
+            }
+            if (status != 0 && !lenient) {
+                return status;
+            }
+            failed = failed == 0 ? status : failed;
+        }
+        return failed;
+    }
+
+    // esbuild for each bundle of the front end, which writes it again when a file of it changes, until the command
+    // ends, into the bundles of development mode, which a build never packages; and the compiler of the project, which checks the pages again as they change, where the front end has a
+    // configuration of it: esbuild bundles a page whatever its types say
+    private List<Process> watchFrontEnd() throws IOException {
+        List<Process> bundlers = new ArrayList<>();
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web)) {
+            return bundlers;
+        }
+        if (Files.isRegularFile(web.resolve(TSCONFIG))) {
+            Process checker = process(FrontEnd.check(project.tsc(), web, true)).inheritIO().redirectInput(ProcessBuilder.Redirect.PIPE).start();
+            checker.getOutputStream().close();
+            Runtime.getRuntime().addShutdownHook(new Thread(checker::destroy, "micronaut-front-end-check"));
+            bundlers.add(checker);
+        }
+        for (boolean server : List.of(true, false)) {
+            Path entry = FrontEnd.entry(web, server ? "server" : "client");
+            if (entry != null) {
+                Path output = project.webOutput(true).resolve(server ? FrontEnd.SERVER_BUNDLE : FrontEnd.BROWSER_BUNDLE);
+                Process bundler = process(FrontEnd.bundle(project.esbuild(), entry, output, server, true, true)).inheritIO().start();
+                Runtime.getRuntime().addShutdownHook(new Thread(bundler::destroy, "micronaut-bundler"));
+                bundlers.add(bundler);
+            }
+        }
+        return bundlers;
+    }
+
     private List<String> compilerOptions(boolean application, List<String> processorOptions) {
         List<String> arguments = new ArrayList<>(project.compilerOptions(application, processorOptions));
         if (options.inspect() != null) {
@@ -1415,17 +1553,11 @@ public final class MicronautMain {
     }
 
     private int runApplication() throws IOException, InterruptedException {
-        int status = sync(false);
-        if (status == 0) {
-            status = compile("main", project.sources(), classpath(RUNTIME), true);
-        }
-        if (status == 0) {
-            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
-        }
+        int status = compiledWithFrontEnd();
         if (status != 0) {
             return status;
         }
-        List<Path> classpath = new ArrayList<>(applicationRoots("main"));
+        List<Path> classpath = new ArrayList<>(applicationRoots("main", false));
         classpath.addAll(classpath(RUNTIME));
         classpath.addAll(inspector(classpath));
         List<String> command = java(classpath);
@@ -1447,6 +1579,8 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        // the pages as they are now, before the application starts; what does not compile is said, and edited
+        frontEnd(false, true, true);
         Path directory = project.state().resolve("dev");
         Configured configured = configured();
         Path manifest = manifest(directory, RUNTIME, configured).write("dev.properties", "Written by micronaut dev for the micronaut-dev runtime");
@@ -1455,8 +1589,14 @@ public final class MicronautMain {
             classpath.add(project.npmModules("main"));
         }
         classpath.addAll(withBuildScope(classpath("development-runtime"), classpath(BUILD)));
-        // RESTART where the project file changed: whoever called resolves again and starts a new process
-        return develop(directory, launcher(classpath, testResources(), manifest), null, configured);
+        // the bundles are written again when a page changes, or the client it imports, which the launcher writes
+        List<Process> bundlers = watchFrontEnd();
+        try {
+            // RESTART where the project file changed: whoever called resolves again and starts a new process
+            return develop(directory, launcher(classpath, testResources(), manifest), null, configured);
+        } finally {
+            bundlers.forEach(Process::destroy);
+        }
     }
 
     // The tests run in the same launcher, in its test mode: once, or after every edit with --watch
@@ -1475,10 +1615,40 @@ public final class MicronautMain {
         if (status != 0) {
             return status;
         }
+        status = frontEnd(false, true, false);
+        if (status != 0) {
+            return status;
+        }
+        // Of what was asked for, a file or a directory of the front end is a test of a page, which runs on Node.js,
+        // and the rest is the application's. Without a selection both run. Once, the tests of the pages run first;
+        // under --watch they run beside those of the application, and both until the command ends.
+        List<String> selected = new ArrayList<>(options.selected());
+        List<String> pages = pagesOf(selected);
+        boolean pagesOnly = !pages.isEmpty() && selected.isEmpty();
+        PageTestRun pageRun = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages, options.watch(), pagesOnly) : PageTestRun.done(0);
+        int pageTests = 0;
+        if (pagesOnly || !options.watch() || pageRun.failedToStart()) {
+            pageTests = pageRun.waitFor();
+            if (pagesOnly || options.watch()) {
+                return pageTests;
+            }
+        }
+        try {
+            return applicationTests(selected, needed, pageTests, pageRun);
+        } finally {
+            pageRun.stop();
+        }
+    }
+
+    // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
+    // and these did not. Under --watch the tests of the pages run beside them, and where Vitest ends with a failure
+    // of its own, as a configuration it cannot load, the launcher is ended and the command fails with it.
+    private int applicationTests(List<String> selected, List<String> needed, int pageTests, PageTestRun pageRun)
+        throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
         Configured configured = configured();
-        Path manifest = testManifest(directory, reports, configured);
+        Path manifest = testManifest(directory, reports, configured, selected);
         List<Path> classpath = new ArrayList<>();
         if (Files.isDirectory(project.npmModules("test"))) {
             classpath.add(project.npmModules("test"));
@@ -1501,14 +1671,63 @@ public final class MicronautMain {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
         properties.addAll(testResources());
-        Step watching = options.watch() ? testsWatcher(sources, needed) : null;
-        return runTests(directory, classpath, properties, manifest, watching, configured);
+        Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(sources, needed)) : null;
+        int ended = runTests(directory, classpath, properties, manifest, watching, configured);
+        return withPageTests(ended, pageTests, pageRun);
+    }
+
+    /**
+     * The status of the command once the tests of the application ended. Where they passed, the tests of the pages
+     * decide: those that ran before them, or under --watch those that ran beside them, where Vitest failed since the
+     * launcher was last waited for, as in the same poll the launcher ended in.
+     *
+     * @param ended     the status of the tests of the application
+     * @param pageTests the status of the tests of the pages that ran before them
+     * @param pageRun   the tests of the pages that run beside them
+     * @return the status of the command
+     */
+    static int withPageTests(int ended, int pageTests, PageTestRun pageRun) {
+        if (ended != 0) {
+            return ended;
+        }
+        Integer pages = pagesFailed(pageRun);
+        return pages != null ? pages : pageTests;
+    }
+
+    // The status the command ends with where the tests of the pages ended by themselves with a failure, which under
+    // --watch they do only where Vitest fails; null while they run, or where they passed
+    private static Integer pagesFailed(PageTestRun pageRun) {
+        Integer pages = pageRun.endedByItself();
+        if (pages == null || pages == 0) {
+            return null;
+        }
+        System.err.println(LOG_PREFIX + "The tests of the pages ended with status " + pages + ": ending the tests");
+        // a status of Vitest is none of those the launcher is started again for
+        return pages == RESTART || pages == RELAUNCH ? 1 : pages;
+    }
+
+    // Takes the files and the directories of the front end out of what was asked for, and returns them
+    private List<String> pagesOf(List<String> selected) {
+        List<String> pages = new ArrayList<>();
+        Path web = project.web();
+        if (web != null) {
+            Path normalizedWeb = web.toAbsolutePath().normalize();
+            selected.removeIf(asked -> {
+                Path path = project.directory().toAbsolutePath().normalize().resolve(asked).normalize();
+                if (path.startsWith(normalizedWeb)) {
+                    pages.add(path.toString());
+                    return true;
+                }
+                return false;
+            });
+        }
+        return pages;
     }
 
     // What the launcher is told of the tests. The application is compiled against what it runs with, as development
     // mode and a build compile it and into the output development mode has: a source of it that imports what only
     // the tests have does not compile here either. The tests are compiled against what they have beside.
-    private Path testManifest(Path directory, Path reports, Configured configured) throws IOException {
+    private Path testManifest(Path directory, Path reports, Configured configured, List<String> selected) throws IOException {
         DevLaunchManifest described = manifest(directory, RUNTIME, configured);
         described.testMode()
             .classpath("test.compile-classpath", "test-compile.argfile", withBuildScope(classpath("test"), classpath(BUILD)))
@@ -1527,7 +1746,7 @@ public final class MicronautMain {
         if (!options.watch()) {
             described.set("test.once", "true");
         }
-        List<String> patterns = testPatterns(project, options.selected());
+        List<String> patterns = testPatterns(project, selected);
         if (!patterns.isEmpty()) {
             described.set("test.filter", described.argumentFile("test-filter.argfile", patterns));
         }
@@ -1545,10 +1764,23 @@ public final class MicronautMain {
             writeTestSources(sources);
             long state = sourcesState();
             if (state == seen[0]) {
-                return false;
+                return null;
             }
             seen[0] = state;
-            return !Set.copyOf(project.testPackages()).equals(started);
+            if (Set.copyOf(project.testPackages()).equals(started)) {
+                return null;
+            }
+            System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+            return RESTART;
+        };
+    }
+
+    // What is watched beside the tests of the application: the tests of the pages, which watch until the command
+    // ends, and whose end with a failure ends the run with their status
+    static Step whilePagesTested(PageTestRun pageRun, Step tests) {
+        return () -> {
+            Integer pages = pagesFailed(pageRun);
+            return pages != null ? pages : tests.run();
         };
     }
 
@@ -1571,6 +1803,168 @@ public final class MicronautMain {
             return ended;
         } finally {
             deleteRecursively(counted);
+        }
+    }
+
+    // The tests of the pages of the front end, where it has any, on Node.js with the Vitest of the project: once, or
+    // under --watch until the command ends. A selection that has none of them fails, as a test that was taken away
+    // and is still asked for.
+    private PageTestRun pageTests(List<String> files, boolean watch, boolean ownsInput) throws IOException, InterruptedException {
+        Path web = project.web();
+        if (web == null || !Files.isDirectory(web)) {
+            return PageTestRun.done(0);
+        }
+        List<Path> selected = FrontEnd.selected(web, FrontEnd.tests(web), files);
+        if (selected.isEmpty()) {
+            if (files.isEmpty()) {
+                return PageTestRun.done(0);
+            }
+            List<String> asked = files.stream().map(file -> relativeToProject(Path.of(file))).toList();
+            System.err.println(LOG_PREFIX + "No test of the pages is among " + String.join(", ", asked));
+            return PageTestRun.done(1);
+        }
+        long started = System.nanoTime();
+        Process application = null;
+        Map<String, String> environment = new LinkedHashMap<>();
+        if (FrontEnd.needsApplication(web, selected, List.of())) {
+            application = pageApplication(environment);
+            if (application == null) {
+                return PageTestRun.done(1);
+            }
+            timed("application for the tests of the pages", started);
+        }
+        try {
+            List<String> command = FrontEnd.runTests(project.nodeModules(), web, options.testName(), files, watch);
+            trace(command);
+            ProcessBuilder tests = process(command).inheritIO();
+            if (!ownsInput) {
+                // the launcher reads what is typed: Vitest, beside it, is told of no terminal and has no shortcuts
+                tests.redirectInput(ProcessBuilder.Redirect.PIPE);
+            }
+            tests.environment().putAll(environment);
+            Process process;
+            try {
+                process = tests.start();
+            } catch (IOException e) {
+                throw new IllegalStateException("The tests of the pages run on Node.js, and `node` could not be started: " + e.getMessage(), e);
+            }
+            if (!ownsInput) {
+                process.getOutputStream().close();
+            }
+            PageTestRun run = PageTestRun.running(process, application, () -> timed("tests of the pages", started));
+            application = null;
+            return run;
+        } finally {
+            if (application != null) {
+                application.destroy();
+                application.waitFor();
+            }
+        }
+    }
+
+    // A path that was asked for, as it is said: relative to the project where it is in it
+    private String relativeToProject(Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        Path directory = project.directory().toAbsolutePath().normalize();
+        return (normalized.startsWith(directory) ? directory.relativize(normalized) : normalized).toString();
+    }
+
+    // The application as a test of a page calls it: compiled as a build compiles it, and started in its test
+    // environment on a port it chooses, with its test resources; its URL, which it reports once it listens, is put
+    // in the environment of the tests. What it logs is kept in a file, and shown where it does not start. Null where
+    // it does not compile or does not start.
+    private Process pageApplication(Map<String, String> environment) throws IOException, InterruptedException {
+        int status = compile("main", project.sources(), classpath(RUNTIME), true);
+        if (status == 0) {
+            status = npmModules("main", project.npmDependencies(), project.npmDependencies());
+        }
+        if (status != 0) {
+            return null;
+        }
+        // what the application runs with, and what its tests have beside: their resources, before those of the
+        // application as for the tests that run in it, and the client of the test resources
+        List<Path> classpath = new ArrayList<>(project.testResourceRoots());
+        // with the bundles the tests wrote of the pages
+        classpath.addAll(applicationRoots("main", true));
+        classpath.addAll(classpath("test"));
+        classpath.addAll(inspector(classpath));
+        List<String> command = java(classpath);
+        // what the application runs with elsewhere: the options the project names, MICRONAUT_JVM_OPTIONS and the
+        // inspector that was asked for
+        command.addAll(applicationOptions());
+        command.addAll(testResources());
+        command.add("-Dmicronaut.environments=test");
+        Path launch = pageApplicationDirectory(project.state().resolve("test"));
+        Path log = launch.resolve("application.log");
+        Path address = launch.resolve("application.address");
+        command.addAll(ApplicationStart.reportingAddress(address));
+        command.add(Project.MAIN_CLASS);
+        trace(command);
+        ProcessBuilder builder = process(command).redirectErrorStream(true).redirectOutput(log.toFile());
+        DotEnv.read(project.directory()).forEach(builder.environment()::putIfAbsent);
+        System.err.println(LOG_PREFIX + "Starting the application for the tests of the pages, which logs to "
+            + project.directory().relativize(log));
+        Process application = builder.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(application::destroy, "micronaut-page-application"));
+        ApplicationStart.Outcome started = ApplicationStart.await(application, address, log, Duration.ofSeconds(120));
+        if (started.hasStarted()) {
+            environment.put(FrontEnd.APPLICATION_URL, started.url());
+            return application;
+        }
+        application.destroy();
+        application.waitFor();
+        System.err.println(LOG_PREFIX + "The application did not start for the tests of the pages: " + started.failure()
+            + ". What it logged, in " + project.directory().relativize(log) + ", ends:");
+        ApplicationStart.tail(log, 30).forEach(System.err::println);
+        return null;
+    }
+
+    /**
+     * A directory of this command's own for the address the application for the tests of the pages writes, and what
+     * it logs, which another run of the tests at the same time neither reads nor writes. It stays after the command,
+     * for what was logged, until a later run finds the command that made it ended.
+     *
+     * @param tests the directory of the state of the tests
+     * @return the directory, made empty
+     * @throws IOException if it cannot be made, or one of an ended command cannot be removed
+     */
+    static Path pageApplicationDirectory(Path tests) throws IOException {
+        Files.createDirectories(tests);
+        String prefix = "pages-application-";
+        try (Stream<Path> found = Files.list(tests)) {
+            for (Path other : found.filter(path -> path.getFileName().toString().startsWith(prefix)).toList()) {
+                String pid = other.getFileName().toString().substring(prefix.length());
+                boolean running = pid.chars().allMatch(Character::isDigit) && !pid.isEmpty()
+                    && ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false);
+                if (!running) {
+                    // another command that starts at the same time may remove it too
+                    deleteRacing(other);
+                }
+            }
+        }
+        Path own = tests.resolve(prefix + ProcessHandle.current().pid());
+        deleteRacing(own);
+        return Files.createDirectories(own);
+    }
+
+    // Removes a directory that another command may be removing at the same time: what it removed first is gone
+    // already, and is no failure
+    private static void deleteRacing(Path directory) throws IOException {
+        List<Path> files;
+        try (Stream<Path> walked = Files.walk(directory)) {
+            files = walked.sorted(Comparator.reverseOrder()).toList();
+        } catch (NoSuchFileException _) {
+            return;
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                // a directory below it was removed as it was walked: what is left is walked again
+                deleteRacing(directory);
+                return;
+            }
+            throw e.getCause();
+        }
+        for (Path file : files) {
+            Files.deleteIfExists(file);
         }
     }
 
@@ -1625,7 +2019,14 @@ public final class MicronautMain {
             configured.processorOptions());
         List<Path> reloadable = new ArrayList<>();
         reloadable.add(project.classes("dev"));
-        List<Path> resources = project.resourceRoots();
+        List<Path> resources = new ArrayList<>();
+        if (project.web() != null) {
+            // the bundles of the front end in development mode, which the command wrote and writes again as the pages
+            // change: made where the first bundle failed, so that the application has the bundle once the page is
+            // fixed. Before the project's own resources, as at run time: the first resource of a name is the one loaded
+            resources.add(Files.createDirectories(project.webOutput(true)));
+        }
+        resources.addAll(project.resourceRoots());
         reloadable.addAll(resources);
         return manifest.reloadable(reloadable)
             .classpath("compile-classpath", "compile.argfile", withBuildScope(classpath(scope), classpath(BUILD)))
@@ -1879,6 +2280,9 @@ public final class MicronautMain {
         List<String> said = new ArrayList<>();
         int status = executeHearing(command, said);
         compiledWithSourceErrors = status != 0 && sourceErrorsOnly(said);
+        if (status == 0 && application && "main".equals(kind) && project.web() != null && writesClient()) {
+            FrontEnd.recordClientInputs(project, libraries());
+        }
         timed("sources compiled", started);
         return status;
     }
@@ -2532,14 +2936,15 @@ public final class MicronautMain {
         return state.toString();
     }
 
-    // The directories of the application on its class path: its classes, its npm packages, its resources
-    private List<Path> applicationRoots(String kind) throws IOException {
+    // The directories of the application on its class path: its classes, its npm packages, its resources, with the
+    // bundles of the front end of a build, or of development mode and the tests
+    private List<Path> applicationRoots(String kind, boolean development) throws IOException {
         List<Path> roots = new ArrayList<>();
         roots.add(project.classes(kind));
         if (Files.isDirectory(project.npmModules(kind))) {
             roots.add(project.npmModules(kind));
         }
-        roots.addAll(resourceRoots());
+        roots.addAll(resourceRoots(development));
         return roots;
     }
 
@@ -2743,6 +3148,9 @@ public final class MicronautMain {
             if (ended == Ended.RESTART) {
                 return RESTART;
             }
+            if (ended == Ended.STOPPED) {
+                return watched.stoppedWith;
+            }
             if (ended == Ended.LIBRARY || ended == Ended.RECOMPILE) {
                 // the manifest is written anew, and the output of other options is compiled again
                 return RELAUNCH;
@@ -2766,10 +3174,14 @@ public final class MicronautMain {
     private Ended endedFor(Process process, Path projectFile, Watched watched, Step whileRunning)
         throws IOException, InterruptedException {
         while (!process.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-            if (whileRunning != null && whileRunning.run()) {
-                System.err.println(LOG_PREFIX + "the tests import other npm packages: reading them and starting again");
+            Integer step = whileRunning == null ? null : whileRunning.run();
+            if (step != null) {
                 stop(process);
-                return Ended.RESTART;
+                if (step == RESTART) {
+                    return Ended.RESTART;
+                }
+                watched.stoppedWith = step;
+                return Ended.STOPPED;
             }
             String libraryNow = libraries().written();
             boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
@@ -2977,11 +3389,12 @@ public final class MicronautMain {
 
     // What is done every half second while the launcher runs
     @FunctionalInterface
-    private interface Step {
+    interface Step {
         /**
-         * @return whether the launcher is to start again
+         * @return null while the launcher runs on, RESTART where it is to start again, or the status the run ends
+         *     with where it is to end
          */
-        boolean run() throws IOException;
+        Integer run() throws IOException;
     }
 
     /**
@@ -3142,12 +3555,14 @@ public final class MicronautMain {
     }
 
     // How the launcher of development mode ended: by itself, to start again with what the project file says, to
-    // start again with a library that was compiled, or to compile the sources again with other options
+    // start again with a library that was compiled, to compile the sources again with other options, or ended for
+    // what ran beside it, with the status of that
     private enum Ended {
         EXITED,
         RESTART,
         LIBRARY,
-        RECOMPILE
+        RECOMPILE,
+        STOPPED
     }
 
     // What development mode watches while the launcher runs: when the project file was written, the sources of the
@@ -3157,6 +3572,8 @@ public final class MicronautMain {
         private long projectWritten;
         private String libraryFiles;
         private String configured;
+        // the status the run ends with where what ran beside the launcher ended it
+        private int stoppedWith;
 
         private Watched(String configured, List<String> processorOptions) {
             this.configured = configured;
@@ -3176,5 +3593,73 @@ public final class MicronautMain {
     // A copy of a package, and the node_modules it was found in, which is the directory above it only where the
     // package has no scope
     private record Installed(Path nodeModules, Path copy) {
+    }
+
+    /**
+     * The tests of the pages as they run on Node.js, with the application they call where they call it; or the
+     * status of tests that did not start, or that there were none of.
+     */
+    static final class PageTestRun {
+        private final int status;
+        private final Process tests;
+        private final Process application;
+        private final Thread ending;
+        private final Runnable ended;
+        private boolean stopped;
+
+        private PageTestRun(int status, Process tests, Process application, Thread ending, Runnable ended) {
+            this.status = status;
+            this.tests = tests;
+            this.application = application;
+            this.ending = ending;
+            this.ended = ended;
+        }
+
+        static PageTestRun done(int status) {
+            return new PageTestRun(status, null, null, null, () -> { });
+        }
+
+        static PageTestRun running(Process tests, Process application, Runnable ended) {
+            return new PageTestRun(0, tests, application, endingWithCommand(tests), ended);
+        }
+
+        // whether nothing runs, and the status says why
+        boolean failedToStart() {
+            return tests == null && status != 0;
+        }
+
+        // the status of the tests where they ended by themselves, which under --watch they do only where Vitest
+        // fails; null while they run, and where they were stopped or never ran
+        Integer endedByItself() {
+            return tests == null || stopped || tests.isAlive() ? null : tests.exitValue();
+        }
+
+        // the status of the tests once they ended, or that of the tests that did not start
+        int waitFor() throws InterruptedException {
+            if (tests == null) {
+                return status;
+            }
+            try {
+                return tests.waitFor();
+            } finally {
+                stop();
+            }
+        }
+
+        // ends the tests where they still run, and the application they call
+        void stop() throws InterruptedException {
+            if (tests == null || stopped) {
+                return;
+            }
+            stopped = true;
+            forget(ending);
+            tests.destroy();
+            tests.waitFor();
+            if (application != null) {
+                application.destroy();
+                application.waitFor();
+            }
+            ended.run();
+        }
     }
 }

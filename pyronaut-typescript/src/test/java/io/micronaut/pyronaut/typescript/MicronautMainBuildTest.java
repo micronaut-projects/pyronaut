@@ -27,16 +27,22 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.Reader;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -434,6 +441,265 @@ class MicronautMainBuildTest {
         assertFalse(Files.exists(settings));
     }
 
+    @Test
+    void buildChecksTheFrontEndAndBundlesItIntoTheJar() throws IOException {
+        Path web = frontEnd();
+        Files.writeString(web.resolve("tsconfig.json"), "{}");
+        Files.writeString(web.resolve("server.tsx"), "");
+        Files.writeString(web.resolve("client.tsx"), "");
+
+        assertEquals(0, command("build", "--timings"), this::err);
+        assertTrue(err().contains("[micronaut] front end in "), this::err);
+        // the pages are checked and nothing is written beside them, whatever their configuration says
+        assertEquals(List.of("-p", web.toString(), "--noEmit"), Files.readAllLines(project.resolve("tsc-ran.txt")));
+        Path bundles = project.resolve(".micronaut/web");
+        List<String> server = Files.readAllLines(bundles.resolve(FrontEnd.SERVER_BUNDLE));
+        assertTrue(server.containsAll(List.of(web.resolve("server.tsx").toString(), "--format=esm", "--define:process.env.NODE_ENV=\"production\"")),
+            server::toString);
+        List<String> browser = Files.readAllLines(bundles.resolve(FrontEnd.BROWSER_BUNDLE));
+        assertTrue(browser.containsAll(List.of(web.resolve("client.tsx").toString(), "--format=iife", "--minify")), browser::toString);
+        // the bundles are resources of the application
+        try (JarFile jar = new JarFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            List<String> entries = jar.stream().map(JarEntry::getName).toList();
+            assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.SERVER_BUNDLE)), entries::toString);
+            assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/" + FrontEnd.BROWSER_BUNDLE)), entries::toString);
+        }
+        // a file of the project's resources by the name of a bundle does not stand in for the bundle: the bundles
+        // are the first of the resources, and the first resource of a name is the one the application loads
+        Path stale = project.resolve("resources").resolve(FrontEnd.BROWSER_BUNDLE);
+        Files.createDirectories(stale.getParent());
+        Files.writeString(stale, "stale\n");
+        assertEquals(0, command("build"), this::err);
+        try (JarFile jar = new JarFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            JarEntry first = jar.stream().filter(entry -> entry.getName().endsWith("/" + FrontEnd.BROWSER_BUNDLE))
+                .min(Comparator.comparing(JarEntry::getName)).orElseThrow();
+            try (InputStream in = jar.getInputStream(first)) {
+                assertTrue(new String(in.readAllBytes(), StandardCharsets.UTF_8).contains(web.resolve("client.tsx").toString()), first::getName);
+            }
+        }
+        Files.delete(stale);
+
+        // the stylesheet of the CSS the entry of the browser imports is a resource as well, and goes with the import
+        Files.writeString(web.resolve("client.tsx"), "import './shelf.css';\n");
+        assertEquals(0, command("build"), this::err);
+        Path stylesheet = bundles.resolve("static/client.css");
+        assertTrue(Files.isRegularFile(stylesheet));
+        assertTrue(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+        Files.writeString(web.resolve("client.tsx"), "");
+        assertEquals(0, command("build"), this::err);
+        assertFalse(Files.exists(stylesheet));
+        assertFalse(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+        assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+
+        // dev, watching, bundled the pages while the entry imported CSS, and the import was taken away after it
+        // stopped: what esbuild wrote as it watched, which no record has, goes with the next build as well
+        Files.writeString(stylesheet, "body {}");
+        assertEquals(0, command("build"), this::err);
+        assertFalse(Files.exists(stylesheet));
+        assertFalse(jarEntries().stream().anyMatch(entry -> entry.endsWith("/static/client.css")));
+
+        // a bundle that fails leaves the one written before
+        Files.writeString(web.resolve("esbuild-fails"), "");
+        assertNotEquals(0, command("build"));
+        assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+        Files.delete(web.resolve("esbuild-fails"));
+
+        // the bundle of an entry that was taken away goes with it
+        Files.delete(web.resolve("client.tsx"));
+        assertEquals(0, command("build"), this::err);
+        assertTrue(Files.isRegularFile(bundles.resolve(FrontEnd.SERVER_BUNDLE)));
+        assertFalse(Files.exists(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+
+        // pages that do not compile end a build and a run
+        Files.writeString(web.resolve("tsc-fails"), "");
+        assertEquals(2, command("build"));
+        assertTrue(err().contains("[micronaut] The front end does not compile"), this::err);
+        assertEquals(2, command("run"));
+        assertFalse(Files.exists(project.resolve("ran.txt")));
+
+        // and a front end that the project names is there
+        deleteTree(web);
+        assertEquals(8, command("build"));
+        assertTrue(err().contains("micronaut: The front end of the project, web, is not there"), this::err);
+    }
+
+    @Test
+    void developmentModeCompilesForTheClientOfThePagesAndGoesOnWhereThePagesDoNotCompile() throws IOException {
+        Path web = frontEnd();
+        Files.writeString(web.resolve("tsconfig.json"), "{}");
+        Files.writeString(web.resolve("tsc-fails"), "");
+        Files.writeString(web.resolve("client.tsx"), "");
+        // the build writes the client the pages import from the routes, where it has the module that writes it
+        Path classpath = project.resolve(".micronaut/resolved/build.classpath");
+        List<String> build = new ArrayList<>(Files.readAllLines(classpath));
+        build.add(Files.createDirectories(directory.resolve("micronaut-http-browser-client-5.0.0")).toString());
+        writeClasspath("build", build);
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        Path inputs = project.resolve(".micronaut/front-end-client.inputs");
+
+        // a first bundle that fails: the directory of the bundles is among the resources of the application all the
+        // same, which has the bundle once the page is fixed and esbuild writes it
+        Files.writeString(web.resolve("esbuild-fails"), "");
+        assertNotEquals(0, command("dev"));
+        Path bundles = project.resolve(".micronaut/web-dev");
+        assertFalse(Files.exists(bundles.resolve(FrontEnd.BROWSER_BUNDLE)));
+        assertTrue(Files.isDirectory(bundles));
+        assertTrue(Files.readString(project.resolve(".micronaut/dev/resources-other.argfile")).contains(bundles.toString()), this::err);
+        // and on the class path before the project's own resources, as at run time
+        List<String> reloadable = Files.readAllLines(project.resolve(".micronaut/dev/reloadable.argfile"));
+        assertTrue(reloadable.indexOf(bundles.toString()) >= 0, reloadable::toString);
+        assertTrue(reloadable.indexOf(bundles.toString()) < reloadable.indexOf(project.resolve("resources").toString()), reloadable::toString);
+        Files.delete(web.resolve("esbuild-fails"));
+
+        // the launcher cannot start without the development runtime, and the command ends with it
+        assertNotEquals(0, command("dev"));
+        assertTrue(err().contains("[micronaut] The front end does not compile"), this::err);
+        // the client was missing, so the sources were compiled first and what they were is noted
+        assertTrue(Files.readString(inputs).contains(project.resolve("src/main.ts").toString()));
+        List<String> browser = Files.readAllLines(bundles.resolve(FrontEnd.BROWSER_BUNDLE));
+        assertTrue(browser.containsAll(List.of("--define:process.env.NODE_ENV=\"development\"", "--sourcemap=inline")), browser::toString);
+        assertFalse(browser.contains("--minify"), browser::toString);
+        // nor are they the bundles a build packages
+        assertFalse(Files.exists(project.resolve(".micronaut/web").resolve(FrontEnd.BROWSER_BUNDLE)));
+    }
+
+    @Test
+    void theTestsOfThePagesRunOnNodeAndThoseOfAPageThatCallsTheApplicationStartIt() throws IOException, URISyntaxException {
+        assumeTrue(nodeInstalled(), "no Node.js to run the tests of the pages on");
+        Path web = frontEnd();
+        Files.writeString(web.resolve("Shelf.test.tsx"), "");
+        Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
+        // Vitest notes what it was run with, and fails where the front end says so
+        Files.writeString(project.resolve("node_modules/vitest/vitest.mjs"), """
+            import { existsSync, writeFileSync } from 'node:fs';
+            writeFileSync('vitest-ran.json', JSON.stringify({ args: process.argv.slice(2), url: process.env.MICRONAUT_APPLICATION_URL ?? null }));
+            process.exit(existsSync('web/failing') ? 1 : 0);
+            """);
+        // the application the pages call runs with what its tests have
+        Path testClasses = Path.of(TypeScriptApplication.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        writeClasspath("test", List.of(testClasses.toString()));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        Path ran = project.resolve("vitest-ran.json");
+
+        // a test of a page that was asked for runs alone, by its name in the front end, and without the application
+        assertEquals(0, command("test", "--name", "adds", "web/Shelf.test.tsx"), this::err);
+        String run = Files.readString(ran);
+        assertTrue(run.contains("\"run\",\"--root\",\"" + web + "\",\"-t\",\"adds\",\"Shelf.test.tsx\"]"), run);
+        assertTrue(run.contains("\"url\":null"), run);
+        assertFalse(Files.exists(project.resolve("listened.txt")));
+
+        // a test of a page that calls the application has it started in its test environment, and is told where; the
+        // application serves the bundles the tests wrote, not those of a build
+        Files.writeString(web.resolve("client.tsx"), "");
+        assertEquals(0, command("test", "web/Shelf.integration.test.tsx"), this::err);
+        run = Files.readString(ran);
+        assertTrue(run.contains("\"url\":\"http://localhost:"), run);
+        assertEquals("test", Files.readString(project.resolve("listened.txt")));
+        String served = Files.readString(project.resolve("bundle-served.txt"));
+        assertTrue(served.endsWith(".micronaut/web-dev/" + FrontEnd.BROWSER_BUNDLE), served);
+        assertTrue(err().contains("[micronaut] Starting the application for the tests of the pages, which logs to "
+            + Path.of(".micronaut", "test", "pages-application-" + ProcessHandle.current().pid(), "application.log")), this::err);
+
+        // as it is where the start of its name is asked for, which Vitest runs it for
+        Files.delete(project.resolve("listened.txt"));
+        assertEquals(0, command("test", "web/Shelf"), this::err);
+        run = Files.readString(ran);
+        assertTrue(run.contains("\"Shelf\"]"), run);
+        assertTrue(run.contains("\"url\":\"http://localhost:"), run);
+
+        // the application runs with the options of its JVM the project names
+        Path description = project.resolve(Project.FILE_NAME);
+        String described = Files.readString(description);
+        Files.writeString(description, described.replace("\"micronaut\": {\n", "\"micronaut\": {\n    \"jvm\": { \"options\": [\"-Dshop.marker=configured\"] },\n"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        assertEquals(0, command("test", "web/Shelf.integration.test.tsx"), this::err);
+        assertEquals("test\nconfigured", Files.readString(project.resolve("listened.txt")));
+        Files.writeString(description, described);
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+
+        // a test that is asked for and is not there, as one that was taken away, fails the command
+        Files.delete(ran);
+        assertEquals(1, command("test", "web/Gone.test.tsx"));
+        assertTrue(err().contains("[micronaut] No test of the pages is among " + Path.of("web", "Gone.test.tsx")), this::err);
+        assertFalse(Files.exists(ran));
+
+        // under --watch Vitest goes on and runs the tests again as they change
+        assertEquals(0, command("test", "--watch", "web/Shelf.test.tsx"), this::err);
+        assertTrue(Files.readString(ran).contains("\"args\":[\"watch\",\"--root\""), Files.readString(ran));
+
+        // a test of a page that fails fails the command
+        Files.writeString(web.resolve("failing"), "");
+        assertEquals(1, command("test", "web"));
+        Files.delete(web.resolve("failing"));
+
+        // an application that does not start is said to, with the end of what it logged
+        Files.writeString(project.resolve(".env"), TypeScriptApplication.FAIL + "=1\n");
+        assertEquals(1, command("test", "web/Shelf.integration.test.tsx"));
+        assertTrue(err().contains("[micronaut] The application did not start for the tests of the pages: "), this::err);
+        assertTrue(err().contains("The application does not start: " + TypeScriptApplication.FAIL + " is set"), this::err);
+
+        // without a selection the tests of the pages and those of the application run, and those of the
+        // application, which cannot start here, end the command
+        Files.delete(project.resolve(".env"));
+        Files.delete(ran);
+        assertNotEquals(0, command("test"));
+        assertTrue(Files.readString(ran).contains("\"run\",\"--root\",\"" + web + "\"]"));
+    }
+
+    // A project whose front end is the directory web, with executables that stand in for esbuild and for the
+    // compiler of TypeScript: esbuild writes what it was run with as the bundle, and the compiler fails where the
+    // front end has a file tsc-fails
+    private Path frontEnd() throws IOException {
+        assumeFalse(platform().equals("win32"), "the executables that stand in for the tools are shell scripts");
+        Path description = project.resolve(Project.FILE_NAME);
+        Files.writeString(description, Files.readString(description).replace("\"micronaut\": {\n", "\"micronaut\": {\n    \"web\": { \"directory\": \"web\" },\n"));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        executable(project.resolve("node_modules/@esbuild/" + platform() + "-" + cpu() + "/bin/esbuild"), """
+            #!/bin/sh
+            # the bundle that is written again as its files change is written once, before
+            case "$*" in *--watch=forever*) exit 0 ;; esac
+            if [ -f "$(dirname "$1")/esbuild-fails" ]; then
+              exit 1
+            fi
+            for argument in "$@"; do
+              case "$argument" in --outfile=*) out="${argument#--outfile=}" ;; esac
+            done
+            mkdir -p "$(dirname "$out")"
+            printf '%s\\n' "$@" > "$out"
+            # an entry that imports CSS has its stylesheet written beside the bundle
+            if grep -q css "$1"; then
+              printf 'body {}\\n' > "${out%.*}.css"
+            fi
+            """);
+        executable(project.resolve("node_modules/@typescript/typescript-" + platform() + "-" + cpu() + "/lib/tsc"), """
+            #!/bin/sh
+            # the checker that goes on as the pages change is started, and not followed here
+            case "$*" in *--watch*) exit 0 ;; esac
+            printf '%s\\n' "$@" > "$2/../tsc-ran.txt"
+            if [ -f "$2/tsc-fails" ]; then
+              exit 2
+            fi
+            """);
+        return Files.createDirectories(project.resolve("web"));
+    }
+
+    private static void executable(Path file, String script) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, script);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+    }
+
+    private static boolean nodeInstalled() {
+        try {
+            return new ProcessBuilder("node", "--version").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     private void writeTestResources(String testResources) throws IOException {
         String described = Files.readString(project.resolve(Project.FILE_NAME));
         int start = described.indexOf("\"testResources\"");
@@ -452,6 +718,12 @@ class MicronautMainBuildTest {
             for (Path file : files.sorted((a, b) -> b.compareTo(a)).toList()) {
                 Files.delete(file);
             }
+        }
+    }
+
+    private List<String> jarEntries() throws IOException {
+        try (JarFile jar = new JarFile(project.resolve("dist/shop-1.0.0.jar").toFile())) {
+            return jar.stream().map(JarEntry::getName).toList();
         }
     }
 
