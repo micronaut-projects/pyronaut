@@ -838,6 +838,7 @@ def run(
                 process_pass="main",
                 no_install=no_install,
                 processor_args=processor_args,
+                no_validate=no_validate,
             )
 
         if command in {"dev", "run"}:
@@ -4121,21 +4122,16 @@ def _toml_parser(source: str) -> ModuleType:
         raise RuntimeError(f"{source} cannot be read: {_TOML_PARSER_FIX}") from exc
 
 
-def _read_pyproject_data(project_dir: Path) -> dict[str, object] | None:
-    """Parse ``pyproject.toml``; ``None`` only when the file does not exist.
-
-    A file that cannot be read or parsed raises ``RuntimeError`` rather than being treated as empty,
-    because ignoring it would silently drop every ``[tool.pyronaut]`` setting.
-    """
-    pyproject = project_dir / "pyproject.toml"
-    if not pyproject.exists():
-        return None
-    tomllib = _toml_parser("pyproject.toml")
+def _read_pyproject_data(project_dir: Path, *, descriptor_name: str = "pyproject.toml") -> dict[str, object] | None:
+    """Parse the project descriptor, returning ``None`` only when it does not exist."""
+    descriptor = project_dir / descriptor_name
     try:
-        with pyproject.open("rb") as fp:
-            data = tomllib.load(fp)
+        with descriptor.open("rb") as fp:
+            data = _toml_parser(descriptor_name).load(fp)
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
-        raise RuntimeError(f"{pyproject} cannot be read: {exc}") from exc
+        raise RuntimeError(f"{descriptor} cannot be read: {exc}") from exc
     return data if isinstance(data, dict) else None
 
 
@@ -4173,9 +4169,7 @@ def _prepare_build_wheel_staging(
             project_dir / "__pyronaut__/classes/META-INF/GRAALPY-VFS/micronaut-application/venv/pyronaut-packaged.txt"
         ).is_file()),
     )
-    _copy_layout_dir_if_exists(project_dir, layout.resources_dir, app_dir)
-    for resource_dir in layout.additional_resources_dirs:
-        _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
+    _copy_layout_dirs_if_exist(project_dir, (layout.resources_dir, *layout.additional_resources_dirs), app_dir)
 
     if mode == "native":
         binary_name = f"{project_name}.exe" if sys.platform == "win32" else project_name
@@ -4817,9 +4811,7 @@ def _prepare_common_docker_app_context(project_dir: Path, context_dir: Path) -> 
     pyronaut_dir.mkdir(parents=True, exist_ok=True)
     (app_dir / "config").mkdir(parents=True, exist_ok=True)
     layout = _read_pyproject_sources(project_dir)
-    _copy_layout_dir_if_exists(project_dir, layout.resources_dir, app_dir)
-    for resource_dir in layout.additional_resources_dirs:
-        _copy_layout_dir_if_exists(project_dir, resource_dir, app_dir)
+    _copy_layout_dirs_if_exist(project_dir, (layout.resources_dir, *layout.additional_resources_dirs), app_dir)
     for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
         if (project_dir / name).is_file():
             shutil.copy2(project_dir / name, app_dir / name)
@@ -5308,13 +5300,34 @@ def _manifest_docker_copy_lines(context_dir: Path, *, destination_root: str = "/
     return lines
 
 
-def _additional_resource_docker_copy_lines(context_dir: Path, *, destination_root: str = "/app") -> list[str]:
-    layout = _read_pyproject_sources(context_dir / "app")
-    return [
-        f"COPY app/{resource_dir}/ {destination_root}/{resource_dir}/"
-        for resource_dir in layout.additional_resources_dirs
-        if (context_dir / "app" / resource_dir).is_dir()
+def _additional_resource_docker_copy_lines(project_dir: Path, context_dir: Path, *, destination_root: str = "/app") -> list[str]:
+    """
+    A ``COPY`` for each resource root staged in the context besides ``config``,
+    which every image copies, and for the list of them: read from the project,
+    since the context does not hold the layout an external build generated.
+    """
+    layout = _read_pyproject_sources(project_dir)
+    staged_dirs = _staged_layout_dirs(project_dir, (layout.resources_dir, *layout.additional_resources_dirs))
+    copies = [
+        _docker_copy_line(f"app/{staged}/", f"{destination_root}/{staged}/")
+        for staged in dict.fromkeys(staged for _, staged in staged_dirs)
+        if staged != "config" and (context_dir / "app" / staged).is_dir()
     ]
+    if (context_dir / "app" / _PACKAGED_RESOURCE_DIRECTORIES).is_file():
+        copies.append(f"COPY app/{_PACKAGED_RESOURCE_DIRECTORIES} {destination_root}/{_PACKAGED_RESOURCE_DIRECTORIES}")
+    return copies
+
+
+def _docker_copy_line(source: str, destination: str) -> str:
+    # a backslash escapes and a dollar sign expands a variable in a Dockerfile, however it is quoted
+    if any(character in "\\$" for character in source + destination):
+        raise RuntimeError(f"Docker images cannot copy a resource directory whose path holds \\ or $: {source}")
+    # Docker matches a source as a pattern: each pattern character in a class of its own matches only itself
+    source = "".join(f"[{character}]" if character in "*?[" else character for character in source)
+    # the JSON form for a path the shell form would split
+    if any(character.isspace() for character in source + destination):
+        return f"COPY {json.dumps([source, destination])}"
+    return f"COPY {source} {destination}"
 
 
 # The AOT cache of a docker-jvm image and the script that trains it during the image build (#528)
@@ -5392,13 +5405,15 @@ exit 0
 
 
 def _write_jvm_dockerfile(*, target: Path, base_image: str, runner_name: str,
-                          runtime_copies: Sequence[str], aot_cache: bool = True) -> None:
+                          runtime_copies: Sequence[str], aot_cache: bool = True,
+                          resource_copies: Sequence[str] = ()) -> None:
     runner = f"/app/__pyronaut__/tools/{runner_name}/bin/{runner_name}"
     application = f"""\
 FROM {base_image}{" AS pyronaut-application" if aot_cache else ""}
 WORKDIR /app
 EXPOSE 8080
 COPY app/config/ /app/config/
+{chr(10).join(resource_copies)}
 COPY app/__pyronaut__/classes /app/__pyronaut__/classes
 COPY app/__pyronaut__/tools/shared /app/__pyronaut__/tools/shared
 COPY app/__pyronaut__/tools/{runner_name} /app/__pyronaut__/tools/{runner_name}
@@ -5471,7 +5486,9 @@ def _write_native_dockerfile(
     if static_native:
         build_command.extend(["--static", "--libc=musl"])
     builder_runtime_copies = "\n".join(line.replace(" /app/", " /workspace/app/") for line in runtime_copies)
-    builder_resource_copies = "\n".join(line.replace(" /app/", " /workspace/app/") for line in resource_copies)
+    builder_resource_copies = "\n".join(
+        line.replace(" /app/", " /workspace/app/").replace('"/app/', '"/workspace/app/') for line in resource_copies
+    )
     dockerfile = f"""\
 FROM {builder_image} AS builder
 WORKDIR /workspace
@@ -5922,7 +5939,7 @@ def _run_docker_build(
                     static_native=static_native,
                     passthrough_args=_extract_native_build_passthrough_args(args),
                     pgo_profiles=container_pgo_profiles,
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     bundled_only=False,
                 )
                 announce_builder_image(dockerfile, builder_image)
@@ -5974,7 +5991,7 @@ def _run_docker_build(
                     runtime_image=runtime_image,
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                 )
             elif selected_native_base is not None:
                 bundled = context_dir / "bundled-base" / runner_name
@@ -6009,7 +6026,7 @@ def _run_docker_build(
                     runtime_image=runtime_image,
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
-                    resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                 )
             elif (base_image := docker_config.get("base_image")) is not None:
                 with _preparing_docker_context():
@@ -6030,7 +6047,7 @@ def _run_docker_build(
                         target=dockerfile,
                         base_image=base_image,
                         runner_name=runner_name,
-                        resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                        resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     )
             else:
                 with _preparing_docker_context():
@@ -6055,7 +6072,7 @@ def _run_docker_build(
                         static_native=static_native,
                         passthrough_args=[*_extract_native_build_passthrough_args(args), *_native_user_package_args(project_dir)],
                         runtime_copies=_manifest_docker_copy_lines(context_dir),
-                        resource_copies=_additional_resource_docker_copy_lines(context_dir),
+                        resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     )
         else:
             with _preparing_docker_context():
@@ -6075,6 +6092,7 @@ def _run_docker_build(
                     base_image=build_args["PYRONAUT_JVM_BASE_IMAGE"],
                     runner_name=runner_name,
                     runtime_copies=_manifest_docker_copy_lines(context_dir),
+                    resource_copies=_additional_resource_docker_copy_lines(project_dir, context_dir),
                     aot_cache=_read_pyproject_docker_aot_cache(project_dir),
                 )
 
@@ -6405,8 +6423,10 @@ def _extract_build_mode_flag(args: Sequence[str]) -> str | None:
     return selected
 
 
-def _read_pyproject_pyronaut_table(project_dir: Path) -> dict[str, object] | None:
-    data = _read_pyproject_data(project_dir)
+def _read_pyproject_pyronaut_table(
+    project_dir: Path, *, descriptor_name: str = "pyproject.toml"
+) -> dict[str, object] | None:
+    data = _read_pyproject_data(project_dir, descriptor_name=descriptor_name)
     if not isinstance(data, dict):
         return None
 
@@ -6450,6 +6470,11 @@ def _read_pyproject_string_list(table: dict[str, object], *keys: str) -> tuple[s
     return ()
 
 
+def _external_layout_paths(value: str) -> tuple[str, ...]:
+    # The value as _parse_java_properties decoded it: entries joined with the path separator.
+    return tuple(path for path in value.split(os.pathsep) if path.strip())
+
+
 def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
     if _is_external_build_project(project_dir):
         # External Maven/Gradle builds may configure non-standard resource roots.
@@ -6459,14 +6484,16 @@ def _read_pyproject_sources(project_dir: Path) -> _ProjectLayout:
         if layout_file.is_file():
             try:
                 values = _parse_java_properties(layout_file.read_text(encoding="utf-8"))
-                main = values.get("mainResources")
-                test = values.get("testResources")
+                main = _external_layout_paths(values.get("mainResources", ""))
+                test = _external_layout_paths(values.get("testResources", ""))
                 if main or test:
                     return _ProjectLayout(
                         java_source_dir="src/main/java",
                         java_test_dir="src/test/java",
-                        resources_dir=main or "src/main/resources",
-                        test_resources_dir=test or "src/test/resources",
+                        resources_dir=main[0] if main else "src/main/resources",
+                        test_resources_dir=test[0] if test else "src/test/resources",
+                        additional_resources_dirs=main[1:],
+                        additional_test_resources_dirs=test[1:],
                     )
             except OSError:
                 pass
@@ -6499,10 +6526,122 @@ def _resolve_layout_dir(project_dir: Path, configured_dir: str) -> Path:
     return path.resolve() if path.is_absolute() else (project_dir / path).resolve()
 
 
-def _copy_layout_dir_if_exists(project_dir: Path, configured_dir: str, app_dir: Path) -> None:
-    source_dir = _resolve_layout_dir(project_dir, configured_dir)
-    target_dir = app_dir / Path(configured_dir)
-    _copytree_if_exists(source_dir, target_dir)
+# Lists the staged resource roots for the packaged runtime, which holds no layout naming them
+_PACKAGED_RESOURCE_DIRECTORIES = "__pyronaut__/resource-directories"
+# Where a resource root that is the project directory itself is staged, apart from the rest of the application
+_PROJECT_RESOURCES_DIR = "__pyronaut__/project-resources"
+# What a project-directory resource root stages: its application configuration files, never the rest of the
+# project, which holds sources, environments and secrets that a published wheel or image must not carry
+_PROJECT_RESOURCE_NAME = re.compile(r"(?:application|bootstrap)(?:-[A-Za-z0-9_-]+)?\.(?:properties|yml|yaml|json|toml)")
+
+
+def _contains_project(directory: Path, project: Path) -> bool:
+    """Whether a resolved directory is the resolved project directory or holds it."""
+    return directory == project or directory in project.parents
+
+
+def _is_project_resource(entry: Path) -> bool:
+    """
+    Whether a file at the top of a resource root that holds the project is application configuration: named
+    ``application``, ``bootstrap`` or either with ``-<environment>``, with a configuration extension, or
+    ``logback.xml``; never a symlink, which could lead anywhere.
+    """
+    name = entry.name
+    return (
+        (name == "logback.xml" or _PROJECT_RESOURCE_NAME.fullmatch(name) is not None)
+        and entry.is_file()
+        and not entry.is_symlink()
+    )
+
+
+def _links_leaving(root: Path):
+    """
+    A ``copytree`` ignore that leaves out each symlink that leads outside the
+    resolved resource root, where sources, environments and secrets may lie,
+    or to a directory already on the path being copied, however the copy got
+    there, which would never end.
+    """
+    def ignored(directory: str, names: list[str]) -> list[str]:
+        # the directories the copy is in, each as it resolves, through a sibling's symlink too, and the
+        # directories of the root that hold them, which a symlink several levels down skipped
+        active = set()
+        current = Path(directory)
+        while True:
+            resolved = current.resolve()
+            active.add(resolved)
+            active.update(parent for parent in resolved.parents if parent == root or root in parent.parents)
+            if current == root or current.parent == current:
+                break
+            current = current.parent
+        left_out = []
+        for name in names:
+            entry = Path(directory) / name
+            if not entry.is_symlink():
+                continue
+            target = entry.resolve()
+            inside = target == root or root in target.parents
+            if not inside or target in active:
+                left_out.append(name)
+        return left_out
+    return ignored
+
+
+def _copy_layout_dirs_if_exist(project_dir: Path, configured_dirs: Sequence[str], app_dir: Path) -> None:
+    """
+    Stages each resource root that exists in the application directory, and
+    lists where, in class path order, for the packaged runtime: it reads the
+    roots of a source project from its layout, which a wheel or an image does
+    not hold for an external build or a root outside the project.
+    """
+    project = project_dir.resolve()
+    listed = []
+    for source_dir, staged in _staged_layout_dirs(project_dir, configured_dirs):
+        if not source_dir.is_dir():
+            continue
+        target = app_dir / staged
+        if _contains_project(source_dir, project):
+            # the project itself, by "." or "..", an absolute path or a symlink: only its application
+            # configuration, never the sources, environments and secrets around it
+            target.mkdir(parents=True, exist_ok=True)
+            for entry in sorted(source_dir.iterdir()):
+                if _is_project_resource(entry):
+                    shutil.copy2(entry, target / entry.name)
+        else:
+            shutil.copytree(source_dir, target, dirs_exist_ok=True, ignore=_links_leaving(source_dir))
+        listed.append(staged)
+    listing = app_dir / _PACKAGED_RESOURCE_DIRECTORIES
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    listing.write_text("".join(f"{staged}\n" for staged in dict.fromkeys(listed)), encoding="utf-8")
+
+
+def _staged_layout_dirs(project_dir: Path, configured_dirs: Sequence[str]) -> list[tuple[Path, str]]:
+    """
+    Each resource root with where it is staged in the application directory,
+    relative to it: at its path in the project as configured, a symlinked
+    root included, also when an external build's layout names it by its
+    absolute path, and under ``external-resources`` when it lies outside the
+    project, so that it never resolves back to the source.
+    """
+    project = Path(os.path.normpath(project_dir.absolute()))
+    roots = (project, project_dir.resolve())
+    staged_dirs = []
+    for index, configured_dir in enumerate(configured_dirs):
+        source_dir = _resolve_layout_dir(project_dir, configured_dir)
+        configured = Path(configured_dir)
+        # the configured path, not the one a symlink leads to, is where the application looks for it
+        lexical = Path(os.path.normpath(configured if configured.is_absolute() else project / configured))
+        candidates = [(lexical, root) for root in roots] + [(source_dir, roots[1])]
+        staged = f"external-resources/{index}-{source_dir.name}"
+        for candidate, root in candidates:
+            try:
+                relative = candidate.relative_to(root)
+            except ValueError:
+                continue
+            # the project directory itself is staged apart, where an image copies it without the whole application
+            staged = relative.as_posix() if relative.parts else _PROJECT_RESOURCES_DIR
+            break
+        staged_dirs.append((source_dir, staged))
+    return staged_dirs
 
 
 def _normalize_toolchain_distribution(value: str) -> str:
@@ -7010,8 +7149,8 @@ def _run_with_auto_restart(
     process_pass: str | None = None,
     no_install: bool = False,
     processor_args: Sequence[str] = (),
+    no_validate: bool = False,
 ) -> int:
-    validate_on_restart = True
     if poll_interval <= 0:
         poll_interval = 0.25
     if debounce_seconds < 0:
@@ -7021,18 +7160,22 @@ def _run_with_auto_restart(
     # On the JVM toolchain the application runs in the reloading development
     # runtime, which watches and compiles the sources itself: only a change to
     # the dependencies needs a new process.
-    source_snapshotter = snapshotter
+    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides, validate_dev=not no_validate)
+    source_inputs = snapshotter
+
+    def source_snapshotter(root: Path) -> tuple[tuple[str, int, int], ...]:
+        return source_inputs(root) + project_files.validation_snapshot(honor_restart_excludes=True)
+
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-    snapshot = snapshotter(project_root)
+    snapshot = _snapshot_if_readable(snapshotter, project_root)
     # dev mode stays up after a failure and tries again on the next change: only stopping it ends it
-    project_files = _ProjectFiles(project_root, run_args, env_overrides=env_overrides)
     changed_at: float | None = None
     started = False
 
     def _recovery_inputs(root: Path) -> tuple[tuple[str, int, int], ...]:
-        # Once the child is down, a source edit or a dependency edit may repair the failure.
-        return source_snapshotter(root) + _snapshot_dependency_inputs(root)
+        # Once the child is down, even a validation file excluded from live restarts may repair it.
+        return source_inputs(root) + project_files.validation_snapshot() + _snapshot_dependency_inputs(root)
 
     def _poll_for_change(
         watch: Callable[[Path], tuple[tuple[str, int, int], ...]],
@@ -7083,7 +7226,7 @@ def _run_with_auto_restart(
             java_home_provider=java_home_provider,
             processor_args=processor_args,
         )
-        if code == SUCCESS and validate_on_restart:
+        if code == SUCCESS and not no_validate:
             code = _run_lifecycle_validation(
                 project_dir=str(project_root), scenario="dev",
                 runner=execute, resolver=resolver,
@@ -7121,6 +7264,7 @@ def _run_with_auto_restart(
         if initial_preflight_done:
             initial_preflight_done = False
         else:
+            recovery_before_preflight = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
             preflight_code = _run_preflight(
                 str(project_root),
                 no_cache,
@@ -7133,7 +7277,13 @@ def _run_with_auto_restart(
                 processor_args=processor_args,
             )
             if preflight_code != SUCCESS:
-                return preflight_code
+                if not started:
+                    return preflight_code
+                print(f"Failed to refresh artifacts for restart (exit code {preflight_code}).", file=sys.stderr)
+                if not _refresh_on_each_change(recovery_before_preflight):
+                    return 130
+                initial_preflight_done = True
+                continue
 
         # A change to pyproject.toml may switch the toolchain, the reload mode or
         # the dependencies that provide micronaut-dev: decide again, and watch
@@ -7142,7 +7292,7 @@ def _run_with_auto_restart(
         if reload_now != reload_in_process:
             reload_in_process = reload_now
             snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
-            snapshot = snapshotter(project_root)
+            snapshot = _snapshot_if_readable(snapshotter, project_root)
 
         recovery_before_launch = _snapshot_if_readable(_recovery_inputs, project_root) if started else None
         try:
@@ -7189,7 +7339,15 @@ def _run_with_auto_restart(
                         # The development runtime spent its generation budget and
                         # closed: start it again, from the classes it compiled.
                         print("Dev mode: the generation budget is spent, relaunching the application.", file=sys.stderr)
-                        next_snapshot = snapshotter(project_root)
+                        recovery_before_relaunch = _snapshot_if_readable(_recovery_inputs, project_root)
+                        next_snapshot = _snapshot_if_readable(snapshotter, project_root)
+                        if project_files.unreadable():
+                            recovery_before_relaunch = None
+                        if next_snapshot is None or recovery_before_relaunch is None:
+                            if not _refresh_on_each_change(recovery_before_relaunch):
+                                return 130
+                            initial_preflight_done = True
+                            break
                         if next_snapshot != snapshot:
                             install_code = _ensure_install_current(
                                 project_root,
@@ -7202,7 +7360,10 @@ def _run_with_auto_restart(
                                 java_home_provider=java_home_provider,
                             )
                             if install_code != SUCCESS:
-                                return install_code
+                                if not _refresh_on_each_change(recovery_before_relaunch):
+                                    return 130
+                                initial_preflight_done = True
+                                break
                         snapshot = next_snapshot
                         initial_preflight_done = False
                         break
@@ -7220,7 +7381,7 @@ def _run_with_auto_restart(
                 # application first so the install owns the terminal alone.
                 try:
                     reinstall = _stale_install_reason(project_root) is not None
-                except (RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError):
                     # changed again since the poll: the next poll reports it
                     continue
 
@@ -7282,6 +7443,10 @@ def _snapshot_if_readable(
         return None
 
 
+# The configuration formats the validation of an application reads.
+_VALIDATION_CONFIG_SUFFIXES = (".toml", ".properties", ".yml", ".yaml", ".json")
+
+
 class _ProjectFiles:
     """The files that decide how the application runs, which a watch must be able to read before it acts on a change."""
 
@@ -7292,8 +7457,10 @@ class _ProjectFiles:
         *,
         tests: bool = False,
         env_overrides: dict[str, str] | None = None,
+        validate_dev: bool = False,
     ) -> None:
         self._project_dir = project_dir
+        self._validate_dev = validate_dev
         default_environment = "test" if tests else "dev"
         configured = _micronaut_environments_property(args)
         if configured is None:
@@ -7323,22 +7490,69 @@ class _ProjectFiles:
             layout = _read_pyproject_sources(self._project_dir)
             _read_pyproject_toolchain_spec(self._project_dir)
             _read_pyproject_toolchain_type(self._project_dir)
-        except (RuntimeError, ValueError) as exc:
+            main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+            config_inputs = {(root, name) for root in roots for name in self._config_names}
+            config_files = {_resolve_layout_dir(self._project_dir, root) / name for root, name in config_inputs}
+            config_files.update(self._validation_configs(layout))
+        except (OSError, RuntimeError, ValueError) as exc:
             return (str(exc),)
-        roots = (layout.resources_dir, *layout.additional_resources_dirs, layout.test_resources_dir,
-                 *layout.additional_test_resources_dirs)
         problems: list[str] = []
-        for root in dict.fromkeys(roots):
-            for name in self._config_names:
-                config = _resolve_layout_dir(self._project_dir, root) / name
-                try:
-                    with config.open("rb") as fp:
-                        _toml_parser(name).load(fp)
-                except (FileNotFoundError, IsADirectoryError):
-                    continue
-                except (OSError, RuntimeError, ValueError) as exc:
-                    problems.append(f"{config} cannot be read: {exc}.")
+        for config in sorted(config_files):
+            try:
+                with config.open("rb") as fp:
+                    _toml_parser(config.name).load(fp)
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                problems.append(f"{config} cannot be read: {exc}.")
         return tuple(problems)
+
+
+    def _validation_configs(self, layout: _ProjectLayout, suffixes: Sequence[str] = (".toml",)) -> set[Path]:
+        """The configuration files of the dev validation profile, in the formats given: TOML by default, the format
+        read to report a file that cannot be parsed."""
+        if not self._validate_dev:
+            return set()
+        external = _is_external_build_project(self._project_dir)
+        descriptor = "project.toml" if external else "pyproject.toml"
+        pyronaut = _read_pyproject_pyronaut_table(self._project_dir, descriptor_name=descriptor) or {}
+        validation = pyronaut.get("validation")
+        if not isinstance(validation, dict):
+            validation = {}
+        run = validation.get("run")
+        if not isinstance(run, dict):
+            run = {}
+        if validation.get("enabled") is False or run.get("enabled") is False:
+            return set()
+
+        # The dev validator uses its own run profile and resource layout.
+        main_roots = (layout.resources_dir, *layout.additional_resources_dirs)
+        if external:
+            roots = (*main_roots, layout.test_resources_dir, *layout.additional_test_resources_dirs)
+        else:
+            roots = _read_pyproject_string_list(run, "resources-dirs", "resourcesDirs") or (*main_roots, "src/main/resources")
+        profiles = _read_pyproject_string_list(run, "environments") or ("dev",)
+        names = [f"{base}{suffix}" for base in ("application", *(f"application-{name}" for name in profiles)) for suffix in suffixes]
+        return {_resolve_layout_dir(self._project_dir, root) / name for root in roots for name in names}
+
+    def validation_snapshot(self, *, honor_restart_excludes: bool = False) -> tuple[tuple[str, int, int], ...]:
+        if not self._validate_dev:
+            return ()
+        # every format validation reads, so that fixing any of them brings the application back
+        paths = self._validation_configs(_read_pyproject_sources(self._project_dir), _VALIDATION_CONFIG_SUFFIXES)
+        if _is_external_build_project(self._project_dir):
+            paths.add(self._project_dir / "project.toml")
+        excludes = _read_dev_restart_excludes(self._project_dir) if honor_restart_excludes else ()
+        entries = []
+        for path in sorted(paths):
+            if _is_restart_excluded(_watched_path_name(self._project_dir, path), excludes):
+                continue
+            try:
+                entries.append(_file_stamp(self._project_dir, path))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return tuple(entries)
 
 
 def _run_test_cycle(
@@ -8757,9 +8971,12 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     entries: list[tuple[str, int, int]] = []
     for file_path in _dependency_state_files(project_dir):
         try:
-            entries.append(_file_stamp(project_dir, file_path))
+            name, _, _ = _file_stamp(project_dir, file_path)
+            content = file_path.read_bytes()
         except FileNotFoundError:
             continue
+        # A file restored to its original contents needs no new process.
+        entries.append((name, int.from_bytes(hashlib.sha256(content).digest()[:8], "big"), len(content)))
     for root in _dev_reload_watched_roots(project_dir):
         entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
     entries.extend(_processor_option_inputs(project_dir))
@@ -8974,13 +9191,13 @@ def _flatten_config(data: dict[str, object], prefix: str, values: dict[str, str]
             values[name] = str(value)
 
 
+def _watched_path_name(project_dir: Path, file_path: Path) -> str:
+    return file_path.relative_to(project_dir).as_posix() if file_path.is_relative_to(project_dir) else file_path.as_posix()
+
+
 def _file_stamp(project_dir: Path, file_path: Path) -> tuple[str, int, int]:
     stat = file_path.stat()
-    try:
-        name = file_path.relative_to(project_dir).as_posix()
-    except ValueError:
-        name = file_path.as_posix()
-    return (name, stat.st_mtime_ns, stat.st_size)
+    return (_watched_path_name(project_dir, file_path), stat.st_mtime_ns, stat.st_size)
 
 
 def _read_dev_restart_excludes(project_dir: Path) -> tuple[str, ...]:
@@ -9063,10 +9280,7 @@ def _snapshot_watched_files(project_dir: Path) -> tuple[tuple[str, int, int], ..
                     stat = file_path.stat()
                 except OSError:
                     continue
-                try:
-                    relative = file_path.relative_to(project_dir).as_posix()
-                except ValueError:
-                    relative = file_path.as_posix()
+                relative = _watched_path_name(project_dir, file_path)
                 if _is_restart_excluded(relative, restart_excludes):
                     continue
                 entries.append((relative, int(stat.st_mtime_ns), int(stat.st_size)))

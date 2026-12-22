@@ -58,6 +58,11 @@ import java.util.stream.Stream;
 public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
+    /**
+     * The resource directories of a packaged application, one path relative to it per line, in class path order:
+     * written when a wheel or an image is staged, since it holds no project layout that names them.
+     */
+    static final String PACKAGED_RESOURCE_DIRECTORIES = "resource-directories";
     private static final String MICRONAUT_ENVIRONMENTS_VARIABLE = "MICRONAUT_ENVIRONMENTS";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
@@ -570,9 +575,30 @@ public class PyronautRunMain implements Callable<Integer> {
         LinkedHashSet<URL> urls = new LinkedHashSet<>();
         addManifestEntries(urls, root, resolveRunManifest(pyronautDir));
         addPathIfDirectory(urls, resolvedClassesDir);
-        addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        // the roots a packaged application lists come in their order, after only a configuration directory named
+        // on the command line, so that a resource in two of them resolves as it did in the project
+        boolean explicitConfigDir = isExplicitlyConfigured("--config-dir");
+        if (explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
+        addResourceDirectories(urls, packagedResourceDirectories(root, pyronautDir));
+        if (!explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
         addResourceDirectories(urls, additionalResourceDirs);
         return new ResolvedProjectLayout(resolvedClassesDir, List.copyOf(urls));
+    }
+
+    private static List<Path> packagedResourceDirectories(Path root, Path pyronautDir) throws IOException {
+        Path listing = pyronautDir.resolve(PACKAGED_RESOURCE_DIRECTORIES);
+        if (!Files.isRegularFile(listing)) {
+            return List.of();
+        }
+        return Files.readAllLines(listing, StandardCharsets.UTF_8).stream()
+            .map(String::strip)
+            .filter(line -> !line.isEmpty())
+            .map(line -> root.resolve(line).normalize())
+            .toList();
     }
 
     private Path resolveConfiguredPath(Path root,

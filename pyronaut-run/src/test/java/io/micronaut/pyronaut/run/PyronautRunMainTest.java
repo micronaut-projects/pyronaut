@@ -645,6 +645,80 @@ class PyronautRunMainTest {
     }
 
     @Test
+    void addsTheResourceDirectoriesAPackagedApplicationListsToTheClassPath() throws Exception {
+        // a staged wheel or image: no pyproject.toml, its resource roots listed where staging put them
+        Path project = tempDir.resolve("packaged-resources");
+        Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Files.createDirectories(project.resolve("src/main/resources"));
+        Files.createDirectories(project.resolve("external-resources/1-shared"));
+        Files.writeString(
+            project.resolve("__pyronaut__/" + PyronautRunMain.PACKAGED_RESOURCE_DIRECTORIES),
+            "src/main/resources\nexternal-resources/1-shared\n\nmissing\n",
+            StandardCharsets.UTF_8
+        );
+
+        AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
+            (loadedClass, appArgs) -> false
+        );
+        runMain.projectDir = project;
+
+        assertEquals(0, runMain.call());
+        List<String> urls = java.util.Arrays.stream(applicationClassLoader.get().getURLs()).map(java.net.URL::toString).toList();
+        int main = indexOfEnding(urls, "src/main/resources/");
+        int shared = indexOfEnding(urls, "external-resources/1-shared/");
+        assertTrue(main >= 0 && shared > main, urls.toString());
+        assertTrue(urls.stream().noneMatch(url -> url.endsWith("missing/")), urls.toString());
+    }
+
+    @Test
+    void aPackagedApplicationResolvesAResourceInTwoListedDirectoriesFromTheFirst() throws Exception {
+        Path project = tempDir.resolve("packaged-order");
+        Files.createDirectories(project.resolve("__pyronaut__/classes"));
+        Files.createDirectories(project.resolve("primary"));
+        Files.createDirectories(project.resolve("config"));
+        Files.writeString(project.resolve("primary/application.properties"), "from=primary\n", StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("config/application.properties"), "from=config\n", StandardCharsets.UTF_8);
+        Files.writeString(
+            project.resolve("__pyronaut__/" + PyronautRunMain.PACKAGED_RESOURCE_DIRECTORIES),
+            "primary\nconfig\n",
+            StandardCharsets.UTF_8
+        );
+
+        assertEquals("from=primary", firstApplicationProperties(project));
+        // a configuration directory named on the command line still comes first
+        assertEquals("from=config", firstApplicationProperties(project, "--config-dir", "config"));
+    }
+
+    private String firstApplicationProperties(Path project, String... arguments) throws Exception {
+        AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
+        PyronautRunMain runMain = new PyronautRunMain(
+            new PyprojectModelReader(),
+            classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
+            (loadedClass, appArgs) -> false
+        );
+        List<String> command = new java.util.ArrayList<>(List.of("--project-dir", project.toString()));
+        command.addAll(List.of(arguments));
+        assertEquals(0, new picocli.CommandLine(runMain).execute(command.toArray(String[]::new)));
+        // the launcher closes its class loader as the run ends: resolve the resource over the same class path
+        try (var loader = new java.net.URLClassLoader(applicationClassLoader.get().getURLs(), null);
+             var stream = loader.getResourceAsStream("application.properties")) {
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8).strip();
+        }
+    }
+
+    private static int indexOfEnding(List<String> urls, String suffix) {
+        for (int i = 0; i < urls.size(); i++) {
+            if (urls.get(i).endsWith(suffix)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Test
     void passesConfiguredBannerSettingToApplicationStarter() throws Exception {
         Path project = tempDir.resolve("project-no-banner");
         Files.createDirectories(project.resolve("__pyronaut__/classes"));
