@@ -16,6 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.resolve.InstallScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

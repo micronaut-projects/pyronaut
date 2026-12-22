@@ -6,6 +6,9 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout.ProjectKind;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;

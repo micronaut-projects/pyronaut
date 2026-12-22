@@ -74,6 +74,22 @@ class PyronautTestEventsListenerTest {
     }
 
     @Test
+    void aTestFileThatIsAddedWhileTheTestsAreWatchedIsNamedByItsFileToo(@TempDir Path directory) throws Exception {
+        // the launcher writes the file anew when a test file is added: a class that is not known is looked for again
+        Path sources = directory.resolve("test-sources.properties");
+        Files.writeString(sources, "shop.books_test=test/shop/books.test.ts\n");
+        PyronautTestEventsListener listener = new PyronautTestEventsListener(null, Path.of("/work/shop"), "", () -> "run",
+            Map.of("shop.books_test", "test/shop/books.test.ts"), sources);
+        TestId added = new TestId("[engine:junit-jupiter]/[class:shop.b_cher_test]/[method:setup()]", "shop.b_cher_test", "setup()", "setup()");
+        assertEquals("shop.b_cher_test::setup()", listener.testId(added));
+        // as the launcher writes a name that is not ASCII, and one with a space
+        Files.writeString(sources, "shop.books_test=test/shop/books.test.ts\nshop.b_cher_test=test/shop/b\\u00fccher one.test.ts\n");
+        assertEquals("test/shop/b\u00fccher one.test.ts::setup()", listener.testId(added));
+        TestId known = new TestId("[engine:junit-jupiter]/[class:shop.books_test]/[method:setup()]", "shop.books_test", "setup()", "setup()");
+        assertEquals("test/shop/books.test.ts::setup()", listener.testId(known));
+    }
+
+    @Test
     void aPytestTestGroupedUnderItsFileRelativeToTheTestsIsNamedFromTheProject() {
         PyronautTestEventsListener listener = new PyronautTestEventsListener(null, Path.of("/work/demo"), "tests", () -> "run");
         TestId relative = new TestId(UniqueId.forEngine("pyronaut-pytest").append("source", "api/test_app.py").append("test", "TestApi::test_get").toString(),

@@ -1,5 +1,6 @@
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.InstallScope;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.graph.DefaultDependencyNode;
 import org.eclipse.aether.graph.Dependency;
