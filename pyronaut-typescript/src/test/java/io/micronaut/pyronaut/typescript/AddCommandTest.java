@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -210,6 +211,66 @@ class AddCommandTest {
     }
 
     @Test
+    void theTestsOfAMinimalProjectAreWhatPackageJsonSaysOfThem(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path before = Files.createDirectories(directory.resolve("before"));
+        Path after = Files.createDirectories(directory.resolve("after"));
+        String minimal = """
+            {
+              "name": "notes",
+              "scripts": { "dev": "micronaut dev" },
+              "devDependencies": { "@micronaut/cli": "1.0.0" },
+              "micronaut": {
+                "dependencies": {
+                  "runtime": ["io.micronaut:micronaut-http-server-netty"]
+                }
+              }
+            }
+            """;
+        Files.writeString(before.resolve("package.json"), minimal);
+        Files.writeString(project.resolve("package.json"), minimal.replace("\"micronaut dev\"", "\"micronaut dev --verbose\""));
+        Files.writeString(after.resolve("package.json"), """
+            {
+              "name": "notes",
+              "scripts": { "dev": "micronaut dev", "test": "micronaut test", "test:watch": "micronaut test --watch" },
+              "devDependencies": { "@micronaut/cli": "1.0.0", "vitest": "5.1.0" },
+              "micronaut": {
+                "dependencies": {
+                  "runtime": ["io.micronaut:micronaut-http-server-netty"],
+                  "test": ["io.micronaut:micronaut-http-client"]
+                }
+              }
+            }
+            """);
+        Files.writeString(before.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server, typescript-minimal]\n");
+        Files.writeString(after.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server]\n");
+        Files.writeString(project.resolve("micronaut-cli.yml"), "sourceLanguage: typescript\nfeatures: [netty-server, typescript-minimal]\n");
+        // what a project that is not minimal has beside its tests: an example, and another entry point
+        Files.createDirectories(before.resolve("src/notes"));
+        Files.createDirectories(after.resolve("src/notes"));
+        Files.createDirectories(after.resolve("test/notes"));
+        Files.createDirectories(project.resolve("src/notes"));
+        Files.writeString(before.resolve("src/notes/main.ts"), "// one file\n");
+        Files.writeString(project.resolve("src/notes/main.ts"), "// one file, worked on\n");
+        Files.writeString(after.resolve("src/main.ts"), "// the entry point\n");
+        Files.writeString(after.resolve("src/notes/hello.ts"), "// an example\n");
+        Files.writeString(after.resolve("test/notes/hello.test.ts"), "// its test\n");
+
+        AddCommand.Result result = AddCommand.merge(project, before, after, false, file -> file.equals("package.json") || file.equals("micronaut-cli.yml"));
+
+        assertEquals(List.of(), result.left());
+        Map<?, ?> written = (Map<?, ?>) Json.parse(Files.readString(project.resolve("package.json")));
+        assertEquals(Map.of("dev", "micronaut dev --verbose", "test", "micronaut test", "test:watch", "micronaut test --watch"), written.get("scripts"));
+        assertEquals(Map.of("@micronaut/cli", "1.0.0", "vitest", "5.1.0"), written.get("devDependencies"));
+        assertEquals(List.of("io.micronaut:micronaut-http-client"), ((Map<?, ?>) ((Map<?, ?>) written.get("micronaut")).get("dependencies")).get("test"));
+        assertEquals("sourceLanguage: typescript\nfeatures: [netty-server]\n", Files.readString(project.resolve("micronaut-cli.yml")));
+        assertFalse(Files.exists(project.resolve("src/main.ts")));
+        assertFalse(Files.exists(project.resolve("src/notes/hello.ts")));
+        assertFalse(Files.exists(project.resolve("test/notes/hello.test.ts")));
+        assertEquals("// one file, worked on\n", Files.readString(project.resolve("src/notes/main.ts")));
+    }
+
+    @Test
     void jsonIsWrittenAsNpmWritesIt() {
         String text = "{\n  \"name\": \"a \\\"b\\\" \\\\ c\",\n  \"private\": true,\n  \"count\": 3,\n  \"ratio\": 1.5,\n  \"none\": null,\n  \"empty\": {},\n  \"list\": [],\n"
             + "  \"nested\": [\n    {\n      \"line\": \"one\\ntwo\"\n    },\n    2\n  ]\n}\n";
@@ -268,5 +329,27 @@ class AddCommandTest {
 
         assertFalse(result.left().isEmpty());
         assertFalse(Files.exists(outside.resolve("added.ts")));
+    }
+    @Test
+    void aProjectCreatedMinimalWithoutLaunchIsGivenItsTestsAndARetryFinishesWhatAConflictLeft(@TempDir Path dir) throws Exception {
+        Assumptions.assumeTrue(System.getenv(CreateCommand.LAUNCH) == null, "Launch is named: the offline starter is not what is added from");
+        Path project = dir.resolve("try-min");
+        CreateCommand.createOfflineStarter(project, CreateCommand.Request.parse(List.of("try-min", "--minimal")));
+        assertEquals("sourceLanguage: typescript\nfeatures: [typescript-minimal]\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
+        // a test script of the developer's own, which the one of the command does not replace
+        Path manifest = project.resolve(Project.FILE_NAME);
+        String created = Files.readString(manifest);
+        Files.writeString(manifest, created.replace("\"start\": \"micronaut run\",", "\"start\": \"micronaut run\",\n    \"test\": \"echo mine\","));
+
+        assertEquals(1, AddCommand.run(List.of("tests", "--project-dir", project.toString())));
+        // the project is still minimal: what was left is to be done
+        assertTrue(Files.readString(project.resolve(AddCommand.FEATURES_FILE)).contains("typescript-minimal"));
+
+        Files.writeString(manifest, Files.readString(manifest).replace("\n    \"test\": \"echo mine\",", ""));
+        assertEquals(0, AddCommand.run(List.of("tests", "--project-dir", project.toString())));
+        String upgraded = Files.readString(manifest);
+        assertTrue(upgraded.contains("\"test\": \"micronaut test\""), upgraded);
+        assertTrue(upgraded.contains("\"vitest\""), upgraded);
+        assertEquals("sourceLanguage: typescript\nfeatures: []\n", Files.readString(project.resolve(AddCommand.FEATURES_FILE)));
     }
 }
