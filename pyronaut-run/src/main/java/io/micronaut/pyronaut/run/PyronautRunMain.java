@@ -34,10 +34,7 @@ import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
 import io.micronaut.runtime.Micronaut;
 import picocli.CommandLine;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +55,11 @@ import java.util.stream.Stream;
 public class PyronautRunMain implements Callable<Integer> {
     protected static final String RUNTIME_DEPENDENCIES_MANIFEST = "resolved-runtime-dependencies";
     protected static final String MICRONAUT_ENVIRONMENTS = "micronaut.environments";
+    /**
+     * The resource directories of a packaged application, one path relative to it per line, in class path order:
+     * written when a wheel or an image is staged, since it holds no project layout that names them.
+     */
+    static final String PACKAGED_RESOURCE_DIRECTORIES = "resource-directories";
     private static final String MICRONAUT_ENVIRONMENTS_VARIABLE = "MICRONAUT_ENVIRONMENTS";
     private static final String DEFAULT_PYRONAUT_DIR = "__pyronaut__";
     private static final String DEFAULT_CLASSES_DIR = "__pyronaut__/classes";
@@ -66,7 +68,6 @@ public class PyronautRunMain implements Callable<Integer> {
     private static final String MICRONAUT_PYTHON_ENABLED = "micronaut.python.enabled";
     private static final String PYTHON_ENABLED_MARKER = "META-INF/pyronaut/python-enabled";
     private static final String PACKAGED_JAR_PROPERTY = "pyronaut.packaged.jar";
-    private static final String APPLICATION_CLASSES_INDEX = "META-INF/pyronaut/application-classes.idx";
     private static final String LOGGER_CONFIG_PROPERTY = "logger.config";
     /**
      * Set by the CLI on the JVM toolchain to run the application in the reloading development runtime.
@@ -124,7 +125,7 @@ public class PyronautRunMain implements Callable<Integer> {
         this(
             PythonProject.reader(),
             classLoader -> { },
-            PyronautRunMain::startMicronautApplication,
+            (processedClassesRoot, applicationArgs) -> startMicronautApplication(applicationArgs),
             loadRunConfigurer()
         );
     }
@@ -506,12 +507,18 @@ public class PyronautRunMain implements Callable<Integer> {
     static Micronaut buildMicronaut(ApplicationArgs applicationArgs) {
         Micronaut micronaut = Micronaut.build(applicationArgs.appArgs.toArray(String[]::new));
         micronaut.banner(!Boolean.FALSE.equals(applicationArgs.bannerEnabled));
+        // The stack here is the launcher's, not the application's, so the package deduced from it would be picocli's
+        micronaut.deducePackage(false);
         applyDefaultProperties(micronaut, applicationArgs.defaultProperties());
         return micronaut;
     }
 
-    private static boolean startMicronautApplication(Path resolvedClassesDir,
-                                                     ApplicationArgs applicationArgs) {
+    private static boolean startMicronautApplication(ApplicationArgs applicationArgs) {
+        application(applicationArgs).start();
+        return true;
+    }
+
+    static Micronaut application(ApplicationArgs applicationArgs) {
         Micronaut micronaut = buildMicronaut(applicationArgs);
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         if (contextClassLoader != null) {
@@ -519,16 +526,7 @@ public class PyronautRunMain implements Callable<Integer> {
             micronaut.beanDefinitionsProvider(new ContextClassLoaderBeanDefinitionsProvider());
             ContextClassLoaderApplicationContextConfigurers.configure(micronaut, contextClassLoader);
         }
-        List<Class<?>> applicationClasses = discoverApplicationClasses(resolvedClassesDir, contextClassLoader);
-        if (!applicationClasses.isEmpty()) {
-            micronaut.classes(applicationClasses.toArray(Class[]::new));
-        }
-        List<String> packages = discoverApplicationPackages(resolvedClassesDir);
-        if (!packages.isEmpty()) {
-            micronaut.packages(packages.toArray(String[]::new));
-        }
-        micronaut.start();
-        return true;
+        return micronaut;
     }
 
     static void initializeJavaHomeIfMissing(Supplier<String> javaHomeSupplier) {
@@ -582,9 +580,30 @@ public class PyronautRunMain implements Callable<Integer> {
         LinkedHashSet<URL> urls = new LinkedHashSet<>();
         addManifestEntries(urls, root, resolveRunManifest(pyronautDir));
         addPathIfDirectory(urls, resolvedClassesDir);
-        addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        // the roots a packaged application lists come in their order, after only a configuration directory named
+        // on the command line, so that a resource in two of them resolves as it did in the project
+        boolean explicitConfigDir = isExplicitlyConfigured("--config-dir");
+        if (explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
+        addResourceDirectories(urls, packagedResourceDirectories(root, pyronautDir));
+        if (!explicitConfigDir) {
+            addPathIfDirectory(urls, root.resolve(configDir).normalize());
+        }
         addResourceDirectories(urls, additionalResourceDirs);
         return new ResolvedProjectLayout(resolvedClassesDir, List.copyOf(urls));
+    }
+
+    private static List<Path> packagedResourceDirectories(Path root, Path pyronautDir) throws IOException {
+        Path listing = pyronautDir.resolve(PACKAGED_RESOURCE_DIRECTORIES);
+        if (!Files.isRegularFile(listing)) {
+            return List.of();
+        }
+        return Files.readAllLines(listing, StandardCharsets.UTF_8).stream()
+            .map(String::strip)
+            .filter(line -> !line.isEmpty())
+            .map(line -> root.resolve(line).normalize())
+            .toList();
     }
 
     private Path resolveConfiguredPath(Path root,
@@ -761,91 +780,8 @@ public class PyronautRunMain implements Callable<Integer> {
         }
     }
 
-    private static List<String> discoverApplicationPackages(Path classesDirectory) {
-        if (isPackagedJar()) {
-            return packagedApplicationClassNames(resolveApplicationClassLoader()).stream()
-                .map(PyronautRunMain::topLevelPackage)
-                .filter(name -> !name.isBlank())
-                .distinct()
-                .toList();
-        }
-        try (Stream<Path> stream = Files.list(classesDirectory)) {
-            return stream
-                .filter(Files::isDirectory)
-                .map(path -> path.getFileName().toString())
-                .filter(name -> !name.isBlank())
-                .filter(name -> !"META-INF".equals(name))
-                .filter(name -> !"pyronaut_application".equals(name))
-                .toList();
-        } catch (Exception ignored) {
-            return List.of();
-        }
-    }
-
-    static List<Class<?>> discoverApplicationClasses(Path classesDirectory, ClassLoader classLoader) {
-        if (classLoader == null) {
-            return List.of();
-        }
-        if (isPackagedJar()) {
-            return packagedApplicationClassNames(classLoader).stream()
-                .map(className -> loadApplicationClass(className, classLoader))
-                .filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        }
-        try (Stream<Path> stream = Files.walk(classesDirectory)) {
-            return stream
-                .filter(Files::isRegularFile)
-                .map(classesDirectory::relativize)
-                .map(path -> path.toString().replace('\\', '/'))
-                .filter(name -> name.endsWith(".class"))
-                .filter(name -> !name.startsWith("META-INF/"))
-                .filter(name -> !name.startsWith("pyronaut_application/"))
-                .filter(name -> !name.endsWith("package-info.class"))
-                .filter(name -> !name.contains("$Definition"))
-                .filter(name -> !name.contains("$Introspection"))
-                .map(name -> name.substring(0, name.length() - ".class".length()).replace('/', '.'))
-                .map(className -> loadApplicationClass(className, classLoader))
-                .filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to discover application classes from " + classesDirectory + ": " + e.getMessage(), e);
-        }
-    }
-
-    static List<String> packagedApplicationClassNames(ClassLoader classLoader) {
-        if (classLoader == null) {
-            return List.of();
-        }
-        try (InputStream input = classLoader.getResourceAsStream(APPLICATION_CLASSES_INDEX)) {
-            if (input == null) {
-                throw new IllegalStateException("Missing packaged application class index: " + APPLICATION_CLASSES_INDEX);
-            }
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-                return reader.lines()
-                    .map(String::trim)
-                    .filter(name -> !name.isBlank())
-                    .toList();
-            }
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to read packaged application class index: " + e.getMessage(), e);
-        }
-    }
-
-    private static String topLevelPackage(String className) {
-        int separator = className.indexOf('.');
-        return separator < 1 ? "" : className.substring(0, separator);
-    }
-
     private static boolean isPackagedJar() {
         return Boolean.getBoolean(PACKAGED_JAR_PROPERTY);
-    }
-
-    private static Class<?> loadApplicationClass(String className, ClassLoader classLoader) {
-        try {
-            return Class.forName(className, true, classLoader);
-        } catch (ClassNotFoundException e) {
-            throw new IllegalStateException("Failed to load application class " + className, e);
-        }
     }
 
     public static void main(String[] args) {
