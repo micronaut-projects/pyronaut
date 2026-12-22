@@ -248,6 +248,248 @@ class DockerPythonTest(unittest.TestCase):
         for name in ("pyproject.toml", "requirements.txt", "uv.lock", "uv.toml"):
             self.assertTrue((app / name).is_file(), name)
 
+    def test_common_context_stages_each_absolute_resource_root_of_an_external_build(self):
+        (self.project / "pom.xml").write_text("<project/>", encoding="utf-8")
+        inside = [self.project / "src/main/resources", self.project / "custom-resources"]
+        outside = self.root / "shared-resources"
+        for index, root in enumerate((*inside, outside)):
+            root.mkdir(parents=True)
+            (root / f"resource-{index}.properties").write_text(f"index={index}\n", encoding="utf-8")
+        # the layout the Maven and Gradle plugins write names every root by its absolute path
+        layout = self.project / "target/pyronaut/project-layout.properties"
+        layout.parent.mkdir(parents=True)
+        roots = os.pathsep.join(str(root) for root in (*inside, outside)).replace("\\", "\\\\").replace(":", "\\:")
+        layout.write_text(f"kind=MAVEN\nmainResources={roots}\n", encoding="utf-8")
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual("index=0\n", (app / "src/main/resources/resource-0.properties").read_text(encoding="utf-8"))
+        self.assertEqual("index=1\n", (app / "custom-resources/resource-1.properties").read_text(encoding="utf-8"))
+        self.assertEqual("index=2\n", (app / "external-resources/2-shared-resources/resource-2.properties").read_text(encoding="utf-8"))
+        # the sources are left as they were
+        self.assertEqual(["resource-1.properties"], sorted(path.name for path in inside[1].iterdir()))
+        # and the image copies each root from where it was staged
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+        self.assertEqual([
+            "COPY app/src/main/resources/ /app/src/main/resources/",
+            "COPY app/custom-resources/ /app/custom-resources/",
+            "COPY app/external-resources/2-shared-resources/ /app/external-resources/2-shared-resources/",
+            "COPY app/__pyronaut__/resource-directories /app/__pyronaut__/resource-directories",
+        ], copies)
+        # which the packaged runtime reads, in class path order, since the image holds no layout naming them
+        self.assertEqual(
+            "src/main/resources\ncustom-resources\nexternal-resources/2-shared-resources\n",
+            (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"),
+        )
+        jvm = self.context / "Dockerfile.jvm"
+        cli._write_jvm_dockerfile(target=jvm, base_image="jdk", runner_name="run", runtime_copies=[], resource_copies=copies)
+        for copy in copies:
+            self.assertIn(copy, jvm.read_text(encoding="utf-8"))
+        dockerfile = self.context / "Dockerfile"
+        cli._write_bundled_application_dockerfile(
+            target=dockerfile, runtime_image="runtime", runner_name="run",
+            runtime_copies=[], resource_copies=copies,
+        )
+        for copy in copies:
+            self.assertIn(copy, dockerfile.read_text(encoding="utf-8"))
+
+    def test_resource_copies_of_paths_with_spaces_use_the_json_form(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["shared resources"]\n',
+            encoding="utf-8")
+        (self.project / "shared resources").mkdir()
+        (self.project / "shared resources/a.properties").write_text("a=1\n", encoding="utf-8")
+        cli._prepare_common_docker_app_context(self.project, self.context)
+
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+
+        self.assertEqual('COPY ["app/shared resources/", "/app/shared resources/"]', copies[0])
+        dockerfile = self.context / "Dockerfile"
+        cli._write_native_dockerfile(target=dockerfile, builder_image="builder", runtime_image="runtime",
+                                     project_name="demo", main_class="example.Main", include_python=False,
+                                     verbose=False, static_native=False, passthrough_args=[],
+                                     runtime_copies=[], resource_copies=copies)
+        self.assertIn('COPY ["app/shared resources/", "/workspace/app/shared resources/"]', dockerfile.read_text(encoding="utf-8"))
+
+    def test_resource_copies_match_pattern_characters_in_a_path_literally(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nadditional-resources = ["assets[1]"]\n',
+            encoding="utf-8")
+        (self.project / "assets[1]").mkdir()
+        (self.project / "assets[1]/a.txt").write_text("a\n", encoding="utf-8")
+        cli._prepare_common_docker_app_context(self.project, self.context)
+
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+
+        # Docker would read app/assets[1]/ as a pattern that matches app/assets1/
+        self.assertEqual("COPY app/assets[[]1]/ /app/assets[1]/", copies[0])
+        # Windows names no directory with ? or *, so those are checked on the line alone
+        self.assertEqual("COPY app/what[?][*]/ /app/what?*/", cli._docker_copy_line("app/what?*/", "/app/what?*/"))
+
+    def test_resource_copies_refuse_a_path_a_dockerfile_would_rewrite(self):
+        for name in ("assets\\v1", "cost$HOME"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, "cannot copy a resource directory"):
+                    cli._docker_copy_line(f"app/{name}/", f"/app/{name}/")
+
+    def test_common_context_stages_a_project_root_resource_root_where_every_image_copies_it(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = "."\n', encoding="utf-8")
+        (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "application-prod.yml").write_text("a: 1\n", encoding="utf-8")
+        (self.project / "logback.xml").write_text("<configuration/>", encoding="utf-8")
+        # names that only begin or end like configuration are not
+        (self.project / "application.secret.properties").write_text("s=1\n", encoding="utf-8")
+        (self.project / "application-prod.yml.bak").write_text("a: 1\n", encoding="utf-8")
+        (self.project / "applications.toml").write_text("[a]\n", encoding="utf-8")
+        (self.project / "__pyronaut__/classes").mkdir(parents=True)
+        (self.project / ".venv").mkdir()
+        (self.project / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.project / "server.pem").write_text("key\n", encoding="utf-8")
+        (self.project / "app.py").write_text("print()\n", encoding="utf-8")
+        (self.project / "src").mkdir()
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        staged = app / "__pyronaut__/project-resources"
+        # only its application configuration: the rest of the project must not reach a published image
+        self.assertEqual(
+            ["application-prod.yml", "application.toml", "logback.xml"],
+            sorted(path.name for path in staged.iterdir()),
+        )
+        self.assertEqual("__pyronaut__/project-resources\n", (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"))
+        copies = cli._additional_resource_docker_copy_lines(self.project, self.context)
+        self.assertEqual([
+            "COPY app/__pyronaut__/project-resources/ /app/__pyronaut__/project-resources/",
+            "COPY app/__pyronaut__/resource-directories /app/__pyronaut__/resource-directories",
+        ], copies)
+        jvm = self.context / "Dockerfile"
+        cli._write_jvm_dockerfile(target=jvm, base_image="jdk", runner_name="run", runtime_copies=[], resource_copies=copies)
+        self.assertIn(copies[0], jvm.read_text(encoding="utf-8"))
+        # the native builder gets it apart from its configuration, which stays filtered
+        native = self.context / "Dockerfile.native"
+        cli._write_native_dockerfile(target=native, builder_image="builder", runtime_image="runtime",
+                                     project_name="demo", main_class="example.Main", include_python=False,
+                                     verbose=False, static_native=False, passthrough_args=[],
+                                     runtime_copies=[], resource_copies=copies)
+        text = native.read_text(encoding="utf-8")
+        self.assertIn("COPY app/__pyronaut__/project-resources/ /workspace/app/__pyronaut__/project-resources/", text)
+        self.assertNotIn("COPY app/./", text)
+
+    def _write_project_secrets(self):
+        (self.project / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.project / "app.py").write_text("print()\n", encoding="utf-8")
+
+    def _staged_files(self, app):
+        return sorted(
+            path.relative_to(app).as_posix() for path in app.rglob("*")
+            if path.is_file() and not path.relative_to(app).as_posix().startswith("__pyronaut__/resource-directories")
+        )
+
+    def test_common_context_stages_only_the_configuration_of_a_root_that_holds_the_project(self):
+        self.pyproject.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n[tool.pyronaut.sources]\nresources = ".."\n', encoding="utf-8")
+        self._write_project_secrets()
+        (self.root / "application.yml").write_text("a: 1\n", encoding="utf-8")
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # the parent holds the project, its sources and secrets: only its configuration is staged
+        staged = [path for path in self._staged_files(app) if path != "pyproject.toml"]
+        self.assertEqual([f"external-resources/0-{self.root.name}/application.yml"], staged)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stages_only_the_configuration_of_a_root_symlinked_to_the_project(self):
+        self._write_project_secrets()
+        (self.project / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "linked-application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "application-dev.toml").symlink_to(self.project / "linked-application.toml")
+        (self.project / "config").symlink_to(self.project, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # a symlinked configuration file is skipped too
+        self.assertEqual(["config/application.toml"],
+                         [path for path in self._staged_files(app) if path.startswith("config/")])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_skips_a_link_inside_a_resource_root_back_to_the_project(self):
+        self._write_project_secrets()
+        (self.project / "config").mkdir()
+        (self.project / "config/application.toml").write_text("[app]\n", encoding="utf-8")
+        (self.project / "config/everything").symlink_to(self.project, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual(["config/application.toml"],
+                         [path for path in self._staged_files(app) if path.startswith("config/")])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_follows_only_links_that_stay_inside_a_resource_root(self):
+        self._write_project_secrets()
+        config = self.project / "config"
+        (config / "views").mkdir(parents=True)
+        (config / "views/index.html").write_text("<p/>", encoding="utf-8")
+        (config / "templates").symlink_to(config / "views", target_is_directory=True)
+        (config / "home.html").symlink_to(config / "views/index.html")
+        (config / "secret").symlink_to(self.project / ".env")
+        (config / "views/loop").symlink_to(config, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # links within the root are copied; one to the project's secrets, or back up the tree, is not
+        self.assertEqual(
+            ["config/home.html", "config/templates/index.html", "config/views/index.html"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stops_a_cycle_between_sibling_resource_directories(self):
+        config = self.project / "config"
+        (config / "a").mkdir(parents=True)
+        (config / "b").mkdir()
+        (config / "application.toml").write_text("[app]\n", encoding="utf-8")
+        (config / "a/x.txt").write_text("x\n", encoding="utf-8")
+        (config / "b/y.txt").write_text("y\n", encoding="utf-8")
+        (config / "a/to-b").symlink_to(config / "b", target_is_directory=True)
+        (config / "b/to-a").symlink_to(config / "a", target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        # each link is followed once, and stops where it would enter a directory the copy is already in
+        self.assertEqual(
+            ["config/a/to-b/y.txt", "config/a/x.txt", "config/application.toml", "config/b/to-a/x.txt", "config/b/y.txt"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_does_not_copy_a_directory_again_through_a_link_that_skipped_into_it(self):
+        config = self.project / "config"
+        (config / "a/b").mkdir(parents=True)
+        (config / "a/b/z.txt").write_text("z\n", encoding="utf-8")
+        (config / "start").symlink_to(config / "a/b", target_is_directory=True)
+        (config / "a/b/up").symlink_to(config / "a", target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertEqual(
+            ["config/a/b/z.txt", "config/start/z.txt"],
+            [path for path in self._staged_files(app) if path.startswith("config/")],
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need privileges on Windows")
+    def test_common_context_stages_a_symlinked_config_root_where_the_image_copies_it(self):
+        shared = self.project / "shared-config"
+        shared.mkdir()
+        (shared / "application.toml").write_text("[app]\nname = 'demo'\n", encoding="utf-8")
+        (self.project / "config").symlink_to(shared, target_is_directory=True)
+
+        app = cli._prepare_common_docker_app_context(self.project, self.context)
+
+        self.assertTrue((app / "config/application.toml").is_file())
+        self.assertFalse((app / "shared-config").exists())
+        self.assertEqual("config\n", (app / "__pyronaut__/resource-directories").read_text(encoding="utf-8"))
+
     def test_jvm_image_trains_an_aot_cache_and_starts_without_one_when_training_made_none(self):
         target = self.context / "Dockerfile"
         cli._write_jvm_dockerfile(target=target, base_image="jdk", runner_name="pyronaut-run", runtime_copies=[])
