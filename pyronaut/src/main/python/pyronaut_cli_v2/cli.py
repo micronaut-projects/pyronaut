@@ -7164,7 +7164,11 @@ def _run_with_auto_restart(
     source_inputs = snapshotter
 
     def source_snapshotter(root: Path) -> tuple[tuple[str, int, int], ...]:
-        return source_inputs(root) + project_files.validation_snapshot(honor_restart_excludes=True)
+        snapshot = source_inputs(root) + project_files.validation_snapshot(honor_restart_excludes=True)
+        plan = _python_dependency_plan(root)
+        if plan is not None and plan.uv is None:
+            snapshot += tuple(_snapshot_file_contents(root, plan.state_files))
+        return snapshot
 
     reload_in_process = _dev_reload_in_process(project_root, run_args, debug_vm=debug_vm, resolver=resolver)
     snapshotter = _snapshot_dependency_inputs if reload_in_process else source_snapshotter
@@ -8968,8 +8972,16 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
     directory exists, since the development runtime watches the directories it
     was started with and a directory created later must be added to them.
     """
+    entries = _snapshot_file_contents(project_dir, _dependency_state_files(project_dir))
+    for root in _dev_reload_watched_roots(project_dir):
+        entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
+    entries.extend(_processor_option_inputs(project_dir))
+    return tuple(entries)
+
+
+def _snapshot_file_contents(project_dir: Path, files: Sequence[Path]) -> list[tuple[str, int, int]]:
     entries: list[tuple[str, int, int]] = []
-    for file_path in _dependency_state_files(project_dir):
+    for file_path in files:
         try:
             name, _, _ = _file_stamp(project_dir, file_path)
             content = file_path.read_bytes()
@@ -8977,10 +8989,7 @@ def _snapshot_dependency_inputs(project_dir: Path) -> tuple[tuple[str, int, int]
             continue
         # A file restored to its original contents needs no new process.
         entries.append((name, int.from_bytes(hashlib.sha256(content).digest()[:8], "big"), len(content)))
-    for root in _dev_reload_watched_roots(project_dir):
-        entries.append((f"dir:{root.as_posix()}", int(root.is_dir()), 0))
-    entries.extend(_processor_option_inputs(project_dir))
-    return tuple(entries)
+    return entries
 
 
 def _dependency_state_files(project_dir: Path) -> list[Path]:
@@ -15209,6 +15218,63 @@ def _expand_dependency_groups(groups: dict[str, object]) -> list[str]:
     return requirements
 
 
+def _pip_requirement_state_files(requirement_files: Sequence[Path]) -> list[Path]:
+    """Find local pip includes without fetching URLs or validating requirements."""
+    files: dict[Path, None] = {}
+    active: set[Path] = set()
+
+    def visit(path: Path) -> None:
+        path = Path(os.path.abspath(path))
+        if path in files:
+            return
+        files[path] = None
+        try:
+            resolved = path.resolve()
+            if resolved in active:
+                return
+            raw = path.read_bytes()
+            encoding = re.search(rb"(?m)^#.*?coding[:=]\s*([-\w.]+)", b"\n".join(raw.split(b"\n", 2)[:2]))
+            contents = raw.decode(encoding[1].decode("ascii") if encoding else "utf-8-sig")
+        except (OSError, RuntimeError, ValueError, LookupError):
+            # Let pip report missing or invalid files when it processes the include.
+            return
+
+        active.add(resolved)
+        try:
+            contents = re.sub(r"\\\r?\n", "", contents)
+            for line in contents.splitlines():
+                line = re.sub(r"(^|\s+)#.*$", "", line).strip()
+                match = re.match(r"^(?:-[rc]\s*|--(?:requirement|constraint)(?:=|\s+))(.+)", line)
+                if not match:
+                    continue
+                try:
+                    expanded = re.sub(
+                        r"\$\{([A-Z0-9_]+)\}", lambda value: os.environ.get(value[1]) or value[0], match[1]
+                    )
+                    arguments = shlex.split(expanded)
+                    if not arguments:
+                        continue
+                    reference = arguments[0]
+                    url = urllib.parse.urlsplit(reference)
+                    if url.scheme == "file" and url.netloc.lower() in ("", "localhost"):
+                        included = Path(urllib.request.url2pathname(url.path))
+                    elif re.match(r"^\w+://", reference):
+                        continue
+                    else:
+                        included = path.parent / reference
+                    if "\0" not in reference:
+                        visit(included)
+                except ValueError:
+                    # Invalid quoting or URL syntax is pip's responsibility.
+                    continue
+        finally:
+            active.remove(resolved)
+
+    for path in requirement_files:
+        visit(path)
+    return list(files)
+
+
 def _project_venv_state(
     graalpy: Path,
     requirements: Sequence[str],
@@ -15217,7 +15283,16 @@ def _project_venv_state(
 ) -> dict[str, object]:
     digest = hashlib.sha256()
     for path in requirement_files:
-        digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+        try:
+            contents = path.read_bytes()
+        except OSError:
+            if installer != "pip":
+                raise
+            # An unreadable include must invalidate a successful install and
+            # allow pip to report the actual error.
+            digest.update(b"\0missing\0" + path.name.encode("utf-8") + b"\0")
+        else:
+            digest.update(path.name.encode("utf-8") + b"\0" + contents + b"\0")
     return {
         "graalpy": str(graalpy),
         "installer": installer,
@@ -15234,8 +15309,8 @@ class _PythonDependencyPlan(NamedTuple):
     implicit_pytest: bool
     uv: str | None
     # Files whose content decides whether `.venv` is stale: uv.lock (or
-    # pyproject.toml without one) for uv, requirements.txt and
-    # requirements-test.txt for pip.
+    # pyproject.toml without one) for uv, and local requirements and
+    # constraints files for pip.
     state_files: list[Path]
 
     @property
@@ -15262,7 +15337,7 @@ def _python_dependency_plan(project_dir: Path, *, manage_dependencies: bool = Tr
     if uv is not None:
         state_files = [_uv_lock_file(project_dir) or project_dir / "pyproject.toml"]
     else:
-        state_files = list(requirement_files)
+        state_files = _pip_requirement_state_files(requirement_files)
     return _PythonDependencyPlan(requirements, requirement_files, implicit_pytest, uv, state_files)
 
 

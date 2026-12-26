@@ -6323,6 +6323,24 @@ enabled = false
             (project_dir / "requirements-test.txt").write_text("pypdf\n", encoding="utf-8")
             self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project_dir))  # noqa: SLF001
 
+    def test_dev_restarts_when_a_nested_pip_requirement_changes(self):
+        for reload_in_process in (False, True):
+            with self.subTest(reload_in_process=reload_in_process), tempfile.TemporaryDirectory() as temp_dir:
+                project = self._dev_project(temp_dir)
+                (project / "requirements.txt").write_text("-r deps/base.txt\n", encoding="utf-8")
+                included = project / "deps" / "base.txt"
+                included.parent.mkdir()
+                included.write_text("example==1\n", encoding="utf-8")
+                with patch.object(cli, "_ensure_project_virtualenv", return_value=cli.SUCCESS), patch.object(
+                    cli, "_dev_reload_in_process", return_value=reload_in_process
+                ), patch.object(cli, "_build_dev_delegate_invocation", return_value=(["pyronaut-dev", "run"], {})):
+                    session = self._dev_session(project, {
+                        2: lambda: included.write_text("example==2\n", encoding="utf-8"),
+                        9: lambda: None,
+                    })
+                self.assertEqual(cli.SUCCESS, session.exit_code)
+                self.assertEqual(2, len(session.started), session.stderr)
+
     def test_reloading_dev_restarts_for_a_change_to_the_workspace_lockfile(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             workspace = Path(temp_dir).resolve()
