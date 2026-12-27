@@ -349,6 +349,34 @@ class AutoInstallTest(unittest.TestCase):
         self.assertTrue(cli._python_requirements_stale(project))
         self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project))
 
+    def test_pip_include_scanner_accepts_boms_comments_and_environment_options(self):
+        project = self.project_dir
+        (project / "requirements.txt").write_text("-r nested.txt\n", encoding="utf-8")
+        nested = project / "nested.txt"
+        leaf = project / "leaf.txt"
+        venv = project / ".venv"
+        venv.mkdir()
+        content = "# coding: ascii\n# café\n-r leaf.txt\n"
+        cases = [
+            ("UTF-8 BOM", content.encode("utf-8-sig")),
+            ("UTF-16 LE BOM", b"\xff\xfe" + content.encode("utf-16-le")),
+            ("UTF-16 BE BOM", b"\xfe\xff" + content.encode("utf-16-be")),
+            ("UTF-32 LE BOM", b"\xff\xfe\x00\x00" + content.encode("utf-32-le")),
+            ("UTF-32 BE BOM", b"\x00\x00\xfe\xff" + content.encode("utf-32-be")),
+            ("comment continuation", b"# comment ending with a backslash \\\n-r leaf.txt\n"),
+            ("environment option", b"${INCLUDE_OPT} leaf.txt\n"),
+        ]
+        with patch.dict(os.environ, {"INCLUDE_OPT": "-r"}):
+            for name, contents in cases:
+                with self.subTest(name=name):
+                    nested.write_bytes(contents)
+                    leaf.write_text("demo==1\n", encoding="utf-8")
+                    plan = cli._python_dependency_plan(project)
+                    (venv / cli._PROJECT_VENV_STATE).write_text(json.dumps(plan.state(Path())), encoding="utf-8")
+                    self.assertFalse(cli._python_requirements_stale(project))
+                    leaf.write_text("demo==2\n", encoding="utf-8")
+                    self.assertTrue(cli._python_requirements_stale(project))
+
     def test_uv_project_recorded_by_install_is_not_reinstalled(self):
         (self.project_dir / "pyproject.toml").write_text(
             '[project]\nname = "demo"\nversion = "0.1"\ndependencies = ["requests==2.0"]\n', encoding="utf-8"
