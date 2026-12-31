@@ -75,6 +75,8 @@ public final class NativeLogback {
      * @return the classes they name in a {@code class} or {@code converterClass} attribute, or nothing where the entry
      *     is not there. A variable stands for the property of its name, or else for its default.
      * @throws E if a configuration cannot be read
+     * @throws IllegalStateException if its properties and conditions may name more classes, or more to include, than
+     *     are read
      */
     public static <E extends Exception> Optional<Set<String>> read(Include entry, Source<E> source) throws E {
         return Optional.ofNullable(new LogbackReader<>(source).read(entry));

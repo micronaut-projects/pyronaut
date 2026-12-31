@@ -103,7 +103,14 @@ class FrontEndTest {
         List<Path> tests = FrontEnd.tests(linked);
         assertEquals(List.of(linked.resolve("shelf/Shelf.test.tsx")), tests);
         assertTrue(FrontEnd.runTests(directory.resolve("node_modules"), linked, null, List.of(linked.relativize(tests.get(0)).toString()), false)
-            .contains(Path.of("shelf", "Shelf.test.tsx").toString()));
+            .contains("shelf/Shelf.test.tsx"));
+
+        // where it leads nowhere for a moment it has none, and has them again as what it leads to is back
+        Path aside = directory.resolve("aside");
+        Files.move(pages, aside);
+        assertEquals(List.of(), FrontEnd.tests(linked));
+        Files.move(aside, pages);
+        assertEquals(tests, FrontEnd.tests(linked));
     }
 
     @Test

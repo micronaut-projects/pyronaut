@@ -488,10 +488,15 @@ final class FrontEnd {
 
     // Visits the regular files below a directory, and the links to one, but for those of the directories that are no
     // sources of it: the client the build writes, the installed packages, what git keeps and what a bundler wrote. The
-    // directory may be a link itself, and its files are named by it. The visit ends where the visitor returns false,
-    // and goes on where a file is removed as it is visited, as an editor may.
+    // directory may be a link itself, and its files are named by it: it has none while it leads nowhere. The visit
+    // ends where the visitor returns false, and goes on where a file is removed as it is visited, as an editor may.
     private static void walkSources(Path root, SourceVisitor visitor) throws IOException {
-        Path start = Files.isSymbolicLink(root) ? root.toRealPath() : root;
+        Path start;
+        try {
+            start = Files.isSymbolicLink(root) ? root.toRealPath() : root;
+        } catch (NoSuchFileException _) {
+            return;
+        }
         Files.walkFileTree(start, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
