@@ -223,6 +223,48 @@ class LibrariesTest {
     }
 
     @Test
+    void aKnownLibraryIsNotLostNorReplacedByAnotherCopyWhileItsFileIsWritten() throws IOException {
+        Path shared = project(directory.resolve("shared"), "shared", "library", "", "");
+        Path service = project(directory.resolve("orders"), "orders", null, "\"shared\": \"*\"", "");
+        link(service.resolve("node_modules"), "shared", shared);
+        // another copy of the package, as published, further up
+        Path copy = project(directory.resolve("node_modules/shared"), "shared", "library", "", "");
+        Files.writeString(Files.createDirectories(copy.resolve("dist")).resolve("shared-1.0.0.jar"), "jar");
+        Project project = Project.load(service);
+        Libraries libraries = Libraries.of(project);
+        assertEquals(shared.toRealPath(), libraries.all().get(0).project().directory());
+
+        Path description = shared.resolve("package.json");
+        String written = Files.readString(description);
+        for (String unwritten : List.of("", "[]", "null", "{ \"name\": ")) {
+            Files.writeString(description, unwritten);
+            assertThrows(IOException.class, () -> libraries.again(project), unwritten);
+        }
+        Files.delete(description);
+        String without = libraries.written();
+        assertThrows(IOException.class, () -> libraries.again(project));
+        Files.writeString(description, written);
+        assertNotEquals(without, libraries.written());
+        assertEquals(shared.toRealPath(), libraries.again(project).all().get(0).project().directory());
+
+        // nor while it is moved and its link leads nowhere
+        Path moved = directory.resolve("moved");
+        Files.move(shared, moved);
+        assertThrows(IOException.class, () -> libraries.again(project));
+        Files.move(moved, shared);
+
+        // a package that is uninstalled is the copy further up, until it is installed again
+        Path link = service.resolve("node_modules/shared");
+        Files.delete(link);
+        Libraries above = libraries.again(project);
+        assertEquals(copy.toRealPath(), above.all().get(0).project().directory());
+        String before = above.written();
+        link(service.resolve("node_modules"), "shared", shared);
+        assertNotEquals(before, above.written());
+        assertEquals(shared.toRealPath(), above.again(project).all().get(0).project().directory());
+    }
+
+    @Test
     void theJarOfALibraryHasItsClassesAndIsTheSameEachTime() throws IOException {
         Path classes = Files.createDirectories(directory.resolve("classes/shared"));
         Files.writeString(classes.resolve("Audit.class"), "classes");

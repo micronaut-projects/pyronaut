@@ -1058,6 +1058,31 @@ class MicronautMainTest {
     }
 
     @Test
+    void whatIsIncludedOfAConditionOrAgainWithOtherPropertiesIsInTheImage(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <if condition='isDefined("PRODUCTION")'>
+                    <then><property name="CFG" value="prod"/></then>
+                    <else><property name="CFG" value="dev"/></else>
+                </if>
+                <include resource="common.xml"/>
+                <property name="CFG" value="audit"/>
+                <include resource="common.xml"/>
+            </configuration>
+            """);
+        Files.writeString(resources.resolve("common.xml"), "<included><include resource=\"${CFG}.xml\"/></included>");
+        for (String name : List.of("prod", "dev", "audit")) {
+            Files.writeString(resources.resolve(name + ".xml"), "<included><appender name=\"A\" class=\"com.example." + name + ".Appender\"/></included>");
+        }
+
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources), project);
+        assertEquals(Set.of("com.example.prod.Appender", "com.example.dev.Appender", "com.example.audit.Appender"), logged.classes());
+        assertEquals(Set.of("logback.xml", "common.xml", "prod.xml", "dev.xml", "audit.xml"), logged.resources());
+    }
+
+    @Test
     void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));

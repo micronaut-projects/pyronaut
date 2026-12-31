@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ final class Libraries {
      * @throws IOException if the description of a package cannot be read
      */
     static Libraries of(Project project) throws IOException {
-        return read(project, Set.of());
+        return read(project, Map.of());
     }
 
     /**
@@ -75,22 +76,24 @@ final class Libraries {
      *     known as a library may be described so, and is none.
      */
     Libraries again(Project project) throws IOException {
-        return read(project, names());
+        Map<String, Set<Path>> known = new LinkedHashMap<>();
+        libraries.forEach(library -> known.computeIfAbsent(library.name(), name -> new LinkedHashSet<>()).add(library.installed()));
+        return read(project, known);
     }
 
-    private static Libraries read(Project project, Set<String> known) throws IOException {
+    private static Libraries read(Project project, Map<String, Set<Path>> known) throws IOException {
         Map<Path, Library> found = new LinkedHashMap<>();
         find(project, found, new LinkedHashSet<>(List.of(project.directory().toRealPath())), known);
         return new Libraries(new ArrayList<>(found.values()));
     }
 
-    private static void find(Project project, Map<Path, Library> found, Set<Path> within, Set<String> known) throws IOException {
+    private static void find(Project project, Map<Path, Library> found, Set<Path> within, Map<String, Set<Path>> known) throws IOException {
         for (String name : project.npmDependencies()) {
-            Path installed = isSafePackageName(name) ? resolvePackage(project, name) : null;
-            if (installed == null && known.contains(name)) {
+            Path installed = isSafePackageName(name) ? resolvePackage(project, name, known.getOrDefault(name, Set.of())) : null;
+            if (installed == null && known.containsKey(name)) {
                 throw unwritten(name);
             }
-            if (installed == null || !describesLibrary(installed, known.contains(name) ? name : null)) {
+            if (installed == null || !describesLibrary(installed, known.containsKey(name) ? name : null)) {
                 continue;
             }
             Path real = installed.toRealPath();
@@ -108,7 +111,7 @@ final class Libraries {
             Set<Path> inner = new LinkedHashSet<>(within);
             inner.add(real);
             find(library, found, inner, known);
-            found.put(real, new Library(name, library, installed, worked, jar));
+            found.put(real, new Library(name, library, installed, project, worked, jar));
         }
     }
 
@@ -141,6 +144,9 @@ final class Libraries {
             }
             throw e;
         }
+        if (known != null && !(parsed instanceof Map<?, ?>)) {
+            throw unwritten(known);
+        }
         return parsed instanceof Map<?, ?> described && described.containsKey(Project.FIELD);
     }
 
@@ -171,21 +177,32 @@ final class Libraries {
         return !Path.of(name).isAbsolute();
     }
 
-    // Node-style upward node_modules resolution supporting hoisted transitive libraries without mutating .pnpm
-    private static Path resolvePackage(Project project, String name) {
+    // Node-style upward node_modules resolution supporting hoisted transitive libraries without mutating .pnpm. The
+    // places given are those a library of the name was found at: one of them that is there without a description, as
+    // while it is written, fails, and is not passed by for another copy of the package further up.
+    private static Path resolvePackage(Project project, String name, Set<Path> known) throws IOException {
         Path directRoot = project.nodeModules().toAbsolutePath().normalize();
         Path direct = directRoot.resolve(name).normalize();
         if (direct.startsWith(directRoot) && Files.isRegularFile(direct.resolve(Project.FILE_NAME))) {
             return direct;
         }
+        checkWritten(name, direct, known);
         for (Path dir = project.directory().toAbsolutePath().normalize(); dir != null; dir = dir.getParent()) {
             Path modules = dir.resolve(NODE_MODULES);
             Path candidate = modules.resolve(name).normalize();
             if (candidate.startsWith(modules) && Files.isRegularFile(candidate.resolve(Project.FILE_NAME))) {
                 return candidate;
             }
+            checkWritten(name, candidate, known);
         }
         return null;
+    }
+
+    private static void checkWritten(String name, Path candidate, Set<Path> known) throws IOException {
+        // a link that leads nowhere is there
+        if (known.contains(candidate) && Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            throw unwritten(name);
+        }
     }
 
     boolean isEmpty() {
@@ -341,16 +358,16 @@ final class Libraries {
 
     /**
      * @return what tells that a source or a resource of a library that is worked on changed: the files there are,
-     *     each with when it was written, and the directory its package is linked to
+     *     each with when it was written, and the directory the package of each library is in
      * @throws IOException if a directory cannot be read
      */
     String written() throws IOException {
         StringBuilder text = new StringBuilder();
         for (Library library : libraries) {
+            text.append(library.name()).append(" -> ").append(leadsTo(library)).append('\n');
             if (!library.worked()) {
                 continue;
             }
-            text.append(library.installed()).append(" -> ").append(leadsTo(library.installed())).append('\n');
             List<Path> roots = new ArrayList<>(library.project().resourceRoots());
             roots.add(library.project().sources());
             roots.add(library.project().directory().resolve(Project.FILE_NAME));
@@ -361,9 +378,11 @@ final class Libraries {
         return text.toString();
     }
 
-    private static String leadsTo(Path installed) {
+    // Where the package of a library is now: npm may install it nearer to what depends on it, or link it elsewhere
+    private static String leadsTo(Library library) {
         try {
-            return installed.toRealPath().toString();
+            Path installed = resolvePackage(library.dependant(), library.name(), Set.of(library.installed()));
+            return installed == null ? "nowhere" : installed.toRealPath().toString();
         } catch (IOException _) {
             // the library is moved, and its package not linked again yet
             return "nowhere";
@@ -376,9 +395,10 @@ final class Libraries {
      * @param name      the name the project depends on it by
      * @param project   the library, as a project
      * @param installed the directory of its package in a node_modules, which is a link where it is worked on
+     * @param dependant the project that depends on it, which it was found from
      * @param worked    whether it is a project beside the one that depends on it, which is compiled with it
      * @param jar       the jar it was published with, where it is not worked on
      */
-    record Library(String name, Project project, Path installed, boolean worked, Path jar) {
+    record Library(String name, Project project, Path installed, Project dependant, boolean worked, Path jar) {
     }
 }
