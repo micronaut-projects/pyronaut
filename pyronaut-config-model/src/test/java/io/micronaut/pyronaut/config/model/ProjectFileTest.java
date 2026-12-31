@@ -106,6 +106,17 @@ class ProjectFileTest {
     }
 
     @Test
+    void aProjectThatIsNoObjectIsRefusedAsAFileAndAsATree() throws IOException {
+        Path file = directory.resolve("project.json");
+        Files.writeString(file, "[]");
+        ProjectModelException ofFile = assertThrows(ProjectModelException.class, () -> reader.readFile(file));
+        assertEquals("Invalid JSON in " + file + ": expected object root", ofFile.getMessage());
+
+        ProjectModelException ofTree = assertThrows(ProjectModelException.class, () -> reader.readTree(JsonNode.from(List.of())));
+        assertEquals("Invalid project.json: expected object root", ofTree.getMessage());
+    }
+
+    @Test
     void aFileWrittenInTomlIsReadByTheNameItsKindHas() throws IOException {
         Path file = directory.resolve("macros.toml");
         Files.writeString(file, """
