@@ -1,0 +1,7 @@
+{
+  "extends": "../.micronaut/work/test/tsconfig.editor.json",
+  "compilerOptions": {
+    "rootDirs": [".", "../src"]
+  },
+  "include": [".", "../src", "../.micronaut/work/test/.micronaut/types"]
+}

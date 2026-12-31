@@ -1,11 +1,22 @@
 {
   "name": "create-micronaut",
-  "version": "0.0.2-spike",
-  "description": "Creates a Micronaut application written in TypeScript: npm create micronaut <name> (spike: names are placeholders)",
+  "version": "@VERSION@",
+  "description": "Creates a Micronaut application written in TypeScript: npm create micronaut <name>",
   "license": "Apache-2.0",
+  "homepage": "https://micronaut.io",
+  "bugs": {
+    "url": "https://github.com/micronaut-projects/pyronaut/issues"
+  },
+  "keywords": ["micronaut", "typescript", "create", "template"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micronaut-projects/pyronaut.git",
+    "directory": "pyronaut-typescript/src/npm/create"
+  },
   "bin": { "create-micronaut": "bin/create-micronaut.js" },
-  "files": ["bin"],
+  "files": ["bin", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
   "dependencies": {
-    "@micronaut/cli": "0.0.2-spike"
+    "@micronaut-projects/cli": "@VERSION@"
   }
 }
