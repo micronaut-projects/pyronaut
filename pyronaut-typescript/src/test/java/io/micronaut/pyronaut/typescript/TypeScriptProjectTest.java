@@ -82,7 +82,7 @@ class TypeScriptProjectTest {
     @Test
     void aPackageJsonHasTheSettingsTheCommandReadsAndNoOther() {
         // what the shared model has for what the command does not do yet is refused, and is not in the schema
-        for (String section : List.of("testResources", "validation", "build", "test", "run", "dev")) {
+        for (String section : List.of("validation", "build", "test", "run", "dev")) {
             assertEquals("Unknown setting 'micronaut." + section + "': a project that is described in package.json does not have it",
                 refused(Map.of(section, Map.of())));
         }
@@ -90,16 +90,25 @@ class TypeScriptProjectTest {
             refused(Map.of("sources", Map.of("java", "src/main/java"))));
         assertEquals("Unknown setting 'micronaut.toolchain.downloadUrl': a project that is described in package.json does not have it",
             refused(Map.of("toolchain", Map.of("downloadUrl", "https://example.com/jdk.tar.gz"))));
+        // a setting of test resources the command does not read is refused, not taken and ignored
+        assertTrue(refused(Map.of("testResources", Map.of("enabled", true, "sharedServer", true))).contains("micronaut.testResources.sharedServer"),
+            refused(Map.of("testResources", Map.of("enabled", true, "sharedServer", true))));
         assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_DOWNLOAD_URL));
         // of the toolchain, the Java version a project needs at least, which the command honours
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TOOLCHAIN_JAVA_VERSION));
         assertEquals("Unknown setting 'micronaut.toolchain.version': a project that is described in package.json does not have it",
             refused(Map.of("toolchain", Map.of("version", "25"))));
-        assertFalse(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));
+        // test resources are a section of the file, off unless it turns them on: the command starts their server
+        assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED));
+        assertEquals(Boolean.FALSE, settings(Map.of()).testResources().enabled());
+        ProjectModel.TestResources resources = settings(Map.of("testResources", Map.of("enabled", true, "version", "4.3.0", "clientTimeout", 90))).testResources();
+        assertEquals(Boolean.TRUE, resources.enabled());
+        assertEquals("4.3.0", resources.version());
+        assertEquals(90, resources.clientTimeout());
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_SOURCES_ADDITIONAL_TEST_RESOURCES));
         assertTrue(TypeScriptProject.PACKAGE_JSON.has(ProjectConfigSpec.PYRONAUT_CONTROL_PANEL_ENABLED));
         String schema = new ProjectJsonSchemaGenerator().generate(TypeScriptProject.PACKAGE_JSON);
-        for (String absent : List.of("downloadUrl", "clientTimeout", "validation", "docker", "restartExcludes", "bannerEnabled", "javaTest")) {
+        for (String absent : List.of("downloadUrl", "validation", "docker", "restartExcludes", "bannerEnabled", "javaTest")) {
             assertFalse(schema.contains(absent), absent);
         }
         assertTrue(schema.contains("additionalTestResources"));
@@ -214,6 +223,10 @@ class TypeScriptProjectTest {
             current = ((Map<?, ?>) ((Map<?, ?>) current).get("properties")).get(name);
         }
         return current;
+    }
+
+    private ProjectModel.Settings settings(Map<String, Object> settings) {
+        return reader.readTree(JsonNode.from(Map.of("name", "shop", "micronaut", settings))).settings();
     }
 
     private String refused(Map<String, Object> settings) {

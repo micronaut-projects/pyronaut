@@ -85,6 +85,28 @@ class MavenClasspathResolverScopeTest {
         }
     }
 
+    @Test
+    void theClientOfTestResourcesIsWhereTheApplicationIsWorkedOnAndNotWhatItRunsWith() {
+        ProjectModel.TestResources resources = new ProjectModel.TestResources(
+            true, Boolean.TRUE, "4.3.0", null, true, List.of(), null, null, null, null,
+            null, Map.of(), Map.of(), null, null, null, List.of());
+        ProjectModel base = model();
+        ProjectModel model = new ProjectModel(new ProjectModel.Project("demo", "1.0.0", List.of()), null, new ProjectModel.Settings(
+            null, null, List.of(), null, base.settings().dependencies(),
+            null, null, null, null, null, null, null, resources, false, null));
+        String client = "io.micronaut.testresources:micronaut-test-resources-client:4.3.0";
+        // in every language it is where the application is worked on and tested, and not in what it runs with or is built by
+        for (GuestLanguage language : List.of(GuestLanguage.PYTHON, GuestLanguage.TYPESCRIPT)) {
+            MavenClasspathResolver resolver = new MavenClasspathResolver().language(language);
+            for (InstallScope scope : List.of(InstallScope.DEVELOPMENT_RUNTIME, InstallScope.TEST)) {
+                assertTrue(resolver.coordinatesForScope(model, scope, Map.of()).contains(client), language.name() + " " + scope.cliValue());
+            }
+            for (InstallScope scope : List.of(InstallScope.RUNTIME, InstallScope.BUILD)) {
+                assertFalse(resolver.coordinatesForScope(model, scope, Map.of()).contains(client), language.name() + " " + scope.cliValue());
+            }
+        }
+    }
+
     private static final String MICRONAUT_DEV = "io.micronaut:micronaut-dev";
 
     private static List<String> projectCoordinates(ProjectModel.Project project, InstallScope scope) {

@@ -18,6 +18,8 @@ dependencies {
     // what writes the manifest of development mode and reads the marker of a relaunch, and beside the launcher
     // in a JVM of its own, the launcher itself and what reports the test runs to an editor
     implementation(project(":micronaut-pyronaut-dev-launch"))
+    // starts and stops the server of test resources, as the build plugins of Micronaut do
+    implementation(libs.micronaut.test.resources.build.tools)
 
     testImplementation(mnTest.junit.jupiter.api)
     testImplementation(mnTest.junit.jupiter.engine)

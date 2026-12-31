@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -207,6 +209,87 @@ class MicronautMainTest {
         String deleted = MicronautMain.artifacts(lists);
         assertNotEquals(replaced, deleted);
         assertTrue(deleted.contains(first + " missing"), deleted);
+    }
+
+    @Test
+    void theLauncherOfDevelopmentModeHasWhatTheProjectNamesForItsBuild() {
+        Path repository = directory.resolve("repository");
+        Path core = repository.resolve("io/micronaut/micronaut-core/5.3.0/micronaut-core-5.3.0.jar");
+        Path older = repository.resolve("io/micronaut/micronaut-core/5.2.0/micronaut-core-5.2.0.jar");
+        Path processor = repository.resolve("io/micronaut/data/micronaut-data-processor/5.2.4/micronaut-data-processor-5.2.4.jar");
+        Path modules = directory.resolve("npm/main");
+
+        // the visitors of a compilation are those of the class path the launcher has: what the application runs with
+        // comes first, and an artifact that is there in another version is not there twice
+        assertEquals(List.of(modules, core, processor), MicronautMain.withBuildScope(List.of(modules, core), List.of(older, processor, modules)));
+        assertEquals(List.of(core), MicronautMain.withBuildScope(List.of(core), List.of()));
+        // and one with a classifier of its own is another artifact, in the same version or another, as a snapshot too
+        Path example = repository.resolve("com/example/example/1.0/example-1.0.jar");
+        Path exampleProcessor = repository.resolve("com/example/example/1.0/example-1.0-processor.jar");
+        Path snapshot = repository.resolve("com/example/tool/1.1-SNAPSHOT/tool-1.1-20261209.101500-3.jar");
+        Path snapshotProcessor = repository.resolve("com/example/tool/1.1-SNAPSHOT/tool-1.1-20261209.101500-3-processor.jar");
+        Path olderSnapshot = repository.resolve("com/example/tool/1.0-SNAPSHOT/tool-1.0-SNAPSHOT.jar");
+        assertEquals(List.of(example, snapshot, exampleProcessor, snapshotProcessor),
+            MicronautMain.withBuildScope(List.of(example, snapshot), List.of(exampleProcessor, example, olderSnapshot, snapshotProcessor)));
+    }
+
+    @Test
+    void theSourcesOnAnotherDriveThanTheTestsAreNamedWhole() throws IOException {
+        // a path of another file system has another root, as one of another drive of Windows has
+        try (FileSystem other = FileSystems.newFileSystem(directory.resolve("other.zip"), Map.of("create", "true"))) {
+            Path project = directory.resolve("shop");
+            String configuration = MicronautMain.testConfiguration(project.resolve("test"), other.getPath("/work/src"),
+                project.resolve(".micronaut/work/test/tsconfig.editor.json"));
+            Object read = Json.parse(configuration);
+            assertEquals(List.of(".", "/work/src", "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
+            assertEquals(List.of(".", "/work/src"), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+
+            // the tests of such a project may have a configuration of their own, which stays
+            Path own = Files.writeString(Files.createDirectories(project.resolve("test")).resolve("tsconfig.json"), "{ \"include\": [\"fixtures\"] }");
+            Path written = project.resolve(".micronaut/editor/test-tsconfig.json");
+            MicronautMain.writeTestConfiguration(own, configuration, written);
+            assertEquals("{ \"include\": [\"fixtures\"] }", Files.readString(own));
+            assertFalse(Files.exists(written));
+            Files.delete(own);
+            MicronautMain.writeTestConfiguration(own, configuration, written);
+            assertEquals(configuration, Files.readString(own));
+        }
+    }
+
+    @Test
+    void theTestsHaveAConfigurationOfTheirOwnForAnEditor() {
+        Path project = directory.resolve("shop");
+        // an editor takes the tsconfig.json nearest to a file: that of the tests names what the tests are compiled
+        // against, and the sources of the application themselves
+        assertEquals("""
+            {
+              "extends": "../.micronaut/work/test/tsconfig.editor.json",
+              "compilerOptions": {
+                "rootDirs": [".", "../src"]
+              },
+              "include": [".", "../src", "../.micronaut/work/test/.micronaut/types"]
+            }
+            """, MicronautMain.testConfiguration(project.resolve("test"), project.resolve("src"), project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+        // a directory named as every file system allows is named as it is, in JSON
+        String sources = "src of the shop's 'café'";
+        Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), project.resolve(sources),
+            project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+        assertEquals(List.of(".", "../" + sources), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+        assertEquals(List.of(".", "../" + sources, "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
+        assertEquals("../.micronaut/work/test/tsconfig.editor.json", ((Map<?, ?>) read).get("extends"));
+        // and what JSON escapes, which a directory on Linux or macOS may be named with but one on Windows may not, is
+        // escaped: the configuration is JSON still
+        for (String named : List.of("src \"quoted\"", "back\\slash", "tab\t", "line\nbreak", "bell\u0007")) {
+            assertEquals(named, Json.parse(MicronautMain.jsonString(named)), named);
+        }
+    }
+
+    @Test
+    void theTestsAreWatchedByTheOptionPyronautHasForIt() {
+        for (String option : List.of("--watch", "-w", "-t")) {
+            assertTrue(MicronautMain.Options.parse(new String[] {"test", option}).watch(), option);
+        }
+        assertFalse(MicronautMain.Options.parse(new String[] {"test"}).watch());
     }
 
     @Test
