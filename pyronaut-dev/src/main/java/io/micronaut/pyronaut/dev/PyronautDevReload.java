@@ -25,21 +25,19 @@ import io.micronaut.dev.manifest.DevManifest;
 import io.micronaut.dev.manifest.ResourceRoot;
 import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.output.ProcessedOutputLock;
+import io.micronaut.pyronaut.dev.launch.DevLaunchManifest;
 import io.micronaut.pyronaut.run.PyronautRunMain;
 
-
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -69,7 +67,6 @@ import java.util.concurrent.Callable;
  */
 public final class PyronautDevReload extends MicronautDevMain implements PyronautRunMain.DevelopmentRuntime {
 
-    static final String RELAUNCH_MARKER = "relaunch";
     private static final String RELAUNCH_MARKER_ENV = "PYRONAUT_DEV_RELAUNCH_MARKER";
 
     private static final String MAIN_CLASS = "pyronaut_application.PyronautMain";
@@ -120,24 +117,17 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
             additional = withDirectory(additional, DevReloadFiles.resolve(root, resource));
         }
         List<Path> runtime = tiers.runtime();
-        ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
-        ClassLoader context = Thread.currentThread().getContextClassLoader();
-        if (context != null && context.getParent() != null) {
-            // the parent the run command gave the project's loader
-            launcherLoader = context.getParent();
-        }
-        URL[] urls = new URL[runtime.size()];
-        for (int i = 0; i < urls.length; i++) {
-            urls[i] = runtime.get(i).toUri().toURL();
-        }
-        this.parent = new URLClassLoader("pyronaut-dev-runtime", urls, launcherLoader);
+        this.parent = runtimeLoader(runtime);
         this.launcher = launcher;
 
         Path pyronautDir = root.resolve(DevReloadFiles.PYRONAUT_DIR);
         Path devDir = Files.createDirectories(pyronautDir.resolve(DevReloadFiles.DEV_DIR));
         this.generations = devDir.resolve("generations");
         String marker = System.getenv(RELAUNCH_MARKER_ENV);
-        this.relaunchMarker = marker == null ? null : Path.of(marker);
+        this.relaunchMarker = marker == null || marker.isBlank() ? null : Path.of(marker);
+        if (relaunchMarker != null) {
+            Files.deleteIfExists(relaunchMarker);
+        }
         List<Path> buildDependencies;
         List<String> options;
         // under the lock of the processed classes, which pyronaut process holds while it writes them and their
@@ -166,9 +156,45 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
         launching.setContextClassLoader(parent);
         try {
             DevRuntime devRuntime = launch(DevManifest.load(manifestFile), appArgs.toArray(String[]::new));
-            Runtime.getRuntime().addShutdownHook(new Thread(devRuntime::close, "pyronaut-dev-shutdown"));
+            ClassLoader devParent = this.parent;
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> close(devRuntime, devParent), "pyronaut-dev-shutdown"));
+        } catch (RuntimeException | Error e) {
+            if (parent instanceof URLClassLoader urlClassLoader) {
+                urlClassLoader.close();
+            }
+            throw e;
         } finally {
             launching.setContextClassLoader(previous);
+        }
+    }
+
+    // The loader of the development runtime, whose parent is the one the run command gave the project's loader
+    private static URLClassLoader runtimeLoader(List<Path> runtime) throws IOException {
+        ClassLoader launcherLoader = PyronautDevReload.class.getClassLoader();
+        ClassLoader context = Thread.currentThread().getContextClassLoader();
+        if (context != null && context.getParent() != null) {
+            // the parent the run command gave the project's loader
+            launcherLoader = context.getParent();
+        }
+        URL[] urls = new URL[runtime.size()];
+        for (int i = 0; i < urls.length; i++) {
+            urls[i] = runtime.get(i).toUri().toURL();
+        }
+        return new URLClassLoader("pyronaut-dev-runtime", urls, launcherLoader);
+    }
+
+    // Closes the development runtime, then the loader of its classes, as the JVM shuts down
+    private static void close(DevRuntime devRuntime, ClassLoader devParent) {
+        try {
+            devRuntime.close();
+        } finally {
+            if (devParent instanceof URLClassLoader urlClassLoader) {
+                try {
+                    urlClassLoader.close();
+                } catch (IOException _) {
+                    // the JVM is exiting: the jars the loader holds open are closed with it
+                }
+            }
         }
     }
 
@@ -187,44 +213,25 @@ public final class PyronautDevReload extends MicronautDevMain implements Pyronau
                               List<Path> processorPath,
                               List<String> options,
                               String pythonIncrementalMode) throws IOException {
-        // every path list is an argument file, one path per line: an inline list is split on commas and the path
-        // separator, which a project directory may contain
-        DevReloadFiles.writeLines(devDir.resolve("compile.argfile"), compileClasspath.stream().map(Path::toString).toList());
-        DevReloadFiles.writeLines(devDir.resolve("processor.argfile"), processorPath.stream().map(Path::toString).toList());
-        DevReloadFiles.writeLines(devDir.resolve("options.argfile"), options);
-        Properties properties = new Properties();
-        properties.setProperty("micronaut.dev.main-class", MAIN_CLASS);
-        properties.setProperty("micronaut.dev.project-dir", root.toString());
-        properties.setProperty("micronaut.dev.strategy", strategy(NativeImageUtils.inImageRuntimeCode()));
-        properties.setProperty("micronaut.dev.reloadable", DevReloadFiles.pathList(devDir, "reloadable", List.of(classes)));
-        properties.setProperty("micronaut.dev.compile-classpath", "@compile.argfile");
-        properties.setProperty("micronaut.dev.processor-path", "@processor.argfile");
+        // the shape of the manifest is the one every guest language writes: what is Python's is the names
+        DevLaunchManifest manifest = DevLaunchManifest.in(devDir, root)
+            .set("main-class", MAIN_CLASS)
+            .set("strategy", strategy(NativeImageUtils.inImageRuntimeCode()))
+            .reloadable(List.of(classes))
+            .classpath("compile-classpath", "compile.argfile", compileClasspath)
+            .classpath("processor-path", "processor.argfile", processorPath);
+        String optionsFile = manifest.argumentFile("options.argfile", options);
+        manifest.sources("python", python, classes, optionsFile);
         if (Files.isDirectory(python)) {
-            properties.setProperty("micronaut.dev.sources.python", DevReloadFiles.pathList(devDir, "sources-python", List.of(python)));
-            properties.setProperty("micronaut.dev.compile.python.output", classes.toString());
-            properties.setProperty("micronaut.dev.compile.python.options", "@options.argfile");
             // what a reload recompiles, as pyronaut process decides it for the same setting
-            properties.setProperty("micronaut.dev.compile.python.incremental-mode", pythonIncrementalMode);
+            manifest.set("compile.python.incremental-mode", pythonIncrementalMode);
         }
-        if (Files.isDirectory(java)) {
+        return manifest
             // compiled with the Python sources, into the same output
-            properties.setProperty("micronaut.dev.sources.java", DevReloadFiles.pathList(devDir, "sources-java", List.of(java)));
-            properties.setProperty("micronaut.dev.compile.java.output", classes.toString());
-            properties.setProperty("micronaut.dev.compile.java.options", "@options.argfile");
-        }
-        List<Path> configRoots = config.stream().filter(Files::isDirectory).toList();
-        if (!configRoots.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.config", DevReloadFiles.pathList(devDir, "resources-config", configRoots));
-        }
-        List<Path> other = additional.stream().filter(Files::isDirectory).toList();
-        if (!other.isEmpty()) {
-            properties.setProperty("micronaut.dev.resources.other", DevReloadFiles.pathList(devDir, "resources-other", other));
-        }
-        Path manifest = devDir.resolve("dev.properties");
-        try (OutputStream out = Files.newOutputStream(manifest)) {
-            properties.store(out, "Written by pyronaut dev for the micronaut-dev runtime");
-        }
-        return manifest;
+            .sources("java", java, classes, optionsFile)
+            .roots("resources.config", config)
+            .roots("resources.other", additional)
+            .write("dev.properties", "Written by pyronaut dev for the micronaut-dev runtime");
     }
 
     /**

@@ -41,16 +41,24 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Local transport for serialized compiler daemon requests.
@@ -64,6 +72,7 @@ final class CompilerDaemon {
     private static final byte STDOUT = 4;
     private static final byte STDERR = 5;
     private static final byte EXIT = 6;
+    private static final byte SHUTDOWN = 7;
     private static final String COMMAND_PREFIX = "pyronaut.processor.daemon.command-prefix";
     private static final String IDLE_TIMEOUT = "pyronaut.processor.daemon.idle-timeout-seconds";
     private static final Duration START_TIMEOUT = Duration.ofSeconds(15);
@@ -99,15 +108,13 @@ final class CompilerDaemon {
         throw new UnavailableException(message(lastFailure), lastFailure);
     }
 
-    static int runServer(Path directory, String token) {
-        if (token == null || token.isBlank()) {
-            System.err.println("Missing compiler daemon authentication token");
-            return PyronautProcessorExitCode.PRECONDITION_FAILED.code();
-        }
+    static int runServer(Path directory) {
+        String token = UUID.randomUUID().toString();
         SessionCompilerExecutor executor = new SessionCompilerExecutor();
         long idleTimeoutNanos = Duration.ofSeconds(idleTimeoutSeconds()).toNanos();
         try {
             Files.createDirectories(directory);
+            restrictDirectoryPermissions(directory);
             try (ServerSocket server = new ServerSocket()) {
                 server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
                 server.setSoTimeout(ACCEPT_POLL_MILLIS);
@@ -122,14 +129,18 @@ final class CompilerDaemon {
                     Socket socket;
                     try {
                         socket = server.accept();
-                    } catch (SocketTimeoutException ignored) {
+                    } catch (SocketTimeoutException _) {
                         // Poll the idle deadline.
                         continue;
                     }
                     try (socket) {
                         // Bound the request header phase so a stalled client cannot wedge the daemon.
                         socket.setSoTimeout(REQUEST_TIMEOUT_MILLIS);
-                        if (serve(socket, token, executor)) {
+                        Served served = serve(socket, token, executor);
+                        if (served == Served.STOP) {
+                            break;
+                        }
+                        if (served == Served.ACTIVE) {
                             deadline = System.nanoTime() + idleTimeoutNanos;
                         }
                     } catch (IOException e) {
@@ -148,35 +159,35 @@ final class CompilerDaemon {
         }
     }
 
-    private static boolean serve(Socket socket,
+    private static Served serve(Socket socket,
                                  String expectedToken,
                                  SessionCompilerExecutor executor) throws IOException {
         socket.setTcpNoDelay(true);
         DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         DataOutputStream output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         if (input.readInt() != MAGIC || input.readInt() != VERSION) {
-            return false;
+            return Served.IDLE;
         }
         byte operation = input.readByte();
         if (!MessageDigest.isEqual(
             expectedToken.getBytes(StandardCharsets.UTF_8),
             readString(input).getBytes(StandardCharsets.UTF_8)
         )) {
-            return false;
+            return Served.IDLE;
         }
         output.writeInt(MAGIC);
         output.writeInt(VERSION);
-        if (operation == PING) {
+        if (operation == PING || operation == SHUTDOWN) {
             output.writeByte(PONG);
             output.flush();
-            return true;
+            return operation == SHUTDOWN ? Served.STOP : Served.ACTIVE;
         }
         if (operation != COMPILE) {
-            return false;
+            return Served.IDLE;
         }
         int argumentCount = input.readInt();
         if (argumentCount < 0 || argumentCount > 10_000) {
-            return false;
+            return Served.IDLE;
         }
         String[] arguments = new String[argumentCount];
         for (int i = 0; i < argumentCount; i++) {
@@ -207,7 +218,7 @@ final class CompilerDaemon {
             output.writeInt(exitCode);
             output.flush();
         }
-        return true;
+        return Served.ACTIVE;
     }
 
     private static int compile(Endpoint endpoint, List<String> arguments) throws IOException {
@@ -260,10 +271,17 @@ final class CompilerDaemon {
             StandardOpenOption.WRITE
         ); FileLock ignored = channel.lock()) {
             Endpoint endpoint = readEndpoint(directory);
-            if (endpoint != null
-                && launchId.equals(endpoint.launchId())
-                && ProcessHandle.of(endpoint.pid()).map(ProcessHandle::isAlive).orElse(false)) {
-                return endpoint;
+            if (endpoint != null) {
+                ProcessHandle existingProcess = ProcessHandle.of(endpoint.pid()).orElse(null);
+                if (launchId.equals(endpoint.launchId())
+                    && existingProcess != null
+                    && existingProcess.isAlive()) {
+                    return endpoint;
+                }
+                // A daemon of another launch is asked to stop by the token it wrote, and is never ended by the
+                // process ID the file names: whatever wrote the file, or now has that ID, may be another process.
+                // One that does not answer ends by itself once it has been idle.
+                requestShutdown(endpoint);
             }
             Files.deleteIfExists(directory.resolve(METADATA_FILE));
             return start(directory, launchId);
@@ -271,23 +289,21 @@ final class CompilerDaemon {
     }
 
     private static Endpoint start(Path directory, String launchId) throws IOException {
-        String token = UUID.randomUUID().toString();
         List<String> command = daemonCommand();
         command.add("--daemon-server");
         command.add(directory.toString());
-        command.add("--daemon-token");
-        command.add(token);
         ProcessBuilder processBuilder = new ProcessBuilder(command);
         processBuilder.redirectInput(ProcessBuilder.Redirect.from(nullDevice()));
         processBuilder.redirectOutput(ProcessBuilder.Redirect.appendTo(directory.resolve(LOG_FILE).toFile()));
         processBuilder.redirectErrorStream(true);
         Process process = processBuilder.start();
+        long startedPid = process.pid();
 
         long deadline = System.nanoTime() + START_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
             Endpoint endpoint = readEndpoint(directory);
             if (endpoint != null
-                && token.equals(endpoint.token())
+                && endpoint.pid() == startedPid
                 && launchId.equals(endpoint.launchId())
                 && ping(endpoint)) {
                 return endpoint;
@@ -299,11 +315,24 @@ final class CompilerDaemon {
                 Thread.sleep(50);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                destroyDaemonProcess(process.toHandle());
                 throw new IOException("Interrupted while starting compiler daemon", e);
             }
         }
-        process.destroy();
+        destroyDaemonProcess(process.toHandle());
         throw new IOException("Timed out waiting for compiler daemon startup");
+    }
+
+    private static void destroyDaemonProcess(ProcessHandle handle) {
+        handle.destroy();
+        try {
+            handle.onExit().get(2, TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            handle.destroyForcibly();
+        } catch (Exception _) {
+            handle.destroyForcibly();
+        }
     }
 
     private static boolean ping(Endpoint endpoint) {
@@ -318,7 +347,30 @@ final class CompilerDaemon {
             DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             requireHeader(input);
             return input.readByte() == PONG;
-        } catch (IOException e) {
+        } catch (IOException _) {
+            return false;
+        }
+    }
+
+    /**
+     * Asks the daemon of an endpoint to stop.
+     *
+     * @param endpoint the endpoint
+     * @return whether the daemon that knows its token answered
+     */
+    static boolean requestShutdown(Endpoint endpoint) {
+        try (Socket socket = connect(endpoint)) {
+            socket.setSoTimeout(CONNECT_TIMEOUT_MILLIS);
+            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            output.writeInt(MAGIC);
+            output.writeInt(VERSION);
+            output.writeByte(SHUTDOWN);
+            writeString(output, endpoint.token());
+            output.flush();
+            DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            requireHeader(input);
+            return input.readByte() == PONG;
+        } catch (IOException _) {
             return false;
         }
     }
@@ -357,7 +409,7 @@ final class CompilerDaemon {
         output.write(bytes);
     }
 
-    private static Endpoint readEndpoint(Path directory) {
+    static Endpoint readEndpoint(Path directory) {
         Path metadata = directory.resolve(METADATA_FILE);
         if (!Files.isRegularFile(metadata)) {
             return null;
@@ -365,13 +417,15 @@ final class CompilerDaemon {
         Properties properties = new Properties();
         try (var input = Files.newInputStream(metadata)) {
             properties.load(input);
-            return new Endpoint(
-                Integer.parseInt(properties.getProperty("port")),
-                properties.getProperty("token"),
-                Long.parseLong(properties.getProperty("pid")),
-                properties.getProperty("launchId")
-            );
-        } catch (Exception e) {
+            int port = Integer.parseInt(properties.getProperty("port"));
+            String token = properties.getProperty("token");
+            String launchId = properties.getProperty("launchId");
+            // a record no daemon could have written is stale, and is replaced by the daemon started next
+            if (port < 1 || port > 65_535 || token == null || token.isBlank() || launchId == null) {
+                return null;
+            }
+            return new Endpoint(port, token, Long.parseLong(properties.getProperty("pid")), launchId);
+        } catch (Exception _) {
             return null;
         }
     }
@@ -384,9 +438,11 @@ final class CompilerDaemon {
         properties.setProperty("launchId", endpoint.launchId());
         Path temporary = Files.createTempFile(directory, "daemon-", ".properties");
         try {
+            restrictFilePermissions(temporary);
             try (var output = Files.newOutputStream(temporary)) {
                 properties.store(output, "Pyronaut compiler daemon");
             }
+            restrictFilePermissions(temporary);
             try {
                 Files.move(
                     temporary,
@@ -394,7 +450,7 @@ final class CompilerDaemon {
                     StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING
                 );
-            } catch (AtomicMoveNotSupportedException e) {
+            } catch (AtomicMoveNotSupportedException _) {
                 Files.move(
                     temporary,
                     directory.resolve(METADATA_FILE),
@@ -406,10 +462,34 @@ final class CompilerDaemon {
         }
     }
 
+    private static void restrictFilePermissions(Path file) {
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+            try {
+                Files.setPosixFilePermissions(file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+            } catch (IOException _) {
+                // a file system that keeps no such permissions leaves them as they are
+            }
+        }
+    }
+
+    private static void restrictDirectoryPermissions(Path directory) {
+        if (Files.getFileAttributeView(directory, PosixFileAttributeView.class) != null) {
+            try {
+                Files.setPosixFilePermissions(directory, Set.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE
+                ));
+            } catch (IOException _) {
+                // a file system that keeps no such permissions leaves them as they are
+            }
+        }
+    }
+
     private static void invalidate(Path directory) {
         try {
             Files.deleteIfExists(directory.resolve(METADATA_FILE));
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // The startup lock will repair stale metadata on the next attempt.
         }
     }
@@ -492,11 +572,12 @@ final class CompilerDaemon {
             ProcessHandle.current().info().command().ifPresent(value -> updatePath(digest, Path.of(value)));
             String classpath = System.getProperty("java.class.path", "");
             update(digest, classpath);
-            for (String entry : classpath.split(java.io.File.pathSeparator)) {
+            for (String entry : classpath.split(Pattern.quote(java.io.File.pathSeparator))) {
                 if (!entry.isBlank()) {
                     updatePath(digest, Path.of(entry));
                 }
             }
+            update(digest, System.getProperty("java.home", ""));
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
@@ -504,11 +585,30 @@ final class CompilerDaemon {
     }
 
     private static void updatePath(MessageDigest digest, Path path) {
-        update(digest, path.toAbsolutePath().normalize().toString());
+        Path normalized = path.toAbsolutePath().normalize();
+        update(digest, normalized.toString());
+        if (Files.isDirectory(normalized)) {
+            try (Stream<Path> entries = Files.walk(normalized)) {
+                entries.sorted(Comparator.naturalOrder()).forEach(entry -> {
+                    update(digest, normalized.relativize(entry).toString());
+                    if (Files.isRegularFile(entry)) {
+                        try {
+                            update(digest, Long.toString(Files.size(entry)));
+                            update(digest, Long.toString(Files.getLastModifiedTime(entry).toMillis()));
+                        } catch (IOException _) {
+                            update(digest, "unreadable");
+                        }
+                    }
+                });
+            } catch (IOException _) {
+                update(digest, "unreadable-dir");
+            }
+            return;
+        }
         try {
-            update(digest, Long.toString(Files.size(path)));
-            update(digest, Long.toString(Files.getLastModifiedTime(path).toMillis()));
-        } catch (IOException ignored) {
+            update(digest, Long.toString(Files.size(normalized)));
+            update(digest, Long.toString(Files.getLastModifiedTime(normalized).toMillis()));
+        } catch (IOException _) {
             update(digest, "missing");
         }
     }
@@ -541,7 +641,7 @@ final class CompilerDaemon {
                 StandardOpenOption.CREATE,
                 StandardOpenOption.APPEND
             );
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // There is nowhere else useful for detached daemon diagnostics.
         }
     }
@@ -556,7 +656,14 @@ final class CompilerDaemon {
         }
     }
 
-    private record Endpoint(int port, String token, long pid, String launchId) {
+    private enum Served {
+        // nothing a client of the daemon asked for: the idle deadline stands
+        IDLE,
+        ACTIVE,
+        STOP
+    }
+
+    record Endpoint(int port, String token, long pid, String launchId) {
     }
 
     private static final class FrameOutputStream extends OutputStream {

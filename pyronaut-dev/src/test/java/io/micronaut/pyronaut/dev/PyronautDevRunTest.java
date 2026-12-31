@@ -22,7 +22,7 @@ class PyronautDevRunTest {
         assertTrue(PyronautDevRun.isNativeUnsupportedJar("directory-watcher-0.19.1.jar"));
         assertFalse(PyronautDevRun.isNativeUnsupportedJar("micronaut-runtime-5.2.10.jar"));
         // On the JVM the jars stay on the classpath.
-        assertFalse(new PyronautDevRun().includeClasspathEntry("/repo/micronaut-runtime-osx-5.2.10.jar"));
+        assertFalse(new PyronautDevRun().excludeClasspathEntry("/repo/micronaut-runtime-osx-5.2.10.jar"));
     }
 
     @Test

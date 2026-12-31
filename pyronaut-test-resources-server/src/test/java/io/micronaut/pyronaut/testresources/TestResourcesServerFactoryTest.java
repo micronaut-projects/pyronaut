@@ -54,7 +54,7 @@ class TestResourcesServerFactoryTest {
 
         List<String> command = starter.command;
         assertEquals("java", command.getFirst());
-        assertTrue(command.contains("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"));
+        assertTrue(command.contains("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005"));
         assertTrue(command.contains("-Dpyronaut.test-resources.logs-dir=" + tempDir.resolve(".micronaut/test-resources/logs").toAbsolutePath().normalize()));
         String logbackToken = command.stream()
             .filter(token -> token.startsWith("-Dlogback.configurationFile="))

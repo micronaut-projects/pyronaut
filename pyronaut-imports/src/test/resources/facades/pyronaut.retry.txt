@@ -1,6 +1,10 @@
 # pyronaut.retry
 
 ## members
+Bulkhead	ANNOTATION	io.micronaut.retry.annotation.Bulkhead
+BulkheadFullException	CLASS	io.micronaut.retry.exception.BulkheadFullException
+BulkheadRegistry	INTERFACE	io.micronaut.retry.BulkheadRegistry
+BulkheadSnapshot	CLASS	io.micronaut.retry.BulkheadSnapshot
 CircuitBreaker	ANNOTATION	io.micronaut.retry.annotation.CircuitBreaker
 CircuitBreakerGuard	INTERFACE	io.micronaut.retry.CircuitBreakerGuard
 CircuitBreakerOperations	INTERFACE	io.micronaut.retry.CircuitBreakerOperations
@@ -26,7 +30,11 @@ RetryRegistry	INTERFACE	io.micronaut.retry.RetryRegistry
 RetryState	INTERFACE	io.micronaut.retry.RetryState
 RetryStateBuilder	INTERFACE	io.micronaut.retry.RetryStateBuilder
 Retryable	ANNOTATION	io.micronaut.retry.annotation.Retryable
+TimeLimit	ANNOTATION	io.micronaut.retry.annotation.TimeLimit
+TimeLimitExceededException	CLASS	io.micronaut.retry.exception.TimeLimitExceededException
+bulkhead	ANNOTATION	io.micronaut.retry.annotation.Bulkhead
 circuit_breaker	ANNOTATION	io.micronaut.retry.annotation.CircuitBreaker
 fallback	ANNOTATION	io.micronaut.retry.annotation.Fallback
 recoverable	ANNOTATION	io.micronaut.retry.annotation.Recoverable
 retryable	ANNOTATION	io.micronaut.retry.annotation.Retryable
+time_limit	ANNOTATION	io.micronaut.retry.annotation.TimeLimit

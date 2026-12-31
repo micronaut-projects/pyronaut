@@ -1,0 +1,494 @@
+/*
+ * Copyright 2017-2026 original authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.micronaut.pyronaut.toolchain;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Which JDK a command runs with: the one the user names where it serves, then the latest of those kept, and where
+ * none is there and none may be downloaded, a message that says what was looked at.
+ */
+class JavaToolchainTest {
+
+    // the executable Jdk.java() names on this platform
+    private static final String JAVA = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "java.exe" : "java";
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void aJdkIsReadFromItsReleaseFileWhereverAnArchivePutIt() throws IOException {
+        Path plain = jdk("plain", "25.0.4", "25.4.4");
+        Path archived = jdk("archive/graalvm-jdk-25.0.5/Contents/Home", "25.0.5", "25.4.5");
+        Path other = jdk("temurin", "25.0.4", null);
+
+        Jdk read = Jdk.read(plain);
+        assertEquals(plain.toAbsolutePath().normalize(), read.home());
+        assertEquals("25.0.4", read.javaVersion());
+        assertEquals(25, read.major());
+        assertTrue(read.serves(25));
+        assertFalse(read.serves(26));
+        assertEquals(plain.toAbsolutePath().normalize().resolve("bin").resolve(JAVA), read.java());
+        // below the directory an archive unpacks to, and on macOS below Contents/Home
+        assertEquals(archived.toAbsolutePath().normalize(), Jdk.read(directory.resolve("archive")).home());
+        // a JDK that is no GraalVM serves no project: the run time of a guest language wants the Graal compiler
+        assertFalse(Jdk.read(other).serves(25));
+        assertEquals("Java 25.0.4, no GraalVM", Jdk.read(other).describe());
+        assertNull(Jdk.read(directory.resolve("nothing")));
+    }
+
+    @Test
+    void theJdkOfJavaHomeIsTakenWhereItServesAndElseTheLatestOfThoseKept() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        Path old = jdk("sdks/graalvm-jdk-25.0.4", "25.0.4", "25.4.4");
+        Path latest = jdk("sdks/graalvm-jdk-25.0.10/Contents/Home", "25.0.10", "25.4.10");
+        jdk("sdks/graalvm-jdk-24", "24.0.2", "24.2.2");
+        Path named = jdk("named", "26.0.1", "26.0.1");
+        Path temurin = jdk("temurin", "25.0.4", null);
+
+        // the one the user names
+        assertEquals(named.toAbsolutePath().normalize(), toolchain(sdks, named, new ArrayList<>()).find(25).orElseThrow().home());
+        // one that does not serve is passed over: no GraalVM, or an earlier Java
+        assertEquals(latest.toAbsolutePath().normalize(), toolchain(sdks, temurin, new ArrayList<>()).find(25).orElseThrow().home());
+        assertEquals(latest.toAbsolutePath().normalize(), toolchain(sdks, null, new ArrayList<>()).find(25).orElseThrow().home());
+        assertTrue(toolchain(sdks, old, new ArrayList<>()).find(26).isEmpty());
+        // 25.0.10 is later than 25.0.4, which a comparison of texts would not say
+        assertTrue(JavaToolchain.compareVersions("25.0.10", "25.0.4") > 0);
+    }
+
+    @Test
+    void aJdkSetAsideOrUnpackedByADownloadAtWorkIsNotFound() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        // where a download that replaces a kept JDK of an earlier Java has it for a while
+        jdk("sdks/.download-1234", "25.0.4", "25.4.4");
+        jdk("sdks/.download-1234/previous", "25.0.4", "25.4.4");
+
+        assertTrue(toolchain(sdks, null, new ArrayList<>()).find(25).isEmpty());
+    }
+
+    @Test
+    void aJdkKeptUnderAnotherNameThatStartsWithADotIsFoundWithoutADownload() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        // as a download of an archive whose one directory is .graalvm keeps it
+        Path kept = jdk("sdks/.graalvm", "25.0.4", "25.4.4");
+        List<String> said = new ArrayList<>();
+
+        assertEquals(kept, toolchain(sdks, null, said).require(25, null, true).home());
+        assertEquals(List.of(), said);
+    }
+
+    @Test
+    void theSizeAnExtendedHeaderGivesTheEntryThatFollowsIsTheSizeTheTarIsReadBy() throws IOException {
+        // the extended header says the file is empty, and its own header says a block follows: the tar of the system
+        // reads the next header where that block would be, and so does the check
+        Path hidden = directory.resolve("hidden.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(hidden))) {
+            out.write(extendedHeader('x', "10 size=0\n"));
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 512));
+            out.write(tarHeader("graalvm-jdk-25/device", '3', 0));
+            out.write(new byte[1024]);
+        }
+        Path global = directory.resolve("global.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(global))) {
+            out.write(extendedHeader('g', "10 size=0\n"));
+            out.write(new byte[1024]);
+        }
+        Path larger = directory.resolve("larger.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(larger))) {
+            out.write(extendedHeader('x', "13 size=1024\n"));
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 0));
+            out.write(new byte[1024]);
+            out.write(new byte[1024]);
+        }
+
+        IOException device = assertThrows(IOException.class, () -> JavaToolchain.checkTar(hidden, 1 << 20, 100));
+        assertTrue(device.getMessage().contains("type 3"), device.getMessage());
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(global, 1 << 20, 100));
+        // the larger size the extended header gives is the one the limit is held to
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(larger, 2048, 100));
+        JavaToolchain.checkTar(larger, 1 << 20, 100);
+    }
+
+    @Test
+    void anExtendedHeaderIsReadRecordByRecord() throws IOException {
+        Path archive = Path.of("jdk.tar.gz");
+        byte[] records = "20 path=a/long/name\n12 size=512\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(512, JavaToolchain.extendedSize(records, records.length, archive));
+        byte[] none = "20 path=a/long/name\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(-1, JavaToolchain.extendedSize(none, none.length, archive));
+        for (String invalid : new String[] {"8 size=0\n", "x size=0\n", "11 size=-1\n", "99 size=0\n", "10 size=0 "}) {
+            byte[] bytes = invalid.getBytes(StandardCharsets.UTF_8);
+            assertThrows(IOException.class, () -> JavaToolchain.extendedSize(bytes, bytes.length, archive), invalid);
+        }
+    }
+
+    // An extended header of the tar format with its records, padded to whole blocks
+    private static byte[] extendedHeader(char type, String records) {
+        byte[] content = records.getBytes(StandardCharsets.UTF_8);
+        byte[] header = tarHeader("PaxHeaders/entry", type, content.length);
+        byte[] written = new byte[512 + (content.length + 511) / 512 * 512];
+        System.arraycopy(header, 0, written, 0, 512);
+        System.arraycopy(content, 0, written, 512, content.length);
+        return written;
+    }
+
+    @Test
+    void aTarIsReadBeforeItIsUnpackedAndRefusedWhereItHoldsMoreThanAJdkDoes() throws IOException {
+        Path many = directory.resolve("many.tar.gz");
+        Path sparse = directory.resolve("sparse.tar.gz");
+        Path device = directory.resolve("device.tar.gz");
+        Path fits = directory.resolve("fits.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(many))) {
+            for (int i = 0; i < 3; i++) {
+                out.write(tarHeader("graalvm-jdk-25/file" + i, '0', 0));
+            }
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(sparse))) {
+            out.write(tarHeader("graalvm-jdk-25/lib/modules", 'S', 0));
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(device))) {
+            out.write(tarHeader("graalvm-jdk-25/fifo", '6', 0));
+            out.write(new byte[1024]);
+        }
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(fits))) {
+            out.write(tarHeader("graalvm-jdk-25/release", '0', 10));
+            out.write(new byte[512]);
+            out.write(new byte[1024]);
+        }
+
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(many, 1 << 20, 2));
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(sparse, 1 << 20, 100));
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(device, 1 << 20, 100));
+        // an entry that says it is larger than the limit allows is refused before it is read
+        assertThrows(IOException.class, () -> JavaToolchain.checkTar(fits, 768, 100));
+        JavaToolchain.checkTar(many, 1 << 20, 3);
+        JavaToolchain.checkTar(fits, 1 << 20, 100);
+    }
+
+    // A header of the tar format: a name, a type, and the size of what follows in octal digits
+    private static byte[] tarHeader(String name, char type, long size) {
+        byte[] header = new byte[512];
+        byte[] named = name.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(named, 0, header, 0, named.length);
+        byte[] octal = String.format("%011o", size).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(octal, 0, header, 124, octal.length);
+        header[156] = (byte) type;
+        return header;
+    }
+
+    @Test
+    void whereNoneIsThereAndNoneMayBeDownloadedTheMessageSaysWhatWasLookedAt() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        Path temurin = jdk("temurin", "25.0.4", null);
+        List<String> said = new ArrayList<>();
+
+        IllegalStateException none = assertThrows(IllegalStateException.class, () -> toolchain(sdks, null, said).require(25, null, true));
+        assertTrue(none.getMessage().contains("JAVA_HOME is not set"), none.getMessage());
+        assertTrue(none.getMessage().contains(sdks.toString()), none.getMessage());
+        IllegalStateException unfit = assertThrows(IllegalStateException.class, () -> toolchain(sdks, temurin, said).require(25, null, true));
+        assertTrue(unfit.getMessage().contains("is no GraalVM for Java 25 or later"), unfit.getMessage());
+        // nothing was said of a download, and nothing was written
+        assertEquals(List.of(), said);
+        assertFalse(Files.exists(sdks));
+    }
+
+    @Test
+    void theDownloadOfThisPlatformIsOracleGraalVmForTheJavaVersion() {
+        String url = JavaToolchain.defaultDownload();
+        assertTrue(url.startsWith("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_"), url);
+        assertTrue(url.endsWith("_bin.tar.gz") || url.endsWith("_bin.zip"), url);
+        assertEquals("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_windows-x64_bin.zip",
+            JavaToolchain.defaultDownloadFor("Windows 11", "amd64"));
+        assertEquals("https://download.oracle.com/graalvm/25/latest/graalvm-jdk-25_linux-aarch64_bin.tar.gz",
+            JavaToolchain.defaultDownloadFor("Linux", "aarch64"));
+        assertThrows(IllegalStateException.class, () -> JavaToolchain.defaultDownloadFor("Windows 11", "aarch64"));
+        assertThrows(IllegalStateException.class, () -> JavaToolchain.defaultDownloadFor("Mac OS X", "x86_64"));
+    }
+
+    @Test
+    void jdkReadRequiresJavaBinaryAndNonBlankGraalVersion() throws IOException {
+        Path noJavaBinary = Files.createDirectories(directory.resolve("no-bin"));
+        Files.createDirectories(noJavaBinary.resolve("bin"));
+        Files.writeString(noJavaBinary.resolve("release"), "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.4.4\"\n");
+        assertNull(Jdk.read(noJavaBinary));
+
+        Path blankGraal = jdk("blank-graal", "25.0.4", "");
+        Jdk read = Jdk.read(blankGraal);
+        assertFalse(read.serves(25));
+        assertNull(read.graalVmVersion());
+    }
+
+    @Test
+    void requestingFutureJavaVersionWithoutCustomUrlFailsClearly() {
+        JavaToolchain toolchain = toolchain(directory.resolve("sdks"), null, new ArrayList<>());
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> toolchain.require(26, null, false));
+        assertTrue(ex.getMessage().contains("up to Java 25"), ex.getMessage());
+    }
+
+    @Test
+    void zipUnpackSupportsValidZipAndRejectsZipSlip() throws IOException {
+        Path validZip = directory.resolve("jdk.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(validZip))) {
+            addZipEntry(zos, "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.6.5\"\n");
+            addZipEntry(zos, "graalvm-jdk-25/bin/java", "");
+            addZipEntry(zos, "graalvm-jdk-25/bin/java.exe", "");
+        }
+        Path into = Files.createDirectories(directory.resolve("unpacked"));
+        JavaToolchain.unpack(validZip, into);
+        Jdk unpackedJdk = Jdk.read(into.resolve("graalvm-jdk-25"));
+        assertTrue(unpackedJdk != null && unpackedJdk.serves(25));
+
+        Path slipZip = directory.resolve("slip.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(slipZip))) {
+            addZipEntry(zos, "../evil.txt", "pwned");
+        }
+        Path slipInto = Files.createDirectories(directory.resolve("slip-unpacked"));
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(slipZip, slipInto));
+    }
+
+    @Test
+    void aZipIsUnpackedAsAZipWhateverItsFileIsNamed() throws IOException {
+        // a download is named after the address asked for, which may redirect to a zip; GNU tar refuses a zip
+        Path zip = directory.resolve("archive.tar.gz");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            addZipEntry(zos, "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.6.5\"\n");
+            addZipEntry(zos, "graalvm-jdk-25/bin/" + JAVA, "");
+        }
+        Path into = Files.createDirectories(directory.resolve("unpacked-zip"));
+        JavaToolchain.unpack(zip, into);
+        Jdk unpackedJdk = Jdk.read(into.resolve("graalvm-jdk-25"));
+        assertTrue(unpackedJdk != null && unpackedJdk.serves(25));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void untarRejectsEscapingSymlinks() throws IOException, InterruptedException {
+        Path staging = Files.createDirectories(directory.resolve("tar-src"));
+        Path top = Files.createDirectories(staging.resolve("graalvm-jdk-25"));
+        Files.createSymbolicLink(top.resolve("escape"), Path.of("../../outside"));
+        Path archive = directory.resolve("evil.tar.gz");
+        Process tar = new ProcessBuilder("tar", "-czf", archive.toString(), "-C", staging.toString(), "graalvm-jdk-25")
+            .redirectErrorStream(true)
+            .start();
+        assertEquals(0, tar.waitFor());
+
+        Path into = Files.createDirectories(directory.resolve("tar-unpacked"));
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(archive, into));
+    }
+
+    @Test
+    void downloadRejectsInsecureRedirectsReplacesStaleKeptAndSerializesInJvm() throws Exception {
+        byte[] zipBytes = createMockJdkZip("graalvm-jdk-25", "25.0.6", "25.6.5");
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/redirect-evil", exchange -> {
+            exchange.getResponseHeaders().add("Location", "http://example.com/jdk.zip");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/redirect-ok", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/graalvm-25.zip");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/graalvm-25.zip", exchange -> {
+            hits.incrementAndGet();
+            exchange.getResponseHeaders().add("Content-Type", "application/zip");
+            exchange.sendResponseHeaders(200, zipBytes.length);
+            exchange.getResponseBody().write(zipBytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            Path sdks = directory.resolve("sdks");
+            Files.createDirectories(sdks.resolve("graalvm-jdk-25")); // stale/corrupt kept dir
+
+            assertThrows(IOException.class, () -> JavaToolchain.validateDownloadUri(URI.create("http://example.com/jdk.zip")));
+            assertThrows(IOException.class, () -> toolchain(sdks, null, new ArrayList<>())
+                .require(25, base + "/redirect-evil", false));
+
+            List<String> messages = new ArrayList<>();
+            JavaToolchain tc = toolchain(sdks, null, messages);
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                Callable<Jdk> task = () -> tc.require(25, base + "/redirect-ok", false);
+                Future<Jdk> first = pool.submit(task);
+                Future<Jdk> second = pool.submit(task);
+                assertTrue(first.get().serves(25));
+                assertTrue(second.get().serves(25));
+            }
+            assertEquals(1, hits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static byte[] createMockJdkZip(String dirName, String javaVersion, String graalVmVersion) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            addZipEntry(zos, dirName + "/release", "JAVA_VERSION=\"" + javaVersion + "\"\nGRAALVM_VERSION=\"" + graalVmVersion + "\"\n");
+            addZipEntry(zos, dirName + "/bin/java", "");
+            addZipEntry(zos, dirName + "/bin/java.exe", "");
+        }
+        return baos.toByteArray();
+    }
+
+    private static void addZipEntry(ZipOutputStream zos, String name, String content) throws IOException {
+        zos.putNextEntry(new ZipEntry(name));
+        zos.write(content.getBytes(StandardCharsets.UTF_8));
+        zos.closeEntry();
+    }
+
+    private JavaToolchain toolchain(Path sdks, Path javaHome, List<String> said) {
+        Map<String, String> environment = javaHome == null ? Map.of() : Map.of("JAVA_HOME", javaHome.toString());
+        return new JavaToolchain(environment::get, sdks, said::add);
+    }
+
+    private Path jdk(String path, String javaVersion, String graalVmVersion) throws IOException {
+        Path home = Files.createDirectories(directory.resolve(path));
+        Path bin = Files.createDirectories(home.resolve("bin"));
+        Files.writeString(bin.resolve(JAVA), "");
+        Files.writeString(home.resolve("release"), "IMPLEMENTOR=\"Somebody\"\nJAVA_VERSION=\"" + javaVersion + "\"\n"
+            + (graalVmVersion == null ? "" : "GRAALVM_VERSION=\"" + graalVmVersion + "\"\n"));
+        return home;
+    }
+    @Test
+    void anArchiveBeyondTheLimitsOrOfNoKnownKindIsNotUnpacked() throws IOException {
+        Path zip = directory.resolve("big.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            addZipEntry(zos, "graalvm-jdk-25/release", "JAVA_VERSION=\"25.0.4\"\nGRAALVM_VERSION=\"25.6.5\"\n");
+            addZipEntry(zos, "graalvm-jdk-25/lib/modules", "x".repeat(4096));
+        }
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(zip, Files.createDirectories(directory.resolve("bytes")), 1024, 100));
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(zip, Files.createDirectories(directory.resolve("entries")), 1 << 20, 1));
+        JavaToolchain.unpack(zip, Files.createDirectories(directory.resolve("fits")), 1 << 20, 100);
+
+        Path gzip = directory.resolve("big.tar.gz");
+        try (OutputStream out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(gzip))) {
+            out.write(new byte[8192]);
+        }
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(gzip, Files.createDirectories(directory.resolve("gzip")), 1024, 100));
+
+        Path other = Files.writeString(directory.resolve("jdk.tar.xz"), "not an archive this command unpacks");
+        assertThrows(IOException.class, () -> JavaToolchain.unpack(other, Files.createDirectories(directory.resolve("other"))));
+    }
+
+    @Test
+    void aDownloadThatServesNotLeavesTheKeptJdkOfItsNameInPlace() throws Exception {
+        byte[] older = createMockJdkZip("graalvm-jdk-25", "24.0.2", "24.2.2");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/graalvm.zip", exchange -> {
+            exchange.sendResponseHeaders(200, older.length);
+            exchange.getResponseBody().write(older);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path sdks = directory.resolve("sdks");
+            // a JDK kept under the name of the download, that serves Java 24 and not 25
+            Path kept = jdk("sdks/graalvm-jdk-25", "24.0.1", "24.2.1");
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/graalvm.zip";
+            assertThrows(IllegalStateException.class, () -> toolchain(sdks, null, new ArrayList<>()).require(25, url, false));
+            assertEquals("24.0.1", Jdk.read(kept).javaVersion());
+        } finally {
+            server.stop(0);
+        }
+    }
+    @Test
+    void aKeptJdkThatCannotBePutBackStaysReadableWhereTheFailureSaysEvenWhereTellingTheUserFails() throws Exception {
+        byte[] newer = createMockJdkZip("graalvm-jdk-25", "25.0.6", "25.6.5");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/graalvm.zip", exchange -> {
+            exchange.sendResponseHeaders(200, newer.length);
+            exchange.getResponseBody().write(newer);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path sdks = directory.resolve("sdks");
+            // a JDK kept under the name of the download that does not serve Java 25: it is set aside for the new one
+            Path kept = jdk("sdks/graalvm-jdk-25", "24.0.1", "24.2.1").toAbsolutePath().normalize();
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/graalvm.zip";
+            JavaToolchain toolchain = new JavaToolchain(name -> null, sdks, message -> {
+                if (message.contains("is kept in")) {
+                    throw new IllegalStateException("the terminal is gone");
+                }
+            }).directoryMove((from, to) -> {
+                // nothing can be put where the JDK was kept: neither the new JDK, nor the previous one back
+                if (to.toAbsolutePath().normalize().equals(kept)) {
+                    throw new IOException("refused: " + to);
+                }
+                Files.move(from, to);
+            });
+
+            IOException failure = assertThrows(IOException.class, () -> toolchain.require(25, url, false));
+            assertTrue(failure.getMessage().startsWith("refused"), failure.getMessage());
+            List<String> suppressed = Arrays.stream(failure.getSuppressed()).map(Throwable::getMessage).toList();
+            assertTrue(suppressed.contains("the terminal is gone"), suppressed.toString());
+            String recovery = suppressed.stream().filter(message -> message.contains("could not be put back")).findFirst().orElseThrow();
+            Path previous = Path.of(recovery.substring(recovery.indexOf(" is kept in ") + " is kept in ".length(), recovery.indexOf(": move it back")));
+            assertTrue(previous.getFileName().toString().equals("previous") && previous.getParent().getFileName().toString().startsWith(".download-"), previous.toString());
+            assertEquals("24.0.1", Jdk.read(previous).javaVersion());
+            assertFalse(Files.exists(kept, LinkOption.NOFOLLOW_LINKS));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aProjectThatNeedsALaterJavaIsNotRunOnTheJdkKeptForAnEarlierOne() throws IOException {
+        Path sdks = directory.resolve("sdks");
+        jdk("sdks/graalvm-jdk-25", "25.0.4", "25.6.5");
+        JavaToolchain toolchain = toolchain(sdks, null, new ArrayList<>());
+        assertEquals("25.0.4", toolchain.require(25, null, true).javaVersion());
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> toolchain.require(26, null, true));
+        assertTrue(failure.getMessage().contains("Java 26"), failure.getMessage());
+    }
+}

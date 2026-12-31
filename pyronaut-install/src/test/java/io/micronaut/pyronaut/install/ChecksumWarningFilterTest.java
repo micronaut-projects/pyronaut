@@ -7,6 +7,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class ChecksumWarningFilterTest {
 
@@ -34,6 +36,25 @@ class ChecksumWarningFilterTest {
                 + System.lineSeparator() + "next line ✓" + System.lineSeparator(),
             captured
         );
+    }
+
+    @Test
+    void resolutionsThatOverlapLeaveTheStreamThereWasBeforeTheFirst() {
+        PrintStream original = System.err;
+        PrintStream before = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        System.setErr(before);
+        try {
+            ChecksumWarningFilter first = ChecksumWarningFilter.install();
+            ChecksumWarningFilter second = ChecksumWarningFilter.install();
+            // the first ends before the second: the filter stays for the second
+            first.close();
+            first.close();
+            assertNotSame(before, System.err);
+            second.close();
+            assertSame(before, System.err);
+        } finally {
+            System.setErr(original);
+        }
     }
 
     private static String capture(Runnable action) {

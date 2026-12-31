@@ -47,4 +47,12 @@ public interface PyronautRunConfigurer {
      */
     default void initializeApplicationDefaults(String verboseLogger) {
     }
+
+    /**
+     * Re-apply verbose logger defaults after Micronaut logging initialization.
+     *
+     * @param verboseLogger optional logger name, or an empty string for root trace logging
+     */
+    default void reapplyVerboseLoggerDefaults(String verboseLogger) {
+    }
 }

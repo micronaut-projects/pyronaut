@@ -897,4 +897,19 @@ class PyronautRunMainTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("deprecation")
+    void aSubclassOverridingTheOldHookStillLeavesEntriesOffTheClassPath() throws Exception {
+        Path manifest = tempDir.resolve("runtime.manifest");
+        Files.writeString(manifest, "kept.jar\nskipped.jar\n");
+        PyronautRunMain legacy = new PyronautRunMain() {
+            @Override
+            protected boolean includeClasspathEntry(String name) {
+                return name.startsWith("skipped");
+            }
+        };
+        java.util.LinkedHashSet<java.net.URL> urls = new java.util.LinkedHashSet<>();
+        legacy.addManifestEntries(urls, tempDir, manifest);
+        assertEquals(List.of(tempDir.resolve("kept.jar").toAbsolutePath().normalize().toUri().toURL()), List.copyOf(urls));
+    }
 }
