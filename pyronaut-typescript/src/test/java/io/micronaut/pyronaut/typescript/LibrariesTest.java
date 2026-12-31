@@ -293,6 +293,19 @@ class LibrariesTest {
     }
 
     @Test
+    void aLibraryUnderTwoNamesIsOneWithBoth() throws IOException {
+        Path shared = project(directory.resolve("shared"), "shared", "library", "\"zod\": \"*\"", "");
+        Path service = project(directory.resolve("orders"), "orders", null, "\"shared\": \"*\", \"common\": \"npm:shared@*\", \"zod\": \"*\"", "");
+        link(service.resolve("node_modules"), "shared", shared);
+        link(service.resolve("node_modules"), "common", shared);
+        Libraries libraries = Libraries.of(Project.load(service));
+        assertEquals(1, libraries.all().size());
+        // neither is an npm package whose JavaScript is packaged
+        assertEquals(Set.of("shared", "common"), libraries.names());
+        assertEquals(Set.of("zod"), Set.copyOf(libraries.npmDependencies()));
+    }
+
+    @Test
     void theLibrariesStayWhatTheyAreWhileNpmChangesThePackagesOfAWorkspace() throws IOException {
         Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
         Files.writeString(root.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");

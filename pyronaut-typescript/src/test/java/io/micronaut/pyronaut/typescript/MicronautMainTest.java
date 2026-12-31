@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -1159,6 +1161,13 @@ class MicronautMainTest {
         // where Logback starts with it, a configuration that cannot be read stops the build
         Files.delete(resources.resolve("logback-test.xml"));
         assertThrows(IOException.class, () -> BuildCommand.logged(List.of(resources), project));
+        // and so does one that may include more than is read
+        Files.writeString(resources.resolve("logback.xml"), "<configuration>" + IntStream.range(0, 7)
+            .mapToObj(i -> "<if condition=\"c\"><then><property name=\"P" + i + "\" value=\"a\"/></then></if>").collect(Collectors.joining())
+            + "<include resource=\"${P0}${P1}${P2}${P3}${P4}${P5}${P6}.xml\"/></configuration>");
+        assertThrows(IllegalStateException.class, () -> BuildCommand.logged(List.of(resources), project));
+        Files.writeString(resources.resolve("logback-test.xml"), "<configuration/>");
+        assertEquals(Set.of("logback-test.xml"), BuildCommand.logged(List.of(resources), project).resources());
     }
 
     @Test
