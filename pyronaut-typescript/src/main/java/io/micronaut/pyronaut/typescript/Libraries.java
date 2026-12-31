@@ -19,6 +19,7 @@ import io.micronaut.pyronaut.config.model.ProjectModel;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -64,6 +65,36 @@ final class Libraries {
         Map<Path, Library> found = new LinkedHashMap<>();
         find(project, found, new LinkedHashSet<>(List.of(project.directory().toRealPath())));
         return new Libraries(new ArrayList<>(found.values()));
+    }
+
+    /**
+     * Reads the libraries of a project again that runs with these, after one of them changed.
+     *
+     * @param project the project
+     * @return its libraries as they are now
+     * @throws IOException if one of them cannot be read: also where the description of one the project had, and still
+     *     depends on, is missing or no JSON, as it is for a moment while an editor writes it. A package that was never
+     *     known as a library may be described so, and is none.
+     */
+    Libraries again(Project project) throws IOException {
+        Libraries now = of(project);
+        Set<String> needed = new LinkedHashSet<>(project.npmDependencies());
+        now.libraries.forEach(library -> needed.addAll(library.project().npmDependencies()));
+        for (Library library : libraries) {
+            Path description = library.project().directory().resolve(Project.FILE_NAME);
+            if (needed.contains(library.name()) && !describes(description)) {
+                throw new IOException("the " + Project.FILE_NAME + " of " + library.name() + " is missing or not written whole");
+            }
+        }
+        return now;
+    }
+
+    private static boolean describes(Path description) throws IOException {
+        try {
+            return Json.parse(Files.readString(description)) instanceof Map<?, ?>;
+        } catch (NoSuchFileException | IllegalArgumentException _) {
+            return false;
+        }
     }
 
     private static void find(Project project, Map<Path, Library> found, Set<Path> within) throws IOException {
@@ -321,15 +352,7 @@ final class Libraries {
             roots.add(library.project().sources());
             roots.add(library.project().directory().resolve(Project.FILE_NAME));
             for (Path root : roots) {
-                if (!Files.exists(root)) {
-                    continue;
-                }
-                try (Stream<Path> files = Files.walk(root)) {
-                    for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                        text.append(file).append(' ').append(Files.getLastModifiedTime(file).toMillis())
-                            .append(' ').append(Files.size(file)).append('\n');
-                    }
-                }
+                SourceFiles.state(root).forEach(file -> text.append(file).append('\n'));
             }
         }
         return text.toString();

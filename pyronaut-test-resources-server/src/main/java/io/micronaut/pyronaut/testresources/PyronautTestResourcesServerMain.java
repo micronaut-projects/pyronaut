@@ -55,6 +55,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
     private static final String BINARY_TYPE = "application/x-test-resources+binary";
     private static final String JSON_TYPE = "application/json";
     private static final byte[] BINARY_HEADER = {'T', 'R', 'B', '1'};
+    // what is read of the answer to a request for the entries, and how long it is waited for
+    private static final int MAX_ENTRIES_BYTES = 4 * 1024 * 1024;
+    private static final java.time.Duration ENTRIES_TIMEOUT = java.time.Duration.ofSeconds(5);
     private static final String LOGS_DIRECTORY = "logs";
     private static final String SERVER_LOG_FILE = "test-resources.log";
     private static final String LOGS_DIR_SYSTEM_PROPERTY = "pyronaut.test-resources.logs-dir";
@@ -713,6 +716,8 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             if (port <= 0) {
                 return Optional.empty();
             }
+            // the names of the properties a server resolves: a short list, which a server of test resources writes at once
+            java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<byte[]>> asked = null;
             try {
                 java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
                     .connectTimeout(java.time.Duration.ofSeconds(1))
@@ -727,8 +732,9 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
                 if (accessToken != null && !accessToken.isBlank()) {
                     request.header("Access-Token", accessToken);
                 }
-                java.net.http.HttpResponse<byte[]> response = client.send(
-                    request.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                asked = client.sendAsync(request.build(), java.net.http.HttpResponse.BodyHandlers.limiting(
+                    java.net.http.HttpResponse.BodyHandlers.ofByteArray(), MAX_ENTRIES_BYTES));
+                java.net.http.HttpResponse<byte[]> response = asked.get(ENTRIES_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     return Optional.empty();
                 }
@@ -736,8 +742,13 @@ public final class PyronautTestResourcesServerMain implements Callable<Integer> 
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return Optional.empty();
-            } catch (IOException | RuntimeException _) {
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | RuntimeException _) {
                 return Optional.empty();
+            } finally {
+                if (asked != null) {
+                    // ends a request that still runs, and does nothing to one that was answered
+                    asked.cancel(true);
+                }
             }
         }
 

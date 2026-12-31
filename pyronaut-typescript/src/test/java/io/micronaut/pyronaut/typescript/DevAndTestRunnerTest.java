@@ -33,6 +33,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -159,6 +160,22 @@ class DevAndTestRunnerTest {
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
         assertTrue(err().contains("[micronaut] A library of the project changed and cannot be read, so the application runs on as it was"), this::err);
         assertEquals(List.of("io.micronaut.validation:micronaut-validation"), runtimeOfLibrary());
+
+        // nor is it no library any more where its file is empty for a moment, as an editor writes it: the application
+        // runs on, and the library is read once it is written
+        touch(shared.resolve(Project.FILE_NAME), "", 30);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertEquals(List.of("io.micronaut.validation:micronaut-validation"), runtimeOfLibrary());
+        String empty = watched.libraries().written();
+        touch(shared.resolve(Project.FILE_NAME), description.formatted("\"io.micronaut.cache:micronaut-cache-caffeine\""), 40);
+        assertNotEquals(empty, watched.libraries().written());
+        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertEquals(List.of("io.micronaut.cache:micronaut-cache-caffeine"), runtimeOfLibrary());
+
+        // one that says it is no library, in a file written whole, is none
+        touch(shared.resolve(Project.FILE_NAME), "{ \"name\": \"shared\" }", 50);
+        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertTrue(watched.libraries().isEmpty());
     }
 
     private List<String> runtimeOfLibrary() {

@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * The source file of each test file's class, which the listener of the test runs reads to tell an editor which file
@@ -87,14 +86,12 @@ final class TestSources {
         if (!Files.isDirectory(project.tests())) {
             return lines;
         }
-        try (Stream<Path> files = Files.walk(project.tests())) {
-            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String name = file.getFileName().toString();
-                if (!TEST_SUFFIX.matcher(name).find()) {
-                    continue;
-                }
-                lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
+        for (Path file : SourceFiles.list(project.tests())) {
+            String name = file.getFileName().toString();
+            if (!TEST_SUFFIX.matcher(name).find()) {
+                continue;
             }
+            lines.add(property(testClass(project.tests(), file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
         }
         return lines;
     }

@@ -396,6 +396,13 @@ final class FrontEndRunner {
         }
 
         /**
+         * @return whether there was a test to run
+         */
+        boolean started() {
+            return tests != null;
+        }
+
+        /**
          * @return whether the application was started for them
          */
         boolean hasApplication() {

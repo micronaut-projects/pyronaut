@@ -663,6 +663,40 @@ class PyronautTestResourcesServerMainTest {
     }
 
     @Test
+    void anAnswerWithoutAnEndIsNoServerOfTestResources() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.ExecutorService answering = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        java.util.concurrent.atomic.AtomicLong pause = new java.util.concurrent.atomic.AtomicLong();
+        server.setExecutor(answering);
+        server.createContext("/requirements/entries", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", TEST_RESOURCES_TYPE);
+            exchange.sendResponseHeaders(200, 0);
+            byte[] chunk = new byte[pause.get() == 0 ? 65_536 : 1];
+            System.arraycopy(new byte[] {'T', 'R', 'B', '1'}, 0, chunk, 0, Math.min(4, chunk.length));
+            // until whoever asked closes the connection, which fails the write
+            while (true) {
+                exchange.getResponseBody().write(chunk);
+                exchange.getResponseBody().flush();
+                java.util.concurrent.locks.LockSupport.parkNanos(pause.get());
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            // as much as it can, and then a byte now and again
+            for (long nanos : new long[] {0, 100_000_000}) {
+                pause.set(nanos);
+                assertFalse(org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(30),
+                    () -> PyronautTestResourcesServerMain.DefaultServerManager.answersInBinary(port, "token")));
+            }
+        } finally {
+            server.stop(0);
+            answering.shutdownNow();
+        }
+    }
+
+    @Test
     void anAnswerCutShortOrInAnotherShapeIsNoServerOfTestResources() throws Exception {
         com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
             new java.net.InetSocketAddress("127.0.0.1", 0), 0);

@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -487,7 +488,7 @@ final class FrontEnd {
 
     // Visits the regular files below a directory, but for those of the directories that are no sources of it: the
     // client the build writes, the installed packages, what git keeps and what a bundler wrote. The visit ends
-    // where the visitor returns false.
+    // where the visitor returns false, and goes on where a file is removed as it is visited, as an editor may.
     private static void walkSources(Path root, SourceVisitor visitor) throws IOException {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
@@ -500,10 +501,24 @@ final class FrontEnd {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                if (attrs.isRegularFile() && !visitor.visit(file)) {
-                    return FileVisitResult.TERMINATE;
+                try {
+                    if (attrs.isRegularFile() && !visitor.visit(file)) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                } catch (NoSuchFileException e) {
+                    return SourceFiles.whereGone(e);
                 }
                 return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                return SourceFiles.whereGone(failure);
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
+                return failure == null ? FileVisitResult.CONTINUE : SourceFiles.whereGone(failure);
             }
         });
     }

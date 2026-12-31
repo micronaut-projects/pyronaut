@@ -575,10 +575,14 @@ final class BuildCommand {
     private static Optional<byte[]> includedFile(Path directory, String path) throws IOException {
         Path root = directory.toRealPath();
         Optional<Path> file = fileBelow(root, path);
-        if (file.isEmpty() || !file.get().toRealPath().startsWith(root)) {
+        if (file.isEmpty()) {
             return Optional.empty();
         }
-        try (InputStream in = Files.newInputStream(file.get())) {
+        Path real = file.get().toRealPath();
+        if (!real.startsWith(root)) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(real)) {
             return Optional.of(configuration(in, path));
         }
     }
@@ -587,7 +591,7 @@ final class BuildCommand {
      * @param root a directory
      * @param name a name a configuration of Logback has for a file or a resource, as it is written there
      * @return the file of that name in the directory or below it, or empty where there is none, as where no file of
-     *     the system can have such a name: one with a variable that has a default has a colon, which Windows refuses
+     *     the system can have such a name: as one with a colon on Windows
      */
     static Optional<Path> fileBelow(Path root, String name) {
         Path file;
