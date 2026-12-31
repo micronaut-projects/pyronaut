@@ -305,6 +305,78 @@ class AutoInstallTest(unittest.TestCase):
 
         return patch.object(cli, "_ensure_project_virtualenv", side_effect=fail)
 
+    def test_nested_pip_requirements_invalidate_install_and_dev(self):
+        project = self.project_dir
+        top = project / "requirements.txt"
+        tests = project / "requirements-test.txt"
+        directory = project / "deps"
+        directory.mkdir()
+        nested = directory / "base config.txt"
+        constraints = directory / "constraints.txt"
+        leaf = project / "leaf.txt"
+        missing = directory / "missing.txt"
+        top.write_text('-r "deps/base config.txt" # comment\n', encoding="utf-8")
+        tests.write_text("--constraint=deps/constraints.txt\n", encoding="utf-8")
+        nested.write_text("--requirement \\\n ../leaf.txt\n-rmissing.txt\n", encoding="utf-8")
+        constraints.write_text("-c ../leaf.txt\n", encoding="utf-8")
+        leaf.write_text("demo==1\n", encoding="utf-8")
+        venv = project / ".venv"
+        venv.mkdir()
+        state_file = venv / cli._PROJECT_VENV_STATE
+
+        def record_install():
+            plan = cli._python_dependency_plan(project)
+            self.assertEqual([top, tests], plan.requirement_files)
+            state_file.write_text(json.dumps(plan.state(Path())), encoding="utf-8")
+            self.assertFalse(cli._python_requirements_stale(project))
+            return cli._snapshot_dependency_inputs(project)
+
+        for file, contents in (
+            (leaf, "demo==2\n"),
+            (constraints, "-c ../leaf.txt\ndemo==2\n"),
+            (missing, "demo==2\n"),
+            (leaf, "-r requirements.txt\n"),
+        ):
+            with self.subTest(file=file):
+                snapshot = record_install()
+                self.assertEqual(snapshot, cli._snapshot_dependency_inputs(project))
+                file.write_text(contents, encoding="utf-8")
+                self.assertTrue(cli._python_requirements_stale(project))
+                self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project))
+
+        snapshot = record_install()
+        missing.unlink()
+        self.assertTrue(cli._python_requirements_stale(project))
+        self.assertNotEqual(snapshot, cli._snapshot_dependency_inputs(project))
+
+    def test_pip_include_scanner_accepts_boms_comments_and_environment_options(self):
+        project = self.project_dir
+        (project / "requirements.txt").write_text("-r nested.txt\n", encoding="utf-8")
+        nested = project / "nested.txt"
+        leaf = project / "leaf.txt"
+        venv = project / ".venv"
+        venv.mkdir()
+        content = "# coding: ascii\n# café\n-r leaf.txt\n"
+        cases = [
+            ("UTF-8 BOM", content.encode("utf-8-sig")),
+            ("UTF-16 LE BOM", b"\xff\xfe" + content.encode("utf-16-le")),
+            ("UTF-16 BE BOM", b"\xfe\xff" + content.encode("utf-16-be")),
+            ("UTF-32 LE BOM", b"\xff\xfe\x00\x00" + content.encode("utf-32-le")),
+            ("UTF-32 BE BOM", b"\x00\x00\xfe\xff" + content.encode("utf-32-be")),
+            ("comment continuation", b"# comment ending with a backslash \\\n-r leaf.txt\n"),
+            ("environment option", b"${INCLUDE_OPT} leaf.txt\n"),
+        ]
+        with patch.dict(os.environ, {"INCLUDE_OPT": "-r"}):
+            for name, contents in cases:
+                with self.subTest(name=name):
+                    nested.write_bytes(contents)
+                    leaf.write_text("demo==1\n", encoding="utf-8")
+                    plan = cli._python_dependency_plan(project)
+                    (venv / cli._PROJECT_VENV_STATE).write_text(json.dumps(plan.state(Path())), encoding="utf-8")
+                    self.assertFalse(cli._python_requirements_stale(project))
+                    leaf.write_text("demo==2\n", encoding="utf-8")
+                    self.assertTrue(cli._python_requirements_stale(project))
+
     def test_uv_project_recorded_by_install_is_not_reinstalled(self):
         (self.project_dir / "pyproject.toml").write_text(
             '[project]\nname = "demo"\nversion = "0.1"\ndependencies = ["requests==2.0"]\n', encoding="utf-8"

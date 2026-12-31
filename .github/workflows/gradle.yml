@@ -88,7 +88,7 @@ jobs:
         uses: ./.github/actions/setup-graalpy-pyenv
 
       - name: "🔧 Setup Gradle"
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
         with:
           # Saving the Gradle home takes up to a minute; pull requests reuse the branch caches
           cache-read-only: ${{ github.event_name == 'pull_request' }}
