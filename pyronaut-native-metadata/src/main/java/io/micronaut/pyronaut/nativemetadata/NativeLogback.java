@@ -19,11 +19,16 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -48,14 +53,16 @@ public final class NativeLogback {
 
     // possessive: a name is split at its dots alone, and nothing is given back to try another split
     private static final Pattern FQCN = Pattern.compile("[A-Za-z_$][\\w$]*+(?:\\.[A-Za-z_$][\\w$]*+)++");
-    private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
-    // a variable with a default that has no other variable in it
-    private static final Pattern VARIABLE_DEFAULT = Pattern.compile("\\$\\{[^:${}]++:-([^${}]*+)}");
-    private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
-    private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
+    // of what is no XML: the start of an element, or an attribute with its value
+    private static final Pattern TOKEN = Pattern.compile("<([A-Za-z][\\w.-]*+)|(?<![\\w.-])([A-Za-z][\\w.-]*+)\\s*+=\\s*+(?:\"([^\"]*+)\"|'([^']*+)')");
+    // the attributes that are looked at
+    private static final Set<String> ATTRIBUTES = Set.of("class", "converterClass", "resource", "file", "name", "value");
+    private static final Set<String> PROPERTY_ELEMENTS = Set.of("property", "variable", "substitutionProperty");
+    // more than the name of a class, a path or a value of either is long, and than a configuration has properties
+    private static final int MAX_TEXT = 4096;
+    private static final int MAX_PROPERTIES = 1000;
     // the drive of a path on Windows, which makes it absolute or relative to another directory than the application's
     private static final Pattern DRIVE = Pattern.compile("[A-Za-z]:");
-    private static final Pattern INCLUDE = Pattern.compile("<include\\b[^>]*?\\b(resource|file)\\s*=\\s*([\"'])([^\"']+)\\2");
 
     private NativeLogback() {
     }
@@ -81,43 +88,159 @@ public final class NativeLogback {
     /**
      * @param configuration a configuration of Logback, as the bytes of its file: the XML reader tells its encoding
      *                      by them, as Logback's does
-     * @return what it names
+     * @return what it names, by itself: the properties of what it includes are not known
      */
     public static Configuration read(byte[] configuration) {
-        Set<String> classes = new TreeSet<>();
         Set<Include> included = new LinkedHashSet<>();
+        Set<String> classes = NativeLogback.<RuntimeException>read(configuration, new HashMap<>(), included::add);
+        return new Configuration(classes, included);
+    }
+
+    /**
+     * Reads a configuration as Logback does, from its start to its end: a property is defined from where it is, for
+     * what comes after it, and what is included is read where it is included, with the properties there are, and may
+     * define others.
+     *
+     * @param configuration a configuration of Logback, as the bytes of its file
+     * @param properties    the properties defined before it, which those it defines are added to
+     * @param inclusion     what reads a configuration this one includes
+     * @param <E>           what fails where one cannot be read
+     * @return the classes it names itself in a {@code class} or {@code converterClass} attribute. A variable stands
+     *     for the property of its name, or else for its default.
+     * @throws E if a configuration this one includes cannot be read
+     */
+    public static <E extends Exception> Set<String> read(byte[] configuration, Map<String, String> properties, Inclusion<E> inclusion) throws E {
+        Set<String> classes = new TreeSet<>();
+        for (Element element : elements(configuration)) {
+            collectClass(substituted(element.attribute("class"), properties), classes);
+            collectClass(substituted(element.attribute("converterClass"), properties), classes);
+            if (PROPERTY_ELEMENTS.contains(element.name())) {
+                define(element, properties);
+            } else if (element.name().equals("include")) {
+                include(false, substituted(element.attribute("resource"), properties), inclusion);
+                include(true, substituted(element.attribute("file"), properties), inclusion);
+            }
+        }
+        return classes;
+    }
+
+    // A property that is written out. One that is read from a file or a resource is not known here.
+    private static void define(Element element, Map<String, String> properties) {
+        String name = element.attribute("name");
+        String value = element.attribute("value");
+        if (name == null || value == null) {
+            return;
+        }
+        String defined = substituted(value, properties);
+        if (defined == null) {
+            properties.remove(name.strip());
+        } else if (properties.size() < MAX_PROPERTIES || properties.containsKey(name.strip())) {
+            properties.put(name.strip(), defined.strip());
+        }
+    }
+
+    // The elements of a configuration that have an attribute that is looked at, in their order
+    private static List<Element> elements(byte[] configuration) {
+        List<Element> elements = new ArrayList<>();
         try {
             XMLStreamReader reader = secureXmlFactory().createXMLStreamReader(new ByteArrayInputStream(configuration));
             while (reader.hasNext()) {
                 if (reader.next() != XMLStreamConstants.START_ELEMENT) {
                     continue;
                 }
-                collectClassAttribute(reader.getAttributeValue(null, "class"), classes);
-                collectClassAttribute(reader.getAttributeValue(null, "converterClass"), classes);
-                if ("include".equals(reader.getLocalName())) {
-                    addInclude(false, reader.getAttributeValue(null, "resource"), included);
-                    addInclude(true, reader.getAttributeValue(null, "file"), included);
+                Map<String, String> attributes = new HashMap<>();
+                for (int i = 0; i < reader.getAttributeCount(); i++) {
+                    if (ATTRIBUTES.contains(reader.getAttributeLocalName(i))) {
+                        attributes.put(reader.getAttributeLocalName(i), reader.getAttributeValue(i));
+                    }
+                }
+                if (!attributes.isEmpty()) {
+                    elements.add(new Element(reader.getLocalName(), attributes));
                 }
             }
+            return elements;
         } catch (XMLStreamException _) {
             // what is no XML is read as Logback's own text, as far as it goes
-            classes.clear();
-            included.clear();
-            readText(new String(configuration, StandardCharsets.UTF_8), classes, included);
+            return elementsOfText(new String(configuration, StandardCharsets.UTF_8));
         }
-        return new Configuration(classes, included);
     }
 
-    private static void readText(String configuration, Set<String> classes, Set<Include> included) {
-        String text = COMMENT.matcher(configuration).replaceAll("");
-        Matcher named = CLASS_ATTR.matcher(text);
-        while (named.find()) {
-            collectClassAttribute(named.group(2), classes);
+    private static List<Element> elementsOfText(String configuration) {
+        List<Element> elements = new ArrayList<>();
+        Element element = null;
+        Matcher token = TOKEN.matcher(uncommented(configuration));
+        while (token.find()) {
+            if (token.group(1) != null) {
+                element = new Element(token.group(1), new HashMap<>());
+            } else if (element != null && ATTRIBUTES.contains(token.group(2))) {
+                if (element.attributes().isEmpty()) {
+                    elements.add(element);
+                }
+                element.attributes().putIfAbsent(token.group(2), token.group(3) != null ? token.group(3) : token.group(4));
+            }
         }
-        Matcher includes = INCLUDE.matcher(text);
-        while (includes.find()) {
-            addInclude(includes.group(1).equals("file"), includes.group(3), included);
+        return elements;
+    }
+
+    private static String uncommented(String text) {
+        StringBuilder kept = new StringBuilder(text.length());
+        int from = 0;
+        for (int start = text.indexOf("<!--"); start >= 0; start = text.indexOf("<!--", from)) {
+            int end = text.indexOf("-->", start + 4);
+            if (end < 0) {
+                break;
+            }
+            kept.append(text, from, start);
+            from = end + 3;
         }
+        return kept.append(text, from, text.length()).toString();
+    }
+
+    /**
+     * Replaces the variables of a text, as Logback does: by the property of the name, or else by the default the
+     * variable has. What a variable is set to as the application runs is not known here. One with neither stays as it
+     * is written, and a value is not looked into again: its own variables were replaced as it was defined.
+     *
+     * @param text       a text, or null
+     * @param properties the properties
+     * @return the text without those variables, or null where there is none, or where it is longer, before or after,
+     *     than a name or a path can be
+     */
+    static String substituted(String text, Map<String, String> properties) {
+        if (text == null || text.length() > MAX_TEXT) {
+            return null;
+        }
+        StringBuilder written = new StringBuilder(text.length());
+        // where each variable starts that has not ended yet
+        Deque<Integer> starts = new ArrayDeque<>();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '$' && i + 1 < text.length() && text.charAt(i + 1) == '{') {
+                starts.push(written.length());
+                written.append("${");
+                i++;
+            } else if (c == '}' && !starts.isEmpty()) {
+                int start = starts.pop();
+                String variable = written.substring(start + 2);
+                int separator = variable.indexOf(":-");
+                String value = properties.get(separator < 0 ? variable : variable.substring(0, separator));
+                if (value == null && separator >= 0) {
+                    value = variable.substring(separator + 2);
+                }
+                if (value == null) {
+                    written.append(c);
+                } else {
+                    written.setLength(start);
+                    written.append(value);
+                }
+            } else {
+                written.append(c);
+            }
+            if (written.length() > MAX_TEXT) {
+                return null;
+            }
+        }
+        return written.toString();
     }
 
     /**
@@ -139,22 +262,11 @@ public final class NativeLogback {
         return read(configuration.getBytes(StandardCharsets.UTF_8)).classes();
     }
 
-    // A path with the defaults of its variables, which is what Logback looks for where none of them is set. What a
-    // variable is set to as the application runs is not known here.
-    private static String withDefaults(String path) {
-        String named = path;
-        for (Matcher variable = VARIABLE_DEFAULT.matcher(named); variable.find(); variable = VARIABLE_DEFAULT.matcher(named)) {
-            named = named.substring(0, variable.start()) + variable.group(1) + named.substring(variable.end());
-        }
-        return named;
-    }
-
-    private static void addInclude(boolean file, String path, Set<Include> included) {
+    private static <E extends Exception> void include(boolean file, String path, Inclusion<E> inclusion) throws E {
         if (path != null && !path.isBlank()) {
-            String named = withDefaults(path);
-            String normalized = file ? normalizeProjectRelativeIncludeFile(named) : normalizeRelativeResource(named);
+            String normalized = file ? normalizeProjectRelativeIncludeFile(path) : normalizeRelativeResource(path);
             if (normalized != null) {
-                included.add(new Include(file, normalized));
+                inclusion.include(new Include(file, normalized));
             }
         }
     }
@@ -199,21 +311,9 @@ public final class NativeLogback {
         return factory;
     }
 
-    private static void collectClassAttribute(String raw, Set<String> classes) {
-        if (raw == null || raw.isBlank()) {
-            return;
-        }
-        String candidate = raw.strip();
-        if (FQCN.matcher(candidate).matches()) {
-            classes.add(candidate);
-            return;
-        }
-        Matcher fallback = PLACEHOLDER_DEFAULT.matcher(candidate);
-        if (fallback.matches()) {
-            String defaulted = fallback.group(1).strip();
-            if (FQCN.matcher(defaulted).matches()) {
-                classes.add(defaulted);
-            }
+    private static void collectClass(String name, Set<String> classes) {
+        if (name != null && FQCN.matcher(name.strip()).matches()) {
+            classes.add(name.strip());
         }
     }
 
@@ -272,6 +372,27 @@ public final class NativeLogback {
         return out.toString();
     }
 
+    // An element of a configuration, with those of its attributes that are looked at
+    private record Element(String name, Map<String, String> attributes) {
+        String attribute(String attribute) {
+            return attributes.get(attribute);
+        }
+    }
+
+    /**
+     * What reads a configuration that another includes.
+     *
+     * @param <E> what fails where it cannot be read
+     */
+    @FunctionalInterface
+    public interface Inclusion<E extends Exception> {
+        /**
+         * @param include what is included
+         * @throws E if it cannot be read
+         */
+        void include(Include include) throws E;
+    }
+
     /**
      * What a configuration includes.
      *
@@ -288,7 +409,7 @@ public final class NativeLogback {
      *
      * @param classes  the classes it names in a {@code class} or {@code converterClass} attribute, including
      *                 {@code ${VAR:-defaultClass}} fallbacks
-     * @param includes what it includes, a path that has a variable by the default of the variable
+     * @param includes what it includes, a path that has a variable by the property of its name or by its default
      */
     public record Configuration(Set<String> classes, Set<Include> includes) {
     }

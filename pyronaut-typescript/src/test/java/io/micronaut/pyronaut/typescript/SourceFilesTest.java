@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -53,6 +54,24 @@ class SourceFilesTest {
         assertEquals(List.of(), SourceFiles.state(directory));
         // a root that is gone has no files
         assertEquals(List.of(), SourceFiles.state(directory.resolve("gone")));
+    }
+
+    @Test
+    void aLinkIsTheFileItLeadsToAndOneThatLeadsToNoneIsPassedBy() throws IOException {
+        Path file = Files.writeString(directory.resolve("books.test.ts"), "text");
+        Path link = directory.resolve("linked.test.ts");
+        Path loop = directory.resolve("loop");
+        try {
+            Files.createSymbolicLink(link, file);
+            Files.createSymbolicLink(loop, directory.resolve("back"));
+            Files.createSymbolicLink(directory.resolve("back"), loop);
+            Files.createSymbolicLink(directory.resolve("nowhere"), directory.resolve("gone"));
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+
+        assertEquals(List.of(file, link), SourceFiles.list(directory));
+        assertEquals(2, SourceFiles.state(directory).size());
     }
 
     @Test

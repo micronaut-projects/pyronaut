@@ -62,9 +62,7 @@ final class Libraries {
      * @throws IOException if the description of a package cannot be read
      */
     static Libraries of(Project project) throws IOException {
-        Map<Path, Library> found = new LinkedHashMap<>();
-        find(project, found, new LinkedHashSet<>(List.of(project.directory().toRealPath())));
-        return new Libraries(new ArrayList<>(found.values()));
+        return read(project, Set.of());
     }
 
     /**
@@ -77,30 +75,22 @@ final class Libraries {
      *     known as a library may be described so, and is none.
      */
     Libraries again(Project project) throws IOException {
-        Libraries now = of(project);
-        Set<String> needed = new LinkedHashSet<>(project.npmDependencies());
-        now.libraries.forEach(library -> needed.addAll(library.project().npmDependencies()));
-        for (Library library : libraries) {
-            Path description = library.project().directory().resolve(Project.FILE_NAME);
-            if (needed.contains(library.name()) && !describes(description)) {
-                throw new IOException("the " + Project.FILE_NAME + " of " + library.name() + " is missing or not written whole");
-            }
-        }
-        return now;
+        return read(project, names());
     }
 
-    private static boolean describes(Path description) throws IOException {
-        try {
-            return Json.parse(Files.readString(description)) instanceof Map<?, ?>;
-        } catch (NoSuchFileException | IllegalArgumentException _) {
-            return false;
-        }
+    private static Libraries read(Project project, Set<String> known) throws IOException {
+        Map<Path, Library> found = new LinkedHashMap<>();
+        find(project, found, new LinkedHashSet<>(List.of(project.directory().toRealPath())), known);
+        return new Libraries(new ArrayList<>(found.values()));
     }
 
-    private static void find(Project project, Map<Path, Library> found, Set<Path> within) throws IOException {
+    private static void find(Project project, Map<Path, Library> found, Set<Path> within, Set<String> known) throws IOException {
         for (String name : project.npmDependencies()) {
             Path installed = isSafePackageName(name) ? resolvePackage(project, name) : null;
-            if (installed == null || !describesLibrary(installed)) {
+            if (installed == null && known.contains(name)) {
+                throw unwritten(name);
+            }
+            if (installed == null || !describesLibrary(installed, known.contains(name) ? name : null)) {
                 continue;
             }
             Path real = installed.toRealPath();
@@ -117,22 +107,34 @@ final class Libraries {
             Path jar = worked ? null : publishedJar(name, library, real);
             Set<Path> inner = new LinkedHashSet<>(within);
             inner.add(real);
-            find(library, found, inner);
-            found.put(real, new Library(name, library, worked, jar));
+            find(library, found, inner, known);
+            found.put(real, new Library(name, library, installed, worked, jar));
         }
     }
 
-    // Whether the package installed in a directory has a "micronaut" field in its package.json
-    private static boolean describesLibrary(Path installed) throws IOException {
-        Path description = installed.resolve(Project.FILE_NAME);
-        if (!Files.isRegularFile(description)) {
+    private static IOException unwritten(String name) {
+        return new IOException("the " + Project.FILE_NAME + " of " + name + " is missing or not written whole");
+    }
+
+    // Whether the package installed in a directory has a "micronaut" field in its package.json. One known as a library,
+    // by the name given, says so in a file that is written whole, or fails.
+    private static boolean describesLibrary(Path installed, String known) throws IOException {
+        String content;
+        try {
+            content = Files.readString(installed.resolve(Project.FILE_NAME));
+        } catch (NoSuchFileException _) {
+            if (known != null) {
+                throw unwritten(known);
+            }
             return false;
         }
-        String content = Files.readString(description);
         Object parsed;
         try {
             parsed = Json.parse(content);
         } catch (IllegalArgumentException e) {
+            if (known != null) {
+                throw unwritten(known);
+            }
             // a package that is no library may describe itself as it likes
             if (!content.contains("\"" + Project.FIELD + "\"")) {
                 return false;
@@ -339,7 +341,7 @@ final class Libraries {
 
     /**
      * @return what tells that a source or a resource of a library that is worked on changed: the files there are,
-     *     each with when it was written
+     *     each with when it was written, and the directory its package is linked to
      * @throws IOException if a directory cannot be read
      */
     String written() throws IOException {
@@ -348,6 +350,7 @@ final class Libraries {
             if (!library.worked()) {
                 continue;
             }
+            text.append(library.installed()).append(" -> ").append(leadsTo(library.installed())).append('\n');
             List<Path> roots = new ArrayList<>(library.project().resourceRoots());
             roots.add(library.project().sources());
             roots.add(library.project().directory().resolve(Project.FILE_NAME));
@@ -358,14 +361,24 @@ final class Libraries {
         return text.toString();
     }
 
+    private static String leadsTo(Path installed) {
+        try {
+            return installed.toRealPath().toString();
+        } catch (IOException _) {
+            // the library is moved, and its package not linked again yet
+            return "nowhere";
+        }
+    }
+
     /**
      * A library.
      *
-     * @param name    the name the project depends on it by
-     * @param project the library, as a project
-     * @param worked  whether it is a project beside the one that depends on it, which is compiled with it
-     * @param jar     the jar it was published with, where it is not worked on
+     * @param name      the name the project depends on it by
+     * @param project   the library, as a project
+     * @param installed the directory of its package in a node_modules, which is a link where it is worked on
+     * @param worked    whether it is a project beside the one that depends on it, which is compiled with it
+     * @param jar       the jar it was published with, where it is not worked on
      */
-    record Library(String name, Project project, boolean worked, Path jar) {
+    record Library(String name, Project project, Path installed, boolean worked, Path jar) {
     }
 }

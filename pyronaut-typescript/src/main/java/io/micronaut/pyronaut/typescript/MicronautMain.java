@@ -57,6 +57,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -97,9 +98,9 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
-    // the start of an error of the sources, as the compile tool reports one: a path, which can have a colon, as that of
-    // a drive of Windows, and none with a space after it, as the "Note: " another message starts with; then the place
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |[^\\s:](?:[^:]|:(?! ))*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
+    // the start of an error of the sources, as the compile tool reports one: a path, which can have any character, a
+    // colon and a space among them, and then the place in the file. A note or a warning can name a place too.
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?!(?:Note|warning): )\\S.*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     // nor this: a library the project depends on was compiled again under a running launcher
@@ -200,6 +201,8 @@ public final class MicronautMain {
     private final long projectWritten;
     private Jdk jdk;
     private Libraries libraries;
+    // why the libraries could not be read again, as it was said, or null where they were
+    private String unreadLibraries;
     // whether the last compilation that failed reported errors of the sources and nothing else
     private boolean compiledWithSourceErrors;
 
@@ -1128,14 +1131,14 @@ public final class MicronautMain {
         for (String name : NativeLogback.entryConfigurations()) {
             NativeLogback.Include entry = new NativeLogback.Include(false, name);
             if (!started) {
-                started = readLogback(entry, classpath, directory, logged, resources, read);
+                started = readLogback(entry, classpath, directory, new HashMap<>(), logged, resources, read);
                 continue;
             }
             Set<String> otherLogged = new TreeSet<>();
             Set<String> otherResources = new TreeSet<>();
             Set<NativeLogback.Include> otherRead = new HashSet<>(read);
             try {
-                readLogback(entry, classpath, directory, otherLogged, otherResources, otherRead);
+                readLogback(entry, classpath, directory, new HashMap<>(), otherLogged, otherResources, otherRead);
             } catch (IOException _) {
                 continue;
             }
@@ -1146,32 +1149,26 @@ public final class MicronautMain {
         return new Logged(logged, resources);
     }
 
-    // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
-    // configuration itself is there to read
-    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Path directory,
+    // A configuration of Logback and what it includes, at any depth, of what is not read yet, in the order Logback reads
+    // them in, with the properties defined until then: whether the configuration itself is there to read
+    private static boolean readLogback(NativeLogback.Include include, List<Path> classpath, Path directory, Map<String, String> properties,
                                        Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
-        Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
-        boolean found = false;
-        while (!configurations.isEmpty()) {
-            NativeLogback.Include include = configurations.poll();
-            if (!read.add(include)) {
-                continue;
-            }
-            if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
-                throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
-            }
-            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, directory, include.path());
-            if (configuration.isPresent()) {
-                found |= include == entry;
-                if (!include.file()) {
-                    resources.add(include.path());
-                }
-                NativeLogback.Configuration names = NativeLogback.read(configuration.get());
-                logged.addAll(names.classes());
-                configurations.addAll(names.includes());
-            }
+        if (!read.add(include)) {
+            return false;
         }
-        return found;
+        if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
+            throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
+        }
+        Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, directory, include.path());
+        if (configuration.isEmpty()) {
+            return false;
+        }
+        if (!include.file()) {
+            resources.add(include.path());
+        }
+        logged.addAll(NativeLogback.<IOException>read(configuration.get(), properties,
+            included -> readLogback(included, classpath, directory, properties, logged, resources, read)));
+        return true;
     }
 
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
@@ -3305,10 +3302,10 @@ public final class MicronautMain {
             String libraryNow = libraries().written();
             boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
             watched.libraryFiles = libraryNow;
-            if (libraryEdited && readLibrariesAgain()) {
+            if (libraryEdited) {
                 // a library may have other sources now, which are what is watched if it does not compile
-                watched.libraryFiles = libraries().written();
-                if (libraryCompiled()) {
+                watched.libraryFiles = readLibrariesAgain();
+                if (watched.libraryFiles != null && libraryCompiled()) {
                     stop(process);
                     return Ended.LIBRARY;
                 }
@@ -3349,14 +3346,27 @@ public final class MicronautMain {
     }
 
     // Reads the libraries of the project again where one changed, since what changed may be what it says of itself: a
-    // library is compiled against what it depends on now. One that cannot be read is said and waited for.
-    boolean readLibrariesAgain() {
+    // library is compiled against what it depends on now. What their files are as they are read is what is watched
+    // then. One that cannot be read is said, once, and gives null: it is read again at the next look, whether what is
+    // watched changes or not, as npm may link a library that moved in a directory that is not watched yet.
+    String readLibrariesAgain() {
         try {
-            libraries = libraries().again(project);
-            return true;
+            Libraries now = libraries().again(project);
+            String files = now.written();
+            if (!now.again(project).described().equals(now.described())) {
+                // written since it was read, which the files do not tell any more
+                return null;
+            }
+            libraries = now;
+            unreadLibraries = null;
+            return files;
         } catch (IOException | RuntimeException e) {
-            System.err.println(LOG_PREFIX + "A library of the project changed and cannot be read, so the application runs on as it was: " + e.getMessage());
-            return false;
+            String why = String.valueOf(e.getMessage());
+            if (!why.equals(unreadLibraries)) {
+                System.err.println(LOG_PREFIX + "A library of the project changed and cannot be read, so the application runs on as it was: " + why);
+                unreadLibraries = why;
+            }
+            return null;
         }
     }
 
