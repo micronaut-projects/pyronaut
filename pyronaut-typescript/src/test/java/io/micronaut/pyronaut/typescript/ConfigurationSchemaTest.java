@@ -118,9 +118,9 @@ class ConfigurationSchemaTest {
     void aFileOnAnotherDriveIsShownAsItIs() {
         // paths that cannot be relativized, as those on two drives of Windows
         Path elsewhere = Path.of("relative", "application.json");
-        assertEquals(elsewhere.toAbsolutePath().toString(), MicronautMain.shown(Path.of("").toAbsolutePath(), elsewhere));
+        assertEquals(elsewhere.toAbsolutePath().toString(), EditorConfiguration.shown(Path.of("").toAbsolutePath(), elsewhere));
         Path project = Path.of("").toAbsolutePath();
-        assertEquals(Path.of("resources", "application.json").toString(), MicronautMain.shown(project, project.resolve("resources/application.json")));
+        assertEquals(Path.of("resources", "application.json").toString(), EditorConfiguration.shown(project, project.resolve("resources/application.json")));
     }
 
     @Test

@@ -10,8 +10,6 @@
 
     <suppress checks="MissingJavadocType" files=".*doc-examples.*" />
     <suppress checks="FileLength" files=".*PythonIdeStubGenerator\.java" />
-    <!-- the commands of the TypeScript CLI, until they are split into classes of their own -->
-    <suppress checks="FileLength" files=".*typescript[\\/]MicronautMain\.java" />
     <suppress checks="DesignForExtension" files=".*PyronautRunMain\.java" />
     <suppress checks="MissingJavadocType" files=".*PyronautTestResourcesServerMain\.java|.*PyronautDevRun\.java" />
 </suppressions>

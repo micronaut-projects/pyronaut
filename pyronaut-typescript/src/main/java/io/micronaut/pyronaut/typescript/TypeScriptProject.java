@@ -56,6 +56,10 @@ final class TypeScriptProject {
         "tool.pyronaut.client.directory", ValueType.STRING,
         "The directory of the front end that the build writes the client for the browser to, as server.ts.", null, List.of(), List.of());
 
+    static final FieldSpec BUILD_OPTIONS = new FieldSpec(
+        "tool.pyronaut.build.options", ValueType.STRING_ARRAY,
+        "Options for the processors that read the sources as the application and its tests are compiled, each as key=value: [\"micronaut.typescript.loop.state.messages=false\"].", null, List.of(), List.of());
+
     /**
      * The format of an executable: the application as `native-image` of GraalVM builds it, for the machine it is
      * built on.
@@ -90,7 +94,7 @@ final class TypeScriptProject {
         .fields(ProjectConfigSpec.PYRONAUT_SOURCES_JAVA, SOURCES, TEST_SOURCES)
         .sections(null, new SectionSpec("tool.pyronaut.jvm", List.of(), true), new SectionSpec("tool.pyronaut.container", List.of(), true),
             new SectionSpec("tool.pyronaut.client", List.of(), true), new SectionSpec("tool.pyronaut.web", List.of(), true))
-        .fields(null, JVM_OPTIONS, CONTAINER_BASE_IMAGE, CONTAINER_IMAGE, CLIENT_DIRECTORY, WEB_DIRECTORY)
+        .fields(null, JVM_OPTIONS, CONTAINER_BASE_IMAGE, CONTAINER_IMAGE, CLIENT_DIRECTORY, WEB_DIRECTORY, BUILD_OPTIONS)
         .shorthand(ProjectConfigSpec.PYRONAUT_CORE_VERSION)
         .shorthand(ProjectConfigSpec.PYRONAUT_PLATFORM_VERSION)
         .defaults(ProjectConfigSpec.PYRONAUT_SOURCES_RESOURCES, "resources")
@@ -112,7 +116,7 @@ final class TypeScriptProject {
             "tool.pyronaut.test-resources.startup-optimization", "tool.pyronaut.test-resources.leyden-jvm-args")
         .defaults(ProjectConfigSpec.PYRONAUT_TEST_RESOURCES_ENABLED, Boolean.FALSE)
         .language(values -> new Settings(values.string(SOURCES), values.string(TEST_SOURCES), values.strings(JVM_OPTIONS), values.string(CONTAINER_BASE_IMAGE),
-            values.string(CONTAINER_IMAGE), values.string(CLIENT_DIRECTORY), values.string(WEB_DIRECTORY)))
+            values.string(CONTAINER_IMAGE), values.string(CLIENT_DIRECTORY), values.string(WEB_DIRECTORY), values.strings(BUILD_OPTIONS)))
         .build();
 
     private TypeScriptProject() {
@@ -131,11 +135,14 @@ final class TypeScriptProject {
      *                    dependencies, and without it nothing is written
      * @param webDirectory the directory of the front end, or null for none: see {@link FrontEnd}. The client is
      *                    written to its directory {@code generated} where the project names no other
+     * @param buildOptions the options for the processors that read the sources, each as {@code key=value}: what a
+     *                    build with Gradle or Maven passes to the Java compiler as {@code -Akey=value}
      */
     record Settings(String sources, String testSources, List<String> jvmOptions, String baseImage, String image, String clientDirectory,
-                    String webDirectory) {
+                    String webDirectory, List<String> buildOptions) {
         Settings {
             jvmOptions = jvmOptions == null ? List.of() : List.copyOf(jvmOptions);
+            buildOptions = buildOptions == null ? List.of() : List.copyOf(buildOptions);
             baseImage = baseImage == null || baseImage.isBlank() ? BASE_IMAGE : baseImage;
         }
     }
