@@ -84,6 +84,12 @@ class PackagingTest {
         assertTrue(waiting.inspectSuspend());
         // what follows -- is the application's
         assertEquals(List.of("--inspect"), waiting.applicationArguments());
+        for (int port : new int[] {-1, 0, 65536}) {
+            assertEquals("--inspect port must be between 1 and 65535: " + port,
+                assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--inspect=" + port})).getMessage());
+        }
+        assertEquals(1, MicronautMain.Options.parse(new String[] {"dev", "--inspect=1"}).inspect());
+        assertEquals(65535, MicronautMain.Options.parse(new String[] {"dev", "--inspect-brk=65535"}).inspect());
         assertEquals("--inspect takes a port: --inspect=soon",
             assertThrows(IllegalArgumentException.class, () -> MicronautMain.Options.parse(new String[] {"dev", "--inspect=soon"})).getMessage());
 
