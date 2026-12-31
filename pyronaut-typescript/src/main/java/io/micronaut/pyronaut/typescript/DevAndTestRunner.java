@@ -121,9 +121,9 @@ final class DevAndTestRunner {
             ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages, pagesOnly)
             : FrontEndRunner.PageTests.done(0);
         int pageTests = 0;
-        BooleanStep needsApplication = () -> pagesNeedApplication(pageRun, project.web(), pages);
+        BooleanStep startAgain = () -> pagesStartAgain(pageRun, project.web(), pages);
         if (pagesOnly && options.watch()) {
-            return watchedPages(pageRun, needsApplication);
+            return watchedPages(pageRun, startAgain);
         }
         if (pagesOnly || !options.watch() || pageRun.failedToStart()) {
             pageTests = pageRun.waitFor();
@@ -133,7 +133,7 @@ final class DevAndTestRunner {
         }
         try {
             int ended = applicationTests(project, libraries, options, jvm, testResources, selected, needed,
-                tests -> whilePagesTested(pageRun, pagesRun ? needsApplication : () -> false, tests));
+                tests -> whilePagesTested(pageRun, pagesRun ? startAgain : () -> false, tests));
             return withPageTests(ended, pageTests, pageRun);
         } finally {
             pageRun.stop();
@@ -289,14 +289,14 @@ final class DevAndTestRunner {
 
     // What is watched beside the tests of the application: the tests of the pages, which watch until the command
     // ends, and whose end with a failure ends the run with their status. Where one is added that calls the
-    // application, and the application was not started for them, the tests start again with it.
-    static Step whilePagesTested(FrontEndRunner.PageTests pageRun, BooleanStep needsApplication, Step tests) {
+    // application, and the application was not started for them, or the first one, the tests start again with it.
+    static Step whilePagesTested(FrontEndRunner.PageTests pageRun, BooleanStep startAgain, Step tests) {
         return () -> {
             Integer pages = pagesFailed(pageRun);
             if (pages != null) {
                 return pages;
             }
-            if (needsApplication.run()) {
+            if (startAgain.run()) {
                 return startAgainForPages();
             }
             return tests.run();
@@ -307,15 +307,15 @@ final class DevAndTestRunner {
      * Waits for the tests of the pages where they are watched and nothing runs beside them, and ends them.
      *
      * @param pageRun          the tests
-     * @param needsApplication whether one of them calls the application now, which was not started for them
+     * @param startAgain       whether one was added that they are to start again for
      * @return their status, or RESTART where they are to start again with the application
      * @throws IOException          if the tests there are cannot be read
      * @throws InterruptedException if the thread is interrupted while it waits
      */
-    static int watchedPages(FrontEndRunner.PageTests pageRun, BooleanStep needsApplication) throws IOException, InterruptedException {
+    static int watchedPages(FrontEndRunner.PageTests pageRun, BooleanStep startAgain) throws IOException, InterruptedException {
         try {
             while (pageRun.runs()) {
-                if (needsApplication.run()) {
+                if (startAgain.run()) {
                     return startAgainForPages();
                 }
                 Thread.sleep(500);
@@ -327,19 +327,24 @@ final class DevAndTestRunner {
     }
 
     private static int startAgainForPages() {
-        System.err.println(LOG_PREFIX + "A test of the pages calls the application now: starting the tests again with it");
+        System.err.println(LOG_PREFIX + "A test of the pages was added: starting the tests again with it");
         return RESTART;
     }
 
     /**
-     * @param pageRun the tests of the pages that run
+     * @param pageRun the tests of the pages that run, or none where there were none
      * @param web     the directory of the front end, or null
      * @param files   the files and directories that were asked for, or none for every test
-     * @return whether one of the tests there are now calls the application, which was not started for them
+     * @return whether the tests of the pages are to start again: there is one now where none ran, or one that calls
+     *     the application, which was not started for them
      * @throws IOException if the directory cannot be read
      */
-    static boolean pagesNeedApplication(FrontEndRunner.PageTests pageRun, Path web, List<String> files) throws IOException {
-        return !pageRun.hasApplication() && web != null && Files.isDirectory(web) && FrontEnd.needsApplication(web, FrontEnd.tests(web), files);
+    static boolean pagesStartAgain(FrontEndRunner.PageTests pageRun, Path web, List<String> files) throws IOException {
+        if (pageRun.hasApplication() || web == null || !Files.isDirectory(web)) {
+            return false;
+        }
+        List<Path> tests = FrontEnd.tests(web);
+        return pageRun.started() ? FrontEnd.needsApplication(web, tests, files) : !FrontEnd.selected(web, tests, files).isEmpty();
     }
 
     // Runs the tests, and with --coverage adds up what they ran once they ended. Each application of the run, one
@@ -547,7 +552,7 @@ final class DevAndTestRunner {
     // does not compile. One that cannot be read is said and waited for.
     static boolean readLibrariesAgain(Project project, Watched watched) {
         try {
-            Libraries libraries = Libraries.of(project);
+            Libraries libraries = watched.libraries.again(project);
             watched.libraryFiles = libraries.written();
             watched.libraries = libraries;
             return true;
@@ -740,11 +745,7 @@ final class DevAndTestRunner {
             if (!Files.isDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> walked = Files.walk(root)) {
-                for (Path file : walked.filter(Files::isRegularFile).toList()) {
-                    files.add(file + " " + Files.getLastModifiedTime(file).toMillis());
-                }
-            }
+            files.addAll(SourceFiles.state(root));
         }
         Collections.sort(files);
         return ByteBuffer.wrap(HexFormat.of().parseHex(JvmCommand.digest(String.join("\n", files)).substring(0, 16))).getLong();

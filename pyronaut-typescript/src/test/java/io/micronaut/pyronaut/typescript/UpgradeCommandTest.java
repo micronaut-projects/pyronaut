@@ -83,8 +83,17 @@ class UpgradeCommandTest {
             UpgradeCommand.upgrade(written.replace("5.3.0", "5.4.0"), "5.4.0", "5.2.4", "7.1.2").changes());
         // a newer Core keeps the compiler it works with, and what names no version is the project's
         assertEquals(List.of(), UpgradeCommand.upgrade(written.replace("5.3.0", "5.5.0"), "5.4.0", "5.2.4", "7.1.2").changes());
-        assertEquals(List.of(), UpgradeCommand.upgrade("{ \"devDependencies\": { \"typescript\": \"file:../tsc\" }, \"micronaut\": { \"core\": \"5.4.0\" } }",
-            "5.4.0", "5.2.4", "7.1.2").changes());
+        String named = "{ \"devDependencies\": { \"typescript\": \"%s\" }, \"micronaut\": { \"core\": \"5.4.0\" } }";
+        for (String own : List.of("file:../tsc", "../custom-ts", "./custom-ts", "~/custom-ts", "/work/custom-ts", "custom-ts.tgz", "custom-ts.TAR.GZ",
+            "owner/compiler", "owner/compiler#my-build", "github:owner/compiler", "git+ssh://git@example.com/compiler.git", "npm:@acme/typescript@7.1.0", "workspace:*")) {
+            UpgradeCommand.Upgrade kept = UpgradeCommand.upgrade(named.formatted(own), "5.4.0", "5.2.4", "7.1.2");
+            assertEquals(List.of(), kept.changes(), own);
+            assertEquals(named.formatted(own), kept.description());
+        }
+        // a range and a tag are of the registry, which npm may have installed another release for
+        for (String ofRegistry : List.of("^7.0.0", ">=7.0 <8", "7.x || 8", "*", "", "latest", "next-7")) {
+            assertEquals(named.formatted("7.1.2"), UpgradeCommand.upgrade(named.formatted(ofRegistry), "5.4.0", "5.2.4", "7.1.2").description(), ofRegistry);
+        }
     }
 
     @Test

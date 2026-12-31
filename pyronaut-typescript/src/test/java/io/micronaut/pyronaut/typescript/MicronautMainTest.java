@@ -105,11 +105,12 @@ class MicronautMainTest {
         assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("error: The bean has no constructor")));
         assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
         // the compile tool names a source by its absolute path, with a drive on Windows
-        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts")) {
+        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts", "src/shelf:old/books.ts", "/work/12:30/books.ts")) {
             assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of(file + "(3,5): TS2304: Cannot find name 'shelf'.")), file);
             assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of(file + ":3: The decorator is not allowed here")), file);
         }
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Note: C:\\work\\src\\books.ts(3,5): looked at")));
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Note: src/books.ts:3: looked at")));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("    at app.Books.read(Books.java:3)")));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of()));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
@@ -985,21 +986,21 @@ class MicronautMainTest {
     }
 
     @Test
-    void aResourceOfLogbackWithANameNoFileCanHaveIsLookedForInTheJarsAsWell(@TempDir Path directory) throws IOException {
+    void aResourceOfLogbackWithAVariableIsTheOneOfItsDefault(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));
-        // a variable with a default has a colon, which a file of Windows cannot have in its name
-        String name = "${LOG_CONFIG:-logging/default.xml}";
-        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"" + name + "\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"${LOG_CONFIG:-logging/default.xml}\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
         assertEquals(Set.of("com.example.Appender"), BuildCommand.logged(List.of(resources), project).classes());
 
-        // the entry of a jar can have the name
+        // Logback looks for the default where the variable is not set
         Path jar = directory.resolve("library.jar");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
-            zip.putNextEntry(new ZipEntry(name));
+            zip.putNextEntry(new ZipEntry("logging/default.xml"));
             zip.write("<included><appender name=\"J\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
         }
-        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), BuildCommand.logged(List.of(resources, jar), project).classes());
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources, jar), project);
+        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logging/default.xml"), logged.resources());
 
         // no system has a file with this character in its name
         assertEquals(Optional.empty(), BuildCommand.fileBelow(resources, "logging\0default.xml"));
@@ -1284,21 +1285,34 @@ class MicronautMainTest {
         Path directory = temporary.toRealPath();
         Files.writeString(directory.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\"] }");
         Path modules = Files.createDirectories(directory.resolve("node_modules"));
-        Path worked = workedPackage(directory, "worked-pkg", "\"hoisted\": \"*\", \"zod\": \"^4\"");
+        Path worked = workedPackage(directory, "worked-pkg", "\"hoisted\": \"*\", \"zod\": \"^4\", \"adapter\": \"^1\"");
         Path helper = workedPackage(directory, "helper", "\"worked-pkg\": \"*\"");
         Path scoped = workedPackage(directory, "scoped", "");
         Path hoisted = workedPackage(directory, "hoisted", "");
-        Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        Path adapted = workedPackage(directory, "adapted", "");
+        try {
+            Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
         // in the node_modules of the package, by itself and in a scope, and in that of the workspace
         Path own = Files.createDirectories(worked.resolve("node_modules/@acme"));
         Files.createSymbolicLink(own.getParent().resolve("helper"), helper);
         Files.createSymbolicLink(own.resolve("scoped"), scoped);
         Files.createSymbolicLink(modules.resolve("hoisted"), hoisted);
+        // a package of the workspace that an installed one depends on
+        Files.writeString(Files.createDirectories(modules.resolve("adapter")).resolve("package.json"), "{ \"name\": \"adapter\", \"dependencies\": { \"adapted\": \"*\" } }");
+        Files.createSymbolicLink(modules.resolve("adapted"), adapted);
         // an installed package is told by what the package manager wrote, and a link that leads nowhere is none
         Path zod = Files.writeString(Files.createDirectories(modules.resolve("zod")).resolve("index.js"), "zod");
         Files.createSymbolicLink(own.getParent().resolve("gone"), directory.resolve("gone"));
 
-        for (Path edited : List.of(helper, scoped, hoisted)) {
+        // the installed one can be one the project names itself
+        String adapter = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("adapter"));
+        Files.writeString(adapted.resolve("index.js"), "edited before it is looked at");
+        assertNotEquals(adapter, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("adapter")));
+
+        for (Path edited : List.of(helper, scoped, hoisted, adapted)) {
             String before = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg"));
             assertEquals(before, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")));
             Files.writeString(edited.resolve("index.js"), "edited since it was bundled");
@@ -1327,18 +1341,27 @@ class MicronautMainTest {
         FrontEndRunner.PageTests other = FrontEndRunner.PageTests.running(ManagedProcess.start(watching, "page-tests"), null, () -> { });
         FrontEndRunner.PageTests called = FrontEndRunner.PageTests.running(ManagedProcess.start(watching, "page-tests"), ManagedProcess.start(watching, "page-application"), () -> { });
         try {
-            assertFalse(DevAndTestRunner.pagesNeedApplication(run, web, List.of()));
-            assertNull(DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesNeedApplication(run, web, List.of()), () -> null).run());
+            assertFalse(DevAndTestRunner.pagesStartAgain(run, web, List.of()));
+            assertNull(DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesStartAgain(run, web, List.of()), () -> null).run());
 
             Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
-            assertTrue(DevAndTestRunner.pagesNeedApplication(run, web, List.of()));
-            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesNeedApplication(run, web, List.of()), () -> null).run());
+            assertTrue(DevAndTestRunner.pagesStartAgain(run, web, List.of()));
+            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesStartAgain(run, web, List.of()), () -> null).run());
+            // so do they with the first test of a page, where there was none as they started
+            FrontEndRunner.PageTests none = FrontEndRunner.PageTests.done(0);
+            Path empty = Files.createDirectories(directory.resolve("empty"));
+            DevAndTestRunner.Step watched = DevAndTestRunner.whilePagesTested(none, () -> DevAndTestRunner.pagesStartAgain(none, empty, List.of()), () -> null);
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.tsx"), "");
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.test.tsx"), "");
+            assertEquals(DevAndTestRunner.RESTART, watched.run());
             // not where it is none of the tests that were asked for, nor where the application runs already
-            assertFalse(DevAndTestRunner.pagesNeedApplication(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
-            assertFalse(DevAndTestRunner.pagesNeedApplication(called, web, List.of()));
+            assertFalse(DevAndTestRunner.pagesStartAgain(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
+            assertFalse(DevAndTestRunner.pagesStartAgain(called, web, List.of()));
 
             // the tests of the pages by themselves: they are ended, and start again
-            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.watchedPages(other, () -> DevAndTestRunner.pagesNeedApplication(other, web, List.of())));
+            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.watchedPages(other, () -> DevAndTestRunner.pagesStartAgain(other, web, List.of())));
             assertFalse(other.runs());
             assertEquals(1, DevAndTestRunner.watchedPages(FrontEndRunner.PageTests.done(1), () -> true));
         } finally {
