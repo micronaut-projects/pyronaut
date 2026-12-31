@@ -192,6 +192,43 @@ class DevAndTestRunnerTest {
         assertTrue(watched.libraries().isEmpty());
     }
 
+    @Test
+    void theApplicationRunsOnWhileNpmChangesThePackagesOfItsWorkspace() throws IOException, InterruptedException {
+        Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
+        Files.writeString(root.resolve(Project.FILE_NAME), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");
+        Path shared = Files.createDirectories(root.resolve("packages/shared"));
+        Files.writeString(shared.resolve(Project.FILE_NAME), "{ \"name\": \"@acme/shared\", \"version\": \"1.0.0\", \"micronaut\": { \"packaging\": { \"format\": \"library\" } } }");
+        Path service = Files.createDirectories(root.resolve("services/orders"));
+        Files.writeString(service.resolve(Project.FILE_NAME), DESCRIPTION.replace("\"zod\": \"^4.1.0\"", "\"@acme/shared\": \"*\""));
+        Files.createDirectories(service.resolve("node_modules/zod"));
+        try {
+            Files.createSymbolicLink(Files.createDirectories(root.resolve("node_modules/@acme")).resolve("shared"), shared);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+        project = Project.load(service);
+        watching = new DevAndTestRunner.Watching(project, watching.options(), watching.jvm());
+        DevAndTestRunner.Configured configured = DevAndTestRunner.configured(project);
+        watched = new DevAndTestRunner.Watched(service.resolve(Project.FILE_NAME), service.resolve(".env"), configured.written(), configured.processorOptions());
+        watched.started(Libraries.of(project));
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+
+        // the packages of the workspace cannot be joined for a moment, here since a file is in the place of the directory
+        Path joined = project.nodeModules();
+        Path aside = directory.resolve("aside");
+        Files.move(joined, aside);
+        Files.writeString(joined, "");
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+
+        // nor can a library that is edited then be read, until they are joined again
+        touch(shared.resolve(Project.FILE_NAME), Files.readString(shared.resolve(Project.FILE_NAME)).replace("1.0.0", "1.1.0"), 10);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertEquals("1.0.0", watched.libraries().all().get(0).project().version());
+        Files.delete(joined);
+        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertEquals("1.1.0", watched.libraries().all().get(0).project().version());
+    }
+
     private List<String> runtimeOfLibrary() {
         return watched.libraries().all().get(0).project().model().settings().dependencies().runtime();
     }
