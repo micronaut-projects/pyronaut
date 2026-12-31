@@ -1104,4 +1104,140 @@ class MicronautMainTest {
         assertEquals("whole", Files.readString(output.resolve("module.js")));
         assertFalse(Files.exists(output.resolveSibling("npm-modules-main.old-42")));
     }
+
+    @Test
+    void aRunOfTheTestsHasADirectoryOfItsOwnForTheApplicationOfThePages() throws IOException {
+        Path tests = directory.resolve("test");
+        // that of a command that ended goes; that of one that runs, as another run of the tests, stays
+        Path ended = Files.createDirectories(tests.resolve("pages-application-" + Long.MAX_VALUE));
+        long other = ProcessHandle.current().parent().map(ProcessHandle::pid).orElseThrow();
+        Path running = Files.createDirectories(tests.resolve("pages-application-" + other));
+        Files.writeString(running.resolve("application.address"), "http://localhost:1");
+        Path own = MicronautMain.pageApplicationDirectory(tests);
+        assertEquals(tests.resolve("pages-application-" + ProcessHandle.current().pid()), own);
+        assertFalse(Files.exists(ended));
+        assertEquals("http://localhost:1", Files.readString(running.resolve("application.address")));
+        // and what this command's own wrote before is gone
+        Files.writeString(own.resolve("application.address"), "http://localhost:2");
+        assertEquals(own, MicronautMain.pageApplicationDirectory(tests));
+        assertFalse(Files.exists(own.resolve("application.address")));
+    }
+
+    @Test
+    void twoRunsThatStartTogetherBothRemoveTheDirectoryOfAnEndedCommand() throws Exception {
+        Path tests = directory.resolve("test");
+        for (int round = 0; round < 20; round++) {
+            // a command that ended left a directory with what it logged: both runs find it and remove it
+            Path ended = Files.createDirectories(tests.resolve("pages-application-" + Long.MAX_VALUE));
+            for (int file = 0; file < 50; file++) {
+                Files.writeString(Files.createDirectories(ended.resolve("logs-" + file % 5)).resolve(file + ".log"), "logged");
+            }
+            java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<Path> run = () -> {
+                together.await();
+                return MicronautMain.pageApplicationDirectory(tests);
+            };
+            java.util.concurrent.ExecutorService runs = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                List<java.util.concurrent.Future<Path>> started = runs.invokeAll(List.of(run, run));
+                for (java.util.concurrent.Future<Path> one : started) {
+                    assertTrue(Files.isDirectory(one.get()), "round " + round);
+                }
+            } finally {
+                runs.shutdownNow();
+            }
+            assertFalse(Files.exists(ended), "round " + round);
+        }
+    }
+
+    @Test
+    void vitestThatFailsAsTheApplicationsTestsPassFailsTheRun() throws Exception {
+        // Vitest failed, and the launcher ended well, both within one wait for the launcher: the step never saw it
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process failed = new ProcessBuilder(java, "-XX:NoSuchOptionAtAll").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun run = MicronautMain.PageTestRun.running(failed, null, () -> { });
+        failed.waitFor();
+        assertEquals(1, MicronautMain.withPageTests(0, 0, run));
+        // the status of the tests of the application stands where they failed
+        assertEquals(3, MicronautMain.withPageTests(3, 0, run));
+        run.stop();
+        // and with Vitest stopped by the command, or passed, the run passed
+        assertEquals(0, MicronautMain.withPageTests(0, 0, run));
+        Process passed = new ProcessBuilder(java, "-version").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun quiet = MicronautMain.PageTestRun.running(passed, null, () -> { });
+        passed.waitFor();
+        assertEquals(0, MicronautMain.withPageTests(0, 0, quiet));
+        // the tests of the pages that ran before the application's failed
+        assertEquals(2, MicronautMain.withPageTests(0, 2, MicronautMain.PageTestRun.done(2)));
+        quiet.stop();
+    }
+
+    @Test
+    void vitestThatFailsWhileTheTestsAreWatchedEndsTheRunWithItsStatus() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        int[] polled = {0};
+        MicronautMain.Step tests = () -> {
+            polled[0]++;
+            return null;
+        };
+        // Vitest could not load its configuration, after it started
+        Process failed = new ProcessBuilder(java, "-XX:NoSuchOptionAtAll").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun run = MicronautMain.PageTestRun.running(failed, null, () -> { });
+        failed.waitFor();
+        assertEquals(1, MicronautMain.whilePagesTested(run, () -> false, tests).run());
+        assertEquals(0, polled[0]);
+        // stopped by the command, it is no end of the run
+        run.stop();
+        assertNull(MicronautMain.whilePagesTested(run, () -> false, tests).run());
+        assertEquals(1, polled[0]);
+
+        // nor where it ended without a failure: the tests of the application go on
+        Process passed = new ProcessBuilder(java, "-version").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        MicronautMain.PageTestRun quiet = MicronautMain.PageTestRun.running(passed, null, () -> { });
+        passed.waitFor();
+        assertNull(MicronautMain.whilePagesTested(quiet, () -> false, tests).run());
+        assertEquals(2, polled[0]);
+        quiet.stop();
+    }
+
+    @Test
+    void theTestsOfThePagesStartAgainWithTheApplicationWhereOneThatCallsItIsAdded(@TempDir Path directory) throws Exception {
+        Path web = Files.createDirectories(directory.resolve("web"));
+        Files.writeString(web.resolve("Shelf.test.tsx"), "");
+        // a process that runs until it is stopped, as Vitest does as it watches: its input stays open
+        Path waiting = Files.writeString(directory.resolve("Waiting.java"), "class Waiting { public static void main(String[] args) throws Exception { System.in.read(); } }");
+        ProcessBuilder watching = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), waiting.toString());
+        MicronautMain.PageTestRun run = MicronautMain.PageTestRun.running(watching.start(), null, () -> { });
+        MicronautMain.PageTestRun other = MicronautMain.PageTestRun.running(watching.start(), null, () -> { });
+        MicronautMain.PageTestRun called = MicronautMain.PageTestRun.running(watching.start(), watching.start(), () -> { });
+        try {
+            assertFalse(MicronautMain.pagesStartAgain(run, web, List.of()));
+            assertNull(MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesStartAgain(run, web, List.of()), () -> null).run());
+
+            Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
+            assertTrue(MicronautMain.pagesStartAgain(run, web, List.of()));
+            assertEquals(MicronautMain.RESTART, MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesStartAgain(run, web, List.of()), () -> null).run());
+            // so do they with the first test of a page, where there was none as they started
+            MicronautMain.PageTestRun none = MicronautMain.PageTestRun.done(0);
+            Path empty = Files.createDirectories(directory.resolve("empty"));
+            MicronautMain.Step watched = MicronautMain.whilePagesTested(none, () -> MicronautMain.pagesStartAgain(none, empty, List.of()), () -> null);
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.tsx"), "");
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.test.tsx"), "");
+            assertEquals(MicronautMain.RESTART, watched.run());
+            // not where it is none of the tests that were asked for, nor where the application runs already
+            assertFalse(MicronautMain.pagesStartAgain(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
+            assertFalse(MicronautMain.pagesStartAgain(called, web, List.of()));
+
+            // the tests of the pages by themselves: they are ended, and start again
+            assertEquals(MicronautMain.RESTART, MicronautMain.watchedPages(other, () -> MicronautMain.pagesStartAgain(other, web, List.of())));
+            assertFalse(other.runs());
+            assertEquals(1, MicronautMain.watchedPages(MicronautMain.PageTestRun.done(1), () -> true));
+        } finally {
+            run.stop();
+            other.stop();
+            called.stop();
+        }
+    }
 }

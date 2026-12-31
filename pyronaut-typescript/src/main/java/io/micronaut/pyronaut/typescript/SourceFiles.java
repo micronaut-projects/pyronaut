@@ -89,7 +89,7 @@ final class SourceFiles {
      * @return what it leads to, or null where that cannot be told, as of a link that leads nowhere or to itself: it is
      *     no file of the sources
      */
-    private static BasicFileAttributes target(Path link) {
+    static BasicFileAttributes target(Path link) {
         try {
             return Files.readAttributes(link, BasicFileAttributes.class);
         } catch (IOException _) {
