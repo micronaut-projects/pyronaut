@@ -188,7 +188,10 @@ class LibrariesTest {
         Files.createDirectories(shared.resolve("src"));
         Files.writeString(shared.resolve("src/audit.ts"), "export const one = 1;\n");
         assertFalse(before.equals(libraries.written()));
-        assertFalse(libraries.written().contains("published"));
+        // of one that was installed, where it is alone
+        assertTrue(libraries.written().contains("published -> " + published));
+        assertTrue(libraries.written().contains(shared.resolve("package.json").toString()));
+        assertFalse(libraries.written().contains(published.resolve("package.json").toString()));
 
         // a library compiles with the name other projects import it by
         List<String> options = new ArrayList<>(Project.load(shared).sourceOptions(true));
