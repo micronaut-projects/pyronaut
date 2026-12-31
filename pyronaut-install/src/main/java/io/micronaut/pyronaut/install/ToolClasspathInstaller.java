@@ -385,13 +385,18 @@ final class ToolClasspathInstaller {
     }
 
     private static boolean tryCreateJunction(Path link, Path target) {
-        // cmd.exe parses its command line again, so a junction is made only for paths it reads as they are written
-        if (!isPlainWindowsPath(link.toString()) || !isPlainWindowsPath(target.toString())) {
+        Path directory = link.toAbsolutePath().normalize().getParent();
+        Path from = directory.relativize(link.toAbsolutePath().normalize());
+        Path to = directory.relativize(target.toAbsolutePath().normalize());
+        // cmd.exe parses its command line again, so a junction is made only for paths it reads as they are written:
+        // both are relative to the directory it runs in, so that the names of the directories above make no difference
+        if (!isPlainWindowsPath(from.toString()) || !isPlainWindowsPath(to.toString())) {
             return false;
         }
         try {
             // /d: no AutoRun command of the registry runs first, which could say something, change what is run, or fail
-            Process process = new ProcessBuilder(windowsCommandProcessor(), "/d", "/c", "mklink", "/J", link.toString(), target.toString())
+            Process process = new ProcessBuilder(windowsCommandProcessor(), "/d", "/c", "mklink", "/J", from.toString(), to.toString())
+                .directory(directory.toFile())
                 .redirectErrorStream(true)
                 .start();
             try (InputStream in = process.getInputStream()) {
@@ -408,7 +413,7 @@ final class ToolClasspathInstaller {
 
     // A junction at a path to a directory, on Windows, or the reason there is none
     static void createDirectoryJunction(Path junction, Path target) throws IOException {
-        if (!tryCreateJunction(junction.toAbsolutePath().normalize(), target.toAbsolutePath().normalize())) {
+        if (!tryCreateJunction(junction, target)) {
             throw new IOException("Unable to create directory junction " + junction + " -> " + target);
         }
     }

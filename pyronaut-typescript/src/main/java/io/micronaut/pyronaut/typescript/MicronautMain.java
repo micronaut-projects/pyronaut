@@ -80,8 +80,8 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
-    // the start of an error of the sources, as the compile tool reports one
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
+    // the start of an error of the sources, as the compile tool reports one: a path can start with a drive of Windows
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?:[A-Za-z]:)?[^\\s:][^:]*(?:\\(\\d+,\\d+\\)|:\\d+): )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final int TEST_LIVERELOAD_PORT = 35730;
@@ -322,38 +322,41 @@ public final class MicronautMain {
     // and a project is installed to be worked on, with the errors it has.
     private int writeDeclarations() throws IOException, InterruptedException {
         int compiled = compile("main", project.sources(), classpath(RUNTIME), true);
-        if (compiled == 0 && !testsCompileForEditor()) {
-            writeEditorConfiguration();
-            System.err.println(LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
-            return 0;
+        boolean ofTests = compiled == 0;
+        if (ofTests) {
+            compiled = compileTestsForEditor();
         }
         writeEditorConfiguration();
         // what does not compile is the sources' only where the compiler said so of them: a compiler that failed of
         // itself, or could not start, wrote no declarations, and those of an earlier run would stand for them
-        if (compiled != 0 && compiledWithSourceErrors && Files.isRegularFile(project.work("main").resolve(EDITOR_CONFIGURATION))) {
-            System.err.println(LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
-            return 0;
+        if (compiled == 0 || !compiledWithSourceErrors || !Files.isRegularFile(project.work(ofTests ? "test" : "main").resolve(EDITOR_CONFIGURATION))) {
+            return compiled;
         }
-        return compiled;
+        if (ofTests) {
+            System.err.println(LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
+        } else {
+            System.err.println(LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+        }
+        return 0;
     }
 
     // The tests are compiled as well, for what an editor reads of them: the declarations of what the tests have
-    // beside the application, as the module a test asks the application for a bean by. False where they do not
-    // compile, which is said, as for the sources; true where they compiled or are not compiled.
-    private boolean testsCompileForEditor() throws IOException, InterruptedException {
+    // beside the application, as the module a test asks the application for a bean by. The status is the compile
+    // tool's, and zero where there is nothing to compile them with, which is said.
+    private int compileTestsForEditor() throws IOException, InterruptedException {
         if (!Files.isDirectory(project.tests())) {
-            return true;
+            return 0;
         }
         if (!Files.isDirectory(project.nodeModules().resolve(VITEST))) {
             // The tests are written against Vitest, whose declarations they are checked with. Without the package
             // every test file would fail to compile, with errors that say nothing of the cause.
             System.err.println(LOG_PREFIX + "The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of " + Project.FILE_NAME + ".");
-            return true;
+            return 0;
         }
         List<Path> against = new ArrayList<>();
         against.add(project.classes("main"));
         against.addAll(classpath("test"));
-        return compile("test", project.tests(), against, false) == 0;
+        return compile("test", project.tests(), against, false);
     }
 
     // A repository that is the local repository would be copied onto itself
@@ -1060,8 +1063,8 @@ public final class MicronautMain {
      * @param said what the compile tool wrote to its error stream, a line each
      * @return whether a compilation that failed reported errors of the sources and nothing else: an error of the
      *     TypeScript compiler starts with the file and the place, {@code src/app/books.ts(3,5): }, and one of the Java
-     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }; an
-     *     exception that ended the tool is no error of the sources
+     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }, where the
+     *     file can be an absolute path; an exception that ended the tool is no error of the sources
      */
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
