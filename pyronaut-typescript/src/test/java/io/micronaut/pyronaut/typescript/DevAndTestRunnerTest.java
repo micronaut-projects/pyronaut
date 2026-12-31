@@ -198,7 +198,7 @@ class DevAndTestRunnerTest {
         Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
         Files.writeString(root.resolve(Project.FILE_NAME), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");
         Path shared = Files.createDirectories(root.resolve("packages/shared"));
-        Files.writeString(shared.resolve(Project.FILE_NAME), "{ \"name\": \"@acme/shared\", \"version\": \"1.0.0\", \"micronaut\": { \"packaging\": { \"format\": \"library\" } } }");
+        Files.writeString(shared.resolve(Project.FILE_NAME), "{ \"name\": \"@acme/shared\", \"version\": \"1.0.0\", \"micronaut\": { \"repositories\": [\"../../m2\"], \"packaging\": { \"format\": \"library\" } } }");
         Path service = Files.createDirectories(root.resolve("services/orders"));
         Files.writeString(service.resolve(Project.FILE_NAME), DESCRIPTION.replace("\"zod\": \"^4.1.0\"", "\"@acme/shared\": \"*\""));
         Files.createDirectories(service.resolve("node_modules/zod"));
@@ -208,7 +208,9 @@ class DevAndTestRunnerTest {
             Assumptions.abort("no symbolic links here: " + e);
         }
         project = Project.load(service);
-        watching = new DevAndTestRunner.Watching(project, watching.options(), watching.jvm());
+        // the library names the repository its artifacts are resolved into, which is refused before any is looked for
+        CliOptions options = CliOptions.parse(new String[]{"dev", "--offline", "--local-repository", Files.createDirectories(root.resolve("m2")).toString()});
+        watching = new DevAndTestRunner.Watching(project, options, watching.jvm());
         DevAndTestRunner.Configured configured = DevAndTestRunner.configured(project);
         watched = new DevAndTestRunner.Watched(service.resolve(Project.FILE_NAME), service.resolve(".env"), configured.written(), configured.processorOptions());
         watched.started(Libraries.of(project));
@@ -226,10 +228,10 @@ class DevAndTestRunnerTest {
         assertEquals("1.0.0", watched.libraries().all().get(0).project().version());
         assertFalse(err().contains("compiling it"), this::err);
         Files.delete(project.state());
-        // and it is compiled then: it has no sources here, which is waited for as well
+        // and it is compiled then, which fails here, and is waited for as well
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
         assertEquals("1.1.0", watched.libraries().all().get(0).project().version());
-        assertTrue(err().contains("[micronaut] The library cannot be compiled, so the application runs on as it was: The project has no sources"), this::err);
+        assertTrue(err().contains("[micronaut] The library cannot be compiled, so the application runs on as it was: The repository ../../m2 is the local Maven repository"), this::err);
     }
 
     private List<String> runtimeOfLibrary() {
