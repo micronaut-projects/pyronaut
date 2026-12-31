@@ -215,8 +215,9 @@ public final class MicronautMain {
         return projectWritten;
     }
 
-    // The libraries of Micronaut among the npm packages of the project, read once for a run of the command
-    private Libraries libraries() throws IOException {
+    // The libraries of Micronaut among the npm packages of the project, read once for a run of the command, and again
+    // where one of them changes under a running launcher
+    Libraries libraries() throws IOException {
         if (libraries == null) {
             libraries = Libraries.of(project);
         }
@@ -959,10 +960,7 @@ public final class MicronautMain {
         }));
         more.addAll(metadata.configuration(List.of(imageResources(classpath, libraryJars()))));
         timed("reachability metadata of " + metadata.modules().size() + " libraries selected", started);
-        String named = System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS");
-        if (named != null && !named.isBlank()) {
-            more.addAll(List.of(named.strip().split("\\s+")));
-        }
+        more.addAll(namedImageOptions(project, System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS")));
         Path argsFile = project.state().resolve("native-image.args");
         int status;
         try {
@@ -977,6 +975,20 @@ public final class MicronautMain {
             System.out.println(project.directory().relativize(executable));
         }
         return status;
+    }
+
+    /**
+     * @param project     the project
+     * @param environment the options the environment names, or null
+     * @return the options of {@code native-image} the developer names: those of the project, each an argument as it is
+     *     written there, and then those of the environment, which are for one build and have the last word
+     */
+    static List<String> namedImageOptions(Project project, String environment) {
+        List<String> named = new ArrayList<>(project.model().settings().build().nativeImageArgs());
+        if (environment != null && !environment.isBlank()) {
+            named.addAll(List.of(environment.strip().split("\\s+")));
+        }
+        return named;
     }
 
     // The resources of the project, which an image has only where it is told of them, as the build plugins of
@@ -2469,9 +2481,13 @@ public final class MicronautMain {
             String libraryNow = libraries().written();
             boolean libraryEdited = !libraryNow.equals(libraryState);
             libraryState = libraryNow;
-            if (libraryEdited && libraryCompiled()) {
-                stop(process);
-                return Ended.LIBRARY;
+            if (libraryEdited && readLibrariesAgain()) {
+                // a library may have other sources now, which are what is watched if it does not compile
+                libraryState = libraries().written();
+                if (libraryCompiled()) {
+                    stop(process);
+                    return Ended.LIBRARY;
+                }
             }
             long now = lastModified(projectFile, seen);
             boolean edited = now != seen;
@@ -2490,10 +2506,28 @@ public final class MicronautMain {
         return Ended.EXITED;
     }
 
-    // Compiles a library of the project that changed: whether the launcher is to start again with it
-    private boolean libraryCompiled() throws IOException, InterruptedException {
+    // Reads the libraries of the project again where one changed, since what changed may be what it says of itself: a
+    // library is compiled against what it depends on now. One that cannot be read is said and waited for.
+    boolean readLibrariesAgain() {
+        try {
+            libraries = Libraries.of(project);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            System.err.println(LOG_PREFIX + "A library of the project changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // Compiles a library of the project that changed: whether the launcher is to start again with it. A library
+    // whose dependencies cannot be resolved is waited for as one that does not compile is.
+    private boolean libraryCompiled() throws InterruptedException {
         System.err.println(LOG_PREFIX + "A library of the project changed: compiling it");
-        if (compileLibraries() != 0) {
+        try {
+            if (compileLibraries() != 0) {
+                return false;
+            }
+        } catch (IOException | RuntimeException e) {
+            System.err.println(LOG_PREFIX + "The library cannot be compiled, so the application runs on as it was: " + e.getMessage());
             return false;
         }
         System.err.println(LOG_PREFIX + "Starting again with the library as it is now");

@@ -201,6 +201,25 @@ class LibrariesTest {
     }
 
     @Test
+    void aLibraryThatChangesUnderARunningLauncherIsReadAgain() throws IOException {
+        Path shared = project(directory.resolve("shared"), "shared", "library", "", "");
+        Path service = project(directory.resolve("orders"), "orders", null, "\"shared\": \"*\"", "");
+        link(service.resolve("node_modules"), "shared", shared);
+        MicronautMain main = MicronautMain.load(MicronautMain.Options.parse(new String[] {"dev", "--project-dir", service.toString()}));
+        assertEquals(List.of(), main.libraries().all().get(0).project().model().settings().dependencies().runtime());
+
+        // the library is compiled against what it depends on now, not what it did as the launcher started
+        project(shared, "shared", "library", "", "\"io.micronaut.validation:micronaut-validation\"");
+        assertTrue(main.readLibrariesAgain());
+        assertEquals(List.of("io.micronaut.validation:micronaut-validation"), main.libraries().all().get(0).project().model().settings().dependencies().runtime());
+
+        // in the middle of an edit: the libraries stay as they were read
+        Files.writeString(shared.resolve("package.json"), "{ \"name\": \"shared\", \"micronaut\": ");
+        assertFalse(main.readLibrariesAgain());
+        assertEquals(List.of("shared"), main.libraries().all().stream().map(Libraries.Library::name).toList());
+    }
+
+    @Test
     void whatIsNoLibraryIsRefusedWithWhatToDo() throws IOException {
         Path application = project(directory.resolve("billing"), "billing", null, "", "");
         Path service = project(directory.resolve("orders"), "orders", null, "\"billing\": \"*\", \"unbuilt\": \"1.0.0\"", "");
