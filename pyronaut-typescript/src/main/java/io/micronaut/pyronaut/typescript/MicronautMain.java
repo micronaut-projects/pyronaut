@@ -1656,8 +1656,13 @@ public final class MicronautMain {
         List<String> selected = new ArrayList<>(options.selected());
         List<String> pages = pagesOf(selected);
         boolean pagesOnly = !pages.isEmpty() && selected.isEmpty();
-        PageTestRun pageRun = options.selected().isEmpty() || !pages.isEmpty() ? pageTests(pages, options.watch(), pagesOnly) : PageTestRun.done(0);
+        boolean pagesRun = options.selected().isEmpty() || !pages.isEmpty();
+        PageTestRun pageRun = pagesRun ? pageTests(pages, options.watch(), pagesOnly) : PageTestRun.done(0);
         int pageTests = 0;
+        BooleanStep needsApplication = () -> pagesNeedApplication(pageRun, project.web(), pages);
+        if (pagesOnly && options.watch()) {
+            return watchedPages(pageRun, needsApplication);
+        }
         if (pagesOnly || !options.watch() || pageRun.failedToStart()) {
             pageTests = pageRun.waitFor();
             if (pagesOnly || options.watch()) {
@@ -1665,7 +1670,7 @@ public final class MicronautMain {
             }
         }
         try {
-            return applicationTests(selected, needed, pageTests, pageRun);
+            return applicationTests(selected, needed, pageTests, pageRun, pagesRun ? needsApplication : () -> false);
         } finally {
             pageRun.stop();
         }
@@ -1674,7 +1679,7 @@ public final class MicronautMain {
     // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
     // and these did not. Under --watch the tests of the pages run beside them, and where Vitest ends with a failure
     // of its own, as a configuration it cannot load, the launcher is ended and the command fails with it.
-    private int applicationTests(List<String> selected, List<String> needed, int pageTests, PageTestRun pageRun)
+    private int applicationTests(List<String> selected, List<String> needed, int pageTests, PageTestRun pageRun, BooleanStep pagesNeedApplication)
         throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         Path reports = project.state().resolve("reports").resolve("tests");
@@ -1702,7 +1707,7 @@ public final class MicronautMain {
             properties.add("-Dmicronaut.typescript.vitest.name=" + options.testName());
         }
         properties.addAll(testResources());
-        Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(sources, needed)) : null;
+        Step watching = options.watch() ? whilePagesTested(pageRun, pagesNeedApplication, testsWatcher(sources, needed)) : null;
         int ended = runTests(directory, classpath, properties, manifest, watching, configured);
         return withPageTests(ended, pageTests, pageRun);
     }
@@ -1807,12 +1812,58 @@ public final class MicronautMain {
     }
 
     // What is watched beside the tests of the application: the tests of the pages, which watch until the command
-    // ends, and whose end with a failure ends the run with their status
-    static Step whilePagesTested(PageTestRun pageRun, Step tests) {
+    // ends, and whose end with a failure ends the run with their status. Where one is added that calls the
+    // application, and the application was not started for them, the tests start again with it.
+    static Step whilePagesTested(PageTestRun pageRun, BooleanStep needsApplication, Step tests) {
         return () -> {
             Integer pages = pagesFailed(pageRun);
-            return pages != null ? pages : tests.run();
+            if (pages != null) {
+                return pages;
+            }
+            if (needsApplication.run()) {
+                return startAgainForPages();
+            }
+            return tests.run();
         };
+    }
+
+    /**
+     * Waits for the tests of the pages where they are watched and nothing runs beside them, and ends them.
+     *
+     * @param pageRun          the tests
+     * @param needsApplication whether one of them calls the application now, which was not started for them
+     * @return their status, or RESTART where they are to start again with the application
+     * @throws IOException          if the tests there are cannot be read
+     * @throws InterruptedException if the thread is interrupted while it waits
+     */
+    static int watchedPages(PageTestRun pageRun, BooleanStep needsApplication) throws IOException, InterruptedException {
+        try {
+            while (pageRun.runs()) {
+                if (needsApplication.run()) {
+                    return startAgainForPages();
+                }
+                Thread.sleep(500);
+            }
+            return pageRun.waitFor();
+        } finally {
+            pageRun.stop();
+        }
+    }
+
+    private static int startAgainForPages() {
+        System.err.println(LOG_PREFIX + "A test of the pages calls the application now: starting the tests again with it");
+        return RESTART;
+    }
+
+    /**
+     * @param pageRun the tests of the pages that run
+     * @param web     the directory of the front end, or null
+     * @param files   the files and directories that were asked for, or none for every test
+     * @return whether one of the tests there are now calls the application, which was not started for them
+     * @throws IOException if the directory cannot be read
+     */
+    static boolean pagesNeedApplication(PageTestRun pageRun, Path web, List<String> files) throws IOException {
+        return !pageRun.hasApplication() && web != null && Files.isDirectory(web) && FrontEnd.needsApplication(web, FrontEnd.tests(web), files);
     }
 
     // Runs the launcher in its test mode, and with --coverage adds up what the tests ran once they ended
@@ -3440,6 +3491,12 @@ public final class MicronautMain {
         T run() throws IOException, InterruptedException;
     }
 
+    // What is asked every half second while tests are watched
+    @FunctionalInterface
+    interface BooleanStep {
+        boolean run() throws IOException;
+    }
+
     // What is done every half second while the launcher runs
     @FunctionalInterface
     interface Step {
@@ -3679,6 +3736,15 @@ public final class MicronautMain {
         // whether nothing runs, and the status says why
         boolean failedToStart() {
             return tests == null && status != 0;
+        }
+
+        boolean runs() {
+            return tests != null && !stopped && tests.isAlive();
+        }
+
+        // whether the application was started for them
+        boolean hasApplication() {
+            return application != null;
         }
 
         // the status of the tests where they ended by themselves, which under --watch they do only where Vitest
