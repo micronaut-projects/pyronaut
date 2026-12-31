@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -84,12 +86,13 @@ class MicronautMainTest {
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("error: The bean has no constructor")));
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
         // the compile tool names a source by its absolute path, with a drive on Windows
-        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts", "src/shelf:old/books.ts", "/work/12:30/books.ts")) {
+        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts", "src/shelf:old/books.ts", "/work/12:30/books.ts", "/work/Chapter 1: Introduction/books.ts")) {
             assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + "(3,5): TS2304: Cannot find name 'shelf'.")), file);
             assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + ":3: The decorator is not allowed here")), file);
         }
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Note: C:\\work\\src\\books.ts(3,5): looked at")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Note: src/books.ts:3: looked at")));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("warning: src/books.ts:3: looked at")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("    at app.Books.read(Books.java:3)")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of()));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
@@ -228,6 +231,18 @@ class MicronautMainTest {
         Path olderSnapshot = repository.resolve("com/example/tool/1.0-SNAPSHOT/tool-1.0-SNAPSHOT.jar");
         assertEquals(List.of(example, snapshot, exampleProcessor, snapshotProcessor),
             MicronautMain.withBuildScope(List.of(example, snapshot), List.of(exampleProcessor, example, olderSnapshot, snapshotProcessor)));
+    }
+
+    @Test
+    void theSourcesOnAnotherDriveThanTheTestsAreNamedWhole() throws IOException {
+        // a path of another file system has another root, as one of another drive of Windows has
+        try (FileSystem other = FileSystems.newFileSystem(directory.resolve("other.zip"), Map.of("create", "true"))) {
+            Path project = directory.resolve("shop");
+            Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), other.getPath("/work/src"),
+                project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+            assertEquals(List.of(".", "/work/src", "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
+            assertEquals(List.of(".", "/work/src"), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+        }
     }
 
     @Test
