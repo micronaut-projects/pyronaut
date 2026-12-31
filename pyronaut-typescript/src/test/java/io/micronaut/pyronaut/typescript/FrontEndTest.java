@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -275,6 +277,41 @@ class FrontEndTest {
         Path web = directory.resolve("web");
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit"), FrontEnd.check(tsc, web, false));
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit", "--watch", "--preserveWatchOutput"), FrontEnd.check(tsc, web, true));
+    }
+
+    @Test
+    void aTestThatIsRenamedAndRemovedAsTheTestsAreLookedForEndsNoLook() throws Exception {
+        Path web = Files.createDirectories(directory.resolve("edited"));
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread editing = Thread.ofPlatform().start(() -> {
+            try {
+                while (!done.get()) {
+                    for (int i = 0; i < 20; i++) {
+                        Path page = Files.createDirectories(web.resolve("page" + i));
+                        Files.move(Files.writeString(page.resolve("Shelf.tsx"), "text"), page.resolve("Shelf.test.tsx"));
+                    }
+                    for (int i = 0; i < 20; i++) {
+                        Files.delete(web.resolve("page" + i).resolve("Shelf.test.tsx"));
+                        Files.delete(web.resolve("page" + i));
+                    }
+                }
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        Path stamp = directory.resolve("edited.inputs");
+        try {
+            for (int i = 0; i < 300; i++) {
+                assertTrue(FrontEnd.tests(web).size() <= 20);
+                // reads each file it finds as well
+                FrontEnd.recordInputs(stamp, List.of(web));
+            }
+        } finally {
+            done.set(true);
+            editing.join();
+        }
+        assertNull(failure.get());
     }
 
     @Test

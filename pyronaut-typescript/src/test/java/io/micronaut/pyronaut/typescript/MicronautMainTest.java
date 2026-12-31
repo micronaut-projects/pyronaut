@@ -1127,18 +1127,27 @@ class MicronautMainTest {
         MicronautMain.PageTestRun other = MicronautMain.PageTestRun.running(watching.start(), null, () -> { });
         MicronautMain.PageTestRun called = MicronautMain.PageTestRun.running(watching.start(), watching.start(), () -> { });
         try {
-            assertFalse(MicronautMain.pagesNeedApplication(run, web, List.of()));
-            assertNull(MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesNeedApplication(run, web, List.of()), () -> null).run());
+            assertFalse(MicronautMain.pagesStartAgain(run, web, List.of()));
+            assertNull(MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesStartAgain(run, web, List.of()), () -> null).run());
 
             Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
-            assertTrue(MicronautMain.pagesNeedApplication(run, web, List.of()));
-            assertEquals(MicronautMain.RESTART, MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesNeedApplication(run, web, List.of()), () -> null).run());
+            assertTrue(MicronautMain.pagesStartAgain(run, web, List.of()));
+            assertEquals(MicronautMain.RESTART, MicronautMain.whilePagesTested(run, () -> MicronautMain.pagesStartAgain(run, web, List.of()), () -> null).run());
+            // so do they with the first test of a page, where there was none as they started
+            MicronautMain.PageTestRun none = MicronautMain.PageTestRun.done(0);
+            Path empty = Files.createDirectories(directory.resolve("empty"));
+            MicronautMain.Step watched = MicronautMain.whilePagesTested(none, () -> MicronautMain.pagesStartAgain(none, empty, List.of()), () -> null);
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.tsx"), "");
+            assertNull(watched.run());
+            Files.writeString(empty.resolve("Shelf.test.tsx"), "");
+            assertEquals(MicronautMain.RESTART, watched.run());
             // not where it is none of the tests that were asked for, nor where the application runs already
-            assertFalse(MicronautMain.pagesNeedApplication(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
-            assertFalse(MicronautMain.pagesNeedApplication(called, web, List.of()));
+            assertFalse(MicronautMain.pagesStartAgain(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
+            assertFalse(MicronautMain.pagesStartAgain(called, web, List.of()));
 
             // the tests of the pages by themselves: they are ended, and start again
-            assertEquals(MicronautMain.RESTART, MicronautMain.watchedPages(other, () -> MicronautMain.pagesNeedApplication(other, web, List.of())));
+            assertEquals(MicronautMain.RESTART, MicronautMain.watchedPages(other, () -> MicronautMain.pagesStartAgain(other, web, List.of())));
             assertFalse(other.runs());
             assertEquals(1, MicronautMain.watchedPages(MicronautMain.PageTestRun.done(1), () -> true));
         } finally {
