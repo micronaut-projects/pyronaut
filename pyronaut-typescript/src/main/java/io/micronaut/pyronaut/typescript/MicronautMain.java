@@ -554,7 +554,7 @@ public final class MicronautMain {
         Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
         if (Files.isDirectory(project.tests()) && Files.isRegularFile(testing)) {
             String configuration = testConfiguration(project.tests(), project.sources(), testing);
-            writeTestConfiguration(tests, configuration, project.state().resolve("editor").resolve("test-tsconfig.json"));
+            writeTestConfiguration(tests, configuration, writtenLast(project, tests));
         }
         // and the schema of the "micronaut" field, for an editor that is pointed at it
         Path schema = project.state().resolve("schemas").resolve("package.schema.json");
@@ -603,6 +603,16 @@ public final class MicronautMain {
         if (!Files.isRegularFile(written) || !configuration.equals(configurationIn(written))) {
             write(written, configuration);
         }
+    }
+
+    /**
+     * @param project the project
+     * @param file    a file this command writes
+     * @return where what was written there last is kept: another file has another place, as the configuration of tests
+     *     that are in another directory now, which may have one of their own
+     */
+    static Path writtenLast(Project project, Path file) {
+        return project.state().resolve("editor").resolve(digest(relative(project.directory(), file)).substring(0, 16) + ".json");
     }
 
     // What a configuration says, whichever way its lines end, as git may write them, and in whatever encoding it is
