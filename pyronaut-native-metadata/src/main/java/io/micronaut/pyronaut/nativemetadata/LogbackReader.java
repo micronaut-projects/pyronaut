@@ -73,6 +73,10 @@ final class LogbackReader<E extends Exception> {
     private static final Values NOT_SET = new Values(Collections.singleton(null), true);
     private static final Values NOT_KNOWN = new Values(Collections.singleton(null), false);
 
+    // in the place of where a variable starts: that its default is written there, or that it is a brace and no variable
+    private static final int DEFAULT = -1;
+    private static final int BRACE = -2;
+
     private final Source<E> source;
     private final Set<String> classes = new TreeSet<>();
     // the names of classes that have a variable, as they are written
@@ -324,7 +328,7 @@ final class LogbackReader<E extends Exception> {
             return null;
         }
         StringBuilder written = new StringBuilder(text.length());
-        // where each variable starts that has not ended yet, or -1 for one whose default is written in its place
+        // where each variable starts that has not ended yet, and the braces within one, which end in pairs as well
         Deque<Integer> starts = new ArrayDeque<>();
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -332,13 +336,19 @@ final class LogbackReader<E extends Exception> {
                 starts.push(written.length());
                 written.append("${");
                 i++;
+            } else if (c == '$' && i + 1 < text.length()) {
+                // what follows it is part of no variable, as another one does that a brace comes after
+                written.append(c).append(text.charAt(++i));
+            } else if (c == '{' && !starts.isEmpty()) {
+                starts.push(BRACE);
+                written.append(c);
             } else if (c == '}' && !starts.isEmpty()) {
                 int start = starts.pop();
                 String value = start < 0 ? null : values.apply(written.substring(start + 2));
                 if (value != null) {
                     written.setLength(start);
                     written.append(value);
-                } else if (start >= 0) {
+                } else if (start != DEFAULT) {
                     written.append(c);
                 }
             } else if (text.startsWith(":-", i) && !starts.isEmpty() && starts.peek() >= 0 && end(text, i) >= 0) {
@@ -346,7 +356,7 @@ final class LogbackReader<E extends Exception> {
                 String value = values.apply(written.substring(start + 2));
                 written.setLength(start);
                 if (value == null) {
-                    starts.push(-1);
+                    starts.push(DEFAULT);
                     i++;
                 } else {
                     written.append(value);
@@ -362,11 +372,14 @@ final class LogbackReader<E extends Exception> {
         return written.toString();
     }
 
-    // Where the variable ends that the place in the text is in, or -1 where it does not
+    // Where the variable ends that the place in the text is in, past the braces that end within it, or -1 where it
+    // does not
     private static int end(String text, int place) {
         int within = 0;
         for (int i = place; i < text.length(); i++) {
-            if (text.startsWith("${", i)) {
+            if (text.charAt(i) == '$' && i + 1 < text.length() && text.charAt(i + 1) != '{') {
+                i++;
+            } else if (text.charAt(i) == '{') {
                 within++;
             } else if (text.charAt(i) == '}' && within-- == 0) {
                 return i;
