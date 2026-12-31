@@ -486,14 +486,16 @@ final class FrontEnd {
         return entries.isEmpty() ? "" : String.join("\n", entries) + "\n";
     }
 
-    // Visits the regular files below a directory, and the links to one, but for those of the directories that are no sources of it: the
-    // client the build writes, the installed packages, what git keeps and what a bundler wrote. The visit ends
-    // where the visitor returns false, and goes on where a file is removed as it is visited, as an editor may.
+    // Visits the regular files below a directory, and the links to one, but for those of the directories that are no
+    // sources of it: the client the build writes, the installed packages, what git keeps and what a bundler wrote. The
+    // directory may be a link itself, and its files are named by it. The visit ends where the visitor returns false,
+    // and goes on where a file is removed as it is visited, as an editor may.
     private static void walkSources(Path root, SourceVisitor visitor) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+        Path start = Files.isSymbolicLink(root) ? root.toRealPath() : root;
+        Files.walkFileTree(start, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                if (!dir.equals(root) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
+                if (!dir.equals(start) && dir.getFileName() != null && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 return FileVisitResult.CONTINUE;
@@ -503,7 +505,7 @@ final class FrontEnd {
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 BasicFileAttributes leadsTo = attrs.isSymbolicLink() ? SourceFiles.target(file) : attrs;
                 try {
-                    if (leadsTo != null && leadsTo.isRegularFile() && !visitor.visit(file)) {
+                    if (leadsTo != null && leadsTo.isRegularFile() && !visitor.visit(root.resolve(start.relativize(file)))) {
                         return FileVisitResult.TERMINATE;
                     }
                 } catch (NoSuchFileException e) {

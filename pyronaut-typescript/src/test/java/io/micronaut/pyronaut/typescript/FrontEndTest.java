@@ -94,6 +94,16 @@ class FrontEndTest {
             Assumptions.abort("no symbolic links here: " + e);
         }
         assertEquals(List.of(link), FrontEnd.tests(web));
+
+        // the front end may be a link itself, to a directory of any name: its tests are named as the project names it
+        Path pages = Files.createDirectories(directory.resolve("packages/dist"));
+        Files.writeString(Files.createDirectories(pages.resolve("shelf")).resolve("Shelf.test.tsx"), "text");
+        Files.writeString(Files.createDirectories(pages.resolve("node_modules/x")).resolve("x.test.js"), "text");
+        Path linked = Files.createSymbolicLink(directory.resolve("linked"), pages);
+        List<Path> tests = FrontEnd.tests(linked);
+        assertEquals(List.of(linked.resolve("shelf/Shelf.test.tsx")), tests);
+        assertTrue(FrontEnd.runTests(directory.resolve("node_modules"), linked, null, List.of(linked.relativize(tests.get(0)).toString()), false)
+            .contains(Path.of("shelf", "Shelf.test.tsx").toString()));
     }
 
     @Test
