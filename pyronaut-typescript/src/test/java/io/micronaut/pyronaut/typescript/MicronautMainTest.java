@@ -827,21 +827,21 @@ class MicronautMainTest {
     }
 
     @Test
-    void aResourceOfLogbackWithANameNoFileCanHaveIsLookedForInTheJarsAsWell(@TempDir Path directory) throws IOException {
+    void aResourceOfLogbackWithAVariableIsTheOneOfItsDefault(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));
-        // a variable with a default has a colon, which a file of Windows cannot have in its name
-        String name = "${LOG_CONFIG:-logging/default.xml}";
-        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"" + name + "\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"${LOG_CONFIG:-logging/default.xml}\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
         assertEquals(Set.of("com.example.Appender"), MicronautMain.logged(List.of(resources), project).classes());
 
-        // the entry of a jar can have the name
+        // Logback looks for the default where the variable is not set
         Path jar = directory.resolve("library.jar");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
-            zip.putNextEntry(new ZipEntry(name));
+            zip.putNextEntry(new ZipEntry("logging/default.xml"));
             zip.write("<included><appender name=\"J\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
         }
-        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), MicronautMain.logged(List.of(resources, jar), project).classes());
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources, jar), project);
+        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logging/default.xml"), logged.resources());
 
         // no system has a file with this character in its name
         assertEquals(Optional.empty(), MicronautMain.fileBelow(resources, "logging\0default.xml"));
