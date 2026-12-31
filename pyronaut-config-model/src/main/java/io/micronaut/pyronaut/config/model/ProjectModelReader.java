@@ -79,12 +79,16 @@ public final class ProjectModelReader {
     /**
      * Maps the tree of a project file of the kind this reader was made for, whatever parsed it: a
      * {@code package.json} has the settings a {@code pyproject.toml} has, in its own format, under its own name and
-     * with its own spelling of the keys, and an error names a setting as that file has it.
+     * with its own spelling of the keys, and an error names a setting as that file has it. A tree that is no object
+     * is refused, as {@link #readFile(Path)} refuses it.
      *
      * @param tree the whole file
      * @return the project model
      */
     public ProjectModel readTree(JsonNode tree) {
+        if (!tree.isObject()) {
+            throw new ProjectModelException("Invalid " + kind.name() + ": expected object root");
+        }
         validator.validate(tree);
         return map(tree);
     }
@@ -104,24 +108,24 @@ public final class ProjectModelReader {
     }
 
     private static JsonNode parseJson(Path file, String contents) {
-        JsonNode parsed;
         try (JsonParser parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), contents)) {
             if (parser.nextToken() == null) {
                 throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
             }
-            parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
+            JsonNode parsed = JsonNodeTreeCodec.getInstance().readTree(parser);
             if (parser.nextToken() != null) {
                 throw new ProjectModelException("Invalid JSON in " + file + ": unexpected trailing token");
             }
+            // readTree refuses such a tree as well, and does not know the file it is of
+            if (!parsed.isObject()) {
+                throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
+            }
+            return parsed;
         } catch (ProjectModelException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
             throw new ProjectModelException("Invalid JSON in " + file + ": " + e.getMessage(), e);
         }
-        if (!parsed.isObject()) {
-            throw new ProjectModelException("Invalid JSON in " + file + ": expected object root");
-        }
-        return parsed;
     }
 
     private static JsonNode parseToml(Path file, String descriptorName, String contents) {
