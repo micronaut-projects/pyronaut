@@ -389,6 +389,20 @@ final class FrontEndRunner {
         }
 
         /**
+         * @return whether the tests run, and were not stopped
+         */
+        boolean runs() {
+            return tests != null && !stopped && tests.process().isAlive();
+        }
+
+        /**
+         * @return whether the application was started for them
+         */
+        boolean hasApplication() {
+            return application != null;
+        }
+
+        /**
          * @return the status of the tests where they ended by themselves, which under --watch they do only where
          *     Vitest fails; null while they run, and where they were stopped or never ran
          */

@@ -28,6 +28,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * {@code micronaut upgrade}: brings the Micronaut Core and the platform a project names up to those of the command
@@ -37,7 +39,8 @@ import java.util.function.Supplier;
  *
  * <p>A version is only ever raised. A project that names a newer Micronaut than the command, as one that tries a
  * snapshot does, is left as it is, and so is the rest of the file: only the two versions are rewritten, where they
- * are written as text.</p>
+ * are written as text, and with them the TypeScript compiler the project names, since a Micronaut Core works with one
+ * release of it alone.</p>
  */
 final class UpgradeCommand {
 
@@ -45,12 +48,14 @@ final class UpgradeCommand {
         Usage: micronaut upgrade [--dry-run] [--project-dir <dir>]
 
           Names the Micronaut Core and the platform of this command in package.json, where the
-          project names older ones. Install the newer command first:
+          project names older ones, and the TypeScript compiler that Core works with. Install the
+          newer command first:
           npm install --save-dev @micronaut-projects/cli@latest. Then run npm install, which resolves the
           Java dependencies again.
 
           --dry-run   Says what would change, and writes nothing
         """;
+    private static final Pattern COMPILER_VERSION = Pattern.compile("(\"(?:typescript|@typescript/typescript-[a-z0-9]+-[a-z0-9]+)\"\\s*:\\s*\")([^\"]*)(\")");
     private static final String COMMAND = "micronaut upgrade: ";
     private static final String PROJECT_DIR = "--project-dir";
     private static final String PREFIX = "[micronaut] ";
@@ -238,13 +243,53 @@ final class UpgradeCommand {
      * @return the file with those versions where it named older ones, and what changed
      */
     static Upgrade upgrade(String description, String core, String platform) {
+        return upgrade(description, core, platform, CommandVersions.TYPESCRIPT);
+    }
+
+    /**
+     * @param description a {@code package.json}
+     * @param core        the version of Micronaut Core of this command
+     * @param platform    the version of the platform of this command
+     * @param typescript  the release of the TypeScript compiler that Core works with
+     * @return the file with those versions where it named older ones, with that compiler where it names that Core, and
+     *     what changed
+     */
+    static Upgrade upgrade(String description, String core, String platform, String typescript) {
         if (!(Json.parse(description) instanceof Map<?, ?>)) {
             throw new IllegalArgumentException("package.json must be a JSON object");
         }
         List<String> changes = new ArrayList<>();
         String upgraded = raise(description, "core", core, "Micronaut Core", changes);
         upgraded = raise(upgraded, "platform", platform, "The platform", changes);
+        if (core.equals(versionOf(micronautObject(upgraded).get("core")))) {
+            upgraded = withCompiler(upgraded, typescript, changes);
+        }
         return new Upgrade(upgraded, changes);
+    }
+
+    // The file with the TypeScript compiler it names, and each package of the compiler's executable, pinned to the
+    // release given: a range is pinned too, since npm may have installed another release of it. What names no version,
+    // as a file or an alias does, is the project's own to change.
+    private static String withCompiler(String description, String typescript, List<String> changes) {
+        String pinned = description;
+        for (String key : List.of("dependencies", "devDependencies", "optionalDependencies")) {
+            int[] dependencies = CreateCommand.objectOfKey(pinned, key);
+            if (dependencies.length > 0) {
+                String block = COMPILER_VERSION.matcher(pinned.substring(dependencies[0], dependencies[1])).replaceAll(found -> {
+                    String current = found.group(2);
+                    if (current.equals(typescript) || current.contains(":")) {
+                        return Matcher.quoteReplacement(found.group());
+                    }
+                    String change = "The TypeScript compiler: " + current + " to " + typescript;
+                    if (!changes.contains(change)) {
+                        changes.add(change);
+                    }
+                    return Matcher.quoteReplacement(found.group(1) + typescript + found.group(3));
+                });
+                pinned = pinned.substring(0, dependencies[0]) + block + pinned.substring(dependencies[1]);
+            }
+        }
+        return pinned;
     }
 
     private static String raise(String description, String keyName, String version, String what, List<String> changes) {

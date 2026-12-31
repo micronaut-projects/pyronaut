@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -115,10 +116,15 @@ final class DevAndTestRunner {
         List<String> selected = new ArrayList<>(options.selected());
         List<String> pages = pagesOf(project, selected);
         boolean pagesOnly = !pages.isEmpty() && selected.isEmpty();
-        FrontEndRunner.PageTests pageRun = options.selected().isEmpty() || !pages.isEmpty()
+        boolean pagesRun = options.selected().isEmpty() || !pages.isEmpty();
+        FrontEndRunner.PageTests pageRun = pagesRun
             ? FrontEndRunner.pageTests(project, libraries, options, jvm, testResources, frontEndResult.mainCompiled(), pages, pagesOnly)
             : FrontEndRunner.PageTests.done(0);
         int pageTests = 0;
+        BooleanStep needsApplication = () -> pagesNeedApplication(pageRun, project.web(), pages);
+        if (pagesOnly && options.watch()) {
+            return watchedPages(pageRun, needsApplication);
+        }
         if (pagesOnly || !options.watch() || pageRun.failedToStart()) {
             pageTests = pageRun.waitFor();
             if (pagesOnly || options.watch()) {
@@ -126,17 +132,19 @@ final class DevAndTestRunner {
             }
         }
         try {
-            return applicationTests(project, libraries, options, jvm, testResources, selected, needed, pageTests, pageRun);
+            int ended = applicationTests(project, libraries, options, jvm, testResources, selected, needed,
+                tests -> whilePagesTested(pageRun, pagesRun ? needsApplication : () -> false, tests));
+            return withPageTests(ended, pageTests, pageRun);
         } finally {
             pageRun.stop();
         }
     }
 
-    // The tests of the application, in the launcher's test mode; the status of those of the pages where they failed
-    // and these did not. Under --watch the tests of the pages run beside them, and where Vitest ends with a failure
-    // of its own, as a configuration it cannot load, the launcher is ended and the command fails with it.
+    // The tests of the application, in the launcher's test mode. Under --watch the tests of the pages run beside
+    // them, and are watched with what is watched of the application's: where Vitest ends with a failure of its own, as
+    // a configuration it cannot load, the launcher is ended and the command fails with it.
     private static int applicationTests(Project project, Libraries libraries, CliOptions options, JvmCommand jvm, TestResourcesManager testResources,
-                                        List<String> selected, List<String> needed, int pageTests, FrontEndRunner.PageTests pageRun)
+                                        List<String> selected, List<String> needed, UnaryOperator<Step> withPages)
         throws IOException, InterruptedException {
         Path directory = project.state().resolve("test");
         List<Path> testClasspath = DependencySync.withBuildScope(DependencySync.classpath(project, libraries, "test"),
@@ -155,10 +163,9 @@ final class DevAndTestRunner {
         TestSources.write(sources, project);
         List<String> properties = testProperties(project, options, sources);
         properties.addAll(testResources.properties(project, libraries, jvm));
-        Step watching = options.watch() ? whilePagesTested(pageRun, testsWatcher(project, sources, needed)) : null;
-        int ended = withCoverage(project, options, properties,
+        Step watching = options.watch() ? withPages.apply(testsWatcher(project, sources, needed)) : null;
+        return withCoverage(project, options, properties,
             () -> develop(project, libraries, options, jvm, directory, launcher(project, options, jvm, classpath, properties, manifest), watching, configured));
-        return withPageTests(ended, pageTests, pageRun);
     }
 
     /**
@@ -281,12 +288,58 @@ final class DevAndTestRunner {
     }
 
     // What is watched beside the tests of the application: the tests of the pages, which watch until the command
-    // ends, and whose end with a failure ends the run with their status
-    static Step whilePagesTested(FrontEndRunner.PageTests pageRun, Step tests) {
+    // ends, and whose end with a failure ends the run with their status. Where one is added that calls the
+    // application, and the application was not started for them, the tests start again with it.
+    static Step whilePagesTested(FrontEndRunner.PageTests pageRun, BooleanStep needsApplication, Step tests) {
         return () -> {
             Integer pages = pagesFailed(pageRun);
-            return pages != null ? pages : tests.run();
+            if (pages != null) {
+                return pages;
+            }
+            if (needsApplication.run()) {
+                return startAgainForPages();
+            }
+            return tests.run();
         };
+    }
+
+    /**
+     * Waits for the tests of the pages where they are watched and nothing runs beside them, and ends them.
+     *
+     * @param pageRun          the tests
+     * @param needsApplication whether one of them calls the application now, which was not started for them
+     * @return their status, or RESTART where they are to start again with the application
+     * @throws IOException          if the tests there are cannot be read
+     * @throws InterruptedException if the thread is interrupted while it waits
+     */
+    static int watchedPages(FrontEndRunner.PageTests pageRun, BooleanStep needsApplication) throws IOException, InterruptedException {
+        try {
+            while (pageRun.runs()) {
+                if (needsApplication.run()) {
+                    return startAgainForPages();
+                }
+                Thread.sleep(500);
+            }
+            return pageRun.waitFor();
+        } finally {
+            pageRun.stop();
+        }
+    }
+
+    private static int startAgainForPages() {
+        System.err.println(LOG_PREFIX + "A test of the pages calls the application now: starting the tests again with it");
+        return RESTART;
+    }
+
+    /**
+     * @param pageRun the tests of the pages that run
+     * @param web     the directory of the front end, or null
+     * @param files   the files and directories that were asked for, or none for every test
+     * @return whether one of the tests there are now calls the application, which was not started for them
+     * @throws IOException if the directory cannot be read
+     */
+    static boolean pagesNeedApplication(FrontEndRunner.PageTests pageRun, Path web, List<String> files) throws IOException {
+        return !pageRun.hasApplication() && web != null && Files.isDirectory(web) && FrontEnd.needsApplication(web, FrontEnd.tests(web), files);
     }
 
     // Runs the tests, and with --coverage adds up what they ran once they ended. Each application of the run, one
@@ -382,7 +435,7 @@ final class DevAndTestRunner {
             ManagedProcess managed = ManagedProcess.start(application.inheritIO(), "micronaut-child");
             Ended ended;
             try {
-                ended = endedFor(new Watching(project, libraries, options, jvm), managed, watched, whileRunning);
+                ended = endedFor(new Watching(project, options, jvm), managed, watched, whileRunning);
             } finally {
                 if (managed.process().isAlive()) {
                     managed.stop();
@@ -452,10 +505,10 @@ final class DevAndTestRunner {
             watched.stoppedWith = step;
             return Ended.STOPPED;
         }
-        String libraryNow = watching.libraries().written();
+        String libraryNow = watched.libraries.written();
         boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
         watched.libraryFiles = libraryNow;
-        if (libraryEdited && libraryCompiled(watching)) {
+        if (libraryEdited && readLibrariesAgain(watching.project(), watched) && libraryCompiled(watching, watched.libraries)) {
             return Ended.LIBRARY;
         }
         String configuredNow = configurationWritten(watching.project());
@@ -489,10 +542,25 @@ final class DevAndTestRunner {
         return optionsNow.isPresent() && !optionsNow.get().equals(processorOptions);
     }
 
+    // Reads the libraries of the project again where one changed, since what changed may be what it says of itself: a
+    // library is compiled against what it depends on now, and may have other sources, which are what is watched if it
+    // does not compile. One that cannot be read is said and waited for.
+    static boolean readLibrariesAgain(Project project, Watched watched) {
+        try {
+            Libraries libraries = Libraries.of(project);
+            watched.libraryFiles = libraries.written();
+            watched.libraries = libraries;
+            return true;
+        } catch (IOException | RuntimeException e) {
+            System.err.println("[micronaut] A library of the project changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            return false;
+        }
+    }
+
     // Compiles a library of the project that changed: whether the launcher is to start again with it
-    private static boolean libraryCompiled(Watching watching) throws IOException, InterruptedException {
+    private static boolean libraryCompiled(Watching watching, Libraries libraries) throws IOException, InterruptedException {
         System.err.println("[micronaut] A library of the project changed: compiling it");
-        if (TypeScriptCompiler.compileLibraries(watching.libraries(), watching.options(), watching.jvm()) != 0) {
+        if (TypeScriptCompiler.compileLibraries(libraries, watching.options(), watching.jvm()) != 0) {
             return false;
         }
         System.err.println("[micronaut] Starting again with the library as it is now");
@@ -688,6 +756,12 @@ final class DevAndTestRunner {
         int run() throws IOException, InterruptedException;
     }
 
+    // What is asked every half second while tests are watched
+    @FunctionalInterface
+    interface BooleanStep {
+        boolean run() throws IOException;
+    }
+
     // What is done every half second while the launcher runs
     @FunctionalInterface
     interface Step {
@@ -723,12 +797,11 @@ final class DevAndTestRunner {
     /**
      * What development mode compiles a library that changed with.
      *
-     * @param project   the project
-     * @param libraries the libraries of the project
-     * @param options   what the command was asked
-     * @param jvm       what starts the JVM of the compile tool
+     * @param project the project
+     * @param options what the command was asked
+     * @param jvm     what starts the JVM of the compile tool
      */
-    record Watching(Project project, Libraries libraries, CliOptions options, JvmCommand jvm) {
+    record Watching(Project project, CliOptions options, JvmCommand jvm) {
     }
 
     // What development mode watches while the launcher runs: when the project file and the .env file were written,
@@ -741,6 +814,8 @@ final class DevAndTestRunner {
         // when the project file was written as the launcher saw it last, or -1 where that is to be read as it starts
         private long projectWritten = -1;
         private long envWritten;
+        // the libraries of the project as they were read last
+        private Libraries libraries;
         private String libraryFiles;
         private String configured;
         // the status the run ends with where what ran beside the launcher ended it
@@ -754,12 +829,17 @@ final class DevAndTestRunner {
         }
 
         // What is watched as the launcher starts
-        void started(Libraries libraries) throws IOException {
+        void started(Libraries current) throws IOException {
             if (projectWritten == -1) {
                 projectWritten = modifiedMillis(projectFile);
             }
             envWritten = modifiedMillis(envFile);
-            libraryFiles = libraries.written();
+            libraries = current;
+            libraryFiles = current.written();
+        }
+
+        Libraries libraries() {
+            return libraries;
         }
     }
 }

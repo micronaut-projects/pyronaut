@@ -38,8 +38,9 @@ final class TypeScriptCompiler {
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
 
     // what the compile tool reports of a source: src/app/books.ts(3,5): of the TypeScript compiler, error: of the Java
-    // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
+    // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line. A path can start
+    // with a drive of Windows.
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?:[A-Za-z]:)?[^\\s:][^:]*(?:\\(\\d+,\\d+\\)|:\\d+): )");
 
     private TypeScriptCompiler() {
     }
@@ -48,8 +49,8 @@ final class TypeScriptCompiler {
      * @param said what the compile tool wrote to its error stream, a line each
      * @return whether a compilation that failed reported errors of the sources and nothing else: an error of the
      *     TypeScript compiler starts with the file and the place, {@code src/app/books.ts(3,5): }, and one of the Java
-     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }; an
-     *     exception that ended the tool is no error of the sources
+     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }, where the
+     *     file can be an absolute path; an exception that ended the tool is no error of the sources
      */
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;

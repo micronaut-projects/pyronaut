@@ -597,14 +597,15 @@ final class NpmModuleBuilder {
      */
     static String installedPackages(Path nodeModules, List<Path> installations, List<String> packages) throws IOException {
         StringBuilder installed = new StringBuilder(String.join(",", packages)).append('\n');
+        Set<Path> listed = new HashSet<>();
         for (String name : packages) {
             Path pkgDir = nodeModules.resolve(name);
             Path description = pkgDir.resolve("package.json");
             if (Files.isRegularFile(description)) {
                 appendFileState(installed, nodeModules.relativize(description), description);
             }
-            if (Files.isSymbolicLink(pkgDir)) {
-                appendLinkedPackage(installed, pkgDir);
+            if (isLinked(pkgDir)) {
+                appendLinkedPackage(installed, pkgDir, listed);
             }
         }
         for (Path root : installations) {
@@ -625,14 +626,55 @@ final class NpmModuleBuilder {
             .append(Files.getLastModifiedTime(file).toMillis()).append('\n');
     }
 
+    // Whether a directory of a node_modules is a link that leads to one: also a junction of Windows, which npm links
+    // the packages of a workspace with there, and which is no symbolic link
+    private static boolean isLinked(Path pkgDir) throws IOException {
+        return Files.isDirectory(pkgDir) && !pkgDir.toRealPath().equals(pkgDir.getParent().toRealPath().resolve(pkgDir.getFileName()));
+    }
+
     // A package that is a link: one worked on beside the project is listed file by file, and one a package manager
-    // linked from its store, whose real path is still inside a node_modules, is not
-    private static void appendLinkedPackage(StringBuilder builder, Path pkgDir) throws IOException {
+    // linked from its store, whose real path is still inside a node_modules, is not. The packages it depends on that
+    // are worked on as well are listed with it, each once: what is bundled of it has their files too.
+    private static void appendLinkedPackage(StringBuilder builder, Path pkgDir, Set<Path> listed) throws IOException {
         Path real = pkgDir.toRealPath();
         boolean storePackage = Stream.iterate(real, Objects::nonNull, Path::getParent)
             .anyMatch(dir -> dir.getFileName() != null && NODE_MODULES.equals(dir.getFileName().toString()));
-        if (!storePackage && Files.isDirectory(real)) {
+        if (!storePackage && Files.isDirectory(real) && listed.add(real)) {
+            builder.append(real).append('\n');
             appendWorkedPackageListing(builder, real);
+            for (Path linked : linkedDependencies(real)) {
+                appendLinkedPackage(builder, linked, listed);
+            }
+        }
+    }
+
+    // Where a worked package finds packages that are links: those of its own node_modules, whether it says it depends
+    // on them or not, and where Node finds each it depends on, as in the workspace it is one of
+    private static Set<Path> linkedDependencies(Path root) throws IOException {
+        Set<Path> linked = new TreeSet<>();
+        for (Path installed : children(root.resolve(NODE_MODULES))) {
+            // the packages of a scope are in a directory of their own
+            for (Path candidate : installed.getFileName().toString().startsWith("@") ? children(installed) : List.of(installed)) {
+                if (isLinked(candidate)) {
+                    linked.add(candidate);
+                }
+            }
+        }
+        for (String name : declaredDependencies(root)) {
+            Path found = requiredFrom(root, name);
+            if (found != null) {
+                linked.add(found);
+            }
+        }
+        return linked;
+    }
+
+    private static List<Path> children(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.toList();
         }
     }
 
