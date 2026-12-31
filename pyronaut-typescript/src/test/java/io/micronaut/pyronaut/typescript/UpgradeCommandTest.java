@@ -85,6 +85,7 @@ class UpgradeCommandTest {
         assertEquals(List.of(), UpgradeCommand.upgrade(written.replace("5.3.0", "5.5.0"), "5.4.0", "5.2.4", "7.1.2").changes());
         String named = "{ \"devDependencies\": { \"typescript\": \"%s\" }, \"micronaut\": { \"core\": \"5.4.0\" } }";
         for (String own : List.of("file:../tsc", "../custom-ts", "./custom-ts", "~/custom-ts", "/work/custom-ts", "custom-ts.tgz", "custom-ts.TAR.GZ",
+            "7.1.0-custom.tgz", "7.1.0-custom.tar.gz", "7.1.0-custom.tar",
             "owner/compiler", "owner/compiler#my-build", "github:owner/compiler", "git+ssh://git@example.com/compiler.git", "npm:@acme/typescript@7.1.0", "workspace:*")) {
             UpgradeCommand.Upgrade kept = UpgradeCommand.upgrade(named.formatted(own), "5.4.0", "5.2.4", "7.1.2");
             assertEquals(List.of(), kept.changes(), own);

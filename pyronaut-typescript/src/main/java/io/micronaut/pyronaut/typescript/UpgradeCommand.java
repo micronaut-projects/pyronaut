@@ -295,10 +295,11 @@ final class UpgradeCommand {
     }
 
     // Whether npm takes what a dependency names from the registry: a range of versions, or a tag such as latest, which
-    // has none of the characters of a path, a URL or an alias and no name of an archive
+    // has none of the characters of a path, a URL or an alias. The name of an archive is that of a file before it is
+    // either, as 7.1.0-custom.tgz, which is a version by its characters.
     private static boolean ofRegistry(String specification) {
         String named = specification.trim();
-        return NpmRange.parse(named).isPresent() || TAG.matcher(named).matches() && !ARCHIVE.matcher(named).find();
+        return !ARCHIVE.matcher(named).find() && (NpmRange.parse(named).isPresent() || TAG.matcher(named).matches());
     }
 
     private static String raise(String description, String keyName, String version, String what, List<String> changes) {
