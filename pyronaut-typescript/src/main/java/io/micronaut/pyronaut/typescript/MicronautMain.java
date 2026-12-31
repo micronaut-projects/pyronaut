@@ -1144,7 +1144,7 @@ public final class MicronautMain {
             Set<String> otherResources = new TreeSet<>();
             try {
                 readLogback(entry, classpath, directory, otherLogged, otherResources);
-            } catch (IOException _) {
+            } catch (IOException | IllegalStateException _) {
                 continue;
             }
             logged.addAll(otherLogged);

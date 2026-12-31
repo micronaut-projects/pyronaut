@@ -24,10 +24,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -225,11 +228,14 @@ class NativeLogbackTest {
         for (int i = 1; i < 56; i++) {
             doubled.append("<property name=\"V").append(i).append("\" value=\"${V").append(i - 1).append("}${V").append(i - 1).append("}\"/>");
         }
-        doubled.append("<include resource=\"${V55}\"/><include resource=\"${V2}\"/></configuration>");
+        doubled.append("<include resource=\"${V2}\"/>");
+        String tooLong = doubled + "<include resource=\"${V55:-default.xml}\"/></configuration>";
+        doubled.append("</configuration>");
         String nested = "<configuration><include resource=\"" + "${A:-".repeat(180_000) + "\"/></configuration>";
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
-            assertEquals(List.of("${V55}", "0123456789".repeat(4)), List.copyOf(NativeLogback.includes(doubled.toString())));
-            assertEquals(Set.of(), NativeLogback.includes(nested));
+            assertEquals(Set.of("0123456789".repeat(4)), NativeLogback.includes(doubled.toString()));
+            assertThrows(IllegalStateException.class, () -> NativeLogback.includes(tooLong));
+            assertThrows(IllegalStateException.class, () -> NativeLogback.includes(nested));
             assertEquals(Set.of(), NativeLogback.includes("<!--".repeat(250_000)));
             assertEquals(Set.of(), NativeLogback.includes("a".repeat(1_000_000)));
             assertEquals(Set.of(), NativeLogback.includes("<a a='\" ".repeat(100_000)));
@@ -299,13 +305,66 @@ class NativeLogbackTest {
         for (int i = 0; i < 500; i++) {
             each.append("<if condition=\"c\"><then><property name=\"P").append(i % 20).append("\" value=\"v").append(i).append("\"/></then></if>");
         }
-        each.append("<include resource=\"${P1}/${P2}/${P3}/${P4}/${P5}.xml\"/></configuration>");
-        String deep = "<configuration>" + "<if condition=\"c\"><then><property name=\"P\" value=\"v\"/>".repeat(5000)
-            + "</then></if>".repeat(5000) + "<include resource=\"${P}.xml\"/></configuration>";
+        each.append("<include resource=\"${P1}.xml\"/>");
+        String tooMany = each + "<include resource=\"${P1}/${P2}/${P3}/${P4}/${P5}.xml\"/></configuration>";
+        each.append("</configuration>");
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
-            assertEquals(16, NativeLogback.includes(each.toString()).size());
-            assertEquals(Set.of("v.xml", "${P}.xml"), NativeLogback.includes(deep));
+            // the 25 it is set to, and none
+            assertEquals(26, NativeLogback.includes(each.toString()).size());
+            assertThrows(IllegalStateException.class, () -> NativeLogback.includes(tooMany));
+            assertEquals(Set.of("v.xml", "${P}.xml"), NativeLogback.includes(conditionsInOneAnother(32)));
+            assertThrows(IllegalStateException.class, () -> NativeLogback.includes(conditionsInOneAnother(5000)));
         });
+    }
+
+    private static String conditionsInOneAnother(int depth) {
+        return "<configuration>" + "<if condition=\"c\"><then><property name=\"P\" value=\"v\"/>".repeat(depth)
+            + "</then></if>".repeat(depth) + "<include resource=\"${P}.xml\"/></configuration>";
+    }
+
+    @Test
+    void anIncludeThatMayHaveNoPathLeavesThePropertiesAsTheyMayBe() {
+        Map<String, String> files = Map.of(
+            "logback.xml", """
+                <configuration>
+                    <property name="KEPT" value="com.example.Before"/>
+                    <if condition="c"><then><property name="CFG" value="custom.xml"/></then><else><property name="CFG" value=""/></else></if>
+                    <include optional="true" resource="${CFG:-}"/>
+                    <appender name="A" class="${KEPT}"><encoder class="${ENCODER:-com.example.DefaultEncoder}"/></appender>
+                </configuration>
+                """,
+            "custom.xml", "<included><property name=\"ENCODER\" value=\"com.example.CustomEncoder\"/><property name=\"KEPT\" value=\"com.example.After\"/></included>");
+        assertEquals(Set.of("com.example.Before", "com.example.After", "com.example.CustomEncoder", "com.example.DefaultEncoder"),
+            NativeLogback.<RuntimeException>read(new NativeLogback.Include(false, "logback.xml"), include -> files.get(include.path()).getBytes(StandardCharsets.UTF_8)).orElseThrow());
+    }
+
+    @Test
+    void aConfigurationThatMayNameMoreThanIsReadFailsWhereItNamesAClassOrWhatItIncludes() {
+        // a property that may be one of two for each letter
+        StringBuilder either = new StringBuilder("<configuration>");
+        for (char letter = 'A'; letter <= 'G'; letter++) {
+            either.append("<if condition=\"c\"><then><property name=\"").append(letter).append("\" value=\"1\"/></then><else><property name=\"")
+                .append(letter).append("\" value=\"2\"/></else></if>");
+        }
+        String six = "${A}${B}${C}${D}${E}${F}";
+        Set<String> paths = NativeLogback.includes(either + "<include resource=\"" + six + ".xml\"/></configuration>");
+        assertEquals(64, paths.size());
+        assertTrue(paths.contains("222222.xml"));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> NativeLogback.includes(either + "<include resource=\"" + six + "${G}.xml\"/></configuration>"));
+        assertTrue(failure.getMessage().contains(six + "${G}.xml"), failure.getMessage());
+        // by way of another property, and for a class
+        String all = "<property name=\"ALL\" value=\"" + six + "${G}\"/>";
+        assertThrows(IllegalStateException.class, () -> NativeLogback.classes(either + all + "<appender class=\"com.example.C${ALL}\"/></configuration>"));
+        // and where a property is one too many to be known
+        String properties = IntStream.range(0, 1001).mapToObj(i -> "<property name=\"P" + i + "\" value=\"v\"/>").collect(Collectors.joining());
+        assertEquals(Set.of("v.xml"), NativeLogback.includes("<configuration>" + properties + "<include resource=\"${P0}.xml\"/></configuration>"));
+        assertThrows(IllegalStateException.class, () -> NativeLogback.includes("<configuration>" + properties + "<include resource=\"${P1000:-x}.xml\"/></configuration>"));
+
+        // what names neither may have as many values as there are
+        assertEquals(Set.of("com.example.Appender"), NativeLogback.classes(either + all
+            + "<property name=\"PATTERN\" value=\"" + "%msg ".repeat(500) + "\"/><appender class=\"com.example.Appender\"><file value=\"${ALL}\"/></appender></configuration>"));
     }
 
     @Test

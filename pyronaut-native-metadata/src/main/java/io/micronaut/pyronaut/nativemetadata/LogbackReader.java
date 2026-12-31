@@ -46,7 +46,8 @@ import javax.xml.stream.XMLStreamReader;
  * the start to the end: a property is defined for what comes after it, and what is included is read where it is
  * included, with the properties there are. The second makes the appenders and what they have, with the properties as
  * the first left them. Which branch of a condition Logback takes is known as the application runs alone: both are
- * read, and a property has each of the values it may have after them.
+ * read, and a property has each of the values it may have after them. Where a class or what is included may have more
+ * names than are read, reading fails: an image without one of them would be built, and fail as it runs.
  *
  * @param <E> what fails where a configuration cannot be read
  */
@@ -67,9 +68,10 @@ final class LogbackReader<E extends Exception> {
     private static final int MAX_TEXT = 1024;
     private static final int MAX_PROPERTIES = 1000;
     private static final int MAX_CONDITIONS = 32;
-    private static final int MAX_VALUES = 16;
-    // the values of a property that is not set
-    private static final Set<String> NOT_SET = Collections.singleton(null);
+    private static final int MAX_VALUES = 64;
+    // the values of a property that is not set, and of one that is not known to be
+    private static final Values NOT_SET = new Values(Collections.singleton(null), true);
+    private static final Values NOT_KNOWN = new Values(Collections.singleton(null), false);
 
     private final Source<E> source;
     private final Set<String> classes = new TreeSet<>();
@@ -87,6 +89,7 @@ final class LogbackReader<E extends Exception> {
      * @param entry the configuration Logback starts with
      * @return the classes it and what it includes name, or null where it is not there
      * @throws E if one of them cannot be read
+     * @throws IllegalStateException if they may name more than is read
      */
     Set<String> read(Include entry) throws E {
         Properties defined = included(entry, new Properties());
@@ -119,22 +122,20 @@ final class LogbackReader<E extends Exception> {
     private Properties firstPass(byte[] configuration, Properties defined) throws E {
         Properties properties = defined;
         Deque<Condition> conditions = new ArrayDeque<>();
-        // the conditions that are deeper in one another than they are told apart
-        int deeper = 0;
         for (Element element : elements(configuration)) {
             if (!CONDITIONS.contains(element.name())) {
                 properties = read(element, properties);
             } else if (element.name().equals(IF)) {
-                if (!element.end() && (deeper > 0 || conditions.size() == MAX_CONDITIONS)) {
-                    deeper++;
-                } else if (!element.end()) {
+                if (!element.end()) {
+                    if (conditions.size() == MAX_CONDITIONS) {
+                        throw new IllegalStateException("A configuration of Logback has more than " + MAX_CONDITIONS
+                            + " conditions in one another, which are not read for a native executable");
+                    }
                     conditions.push(new Condition(properties));
-                } else if (deeper > 0) {
-                    deeper--;
                 } else if (!conditions.isEmpty()) {
                     properties = conditions.pop().after(properties);
                 }
-            } else if (deeper == 0 && !conditions.isEmpty()) {
+            } else if (!conditions.isEmpty()) {
                 properties = element.end() ? conditions.peek().branchRead(element.name(), properties) : conditions.peek().before();
             }
         }
@@ -163,18 +164,25 @@ final class LogbackReader<E extends Exception> {
 
     private Properties include(boolean file, String path, Properties defined) throws E {
         Set<Include> includes = new LinkedHashSet<>();
-        for (String named : substituted(path, defined)) {
+        // where the path may be none, what follows may be read with the properties as they are
+        boolean none = false;
+        for (String named : each(path, defined)) {
             String normalized = named.isBlank() ? null : file ? NativeLogback.normalizeProjectRelativeIncludeFile(named) : NativeLogback.normalizeRelativeResource(named);
-            if (normalized != null) {
+            if (normalized == null) {
+                none = true;
+            } else {
                 includes.add(new Include(file, normalized));
             }
         }
         Properties after = null;
         for (Include include : includes) {
-            Properties read = included(include, includes.size() == 1 ? defined : defined.copy());
+            Properties read = included(include, includes.size() == 1 && !none ? defined : defined.copy());
             after = after == null ? read : after.or(read);
         }
-        return after == null ? defined : after;
+        if (after == null) {
+            return defined;
+        }
+        return none ? after.or(defined) : after;
     }
 
     // A class is made in either pass, by what it is of: it is named with the properties there are as it is read, and
@@ -189,7 +197,7 @@ final class LogbackReader<E extends Exception> {
     }
 
     private void collectClasses(String name, Properties defined) {
-        for (String named : substituted(name, defined)) {
+        for (String named : each(name, defined)) {
             if (FQCN.matcher(named.strip()).matches()) {
                 classes.add(named.strip());
             }
@@ -269,18 +277,36 @@ final class LogbackReader<E extends Exception> {
         return factory;
     }
 
+    // The names of a class, or of what is included, that a text stands for: all of them, or it fails
+    private static Set<String> each(String text, Properties defined) {
+        Values names = substituted(text, defined);
+        if (!names.all()) {
+            throw new IllegalStateException("A configuration of Logback names a class or what it includes as "
+                + (text.length() > 100 ? text.substring(0, 100) + "..." : text) + ", which its properties and conditions give more than "
+                + MAX_VALUES + " values, or more than " + MAX_TEXT + " characters: a native executable is told of each, so use fewer of them there");
+        }
+        return names.texts();
+    }
+
     // A text with each of the values its variables may have, as far as there are not too many
-    private static Set<String> substituted(String text, Properties defined) {
+    private static Values substituted(String text, Properties defined) {
+        if (text == null) {
+            return new Values(Set.of(), true);
+        }
         Set<String> texts = new LinkedHashSet<>();
         Choices choices = new Choices(defined::values);
-        int read = 0;
-        do {
+        boolean all = true;
+        boolean more = true;
+        for (int read = 0; more && read < MAX_VALUES; read++) {
             String substituted = substituted(text, choices::value);
-            if (substituted != null) {
+            if (substituted == null) {
+                all = false;
+            } else {
                 texts.add(substituted);
             }
-        } while (++read < MAX_VALUES && choices.next());
-        return texts;
+            more = choices.next();
+        }
+        return new Values(texts, all && !more && choices.all);
     }
 
     /**
@@ -337,35 +363,45 @@ final class LogbackReader<E extends Exception> {
         }
     }
 
-    // The properties that are defined, each with the values it may have: a null among them is that it may not be set
+    // The values a text or a property may have, and whether they are all of them: a null among them is that the
+    // property may not be set
+    private record Values(Set<String> texts, boolean all) {
+    }
+
+    // The properties that are defined, each with the values it may have
     private static final class Properties {
-        private final Map<String, Set<String>> defined;
+        private final Map<String, Values> defined;
+        // whether there are more than those
+        private boolean more;
 
         Properties() {
-            this(new HashMap<>());
+            this(new HashMap<>(), false);
         }
 
-        private Properties(Map<String, Set<String>> defined) {
+        private Properties(Map<String, Values> defined, boolean more) {
             this.defined = defined;
+            this.more = more;
         }
 
-        Set<String> values(String name) {
-            return defined.getOrDefault(name, NOT_SET);
+        Values values(String name) {
+            return defined.getOrDefault(name, more ? NOT_KNOWN : NOT_SET);
         }
 
-        void define(String name, Set<String> values) {
-            if (values.isEmpty()) {
-                defined.remove(name);
-            } else if (defined.size() < MAX_PROPERTIES || defined.containsKey(name)) {
+        void define(String name, Values values) {
+            if (defined.size() >= MAX_PROPERTIES && !defined.containsKey(name)) {
+                more = true;
+            } else if (values.texts().isEmpty()) {
+                defined.put(name, NOT_KNOWN);
+            } else {
                 Set<String> stripped = new LinkedHashSet<>();
-                values.forEach(value -> stripped.add(value.strip()));
-                defined.put(name, stripped);
+                values.texts().forEach(value -> stripped.add(value.strip()));
+                defined.put(name, new Values(stripped, values.all()));
             }
         }
 
         // a set of values is never changed: what defines a property gives it another
         Properties copy() {
-            return new Properties(new HashMap<>(defined));
+            return new Properties(new HashMap<>(defined), more);
         }
 
         // these properties or the others
@@ -375,18 +411,25 @@ final class LogbackReader<E extends Exception> {
             }
             Set<String> names = new HashSet<>(defined.keySet());
             names.addAll(others.defined.keySet());
-            Map<String, Set<String>> either = new HashMap<>();
+            Map<String, Values> either = new HashMap<>();
             for (String name : names) {
-                Set<String> values = values(name);
-                Set<String> other = others.values(name);
+                Values values = values(name);
+                Values other = others.values(name);
                 if (!values.equals(other)) {
-                    Set<String> both = new LinkedHashSet<>(values);
-                    other.stream().filter(value -> !both.contains(value)).limit(Math.max(0, MAX_VALUES - both.size())).forEach(both::add);
-                    values = both;
+                    Set<String> both = new LinkedHashSet<>(values.texts());
+                    boolean all = values.all() && other.all();
+                    for (String value : other.texts()) {
+                        if (both.size() < MAX_VALUES) {
+                            both.add(value);
+                        } else {
+                            all &= both.contains(value);
+                        }
+                    }
+                    values = new Values(both, all);
                 }
                 either.put(name, values);
             }
-            return new Properties(either);
+            return new Properties(either, more || others.more);
         }
     }
 
@@ -423,10 +466,12 @@ final class LogbackReader<E extends Exception> {
     // The values the variables of a text have, one after another where one may have more: a variable has one value in
     // all of the text
     private static final class Choices {
-        private final Function<String, Set<String>> values;
+        private final Function<String, Values> values;
         private final List<Choice> made = new ArrayList<>();
+        // whether each variable has all of its values
+        private boolean all = true;
 
-        Choices(Function<String, Set<String>> values) {
+        Choices(Function<String, Values> values) {
             this.values = values;
         }
 
@@ -436,7 +481,9 @@ final class LogbackReader<E extends Exception> {
                     return choice.values.get(choice.index);
                 }
             }
-            Set<String> possible = values.apply(name);
+            Values known = values.apply(name);
+            all &= known.all();
+            Set<String> possible = known.texts();
             if (possible.size() > 1) {
                 made.add(new Choice(name, new ArrayList<>(possible)));
             }
