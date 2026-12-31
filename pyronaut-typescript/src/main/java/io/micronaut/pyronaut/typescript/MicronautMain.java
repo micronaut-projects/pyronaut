@@ -2846,11 +2846,16 @@ public final class MicronautMain {
             if (named < 0) {
                 return Packaging.INSPECT_PORT;
             }
+            int port;
             try {
-                return Integer.parseInt(argument.substring(named + 1));
+                port = Integer.parseInt(argument.substring(named + 1));
             } catch (NumberFormatException _) {
                 throw new IllegalArgumentException(argument.substring(0, named) + " takes a port: " + argument);
             }
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException(argument.substring(0, named) + " port must be between 1 and 65535: " + port);
+            }
+            return port;
         }
 
         // Throws IllegalArgumentException where the options do not go together
