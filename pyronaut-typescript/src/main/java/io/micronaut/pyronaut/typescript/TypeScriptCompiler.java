@@ -38,9 +38,9 @@ final class TypeScriptCompiler {
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
 
     // what the compile tool reports of a source: src/app/books.ts(3,5): of the TypeScript compiler, error: of the Java
-    // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line. A path can have a
-    // colon, as that of a drive of Windows, and none with a space after it, as the "Note: " another message starts with.
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |[^\\s:](?:[^:]|:(?! ))*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
+    // compiler or a processor, and app/books.ts:3: of a processor that names the source and its line. A path can have
+    // any character, a colon and a space among them. A note or a warning can name a place too.
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?!(?:Note|warning): )\\S.*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
 
     private TypeScriptCompiler() {
     }
