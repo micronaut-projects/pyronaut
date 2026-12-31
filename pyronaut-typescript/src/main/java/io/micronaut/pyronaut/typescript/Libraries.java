@@ -18,6 +18,7 @@ package io.micronaut.pyronaut.typescript;
 import io.micronaut.pyronaut.config.model.ProjectModel;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -77,7 +78,9 @@ final class Libraries {
      */
     Libraries again(Project project) throws IOException {
         Map<String, Set<Path>> known = new LinkedHashMap<>();
-        libraries.forEach(library -> known.computeIfAbsent(library.name(), name -> new LinkedHashSet<>()).add(library.installed()));
+        for (Library library : libraries) {
+            library.places().forEach(place -> known.computeIfAbsent(place.name(), name -> new LinkedHashSet<>()).add(place.installed()));
+        }
         return read(project, known);
     }
 
@@ -97,7 +100,9 @@ final class Libraries {
                 continue;
             }
             Path real = installed.toRealPath();
+            Place place = new Place(name, project, installed, real);
             if (found.containsKey(real)) {
+                found.get(real).places().add(place);
                 continue;
             }
             if (within.contains(real)) {
@@ -111,7 +116,7 @@ final class Libraries {
             Set<Path> inner = new LinkedHashSet<>(within);
             inner.add(real);
             find(library, found, inner, known);
-            found.put(real, new Library(name, library, installed, project, worked, jar));
+            found.put(real, new Library(name, library, new ArrayList<>(List.of(place)), worked, jar));
         }
     }
 
@@ -181,7 +186,13 @@ final class Libraries {
     // places given are those a library of the name was found at: one of them that is there without a description, as
     // while it is written, fails, and is not passed by for another copy of the package further up.
     private static Path resolvePackage(Project project, String name, Set<Path> known) throws IOException {
-        Path directRoot = project.nodeModules().toAbsolutePath().normalize();
+        Path directRoot;
+        try {
+            directRoot = project.nodeModules().toAbsolutePath().normalize();
+        } catch (UncheckedIOException e) {
+            // the packages of a workspace are joined in one directory, which fails while npm changes them
+            throw new IOException(e.getMessage(), e);
+        }
         Path direct = directRoot.resolve(name).normalize();
         if (direct.startsWith(directRoot) && Files.isRegularFile(direct.resolve(Project.FILE_NAME))) {
             return direct;
@@ -364,7 +375,9 @@ final class Libraries {
     String written() throws IOException {
         StringBuilder text = new StringBuilder();
         for (Library library : libraries) {
-            text.append(library.name()).append(" -> ").append(leadsTo(library)).append('\n');
+            for (Place place : library.places()) {
+                text.append(place.dependant().directory()).append(": ").append(place.name()).append(" -> ").append(leadsTo(place)).append('\n');
+            }
             if (!library.worked()) {
                 continue;
             }
@@ -378,14 +391,14 @@ final class Libraries {
         return text.toString();
     }
 
-    // Where the package of a library is now: npm may install it nearer to what depends on it, or link it elsewhere
-    private static String leadsTo(Library library) {
+    // Where a package of a library is now: npm may install it nearer to what depends on it, or link it elsewhere. Where
+    // that cannot be told, as while npm installs, it is where it was: it is looked for again at the next look.
+    private static String leadsTo(Place place) {
         try {
-            Path installed = resolvePackage(library.dependant(), library.name(), Set.of(library.installed()));
+            Path installed = resolvePackage(place.dependant(), place.name(), Set.of(place.installed()));
             return installed == null ? "nowhere" : installed.toRealPath().toString();
         } catch (IOException _) {
-            // the library is moved, and its package not linked again yet
-            return "nowhere";
+            return place.real().toString();
         }
     }
 
@@ -394,11 +407,21 @@ final class Libraries {
      *
      * @param name      the name the project depends on it by
      * @param project   the library, as a project
-     * @param installed the directory of its package in a node_modules, which is a link where it is worked on
-     * @param dependant the project that depends on it, which it was found from
+     * @param places    where it was found, once for each project that depends on it
      * @param worked    whether it is a project beside the one that depends on it, which is compiled with it
      * @param jar       the jar it was published with, where it is not worked on
      */
-    record Library(String name, Project project, Path installed, Project dependant, boolean worked, Path jar) {
+    record Library(String name, Project project, List<Place> places, boolean worked, Path jar) {
+    }
+
+    /**
+     * Where a library was found for a project that depends on it.
+     *
+     * @param name      the name the project depends on it by
+     * @param dependant the project
+     * @param installed the directory of its package in a node_modules, which is a link where it is worked on
+     * @param real      the directory that is
+     */
+    record Place(String name, Project dependant, Path installed, Path real) {
     }
 }

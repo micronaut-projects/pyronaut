@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -189,7 +190,7 @@ class LibrariesTest {
         Files.writeString(shared.resolve("src/audit.ts"), "export const one = 1;\n");
         assertFalse(before.equals(libraries.written()));
         // of one that was installed, where it is alone
-        assertTrue(libraries.written().contains("published -> " + published));
+        assertTrue(libraries.written().contains(service + ": published -> " + published));
         assertTrue(libraries.written().contains(shared.resolve("package.json").toString()));
         assertFalse(libraries.written().contains(published.resolve("package.json").toString()));
 
@@ -332,6 +333,57 @@ class LibrariesTest {
         link(service.resolve("node_modules"), "shared", shared);
         assertNotEquals(before, above.written());
         assertEquals(shared.toRealPath(), above.again(project).all().get(0).project().directory());
+    }
+
+    @Test
+    void aLibraryIsLookedForFromEachProjectThatDependsOnIt() throws IOException {
+        Path shared = project(directory.resolve("shared"), "shared", "library", "", "");
+        Path one = project(directory.resolve("one"), "one", "library", "\"shared\": \"*\"", "");
+        Path two = project(directory.resolve("two"), "two", "library", "\"shared\": \"*\"", "");
+        Path service = project(directory.resolve("orders"), "orders", null, "\"one\": \"*\", \"two\": \"*\"", "");
+        link(directory.resolve("node_modules"), "shared", shared);
+        link(service.resolve("node_modules"), "one", one);
+        link(service.resolve("node_modules"), "two", two);
+        Project project = Project.load(service);
+        Libraries libraries = Libraries.of(project);
+        // it is compiled once
+        assertEquals(List.of("shared", "one", "two"), libraries.all().stream().map(Libraries.Library::name).toList());
+
+        // npm installs another copy for the second of them, and changes no package.json
+        String before = libraries.written();
+        assertEquals(before, libraries.written());
+        Path nearer = project(directory.resolve("nearer"), "shared", "library", "", "");
+        link(two.resolve("node_modules"), "shared", nearer);
+        assertNotEquals(before, libraries.written());
+        assertEquals(List.of(shared.toRealPath(), one.toRealPath(), nearer.toRealPath(), two.toRealPath()),
+            libraries.again(project).all().stream().map(library -> library.project().directory()).toList());
+    }
+
+    @Test
+    void theLibrariesStayWhatTheyAreWhileNpmChangesThePackagesOfAWorkspace() throws IOException {
+        Path root = Files.createDirectories(directory.resolve("workspace")).toRealPath();
+        Files.writeString(root.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\", \"services/*\"] }");
+        Path shared = project(root.resolve("packages/shared"), "@acme/shared", "library", "", "");
+        Path service = project(root.resolve("services/orders"), "orders", null, "\"@acme/shared\": \"*\"", "");
+        link(root.resolve("node_modules"), "@acme/shared", shared);
+        Files.createDirectories(service.resolve("node_modules/zod"));
+        Project project = Project.load(service);
+        Libraries libraries = Libraries.of(project);
+        String before = libraries.written();
+        Path joined = project.nodeModules();
+        assertEquals(service.resolve(".micronaut/node_modules"), joined);
+
+        // the packages cannot be joined for a moment, here since a file is in the place of the directory
+        Path aside = directory.resolve("aside");
+        Files.move(joined, aside);
+        Files.writeString(joined, "");
+        assertThrows(UncheckedIOException.class, project::nodeModules);
+        assertEquals(before, libraries.written());
+        assertThrows(IOException.class, () -> libraries.again(project));
+
+        Files.delete(joined);
+        assertEquals(before, libraries.written());
+        assertEquals(List.of("@acme/shared"), libraries.again(project).all().stream().map(Libraries.Library::name).toList());
     }
 
     @Test
