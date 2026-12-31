@@ -311,7 +311,7 @@ final class LogbackReader<E extends Exception> {
 
     /**
      * Replaces the variables of a text, as Logback does: by the property of the name, or else by the default the
-     * variable has. What a variable is set to as the application runs is not known here. One with neither stays as it
+     * variable has, whose own variables are looked for only then. What a variable is set to as the application runs is not known here. One with neither stays as it
      * is written, and a value is not looked into again: its own variables were replaced as it was defined.
      *
      * @param text   a text, or null
@@ -324,27 +324,33 @@ final class LogbackReader<E extends Exception> {
             return null;
         }
         StringBuilder written = new StringBuilder(text.length());
-        // where each variable starts that has not ended yet
+        // where each variable starts that has not ended yet, or -1 for one whose default is written in its place
         Deque<Integer> starts = new ArrayDeque<>();
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (c == '$' && i + 1 < text.length() && text.charAt(i + 1) == '{') {
+            if (text.startsWith("${", i)) {
                 starts.push(written.length());
                 written.append("${");
                 i++;
             } else if (c == '}' && !starts.isEmpty()) {
                 int start = starts.pop();
-                String variable = written.substring(start + 2);
-                int separator = variable.indexOf(":-");
-                String value = values.apply(separator < 0 ? variable : variable.substring(0, separator));
-                if (value == null && separator >= 0) {
-                    value = variable.substring(separator + 2);
-                }
-                if (value == null) {
-                    written.append(c);
-                } else {
+                String value = start < 0 ? null : values.apply(written.substring(start + 2));
+                if (value != null) {
                     written.setLength(start);
                     written.append(value);
+                } else if (start >= 0) {
+                    written.append(c);
+                }
+            } else if (text.startsWith(":-", i) && !starts.isEmpty() && starts.peek() >= 0 && end(text, i) >= 0) {
+                int start = starts.pop();
+                String value = values.apply(written.substring(start + 2));
+                written.setLength(start);
+                if (value == null) {
+                    starts.push(-1);
+                    i++;
+                } else {
+                    written.append(value);
+                    i = end(text, i);
                 }
             } else {
                 written.append(c);
@@ -354,6 +360,19 @@ final class LogbackReader<E extends Exception> {
             }
         }
         return written.toString();
+    }
+
+    // Where the variable ends that the place in the text is in, or -1 where it does not
+    private static int end(String text, int place) {
+        int within = 0;
+        for (int i = place; i < text.length(); i++) {
+            if (text.startsWith("${", i)) {
+                within++;
+            } else if (text.charAt(i) == '}' && within-- == 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // An element of a configuration, or its end, with those of its attributes that are looked at
