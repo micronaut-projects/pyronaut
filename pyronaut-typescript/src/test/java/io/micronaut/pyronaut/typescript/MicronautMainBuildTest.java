@@ -388,8 +388,8 @@ class MicronautMainBuildTest {
         Path other = Files.createDirectories(project.resolve("integration")).resolve("tsconfig.json");
         Files.writeString(other, expected);
         Files.move(project.resolve("src"), project.resolve("app"));
-        Files.writeString(project.resolve("package.json"), description.replace(""typescript": "src", "typescriptTest": "test"",
-            ""typescript": "app", "typescriptTest": "integration""));
+        Files.writeString(project.resolve("package.json"), description.replace("\"typescript\": \"src\", \"typescriptTest\": \"test\"",
+            "\"typescript\": \"app\", \"typescriptTest\": \"integration\""));
         stamp(List.of("build", "runtime", "development-runtime", "test"));
         assertEquals(0, command("sync"), this::err);
         assertEquals(expected, Files.readString(other));
