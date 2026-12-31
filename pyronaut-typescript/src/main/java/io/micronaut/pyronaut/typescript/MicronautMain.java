@@ -552,8 +552,12 @@ public final class MicronautMain {
         // themselves, where the compilation of the tests has their declarations as they were when it ran.
         Path tests = project.tests().resolve("tsconfig.json");
         Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
-        if (Files.isDirectory(project.tests()) && !Files.exists(tests) && Files.isRegularFile(testing)) {
-            Files.writeString(tests, testConfiguration(project.tests(), project.sources(), testing));
+        if (Files.isDirectory(project.tests()) && Files.isRegularFile(testing)) {
+            String configuration = testConfiguration(project.tests(), project.sources(), testing);
+            // one that was written for the sources where they were before is written again
+            if (!Files.exists(tests) || writtenForOtherSources(tests, configuration, testing)) {
+                Files.writeString(tests, configuration);
+            }
         }
         // and the schema of the "micronaut" field, for an editor that is pointed at it
         Path schema = project.state().resolve("schemas").resolve("package.schema.json");
@@ -571,11 +575,36 @@ public final class MicronautMain {
      * @return the tsconfig.json of the directory of the tests
      */
     static String testConfiguration(Path tests, Path sources, Path generated) {
+        return testConfiguration(tests, relative(tests, sources), generated);
+    }
+
+    // As above, with the directory of the sources as the configuration names it
+    private static String testConfiguration(Path tests, String application, Path generated) {
         String extended = relative(tests, generated);
-        String application = relative(tests, sources);
         String declarations = relative(tests, generated.resolveSibling(".micronaut").resolve("types"));
         return "{\n  \"extends\": " + jsonString(extended) + ",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", " + jsonString(application)
             + "]\n  },\n  \"include\": [\".\", " + jsonString(application) + ", " + jsonString(declarations) + "]\n}\n";
+    }
+
+    // Whether the tsconfig.json of the tests is as this command writes it, but for the directory of the sources it
+    // names. One that says anything else is the project's own, as is one with a comment, and is left alone.
+    private static boolean writtenForOtherSources(Path file, String configuration, Path generated) throws IOException {
+        if (!Files.isRegularFile(file)) {
+            return false;
+        }
+        String written = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        if (written.equals(configuration)) {
+            return false;
+        }
+        Object read;
+        try {
+            read = Json.parse(written);
+        } catch (IllegalArgumentException _) {
+            return false;
+        }
+        return read instanceof Map<?, ?> described && described.get("compilerOptions") instanceof Map<?, ?> compiler
+            && compiler.get("rootDirs") instanceof List<?> roots && roots.size() == 2 && roots.get(1) instanceof String sources
+            && written.equals(testConfiguration(file.getParent(), sources, generated));
     }
 
     // A path as a string of JSON: a directory may be named with a quote, a backslash or a control character
