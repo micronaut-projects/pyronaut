@@ -170,7 +170,9 @@ val hostOs = providers.systemProperty("os.name").map { name ->
     when {
         lower.contains("mac") -> "darwin"
         lower.contains("windows") -> "win32"
-        else -> "linux"
+        lower.contains("linux") -> "linux"
+        // no package is made for another system, which is refused by its name
+        else -> lower
     }
 }
 val hostArch = providers.systemProperty("os.arch").map { arch ->
