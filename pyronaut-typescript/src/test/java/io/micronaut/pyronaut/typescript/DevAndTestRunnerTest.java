@@ -17,6 +17,7 @@ package io.micronaut.pyronaut.typescript;
 
 import io.micronaut.pyronaut.typescript.DevAndTestRunner.Ended;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -62,7 +63,7 @@ class DevAndTestRunnerTest {
         Files.writeString(directory.resolve("resources/application.json"), "{}\n");
         project = Project.load(directory);
         Libraries libraries = Libraries.of(project);
-        watching = new DevAndTestRunner.Watching(project, libraries, CliOptions.parse(new String[]{"dev"}), new JvmCommand(true, false));
+        watching = new DevAndTestRunner.Watching(project, CliOptions.parse(new String[]{"dev"}), new JvmCommand(true, false));
         DevAndTestRunner.Configured configured = DevAndTestRunner.configured(project);
         watched = new DevAndTestRunner.Watched(directory.resolve(Project.FILE_NAME), directory.resolve(".env"), configured.written(), configured.processorOptions());
         watched.started(libraries);
@@ -129,6 +130,39 @@ class DevAndTestRunnerTest {
         touch(configuration, "{ \"micronaut\": { \"security\": { \"enabled\": true } } }", 30);
         assertEquals(Ended.RECOMPILE, DevAndTestRunner.watchOnce(watching, watched, null));
         assertTrue(err().contains("compiling them again and starting again"), this::err);
+    }
+
+    @Test
+    void aLibraryThatChangesUnderTheLauncherIsReadAgain() throws IOException, InterruptedException {
+        // a package that npm linked, which is a project that is worked on
+        Path shared = Files.createDirectories(directory.resolve("packages/shared")).toRealPath();
+        String description = "{ \"name\": \"shared\", \"version\": \"1.0.0\", \"micronaut\": { \"packaging\": { \"format\": \"library\" }, \"dependencies\": { \"runtime\": [%s] } } }";
+        Files.writeString(shared.resolve(Project.FILE_NAME), description.formatted(""));
+        Files.writeString(directory.resolve(Project.FILE_NAME), DESCRIPTION.replace("\"zod\": \"^4.1.0\"", "\"shared\": \"*\""));
+        try {
+            Files.createSymbolicLink(Files.createDirectories(directory.resolve("node_modules")).resolve("shared"), shared);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+        project = Project.load(directory);
+        watching = new DevAndTestRunner.Watching(project, watching.options(), watching.jvm());
+        watched.started(Libraries.of(project));
+        assertEquals(List.of(), runtimeOfLibrary());
+
+        // the library is compiled against what it depends on now, not what it did as the launcher started
+        touch(shared.resolve(Project.FILE_NAME), description.formatted("\"io.micronaut.validation:micronaut-validation\""), 10);
+        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertEquals(List.of("io.micronaut.validation:micronaut-validation"), runtimeOfLibrary());
+
+        // in the middle of an edit: the application runs on, and the libraries stay as they were read
+        touch(shared.resolve(Project.FILE_NAME), "{ \"name\": \"shared\", \"micronaut\": ", 20);
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertTrue(err().contains("[micronaut] A library of the project changed and cannot be read, so the application runs on as it was"), this::err);
+        assertEquals(List.of("io.micronaut.validation:micronaut-validation"), runtimeOfLibrary());
+    }
+
+    private List<String> runtimeOfLibrary() {
+        return watched.libraries().all().get(0).project().model().settings().dependencies().runtime();
     }
 
     @Test

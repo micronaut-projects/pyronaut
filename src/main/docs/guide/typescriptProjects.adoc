@@ -16,10 +16,13 @@ a route, and no tests. Without more it uses the starter the command carries, whi
 feature `typescript-minimal`; `--list-features` lists it.
 
 `MICRONAUT_LAUNCH` names the Micronaut Launch CLI (`mn`) to create the project with instead, and then every feature of
-Launch is there: `--features data-jdbc,postgres`, and `--list-features` lists them. The project is written for the
-Micronaut Core and platform of the command that created it. A command built against a snapshot of Core names the
-repositories it resolves the snapshot from: `mavenLocal`, where a checkout of Core publishes it, and the snapshots of
-Maven Central.
+Launch is there: `--features data-jdbc,postgres`, and `--list-features` lists them.
+
+The project is written for the Micronaut Core, the platform and the TypeScript compiler of the command that created
+it. Where Launch names a newer Core or a newer platform, the project keeps the newer one, and with a newer Core also
+the compiler Launch names, which is the one that Core works with. Where the Core of the project is a snapshot, and
+Launch names no repositories, the project names those the snapshot is resolved from: `mavenLocal`, where a checkout of
+Core publishes it, and the snapshots of Maven Central.
 
 == Environment variables in .env
 
@@ -143,7 +146,7 @@ names another directory for that client, which is `generated` in the front end o
   "name": "shop",
   "version": "0.1.0",
   "devDependencies": {
-    "typescript": "7.1.0-beta",
+    "typescript": "7.1.2",
     "esbuild": "0.28.2",
     "vitest": "^5.1.0"
   },

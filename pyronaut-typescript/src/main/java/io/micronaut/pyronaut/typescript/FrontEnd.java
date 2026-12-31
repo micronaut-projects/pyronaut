@@ -176,7 +176,10 @@ final class FrontEnd {
                 Path relative = staged.relativize(file);
                 Path target = normalizedRoot.resolve(directory == null ? relative : directory.resolve(relative)).normalize();
                 Files.createDirectories(target.getParent());
-                Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+                // a file that is as it was stays, with the time it was written: what is packaged goes by that
+                if (!Files.isRegularFile(target) || Files.mismatch(file, target) != -1) {
+                    Files.move(file, target, StandardCopyOption.REPLACE_EXISTING);
+                }
                 written.add(normalizedRoot.relativize(target).toString().replace('\\', '/'));
             }
         }

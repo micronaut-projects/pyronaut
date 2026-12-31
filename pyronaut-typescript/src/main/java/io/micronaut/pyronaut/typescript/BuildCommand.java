@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -429,7 +430,7 @@ final class BuildCommand {
         }));
         more.addAll(metadata.configuration(List.of(imageResources(project, classpath, libraryJars(libraries)))));
         jvm.timed("reachability metadata of " + metadata.modules().size() + " libraries selected", started);
-        more.addAll(CliOptions.splitShellArgs(System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS")));
+        more.addAll(namedImageOptions(project, System.getenv("MICRONAUT_NATIVE_IMAGE_OPTIONS")));
         Path argsFile = project.state().resolve("native-image.args");
         int status;
         try {
@@ -543,7 +544,7 @@ final class BuildCommand {
             if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
                 throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
             }
-            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, include.path());
+            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, directory, include.path());
             if (configuration.isPresent()) {
                 found |= include == entry;
                 if (!include.file()) {
@@ -557,21 +558,45 @@ final class BuildCommand {
         return found;
     }
 
+    /**
+     * @param project     the project
+     * @param environment the options the environment names, or null
+     * @return the options of {@code native-image} the developer names: those of the project, each an argument as it is
+     *     written there, and then those of the environment, which are for one build and have the last word
+     */
+    static List<String> namedImageOptions(Project project, String environment) {
+        List<String> named = new ArrayList<>(project.model().settings().build().nativeImageArgs());
+        named.addAll(CliOptions.splitShellArgs(environment));
+        return named;
+    }
+
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that
     // no link of the project leads out of it
     private static Optional<byte[]> includedFile(Path directory, String path) throws IOException {
         Path root = directory.toRealPath();
-        Path file = root.resolve(path).normalize();
-        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
+        Optional<Path> file = fileBelow(root, path);
+        if (file.isEmpty() || !file.get().toRealPath().startsWith(root)) {
             return Optional.empty();
         }
-        Path real = file.toRealPath();
-        if (!real.startsWith(root)) {
-            return Optional.empty();
-        }
-        try (InputStream in = Files.newInputStream(real)) {
+        try (InputStream in = Files.newInputStream(file.get())) {
             return Optional.of(configuration(in, path));
         }
+    }
+
+    /**
+     * @param root a directory
+     * @param name a name a configuration of Logback has for a file or a resource, as it is written there
+     * @return the file of that name in the directory or below it, or empty where there is none, as where no file of
+     *     the system can have such a name: one with a variable that has a default has a colon, which Windows refuses
+     */
+    static Optional<Path> fileBelow(Path root, String name) {
+        Path file;
+        try {
+            file = root.resolve(name).normalize();
+        } catch (InvalidPathException _) {
+            return Optional.empty();
+        }
+        return file.startsWith(root) && Files.isRegularFile(file) ? Optional.of(file) : Optional.empty();
     }
 
     // A configuration of Logback, which is a small file: one larger than a configuration can be is refused rather
@@ -585,11 +610,11 @@ final class BuildCommand {
     }
 
     // A resource of the class path, the first of its name winning as it does at run time: of a directory, or of a jar
-    private static Optional<byte[]> resource(List<Path> classpath, String name) throws IOException {
+    private static Optional<byte[]> resource(List<Path> classpath, Path project, String name) throws IOException {
         for (Path entry : classpath) {
             Optional<byte[]> found = Optional.empty();
             if (Files.isDirectory(entry)) {
-                found = directoryResource(entry, name);
+                found = directoryResource(entry, project, name);
             } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
                 found = jarResource(entry, name);
             }
@@ -602,14 +627,18 @@ final class BuildCommand {
 
     // The resource of a directory of the class path, as its class loader finds it: the file of the name in the
     // directory itself, with what ./ and ../ say of it, so that ./logging/appenders.xml is logging/appenders.xml; not
-    // a file of a directory below it that is another entry of the class path, nor one out of it
-    private static Optional<byte[]> directoryResource(Path directory, String name) throws IOException {
-        Path root = directory.toAbsolutePath().normalize();
-        Path file = root.resolve(name).normalize();
-        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
+    // a file of a directory below it that is another entry of the class path, nor one out of it. A link leads to a file of the
+    // directory or of the project, as one to a file that is included does.
+    private static Optional<byte[]> directoryResource(Path directory, Path project, String name) throws IOException {
+        Optional<Path> file = fileBelow(directory.toAbsolutePath().normalize(), name);
+        if (file.isEmpty()) {
             return Optional.empty();
         }
-        try (InputStream in = Files.newInputStream(file)) {
+        Path real = file.get().toRealPath();
+        if (!real.startsWith(directory.toRealPath()) && !real.startsWith(project.toRealPath())) {
+            return Optional.empty();
+        }
+        try (InputStream in = Files.newInputStream(real)) {
             return Optional.of(configuration(in, name));
         }
     }

@@ -64,6 +64,30 @@ class UpgradeCommandTest {
     }
 
     @Test
+    void theCompilerIsPinnedToTheReleaseTheCoreWorksWith() {
+        String written = """
+            {
+              "devDependencies": { "typescript": "7.1.0-beta", "vitest": "^5.0.0" },
+              "optionalDependencies": { "@typescript/typescript-linux-x64": "7.1.0-beta" },
+              "config": { "typescript": "7.1.0-beta" },
+              "micronaut": { "core": "5.3.0", "platform": "5.2.4" }
+            }
+            """;
+        UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(written, "5.4.0", "5.2.4", "7.1.2");
+        assertEquals(List.of("Micronaut Core: 5.3.0 to 5.4.0", "The TypeScript compiler: 7.1.0-beta to 7.1.2"), upgrade.changes());
+        assertEquals(written.replace("5.3.0", "5.4.0")
+            .replace("\"devDependencies\": { \"typescript\": \"7.1.0-beta\"", "\"devDependencies\": { \"typescript\": \"7.1.2\"")
+            .replace("linux-x64\": \"7.1.0-beta\"", "linux-x64\": \"7.1.2\""), upgrade.description());
+        // a project whose Core was raised before, with the compiler left as it was
+        assertEquals(List.of("The TypeScript compiler: 7.1.0-beta to 7.1.2"),
+            UpgradeCommand.upgrade(written.replace("5.3.0", "5.4.0"), "5.4.0", "5.2.4", "7.1.2").changes());
+        // a newer Core keeps the compiler it works with, and what names no version is the project's
+        assertEquals(List.of(), UpgradeCommand.upgrade(written.replace("5.3.0", "5.5.0"), "5.4.0", "5.2.4", "7.1.2").changes());
+        assertEquals(List.of(), UpgradeCommand.upgrade("{ \"devDependencies\": { \"typescript\": \"file:../tsc\" }, \"micronaut\": { \"core\": \"5.4.0\" } }",
+            "5.4.0", "5.2.4", "7.1.2").changes());
+    }
+
+    @Test
     void aVersionIsNeverLowered() {
         String newer = "{ \"micronaut\": { \"core\": \"5.4.0-SNAPSHOT\", \"platform\": \"5.2.4\" } }";
         UpgradeCommand.Upgrade upgrade = UpgradeCommand.upgrade(newer, "5.3.0", "5.2.4");

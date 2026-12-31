@@ -31,6 +31,7 @@ import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -274,6 +275,29 @@ class FrontEndTest {
         Path web = directory.resolve("web");
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit"), FrontEnd.check(tsc, web, false));
         assertEquals(List.of(tsc.toString(), "-p", web.toString(), "--noEmit", "--watch", "--preserveWatchOutput"), FrontEnd.check(tsc, web, true));
+    }
+
+    @Test
+    void aBundleThatIsAsItWasStaysAsItWasWritten() throws IOException {
+        Path root = directory.resolve("out");
+        Path output = root.resolve("static/client.js");
+        Path record = directory.resolve("outputs/client.txt");
+        Path staged = Files.createDirectories(directory.resolve("staged"));
+        Files.writeString(staged.resolve("client.js"), "one");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        FileTime written = FileTime.fromMillis(1_700_000_000_000L);
+        Files.setLastModifiedTime(output, written);
+
+        // the same bundle again: a jar with it is no jar to write again
+        Files.writeString(staged.resolve("client.js"), "one");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        assertEquals(written, Files.getLastModifiedTime(output));
+        assertEquals(List.of("static/client.js"), Files.readAllLines(record));
+
+        Files.writeString(staged.resolve("client.js"), "two");
+        FrontEnd.replaceOutputs(root, output, staged, record);
+        assertEquals("two", Files.readString(output));
+        assertNotEquals(written, Files.getLastModifiedTime(output));
     }
 
     @Test

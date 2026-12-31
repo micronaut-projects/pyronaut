@@ -72,31 +72,34 @@ final class DependencySync {
         List<Path> runtimeClasspath = classpath(project, libraries, RUNTIME);
         AtomicBoolean sourceErrors = new AtomicBoolean();
         int compiled = TypeScriptCompiler.compile(project, libraries, jvm, "main", project.sources(), runtimeClasspath, true, sourceErrors);
-        if (compiled == 0 && Files.isDirectory(project.tests())) {
+        boolean ofTests = compiled == 0;
+        if (ofTests && Files.isDirectory(project.tests())) {
             if (NodeModules.resolvePackage(project.directory(), "vitest") == null) {
                 System.err.println(JvmCommand.LOG_PREFIX + "The tests are not compiled, and an editor is not told of them: vitest is not installed. Add it to the devDependencies of "
                     + Project.FILE_NAME + ".");
-            } else if (!testsCompiled(project, libraries, jvm)) {
-                EditorConfiguration.write(project, runtimeClasspath);
-                System.err.println(JvmCommand.LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
-                return 0;
+            } else {
+                compiled = compileTests(project, libraries, jvm, sourceErrors);
             }
         }
         EditorConfiguration.write(project, runtimeClasspath);
         // what does not compile is the sources' only where the compiler said so of them: a compiler that failed of
         // itself, or could not start, wrote no declarations, and those of an earlier run would stand for them
-        if (compiled != 0 && sourceErrors.get() && Files.isRegularFile(project.work("main").resolve("tsconfig.editor.json"))) {
-            System.err.println(JvmCommand.LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
-            return 0;
+        if (compiled == 0 || !sourceErrors.get() || !Files.isRegularFile(project.work(ofTests ? "test" : "main").resolve("tsconfig.editor.json"))) {
+            return compiled;
         }
-        return compiled;
+        if (ofTests) {
+            System.err.println(JvmCommand.LOG_PREFIX + "The tests do not compile. The declarations an editor reads of them are written; `micronaut test` fails until they compile.");
+        } else {
+            System.err.println(JvmCommand.LOG_PREFIX + "The sources do not compile. The dependencies are resolved and the declarations of the Java API are written; `micronaut build` fails until the sources compile.");
+        }
+        return 0;
     }
 
-    private static boolean testsCompiled(Project project, Libraries libraries, JvmCommand jvm) throws IOException, InterruptedException {
+    private static int compileTests(Project project, Libraries libraries, JvmCommand jvm, AtomicBoolean sourceErrors) throws IOException, InterruptedException {
         List<Path> against = new ArrayList<>();
         against.add(project.classes("main"));
         against.addAll(classpath(project, libraries, "test"));
-        return TypeScriptCompiler.compile(project, libraries, jvm, "test", project.tests(), against, false) == 0;
+        return TypeScriptCompiler.compile(project, libraries, jvm, "test", project.tests(), against, false, sourceErrors);
     }
 
     static void validateRepositories(Project project, Path localRepository) {

@@ -26,6 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -102,6 +104,13 @@ class MicronautMainTest {
         assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
         assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("error: The bean has no constructor")));
         assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
+        // the compile tool names a source by its absolute path, with a drive on Windows
+        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts")) {
+            assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of(file + "(3,5): TS2304: Cannot find name 'shelf'.")), file);
+            assertTrue(TypeScriptCompiler.sourceErrorsOnly(List.of(file + ":3: The decorator is not allowed here")), file);
+        }
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Note: C:\\work\\src\\books.ts(3,5): looked at")));
+        assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("    at app.Books.read(Books.java:3)")));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of()));
         assertFalse(TypeScriptCompiler.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
             "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
@@ -400,17 +409,6 @@ class MicronautMainTest {
         Files.createSymbolicLink(dangling, directory.resolve("gone-2.js"));
         assertNotEquals(npm7, NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
         Files.delete(dangling);
-        // and a directory of it that cannot be read fails the fingerprint, which would be of less than the package
-        Path closed = Files.createDirectories(workedTarget.resolve("closed"));
-        Files.writeString(closed.resolve("secret.js"), "x");
-        Files.setPosixFilePermissions(closed, java.util.Set.of());
-        try {
-            assertThrows(IOException.class, () -> NpmModuleBuilder.installedPackages(project, List.of("zod", "worked-pkg")));
-        } finally {
-            Files.setPosixFilePermissions(closed, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
-            Files.delete(closed.resolve("secret.js"));
-            Files.delete(closed);
-        }
         // what the package manager wrote is read in each node_modules it installed in, not in the joined one
         Path libraryModules = Files.createDirectories(directory.resolve("library/node_modules"));
         Path joined = Files.createDirectories(directory.resolve(".micronaut/npm/main-node_modules"));
@@ -968,6 +966,47 @@ class MicronautMainTest {
     }
 
     @Test
+    void aResourceOfLogbackThatIsALinkIsReadWhereItLeadsToAFileOfTheProject(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include resource=\"shared.xml\"/><include resource=\"linked.xml\"/></configuration>");
+        Path shared = Files.writeString(project.resolve("shared.xml"), "<included><appender name=\"IN\" class=\"com.example.Shared\"/></included>");
+        Path outside = Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        try {
+            Files.createSymbolicLink(resources.resolve("shared.xml"), shared);
+            Files.createSymbolicLink(resources.resolve("linked.xml"), outside);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+
+        BuildCommand.Logged logged = BuildCommand.logged(List.of(resources), project);
+        assertEquals(Set.of("com.example.Shared"), logged.classes());
+        assertEquals(Set.of("logback.xml", "shared.xml"), logged.resources());
+    }
+
+    @Test
+    void aResourceOfLogbackWithANameNoFileCanHaveIsLookedForInTheJarsAsWell(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        // a variable with a default has a colon, which a file of Windows cannot have in its name
+        String name = "${LOG_CONFIG:-logging/default.xml}";
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"" + name + "\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        assertEquals(Set.of("com.example.Appender"), BuildCommand.logged(List.of(resources), project).classes());
+
+        // the entry of a jar can have the name
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry(name));
+            zip.write("<included><appender name=\"J\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), BuildCommand.logged(List.of(resources, jar), project).classes());
+
+        // no system has a file with this character in its name
+        assertEquals(Optional.empty(), BuildCommand.fileBelow(resources, "logging\0default.xml"));
+        assertEquals(Optional.of(resources.resolve("logback.xml")), BuildCommand.fileBelow(resources, "./logback.xml"));
+    }
+
+    @Test
     void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));
@@ -1205,11 +1244,11 @@ class MicronautMainTest {
             .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
         FrontEndRunner.PageTests run = FrontEndRunner.PageTests.running(failed, null, () -> { });
         failed.waitFor();
-        assertEquals(1, DevAndTestRunner.whilePagesTested(run, tests).run());
+        assertEquals(1, DevAndTestRunner.whilePagesTested(run, () -> false, tests).run());
         assertEquals(0, polled[0]);
         // stopped by the command, it is no end of the run
         run.stop();
-        assertNull(DevAndTestRunner.whilePagesTested(run, tests).run());
+        assertNull(DevAndTestRunner.whilePagesTested(run, () -> false, tests).run());
         assertEquals(1, polled[0]);
 
         // nor where it ended without a failure: the tests of the application go on
@@ -1217,8 +1256,95 @@ class MicronautMainTest {
             .redirectOutput(ProcessBuilder.Redirect.DISCARD), "page-tests");
         FrontEndRunner.PageTests quiet = FrontEndRunner.PageTests.running(passed, null, () -> { });
         passed.waitFor();
-        assertNull(DevAndTestRunner.whilePagesTested(quiet, tests).run());
+        assertNull(DevAndTestRunner.whilePagesTested(quiet, () -> false, tests).run());
         assertEquals(2, polled[0]);
         quiet.stop();
+    }
+
+    @Test
+    void aWorkedPackageThatCannotBeReadWholeFailsTheFingerprintOfThePackages(@TempDir Path directory) throws IOException {
+        Path worked = Files.createDirectories(directory.resolve("worked-pkg"));
+        Path closed = Files.createDirectories(worked.resolve("closed"));
+        Assumptions.assumeTrue(Files.getFileAttributeView(closed, PosixFileAttributeView.class) != null, "no POSIX permissions here");
+        Path modules = Files.createDirectories(directory.resolve("node_modules"));
+        Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        // a fingerprint would be of less than the package
+        Files.setPosixFilePermissions(closed, Set.of());
+        try {
+            // whoever may read everything, as root in a container, reads it whatever its permissions say
+            Assumptions.assumeFalse(Files.isReadable(closed), "a directory without permissions can be read here");
+            assertThrows(IOException.class, () -> NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")));
+        } finally {
+            Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    void whatAWorkedPackageDependsOnThatIsWorkedOnToo(@TempDir Path temporary) throws IOException {
+        Path directory = temporary.toRealPath();
+        Files.writeString(directory.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\"] }");
+        Path modules = Files.createDirectories(directory.resolve("node_modules"));
+        Path worked = workedPackage(directory, "worked-pkg", "\"hoisted\": \"*\", \"zod\": \"^4\"");
+        Path helper = workedPackage(directory, "helper", "\"worked-pkg\": \"*\"");
+        Path scoped = workedPackage(directory, "scoped", "");
+        Path hoisted = workedPackage(directory, "hoisted", "");
+        Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        // in the node_modules of the package, by itself and in a scope, and in that of the workspace
+        Path own = Files.createDirectories(worked.resolve("node_modules/@acme"));
+        Files.createSymbolicLink(own.getParent().resolve("helper"), helper);
+        Files.createSymbolicLink(own.resolve("scoped"), scoped);
+        Files.createSymbolicLink(modules.resolve("hoisted"), hoisted);
+        // an installed package is told by what the package manager wrote, and a link that leads nowhere is none
+        Path zod = Files.writeString(Files.createDirectories(modules.resolve("zod")).resolve("index.js"), "zod");
+        Files.createSymbolicLink(own.getParent().resolve("gone"), directory.resolve("gone"));
+
+        for (Path edited : List.of(helper, scoped, hoisted)) {
+            String before = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg"));
+            assertEquals(before, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")));
+            Files.writeString(edited.resolve("index.js"), "edited since it was bundled");
+            assertNotEquals(before, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")), edited.toString());
+        }
+        String before = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg"));
+        Files.writeString(zod, "edited in place");
+        assertEquals(before, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")));
+    }
+
+    private static Path workedPackage(Path workspace, String name, String dependencies) throws IOException {
+        Path at = Files.createDirectories(workspace.resolve("packages").resolve(name));
+        Files.writeString(at.resolve("package.json"), "{ \"name\": \"" + name + "\", \"dependencies\": { " + dependencies + " } }");
+        Files.writeString(at.resolve("index.js"), "export {};");
+        return at;
+    }
+
+    @Test
+    void theTestsOfThePagesStartAgainWithTheApplicationWhereOneThatCallsItIsAdded(@TempDir Path directory) throws Exception {
+        Path web = Files.createDirectories(directory.resolve("web"));
+        Files.writeString(web.resolve("Shelf.test.tsx"), "");
+        // a process that runs until it is stopped, as Vitest does as it watches: its input stays open
+        Path waiting = Files.writeString(directory.resolve("Waiting.java"), "class Waiting { public static void main(String[] args) throws Exception { System.in.read(); } }");
+        ProcessBuilder watching = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), waiting.toString());
+        FrontEndRunner.PageTests run = FrontEndRunner.PageTests.running(ManagedProcess.start(watching, "page-tests"), null, () -> { });
+        FrontEndRunner.PageTests other = FrontEndRunner.PageTests.running(ManagedProcess.start(watching, "page-tests"), null, () -> { });
+        FrontEndRunner.PageTests called = FrontEndRunner.PageTests.running(ManagedProcess.start(watching, "page-tests"), ManagedProcess.start(watching, "page-application"), () -> { });
+        try {
+            assertFalse(DevAndTestRunner.pagesNeedApplication(run, web, List.of()));
+            assertNull(DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesNeedApplication(run, web, List.of()), () -> null).run());
+
+            Files.writeString(web.resolve("Shelf.integration.test.tsx"), "");
+            assertTrue(DevAndTestRunner.pagesNeedApplication(run, web, List.of()));
+            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.whilePagesTested(run, () -> DevAndTestRunner.pagesNeedApplication(run, web, List.of()), () -> null).run());
+            // not where it is none of the tests that were asked for, nor where the application runs already
+            assertFalse(DevAndTestRunner.pagesNeedApplication(run, web, List.of(web.resolve("Shelf.test.tsx").toString())));
+            assertFalse(DevAndTestRunner.pagesNeedApplication(called, web, List.of()));
+
+            // the tests of the pages by themselves: they are ended, and start again
+            assertEquals(DevAndTestRunner.RESTART, DevAndTestRunner.watchedPages(other, () -> DevAndTestRunner.pagesNeedApplication(other, web, List.of())));
+            assertFalse(other.runs());
+            assertEquals(1, DevAndTestRunner.watchedPages(FrontEndRunner.PageTests.done(1), () -> true));
+        } finally {
+            run.stop();
+            other.stop();
+            called.stop();
+        }
     }
 }
