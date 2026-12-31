@@ -91,6 +91,13 @@ class MicronautMainTest {
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("error: The bean has no constructor")));
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
+        // the compile tool names a source by its absolute path, with a drive on Windows
+        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts")) {
+            assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + "(3,5): TS2304: Cannot find name 'shelf'.")), file);
+            assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + ":3: The decorator is not allowed here")), file);
+        }
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("Note: C:\\work\\src\\books.ts(3,5): looked at")));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("    at app.Books.read(Books.java:3)")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of()));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",
             "src/app/books.ts(3,5): error TS2304: Cannot find name 'shelf'.")));
@@ -797,6 +804,47 @@ class MicronautMainTest {
         }
 
         assertEquals(Set.of(), MicronautMain.logged(List.of(resources), project).classes());
+    }
+
+    @Test
+    void aResourceOfLogbackThatIsALinkIsReadWhereItLeadsToAFileOfTheProject(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include resource=\"shared.xml\"/><include resource=\"linked.xml\"/></configuration>");
+        Path shared = Files.writeString(project.resolve("shared.xml"), "<included><appender name=\"IN\" class=\"com.example.Shared\"/></included>");
+        Path outside = Files.writeString(directory.resolve("outside.xml"), "<included><appender name=\"OUT\" class=\"com.example.Outside\"/></included>");
+        try {
+            Files.createSymbolicLink(resources.resolve("shared.xml"), shared);
+            Files.createSymbolicLink(resources.resolve("linked.xml"), outside);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources), project);
+        assertEquals(Set.of("com.example.Shared"), logged.classes());
+        assertEquals(Set.of("logback.xml", "shared.xml"), logged.resources());
+    }
+
+    @Test
+    void aResourceOfLogbackWithANameNoFileCanHaveIsLookedForInTheJarsAsWell(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        // a variable with a default has a colon, which a file of Windows cannot have in its name
+        String name = "${LOG_CONFIG:-logging/default.xml}";
+        Files.writeString(resources.resolve("logback.xml"), "<configuration><include optional=\"true\" resource=\"" + name + "\"/><appender name=\"A\" class=\"com.example.Appender\"/></configuration>");
+        assertEquals(Set.of("com.example.Appender"), MicronautMain.logged(List.of(resources), project).classes());
+
+        // the entry of a jar can have the name
+        Path jar = directory.resolve("library.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry(name));
+            zip.write("<included><appender name=\"J\" class=\"com.example.JarAppender\"/></included>".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(Set.of("com.example.Appender", "com.example.JarAppender"), MicronautMain.logged(List.of(resources, jar), project).classes());
+
+        // no system has a file with this character in its name
+        assertEquals(Optional.empty(), MicronautMain.fileBelow(resources, "logging\0default.xml"));
+        assertEquals(Optional.of(resources.resolve("logback.xml")), MicronautMain.fileBelow(resources, "./logback.xml"));
     }
 
     @Test

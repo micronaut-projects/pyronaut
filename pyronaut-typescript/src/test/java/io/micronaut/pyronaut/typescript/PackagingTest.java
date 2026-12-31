@@ -181,6 +181,28 @@ class PackagingTest {
         assertEquals("C:\\x\"y", argument("\"C:\\\\x\\\"y\""));
     }
 
+    @Test
+    void theOptionsAProjectNamesForItsExecutableAreAmongItsArguments(@TempDir Path directory) throws IOException {
+        Files.writeString(directory.resolve("package.json"), """
+            {
+              "name": "shop",
+              "micronaut": {
+                "platform": "5.2.4",
+                "build": { "nativeImageArgs": ["--initialize-at-run-time=app.Clock", "-Dgreeting=good day"] }
+              }
+            }
+            """);
+        Project project = Project.load(directory);
+        assertEquals(List.of("--initialize-at-run-time=app.Clock", "-Dgreeting=good day"), MicronautMain.namedImageOptions(project, null));
+        // those of the environment are for one build, and native-image goes by the last of two that say otherwise
+        List<String> options = MicronautMain.namedImageOptions(project, " -Ob  -Dgreeting=hello ");
+        assertEquals(List.of("--initialize-at-run-time=app.Clock", "-Dgreeting=good day", "-Ob", "-Dgreeting=hello"), options);
+
+        Path argsFile = directory.resolve("args.txt");
+        Packaging.nativeImage(Path.of("/graalvm/bin/native-image"), List.of(Path.of("/app/classes")), "app.Main", Path.of("/app/shop"), options, argsFile);
+        assertEquals(options, Files.readAllLines(argsFile).subList(1, 5).stream().map(PackagingTest::argument).toList());
+    }
+
     // An argument as native-image reads it from a line of its argument file: a quoted one without its quotes and
     // with what is escaped in it unescaped
     private static String argument(String line) {

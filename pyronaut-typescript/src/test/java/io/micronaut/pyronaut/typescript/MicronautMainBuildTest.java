@@ -384,8 +384,13 @@ class MicronautMainBuildTest {
             Files.readString(project.resolve("test/tsconfig.json")));
 
         Files.writeString(project.resolve("test/exit-status"), "2");
+        Files.writeString(project.resolve("test/said"), "test/books.test.ts(3,5): error TS2304: Cannot find name 'shelf'.\n");
         assertEquals(0, command("sync"));
         assertTrue(err().contains("The tests do not compile."), this::err);
+        // a compiler that failed of itself fails sync here as well, declarations of an earlier run or not
+        Files.writeString(project.resolve("test/said"), "Exception in thread \"main\" java.lang.IllegalStateException: no compiler service\n");
+        assertEquals(2, command("sync"));
+        assertFalse(err().contains("The tests do not compile."), this::err);
 
         // without Vitest the tests are not compiled, which is said
         deleteTree(project.resolve("node_modules/vitest"));
