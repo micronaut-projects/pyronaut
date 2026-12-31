@@ -34,7 +34,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,7 +73,6 @@ final class Project {
     private final Path sources;
     private final Path tests;
     private final ProjectModel model;
-    private final AtomicReference<Path> cachedNodeModules = new AtomicReference<>();
     // when the project file was written as it was read, or -1 for a project that was not read from one
     private long written = -1;
 
@@ -690,12 +688,8 @@ final class Project {
      *     workspace the project is a package of, or one the command keeps that joins the two
      */
     Path nodeModules() {
-        Path modules = cachedNodeModules.get();
-        if (modules == null) {
-            cachedNodeModules.compareAndSet(null, NodeModules.of(directory, state()));
-            modules = cachedNodeModules.get();
-        }
-        return modules;
+        // asked for each time: development mode keeps the project while npm installs
+        return NodeModules.of(directory, state());
     }
 
     /**
