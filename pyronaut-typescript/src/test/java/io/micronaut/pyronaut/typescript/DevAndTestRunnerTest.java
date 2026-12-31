@@ -172,8 +172,22 @@ class DevAndTestRunnerTest {
         assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
         assertEquals(List.of("io.micronaut.cache:micronaut-cache-caffeine"), runtimeOfLibrary());
 
+        // one that is moved is waited for until its package is linked to where it is now, which is watched from then on
+        Path moved = directory.resolve("libraries").resolve("shared");
+        Files.move(shared, Files.createDirectories(moved.getParent()).resolve("shared"));
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
+        assertEquals(shared, watched.libraries().all().get(0).project().directory());
+        Path link = directory.resolve("node_modules/shared");
+        Files.delete(link);
+        Files.createSymbolicLink(link, moved);
+        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertEquals(moved.toRealPath(), watched.libraries().all().get(0).project().directory());
+        String before = watched.libraries().written();
+        Files.writeString(Files.createDirectories(moved.resolve("src")).resolve("audit.ts"), "export const audit = 1;");
+        assertNotEquals(before, watched.libraries().written());
+
         // one that says it is no library, in a file written whole, is none
-        touch(shared.resolve(Project.FILE_NAME), "{ \"name\": \"shared\" }", 50);
+        touch(moved.resolve(Project.FILE_NAME), "{ \"name\": \"shared\" }", 50);
         assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
         assertTrue(watched.libraries().isEmpty());
     }

@@ -512,7 +512,6 @@ final class DevAndTestRunner {
         }
         String libraryNow = watched.libraries.written();
         boolean libraryEdited = !libraryNow.equals(watched.libraryFiles);
-        watched.libraryFiles = libraryNow;
         if (libraryEdited && readLibrariesAgain(watching.project(), watched) && libraryCompiled(watching, watched.libraries)) {
             return Ended.LIBRARY;
         }
@@ -549,15 +548,28 @@ final class DevAndTestRunner {
 
     // Reads the libraries of the project again where one changed, since what changed may be what it says of itself: a
     // library is compiled against what it depends on now, and may have other sources, which are what is watched if it
-    // does not compile. One that cannot be read is said and waited for.
+    // does not compile. One that cannot be read is said, once, and read again at the next look, whether what is watched
+    // changes or not, as npm may link a library that moved in a directory that is not watched yet.
     static boolean readLibrariesAgain(Project project, Watched watched) {
         try {
             Libraries libraries = watched.libraries.again(project);
-            watched.libraryFiles = libraries.written();
+            String files = libraries.written();
+            if (!libraries.again(project).described().equals(libraries.described())) {
+                // written since it was read, which the files do not tell any more
+                watched.libraryFiles = null;
+                return false;
+            }
+            watched.libraryFiles = files;
             watched.libraries = libraries;
+            watched.unreadLibraries = null;
             return true;
         } catch (IOException | RuntimeException e) {
-            System.err.println("[micronaut] A library of the project changed and cannot be read, so the application runs on as it was: " + e.getMessage());
+            watched.libraryFiles = null;
+            String why = String.valueOf(e.getMessage());
+            if (!why.equals(watched.unreadLibraries)) {
+                System.err.println("[micronaut] A library of the project changed and cannot be read, so the application runs on as it was: " + why);
+                watched.unreadLibraries = why;
+            }
             return false;
         }
     }
@@ -817,7 +829,10 @@ final class DevAndTestRunner {
         private long envWritten;
         // the libraries of the project as they were read last
         private Libraries libraries;
+        // their files as they were then, or null where they are to be read again
         private String libraryFiles;
+        // why they could not be read again, as it was said, or null where they were
+        private String unreadLibraries;
         private String configured;
         // the status the run ends with where what ran beside the launcher ended it
         private int stoppedWith;

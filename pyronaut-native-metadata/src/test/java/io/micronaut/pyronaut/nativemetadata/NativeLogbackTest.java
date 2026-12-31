@@ -18,11 +18,16 @@ package io.micronaut.pyronaut.nativemetadata;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NativeLogbackTest {
@@ -178,6 +183,55 @@ class NativeLogbackTest {
             """;
 
         assertEquals(List.of("logging/default.xml", "logging/levels.xml", "logging/local.xml", "${LOG_UNSET}"), List.copyOf(NativeLogback.includes(xml)));
+    }
+
+    @Test
+    void aVariableIsThePropertyThatIsDefinedBeforeIt() {
+        String xml = """
+            <configuration>
+                <include resource="${CFG:-logging/early.xml}"/>
+                <property name="DIR" value=" logging "/>
+                <variable name="CFG" value="${DIR}/custom.xml"/>
+                <property name="ENCODER" value="com.example.Encoder"/>
+                <property name="OTHERS" resource="others.properties"/>
+                <include resource="${CFG:-logging/default.xml}"/>
+                <include file="${DIR:-other}/${NAME:-local}.xml"/>
+                <property name="CFG" value="logging/again.xml"/>
+                <include resource="${CFG}"/>
+                <appender name="A" class="com.example.Appender"><encoder class="${ENCODER:-com.example.Default}"/></appender>
+            </configuration>
+            """;
+        // as XML, and as the text of what is none
+        for (String configuration : List.of(xml, xml.replace("</configuration>", "</configuration"))) {
+            assertEquals(List.of("logging/early.xml", "logging/custom.xml", "logging/local.xml", "logging/again.xml"), List.copyOf(NativeLogback.includes(configuration)));
+            assertEquals(Set.of("com.example.Appender", "com.example.Encoder"), NativeLogback.classes(configuration));
+        }
+    }
+
+    @Test
+    void theVariablesOfATextAreReplacedOnceAndUpToALength() {
+        Map<String, String> properties = new HashMap<>(Map.of("A", "a", "SELF", "${SELF}", "KEY", "A"));
+        assertEquals("a/a/b/${C}}", NativeLogback.substituted("${A}/${${KEY}}/${B:-b}/${C}}", properties));
+        assertEquals("${SELF}", NativeLogback.substituted("${SELF}", properties));
+        assertEquals("a:-", NativeLogback.substituted("${B:-${A}:-}", properties));
+        assertEquals("$ {A} ${A", NativeLogback.substituted("$ {A} ${A", properties));
+        assertNull(NativeLogback.substituted(null, properties));
+        assertNull(NativeLogback.substituted("a".repeat(5000), properties));
+
+        // values that double each other, and as deep a nesting and as many comments and words as a file has room for
+        StringBuilder doubled = new StringBuilder("<configuration><property name=\"V0\" value=\"0123456789\"/>");
+        for (int i = 1; i < 60; i++) {
+            doubled.append("<property name=\"V").append(i).append("\" value=\"${V").append(i - 1).append("}${V").append(i - 1).append("}\"/>");
+        }
+        doubled.append("<include resource=\"${V59}\"/><include resource=\"${V2}\"/></configuration>");
+        String nested = "<configuration><include resource=\"" + "${A:-".repeat(180_000) + "\"/></configuration>";
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            assertEquals(List.of("${V59}", "0123456789".repeat(4)), List.copyOf(NativeLogback.includes(doubled.toString())));
+            assertEquals(Set.of(), NativeLogback.includes(nested));
+            assertEquals(Set.of(), NativeLogback.includes("<!--".repeat(250_000)));
+            assertEquals(Set.of(), NativeLogback.includes("a".repeat(1_000_000)));
+            assertEquals(Set.of(), NativeLogback.includes("<a a='\" ".repeat(100_000)));
+        });
     }
 
     @Test

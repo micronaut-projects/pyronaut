@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.typescript;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -77,6 +78,22 @@ class FrontEndTest {
         List<String> serverDev = FrontEnd.bundle(esbuild, entry, output, true, true, false);
         assertTrue(serverDev.containsAll(List.of("--format=esm", "--keep-names", "--sourcemap=inline")), serverDev.toString());
         assertFalse(serverDev.contains("--minify"));
+    }
+
+    @Test
+    void aLinkToATestOfThePagesIsOneAndALinkThatLeadsToNoFileIsNone() throws IOException {
+        Path web = Files.createDirectories(directory.resolve("web"));
+        Path shared = Files.writeString(Files.createDirectories(directory.resolve("shared")).resolve("Shelf.test.tsx"), "text");
+        Path link = web.resolve("Shelf.test.tsx");
+        try {
+            Files.createSymbolicLink(link, shared);
+            Files.createSymbolicLink(web.resolve("Loop.test.tsx"), web.resolve("Loop.test.tsx"));
+            Files.createSymbolicLink(web.resolve("Gone.test.tsx"), directory.resolve("gone"));
+            Files.createSymbolicLink(web.resolve("Directory.test.tsx"), shared.getParent());
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
+        assertEquals(List.of(link), FrontEnd.tests(web));
     }
 
     @Test
