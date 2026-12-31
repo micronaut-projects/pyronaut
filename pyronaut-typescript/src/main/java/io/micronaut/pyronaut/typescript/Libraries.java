@@ -228,11 +228,11 @@ final class Libraries {
     }
 
     /**
-     * @return the names of the packages that are libraries
+     * @return the names of the packages that are libraries, with each name one is depended on by
      */
     Set<String> names() {
         Set<String> names = new LinkedHashSet<>();
-        libraries.forEach(library -> names.add(library.name()));
+        libraries.forEach(library -> library.places().forEach(place -> names.add(place.name())));
         return names;
     }
 
