@@ -6,7 +6,6 @@ plugins {
 // the repositories, credentials and proxies of the settings, and the verification of what was downloaded. Nothing
 // here compiles or runs a language, so nothing of GraalPy is on its class path: the installer of Pyronaut, which
 // also reads Python sources and writes editor stubs, is built on it, and so is the command of another language.
-// The classes keep the package they had in the installer, which reaches into them as it did.
 dependencies {
     api(project(":micronaut-pyronaut-config-model"))
     implementation(mnSerde.micronaut.serde.jackson)
@@ -23,4 +22,12 @@ dependencies {
     implementation(libs.micronaut.test.resources.build.tools)
     implementation(libs.micronaut.test.resources.core)
     implementation(libs.micronaut.toml)
+
+    testImplementation(mnTest.junit.jupiter.api)
+    testImplementation(mnTest.junit.jupiter.engine)
+    testImplementation(mnTest.junit.jupiter.params)
+}
+
+tasks.test {
+    systemProperty("pyronaut.sonatype.snapshots.enabled", "false")
 }

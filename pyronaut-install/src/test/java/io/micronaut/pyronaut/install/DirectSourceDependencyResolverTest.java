@@ -1,6 +1,9 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import io.micronaut.testresources.core.TestResourcesResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,6 +30,24 @@ final class DirectSourceDependencyResolverTest {
         assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
         assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
         assertFalse(resolve(resolver, cacheDirectory, localRepository, true).cacheHit());
+    }
+
+    @Test
+    void manifestsResolvedWithoutTheLockOfTheInvocationAreNotReused(@TempDir Path cacheDirectory) throws Exception {
+        Path localRepository = cacheDirectory.resolve("repository");
+        writeEmptyPlatformBom(localRepository);
+        MavenClasspathResolver maven = new MavenClasspathResolver();
+        DirectSourceDependencyResolver resolver = new DirectSourceDependencyResolver(maven);
+
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+        assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+
+        Path lockFile = cacheDirectory.resolve(io.micronaut.pyronaut.resolve.DependencyLock.FILE_NAME);
+        Files.writeString(lockFile, io.micronaut.pyronaut.resolve.DependencyLock.render(List.of()));
+        maven.withLock(io.micronaut.pyronaut.resolve.DependencyLock.open(lockFile, false, false, null));
+
+        assertFalse(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
+        assertTrue(resolve(resolver, cacheDirectory, localRepository, false).cacheHit());
     }
 
     @Test

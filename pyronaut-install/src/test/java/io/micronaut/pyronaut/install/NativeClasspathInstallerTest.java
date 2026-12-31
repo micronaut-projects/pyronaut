@@ -15,6 +15,9 @@
  */
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

@@ -17,6 +17,10 @@ package io.micronaut.pyronaut.install;
 
 import io.micronaut.pyronaut.config.model.ProjectModel;
 import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MavenRepositoryConfiguration;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;

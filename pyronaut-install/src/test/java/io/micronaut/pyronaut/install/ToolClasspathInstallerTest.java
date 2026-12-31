@@ -1,5 +1,9 @@
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.DependencyLock;
+import io.micronaut.pyronaut.resolve.DependencyProgressListener;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,6 +27,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class ToolClasspathInstallerTest {
+
+    @Test
+    void aJunctionIsMadeOnlyForPathsThatCmdReadsAsWritten() {
+        assertTrue(ToolClasspathInstaller.isPlainWindowsPath("C:\\Users\\me\\.pyronaut\\tools\\dev\\1.0.0-SNAPSHOT"));
+        assertTrue(ToolClasspathInstaller.isPlainWindowsPath("C:/Program Files/pyronaut/current"));
+        for (String path : new String[] {"C:\\a&b", "C:\\a|b", "C:\\a\"b", "C:\\%PATH%", "C:\\a^b", "C:\\a<b", "C:\\a>b", "C:\\a!b", "C:\\a(b)", ""}) {
+            assertFalse(ToolClasspathInstaller.isPlainWindowsPath(path), path);
+        }
+    }
+
+    @Test
+    void aFailedSwapKeepsThePreviousLayout(@TempDir Path tempDir) throws Exception {
+        Path current = Files.createDirectories(tempDir.resolve("current"));
+        Files.writeString(current.resolve("layout.txt"), "previous");
+
+        assertThrows(java.io.IOException.class,
+            () -> ToolClasspathInstaller.replaceDirectory(tempDir.resolve("missing-replacement"), current));
+
+        assertEquals("previous", Files.readString(current.resolve("layout.txt")));
+        try (var children = Files.list(tempDir)) {
+            assertEquals(List.of(current), children.toList());
+        }
+    }
     @Test
     void materializesBundledMavenAndControlPanelArtifactsOffline(@TempDir Path tempDir) throws Exception {
         Path packagedTools = packagedTools(tempDir);
@@ -67,17 +94,18 @@ final class ToolClasspathInstallerTest {
         Path localRepository = tempDir.resolve("repository");
         writeArtifact(localRepository, "com.example", "external", "1.0", new byte[]{1, 2, 3});
         writeTool(packagedTools, "pyronaut-run", List.of("maven\tcom.example\texternal\t1.0\tjar\t\texternal-1.0.jar"));
-        ToolClasspathInstaller installer = new ToolClasspathInstaller(new MavenClasspathResolver(), packagedTools, tempDir.resolve("cache"));
+        MavenClasspathResolver resolver = new MavenClasspathResolver();
+        ToolClasspathInstaller installer = new ToolClasspathInstaller(resolver, packagedTools, tempDir.resolve("cache"));
         installer.install(null, localRepository, true, false);
 
         Path lockFile = tempDir.resolve(DependencyLock.FILE_NAME);
         DependencyLock lock = DependencyLock.open(lockFile, true, false, null);
-        DependencyLock.activate(lock);
+        resolver.withLock(lock);
         try {
             installer.install(null, localRepository, true, false);
             lock.write();
         } finally {
-            DependencyLock.activate(null);
+            resolver.withLock(DependencyLock.off());
         }
 
         List<DependencyLock.Entry> entries = DependencyLock.read(lockFile);
@@ -139,6 +167,32 @@ final class ToolClasspathInstallerTest {
         assertTrue(Files.isDirectory(current));
         assertEquals("second layout", Files.readString(current.resolve("probe.txt")));
         assertEquals(secondLayout.toRealPath(), current.toRealPath());
+        // the junction that was replaced is taken away, and not the layout it led to
+        assertEquals("first layout", Files.readString(firstLayout.resolve("probe.txt")));
+        // nor where the new junction leads to the same layout
+        ToolClasspathInstaller.updateCurrentLink(tempDir, secondLayout.getFileName(), deniedSymlink);
+        assertEquals("second layout", Files.readString(current.resolve("probe.txt")));
+    }
+
+    @Test
+    void aDirectoryIsDeletedWithoutWhatALinkInItLeadsTo(@TempDir Path tempDir) throws Exception {
+        Path layout = Files.createDirectories(tempDir.resolve("layout"));
+        Files.writeString(layout.resolve("probe.txt"), "kept");
+        Path backup = Files.createDirectories(tempDir.resolve(".current-old-1"));
+        Files.writeString(backup.resolve("file.txt"), "gone");
+        Path old = backup.resolve("old");
+        if (ToolClasspathInstaller.isWindows()) {
+            ToolClasspathInstaller.createDirectoryJunction(old, layout);
+        } else {
+            Files.createSymbolicLink(old, layout);
+        }
+        assertTrue(ToolClasspathInstaller.isLinkOrJunction(old));
+        assertFalse(ToolClasspathInstaller.isLinkOrJunction(layout));
+
+        ToolClasspathInstaller.deleteDirectory(backup);
+
+        assertFalse(Files.exists(backup, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertEquals("kept", Files.readString(layout.resolve("probe.txt")));
     }
 
     @Test

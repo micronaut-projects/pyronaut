@@ -16,6 +16,8 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.JsonMapper;
+import io.micronaut.pyronaut.resolve.InstallScope;
+import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
 
 import java.io.IOException;
 import java.io.InputStream;

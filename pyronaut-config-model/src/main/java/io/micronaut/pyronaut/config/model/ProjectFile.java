@@ -56,10 +56,12 @@ public final class ProjectFile {
     private final boolean strict;
     private final List<FieldSpec> fields;
     private final List<SectionSpec> sections;
+    private final List<FieldSpec> left;
     private final Set<String> specified;
     private final Set<String> shorthand;
     private final Map<String, Object> defaults;
     private final Map<String, List<String>> accepted;
+    private final List<ProjectModel.PackagingFormat> formats;
     private final Function<Values, ?> language;
     private final List<ProjectFile> others;
 
@@ -69,8 +71,11 @@ public final class ProjectFile {
         this.settings = builder.settings;
         this.keys = builder.keys;
         this.strict = builder.strict;
-        this.fields = placed(ProjectConfigSpec.FIELDS, builder.fields, FieldSpec::canonicalPath);
-        this.sections = placed(ProjectConfigSpec.STRICT_SECTIONS, builder.sections, SectionSpec::canonicalPath);
+        List<FieldSpec> every = placed(ProjectConfigSpec.FIELDS, builder.fields, FieldSpec::canonicalPath);
+        this.fields = every.stream().filter(field -> !builder.leftOut(field.canonicalPath())).toList();
+        this.left = every.stream().filter(field -> builder.leftOut(field.canonicalPath())).toList();
+        this.sections = placed(ProjectConfigSpec.STRICT_SECTIONS, builder.sections, SectionSpec::canonicalPath).stream()
+            .filter(section -> !builder.leftOut(section.canonicalPath())).toList();
         Set<String> paths = new HashSet<>();
         fields.forEach(field -> paths.add(field.canonicalPath()));
         sections.forEach(section -> paths.add(section.canonicalPath()));
@@ -78,6 +83,13 @@ public final class ProjectFile {
         this.shorthand = Set.copyOf(builder.shorthand);
         this.defaults = Map.copyOf(builder.defaults);
         this.accepted = Map.copyOf(builder.accepted);
+        List<String> packaged = accepted.get(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath());
+        this.formats = builder.formats().stream().filter(format -> packaged == null || packaged.contains(format.value())).toList();
+        Object packaging = defaultValue(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT);
+        if (formats.stream().noneMatch(format -> format.value().equals(packaging))) {
+            throw new IllegalArgumentException("The packaging format of " + name + " where it gives none, " + packaging + ", is not one it may give: "
+                + formats.stream().map(ProjectModel.PackagingFormat::value).toList());
+        }
         this.language = builder.language;
         this.others = List.copyOf(builder.others);
     }
@@ -262,7 +274,34 @@ public final class ProjectFile {
      * @return those of them the projects of the file's language can have
      */
     public List<String> values(FieldSpec field) {
+        if (field.canonicalPath().equals(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath())) {
+            return formats.stream().map(ProjectModel.PackagingFormat::value).toList();
+        }
         return accepted.getOrDefault(field.canonicalPath(), field.enumValues());
+    }
+
+    /**
+     * The packaging formats this file may give: the ones every language has and the ones of the file's language,
+     * less what the language does not package its projects as.
+     *
+     * @return the formats, in the order they are listed
+     */
+    public List<ProjectModel.PackagingFormat> formats() {
+        return formats;
+    }
+
+    /**
+     * @param value what the file gives for the packaging format
+     * @return the format
+     * @throws IllegalArgumentException if it is not a format this file may give
+     */
+    public ProjectModel.PackagingFormat format(String value) {
+        for (ProjectModel.PackagingFormat format : formats) {
+            if (format.value().equals(value)) {
+                return format;
+            }
+        }
+        throw new IllegalArgumentException("Unsupported packaging format: " + value);
     }
 
     /**
@@ -273,6 +312,23 @@ public final class ProjectFile {
      */
     Object language(Values values) {
         return language.apply(values);
+    }
+
+    /**
+     * Whether a key this file does not know is a setting every project has that the projects of this file do not:
+     * one the language {@link Builder#without(String...) left out}.
+     *
+     * @param path the path of the key in this file
+     * @return whether a setting that was left out is there
+     */
+    boolean leftOut(String path) {
+        for (FieldSpec field : left) {
+            String here = path(field.canonicalPath());
+            if (here.equals(path) || here.startsWith(path + ".")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -394,6 +450,8 @@ public final class ProjectFile {
         private final Set<String> shorthand = new HashSet<>();
         private final Map<String, Object> defaults = new HashMap<>();
         private final Map<String, List<String>> accepted = new HashMap<>();
+        private final Map<String, List<ProjectModel.PackagingFormat>> formats = new LinkedHashMap<>();
+        private final List<String> without = new ArrayList<>();
         private Function<Values, ?> language = values -> null;
         private final List<ProjectFile> others = new ArrayList<>();
 
@@ -493,11 +551,48 @@ public final class ProjectFile {
          * @return this
          */
         public Builder accepts(FieldSpec field, String... values) {
-            if (!field.enumValues().containsAll(List.of(values))) {
+            boolean packaging = field.canonicalPath().equals(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.canonicalPath());
+            List<String> known = packaging ? formats().stream().map(ProjectModel.PackagingFormat::value).toList() : field.enumValues();
+            if (!known.containsAll(List.of(values))) {
                 throw new IllegalArgumentException("Not values of " + field.canonicalPath() + ": " + List.of(values));
             }
             accepted.put(field.canonicalPath(), List.of(values));
             return this;
+        }
+
+        /**
+         * Leaves out settings every project has that nothing reads for the projects of the language: the file may
+         * not give them, its schema has none of them, and where the file is read strictly one of them is refused
+         * as a setting the projects of the file do not have. What reads the model finds the default of each.
+         *
+         * @param paths the paths the specification has the settings or their sections at
+         * @return this
+         */
+        public Builder without(String... paths) {
+            without.addAll(List.of(paths));
+            return this;
+        }
+
+        private boolean leftOut(String path) {
+            return without.stream().anyMatch(excluded -> path.equals(excluded) || path.startsWith(excluded + "."));
+        }
+
+        /**
+         * Adds packaging formats only the projects of the language have. They are added before the formats are
+         * limited with {@link #accepts}.
+         *
+         * @param before the format every language has that they stand before, where the formats are listed, or
+         *     {@code null} where they stand after all of them
+         * @param added the formats
+         * @return this
+         */
+        public Builder formats(ProjectModel.PackagingFormat before, ProjectModel.PackagingFormat... added) {
+            formats.computeIfAbsent(before == null ? "" : before.value(), key -> new ArrayList<>()).addAll(List.of(added));
+            return this;
+        }
+
+        private List<ProjectModel.PackagingFormat> formats() {
+            return placed(ProjectModel.PackagingFormat.SHARED, formats, ProjectModel.PackagingFormat::value);
         }
 
         /**

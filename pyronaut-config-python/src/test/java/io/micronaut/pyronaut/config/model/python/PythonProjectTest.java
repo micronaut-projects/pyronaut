@@ -66,8 +66,14 @@ class PythonProjectTest {
         assertEquals("pyproject.toml", PythonProject.PYPROJECT.name());
         assertEquals(List.of("tool.pyronaut.sources.python-test", "tool.pyronaut.sources.pythonTest"),
             PythonProject.PYPROJECT.paths(PythonProject.PYRONAUT_SOURCES_PYTHON_TEST));
-        // a Python project is packaged in every format there is
-        assertEquals(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT.enumValues(), PythonProject.PYPROJECT.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        // a Python project is packaged in the formats every language has and as a wheel, which no other is
+        assertEquals(List.of("fat-jar", "wheel-jvm", "wheel-native", "wheel-crema", "docker-jvm", "docker-native", "docker-crema"),
+            PythonProject.PYPROJECT.values(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertEquals(List.of(ProjectModel.PackagingFormat.FAT_JAR, PythonProject.WHEEL_JVM, PythonProject.WHEEL_NATIVE, PythonProject.WHEEL_CREMA,
+            ProjectModel.PackagingFormat.DOCKER_JVM, ProjectModel.PackagingFormat.DOCKER_NATIVE, ProjectModel.PackagingFormat.DOCKER_CREMA), PythonProject.PYPROJECT.formats());
+        assertEquals("wheel-jvm", PythonProject.PYPROJECT.defaultValue(ProjectConfigSpec.PYRONAUT_PACKAGING_FORMAT));
+        assertEquals(PythonProject.PYPROJECT.formats(), PythonProject.PROJECT_TOML.formats());
+        assertFalse(ProjectModel.PackagingFormat.SHARED.stream().anyMatch(format -> format.value().startsWith("wheel")));
     }
 
     @Test
@@ -79,7 +85,7 @@ class PythonProjectTest {
 
         assertEquals("app", PythonSettings.of(model).sources());
         assertEquals("config", model.settings().sources().resources());
-        assertEquals(ProjectModel.PackagingFormat.WHEEL_JVM, model.settings().packaging().format());
+        assertEquals(PythonProject.WHEEL_JVM, model.settings().packaging().format());
         assertFalse(PythonProject.PYPROJECT.has(SCRIPTS));
         assertThrows(IllegalStateException.class, () -> model.settings().language(Scripts.class));
         assertEquals("Invalid type for 'tool.pyronaut.dependencies.development-runtime': expected array",

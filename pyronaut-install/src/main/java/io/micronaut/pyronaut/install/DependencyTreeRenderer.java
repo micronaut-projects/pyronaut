@@ -15,6 +15,7 @@
  */
 package io.micronaut.pyronaut.install;
 
+import io.micronaut.pyronaut.resolve.InstallScope;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.collection.CollectResult;
