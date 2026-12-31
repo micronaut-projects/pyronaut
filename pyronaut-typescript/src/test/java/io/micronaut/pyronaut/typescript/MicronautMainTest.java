@@ -1285,21 +1285,34 @@ class MicronautMainTest {
         Path directory = temporary.toRealPath();
         Files.writeString(directory.resolve("package.json"), "{ \"private\": true, \"workspaces\": [\"packages/*\"] }");
         Path modules = Files.createDirectories(directory.resolve("node_modules"));
-        Path worked = workedPackage(directory, "worked-pkg", "\"hoisted\": \"*\", \"zod\": \"^4\"");
+        Path worked = workedPackage(directory, "worked-pkg", "\"hoisted\": \"*\", \"zod\": \"^4\", \"adapter\": \"^1\"");
         Path helper = workedPackage(directory, "helper", "\"worked-pkg\": \"*\"");
         Path scoped = workedPackage(directory, "scoped", "");
         Path hoisted = workedPackage(directory, "hoisted", "");
-        Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        Path adapted = workedPackage(directory, "adapted", "");
+        try {
+            Files.createSymbolicLink(modules.resolve("worked-pkg"), worked);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("no symbolic links here: " + e);
+        }
         // in the node_modules of the package, by itself and in a scope, and in that of the workspace
         Path own = Files.createDirectories(worked.resolve("node_modules/@acme"));
         Files.createSymbolicLink(own.getParent().resolve("helper"), helper);
         Files.createSymbolicLink(own.resolve("scoped"), scoped);
         Files.createSymbolicLink(modules.resolve("hoisted"), hoisted);
+        // a package of the workspace that an installed one depends on
+        Files.writeString(Files.createDirectories(modules.resolve("adapter")).resolve("package.json"), "{ \"name\": \"adapter\", \"dependencies\": { \"adapted\": \"*\" } }");
+        Files.createSymbolicLink(modules.resolve("adapted"), adapted);
         // an installed package is told by what the package manager wrote, and a link that leads nowhere is none
         Path zod = Files.writeString(Files.createDirectories(modules.resolve("zod")).resolve("index.js"), "zod");
         Files.createSymbolicLink(own.getParent().resolve("gone"), directory.resolve("gone"));
 
-        for (Path edited : List.of(helper, scoped, hoisted)) {
+        // the installed one can be one the project names itself
+        String adapter = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("adapter"));
+        Files.writeString(adapted.resolve("index.js"), "edited before it is looked at");
+        assertNotEquals(adapter, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("adapter")));
+
+        for (Path edited : List.of(helper, scoped, hoisted, adapted)) {
             String before = NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg"));
             assertEquals(before, NpmModuleBuilder.installedPackages(modules, List.of(modules), List.of("worked-pkg")));
             Files.writeString(edited.resolve("index.js"), "edited since it was bundled");

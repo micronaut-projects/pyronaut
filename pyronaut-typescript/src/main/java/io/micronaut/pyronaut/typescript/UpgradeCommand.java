@@ -55,6 +55,8 @@ final class UpgradeCommand {
 
           --dry-run   Says what would change, and writes nothing
         """;
+    private static final Pattern TAG = Pattern.compile("[A-Za-z0-9_-][\\w.-]*+");
+    private static final Pattern ARCHIVE = Pattern.compile("\\.(?:tgz|tar|tar\\.gz)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern COMPILER_VERSION = Pattern.compile("(\"(?:typescript|@typescript/typescript-[a-z0-9]+-[a-z0-9]+)\"\\s*:\\s*\")([^\"]*)(\")");
     private static final String COMMAND = "micronaut upgrade: ";
     private static final String PROJECT_DIR = "--project-dir";
@@ -268,8 +270,8 @@ final class UpgradeCommand {
     }
 
     // The file with the TypeScript compiler it names, and each package of the compiler's executable, pinned to the
-    // release given: a range is pinned too, since npm may have installed another release of it. What names no version,
-    // as a file or an alias does, is the project's own to change.
+    // release given: a range is pinned too, since npm may have installed another release of it. What is no version
+    // of the registry, as a directory, a repository or an alias, is the project's own to change.
     private static String withCompiler(String description, String typescript, List<String> changes) {
         String pinned = description;
         for (String key : List.of("dependencies", "devDependencies", "optionalDependencies")) {
@@ -277,7 +279,7 @@ final class UpgradeCommand {
             if (dependencies.length > 0) {
                 String block = COMPILER_VERSION.matcher(pinned.substring(dependencies[0], dependencies[1])).replaceAll(found -> {
                     String current = found.group(2);
-                    if (current.equals(typescript) || current.contains(":")) {
+                    if (current.equals(typescript) || !ofRegistry(current)) {
                         return Matcher.quoteReplacement(found.group());
                     }
                     String change = "The TypeScript compiler: " + current + " to " + typescript;
@@ -290,6 +292,13 @@ final class UpgradeCommand {
             }
         }
         return pinned;
+    }
+
+    // Whether npm takes what a dependency names from the registry: a range of versions, or a tag such as latest, which
+    // has none of the characters of a path, a URL or an alias and no name of an archive
+    private static boolean ofRegistry(String specification) {
+        String named = specification.trim();
+        return NpmRange.parse(named).isPresent() || TAG.matcher(named).matches() && !ARCHIVE.matcher(named).find();
     }
 
     private static String raise(String description, String keyName, String version, String what, List<String> changes) {

@@ -29,8 +29,10 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -604,8 +606,8 @@ final class NpmModuleBuilder {
             if (Files.isRegularFile(description)) {
                 appendFileState(installed, nodeModules.relativize(description), description);
             }
-            if (isLinked(pkgDir)) {
-                appendLinkedPackage(installed, pkgDir, listed);
+            if (Files.isDirectory(pkgDir)) {
+                appendWorkedPackages(installed, pkgDir, listed);
             }
         }
         for (Path root : installations) {
@@ -632,25 +634,35 @@ final class NpmModuleBuilder {
         return Files.isDirectory(pkgDir) && !pkgDir.toRealPath().equals(pkgDir.getParent().toRealPath().resolve(pkgDir.getFileName()));
     }
 
-    // A package that is a link: one worked on beside the project is listed file by file, and one a package manager
-    // linked from its store, whose real path is still inside a node_modules, is not. The packages it depends on that
-    // are worked on as well are listed with it, each once: what is bundled of it has their files too.
-    private static void appendLinkedPackage(StringBuilder builder, Path pkgDir, Set<Path> listed) throws IOException {
-        Path real = pkgDir.toRealPath();
-        boolean storePackage = Stream.iterate(real, Objects::nonNull, Path::getParent)
-            .anyMatch(dir -> dir.getFileName() != null && NODE_MODULES.equals(dir.getFileName().toString()));
-        if (!storePackage && Files.isDirectory(real) && listed.add(real)) {
-            builder.append(real).append('\n');
-            appendWorkedPackageListing(builder, real);
-            for (Path linked : linkedDependencies(real)) {
-                appendLinkedPackage(builder, linked, listed);
+    // The packages that are worked on beside the project among a package and those it depends on, at any depth: what is
+    // bundled of the package has their files too. Each is listed once, file by file. One a package manager installed,
+    // whose real path is inside a node_modules, as in its store, is told by what the package manager wrote, and is
+    // looked into for what it depends on alone: that can be a package of the workspace.
+    private static void appendWorkedPackages(StringBuilder builder, Path pkgDir, Set<Path> seen) throws IOException {
+        Deque<Path> packages = new ArrayDeque<>(List.of(pkgDir));
+        while (!packages.isEmpty()) {
+            Path real = packages.poll().toRealPath();
+            if (!seen.add(real)) {
+                continue;
+            }
+            if (isInstalled(real)) {
+                packages.addAll(foundDependencies(real));
+            } else {
+                builder.append(real).append('\n');
+                appendWorkedPackageListing(builder, real);
+                packages.addAll(linkedPackages(real));
+                packages.addAll(foundDependencies(real));
             }
         }
     }
 
-    // Where a worked package finds packages that are links: those of its own node_modules, whether it says it depends
-    // on them or not, and where Node finds each it depends on, as in the workspace it is one of
-    private static Set<Path> linkedDependencies(Path root) throws IOException {
+    private static boolean isInstalled(Path real) {
+        return Stream.iterate(real, Objects::nonNull, Path::getParent)
+            .anyMatch(dir -> dir.getFileName() != null && NODE_MODULES.equals(dir.getFileName().toString()));
+    }
+
+    // The packages of a worked package's own node_modules that are links, whether it says it depends on them or not
+    private static Set<Path> linkedPackages(Path root) throws IOException {
         Set<Path> linked = new TreeSet<>();
         for (Path installed : children(root.resolve(NODE_MODULES))) {
             // the packages of a scope are in a directory of their own
@@ -660,13 +672,19 @@ final class NpmModuleBuilder {
                 }
             }
         }
+        return linked;
+    }
+
+    // Where Node finds each package the description of one depends on, as in the workspace it is one of
+    private static Set<Path> foundDependencies(Path root) throws IOException {
+        Set<Path> dependencies = new TreeSet<>();
         for (String name : declaredDependencies(root)) {
             Path found = requiredFrom(root, name);
             if (found != null) {
-                linked.add(found);
+                dependencies.add(found);
             }
         }
-        return linked;
+        return dependencies;
     }
 
     private static List<Path> children(Path directory) throws IOException {
