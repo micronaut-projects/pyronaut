@@ -10,6 +10,7 @@ import io.micronaut.pyronaut.resolve.ChecksumWarningFilter;
 import io.micronaut.pyronaut.resolve.DependencyProgressListener;
 import io.micronaut.pyronaut.resolve.InstallScope;
 import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import io.micronaut.pyronaut.resolve.ProxyConfigurationLoader;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.resolution.ArtifactDescriptorRequest;

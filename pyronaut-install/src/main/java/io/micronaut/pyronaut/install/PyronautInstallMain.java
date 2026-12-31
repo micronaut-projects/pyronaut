@@ -29,6 +29,7 @@ import io.micronaut.pyronaut.resolve.DependencyProgressListener;
 import io.micronaut.pyronaut.resolve.InstallScope;
 import io.micronaut.pyronaut.resolve.MavenArtifactVerification;
 import io.micronaut.pyronaut.resolve.MavenClasspathResolver;
+import io.micronaut.pyronaut.resolve.MicronautApplicationJsonSchemaBundler;
 import picocli.CommandLine;
 
 import java.io.IOException;

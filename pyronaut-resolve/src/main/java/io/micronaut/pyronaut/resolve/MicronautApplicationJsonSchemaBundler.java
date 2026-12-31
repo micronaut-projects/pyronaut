@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package io.micronaut.pyronaut.install;
+package io.micronaut.pyronaut.resolve;
 
 import io.micronaut.json.JsonMapper;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
@@ -45,11 +45,13 @@ import java.util.zip.ZipFile;
 
 /**
  * Bundles Micronaut configuration schemas discovered on the runtime classpath
- * into a single application schema rooted by {@code x-micronaut.prefix}.
+ * into a single application schema rooted by {@code x-micronaut.prefix}. The schema
+ * is a JSON schema whatever format the configuration is written in, so every command
+ * that resolves a class path writes it for the editor of its language.
  */
-final class MicronautApplicationJsonSchemaBundler {
-    static final String SCHEMA_FILE_NAME = "micronaut-application.schema.json";
-    static final String STATE_FILE_NAME = "micronaut-application.schema.state";
+public final class MicronautApplicationJsonSchemaBundler {
+    public static final String SCHEMA_FILE_NAME = "micronaut-application.schema.json";
+    public static final String STATE_FILE_NAME = "micronaut-application.schema.state";
 
     private static final String SCHEMA_RESOURCE_PREFIX = "META-INF/micronaut-configuration-schemas/";
     private static final String ROOT_SCHEMA = "https://json-schema.org/draft/2020-12/schema";
@@ -59,6 +61,7 @@ final class MicronautApplicationJsonSchemaBundler {
     private static final String DEFS = "$defs";
     private static final String TYPE = "type";
     private static final String OBJECT = "object";
+    private static final String REF = "$ref";
     private static final String LOCAL_REF_PREFIX = "#/$defs/";
     // what only describes a value: what a reference says of these is said of the value where it is referred to
     private static final Set<String> ANNOTATIONS = Set.of(
@@ -73,7 +76,7 @@ final class MicronautApplicationJsonSchemaBundler {
     private final JsonMapper jsonMapper;
     private final NativeProvidedJarResolver nativeProvidedJarResolver;
 
-    MicronautApplicationJsonSchemaBundler() {
+    public MicronautApplicationJsonSchemaBundler() {
         this(JsonMapper.createDefault());
     }
 
@@ -89,11 +92,20 @@ final class MicronautApplicationJsonSchemaBundler {
         return write(Files.readAllLines(manifestFile, StandardCharsets.UTF_8), schemaFile);
     }
 
-    SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile) throws IOException {
+    public SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile) throws IOException {
         return write(runtimeClasspath, schemaFile, List.of());
     }
 
-    SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
+    /**
+     * Bundles configuration schemas from the runtime classpath and processor options into {@code schemaFile}.
+     *
+     * @param runtimeClasspath the runtime classpath entries (JARs or class directories)
+     * @param schemaFile the target schema file path
+     * @param processorOptions annotation processor options filtering schema emission
+     * @return the schema write result
+     * @throws IOException if writing fails
+     */
+    public SchemaWriteResult write(List<String> runtimeClasspath, Path schemaFile, List<String> processorOptions) throws IOException {
         List<String> options = processorOptions == null ? List.of() : processorOptions;
         List<String> normalizedClasspath = runtimeClasspath.stream()
             .filter(entry -> entry != null && !entry.isBlank())
@@ -373,14 +385,14 @@ final class MicronautApplicationJsonSchemaBundler {
     @SuppressWarnings("unchecked")
     private static Object inlineValue(Object value, Definitions definitions, Set<String> activeRefs) {
         if (value instanceof Map<?, ?> mapValue) {
-            Object ref = mapValue.get("$ref");
+            Object ref = mapValue.get(REF);
             if (ref instanceof String refValue && refValue.startsWith(LOCAL_REF_PREFIX)) {
                 String name = refValue.substring(LOCAL_REF_PREFIX.length());
                 if (!activeRefs.add(name)) {
                     // A definition that refers to itself cannot be inlined: it is kept once in the
                     // bundled schema, under a name of its own, and referred to there
                     Map<String, Object> reference = new LinkedHashMap<>();
-                    reference.put("$ref", LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
+                    reference.put(REF, LOCAL_REF_PREFIX + pointerSegment(definitions.bundledName(name)));
                     putSiblings(reference, mapValue, definitions, activeRefs);
                     return reference;
                 }
@@ -446,7 +458,7 @@ final class MicronautApplicationJsonSchemaBundler {
                                     Set<String> activeRefs) {
         for (Map.Entry<?, ?> entry : reference.entrySet()) {
             String key = String.valueOf(entry.getKey());
-            if (!"$ref".equals(key)) {
+            if (!REF.equals(key)) {
                 target.put(key, inlineValue(deepCopyValue(entry.getValue()), definitions, activeRefs));
             }
         }
@@ -573,7 +585,13 @@ final class MicronautApplicationJsonSchemaBundler {
         return value;
     }
 
-    record SchemaWriteResult(Status status, int mergedSchemas) {
+    /**
+     * What a call did.
+     *
+     * @param status        whether a schema was written, was there already, or is not there
+     * @param mergedSchemas how many schemas of the class path were bundled, where one was written
+     */
+    public record SchemaWriteResult(Status status, int mergedSchemas) {
         static SchemaWriteResult generated(int mergedSchemas) {
             return new SchemaWriteResult(Status.GENERATED, mergedSchemas);
         }
@@ -586,12 +604,18 @@ final class MicronautApplicationJsonSchemaBundler {
             return new SchemaWriteResult(Status.NONE, 0);
         }
 
-        boolean available() {
+        /**
+         * @return whether a schema is available after the write attempt
+         */
+        public boolean available() {
             return status != Status.NONE;
         }
     }
 
-    enum Status {
+    /**
+     * Whether a schema was written, was there already for the same class path, or is not there.
+     */
+    public enum Status {
         GENERATED,
         CACHED,
         NONE
