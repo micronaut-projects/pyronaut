@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -229,6 +231,18 @@ class MicronautMainTest {
         Path olderSnapshot = repository.resolve("com/example/tool/1.0-SNAPSHOT/tool-1.0-SNAPSHOT.jar");
         assertEquals(List.of(example, snapshot, exampleProcessor, snapshotProcessor),
             MicronautMain.withBuildScope(List.of(example, snapshot), List.of(exampleProcessor, example, olderSnapshot, snapshotProcessor)));
+    }
+
+    @Test
+    void theSourcesOnAnotherDriveThanTheTestsAreNamedWhole() throws IOException {
+        // a path of another file system has another root, as one of another drive of Windows has
+        try (FileSystem other = FileSystems.newFileSystem(directory.resolve("other.zip"), Map.of("create", "true"))) {
+            Path project = directory.resolve("shop");
+            Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), other.getPath("/work/src"),
+                project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+            assertEquals(List.of(".", "/work/src", "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
+            assertEquals(List.of(".", "/work/src"), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+        }
     }
 
     @Test
