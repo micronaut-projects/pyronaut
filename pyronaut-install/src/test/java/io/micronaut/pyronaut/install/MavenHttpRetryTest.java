@@ -17,8 +17,8 @@ package io.micronaut.pyronaut.install;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,8 +78,8 @@ class MavenHttpRetryTest {
     void retryCountZeroDoesNotRetryA503() throws Exception {
         writeSettings(0);
 
-        PyprojectModelException failure = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException failure = assertThrows(
+            ProjectModelException.class,
             () -> resolver().resolveToolArtifacts(
                 model(),
                 List.of(new DefaultArtifact(COORDINATE)),
@@ -129,13 +129,13 @@ class MavenHttpRetryTest {
         );
     }
 
-    private static PyprojectModel model() {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+    private static ProjectModel model() {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
             null,
             null,
             List.of(),
             null,
-            new PyprojectModel.Dependencies(List.of(COORDINATE), List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(List.of(COORDINATE), List.of(), List.of(), List.of()),
             null,
             null,
             null,
@@ -144,9 +144,8 @@ class MavenHttpRetryTest {
             null,
             null,
             null,
-            null,
-            null,
-            false
+            false,
+            null
         ));
     }
 

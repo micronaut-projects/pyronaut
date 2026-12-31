@@ -23,10 +23,11 @@ import io.micronaut.pyronaut.config.model.JvmOptionsFile;
 import io.micronaut.pyronaut.config.classloader.ContextClassLoaderApplicationContextConfigurers;
 import io.micronaut.pyronaut.config.classloader.ContextClassLoaderBeanDefinitionsProvider;
 import io.micronaut.pyronaut.config.classloader.ContextClassLoaderBeanIntrospectionsProvider;
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
 import io.micronaut.pyronaut.config.model.PyronautRuntimeProperties;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.config.testresources.TestResourcesLogMirror;
@@ -116,20 +117,20 @@ public class PyronautRunMain implements Callable<Integer> {
 
     private final ContextBootstrapper contextBootstrapper;
     private final ApplicationStarter applicationStarter;
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final LoggingInitializer loggingInitializer;
     private final PyronautRunConfigurer runConfigurer;
 
     public PyronautRunMain() {
         this(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> { },
             (processedClassesRoot, applicationArgs) -> startMicronautApplication(applicationArgs),
             loadRunConfigurer()
         );
     }
 
-    PyronautRunMain(PyprojectModelReader modelReader,
+    PyronautRunMain(ProjectModelReader modelReader,
                     ContextBootstrapper contextBootstrapper,
                     ApplicationStarter applicationStarter) {
         this(
@@ -140,14 +141,14 @@ public class PyronautRunMain implements Callable<Integer> {
         );
     }
 
-    PyronautRunMain(PyprojectModelReader modelReader,
+    PyronautRunMain(ProjectModelReader modelReader,
                     ContextBootstrapper contextBootstrapper,
                     ApplicationStarter applicationStarter,
                     LoggingInitializer loggingInitializer) {
         this(modelReader, contextBootstrapper, applicationStarter, PyronautRunConfigurer.NO_OP, loggingInitializer);
     }
 
-    private PyronautRunMain(PyprojectModelReader modelReader,
+    private PyronautRunMain(ProjectModelReader modelReader,
                             ContextBootstrapper contextBootstrapper,
                             ApplicationStarter applicationStarter,
                             PyronautRunConfigurer runConfigurer) {
@@ -155,7 +156,7 @@ public class PyronautRunMain implements Callable<Integer> {
             () -> runConfigurer.initializeApplicationDefaults(null));
     }
 
-    private PyronautRunMain(PyprojectModelReader modelReader,
+    private PyronautRunMain(ProjectModelReader modelReader,
                             ContextBootstrapper contextBootstrapper,
                             ApplicationStarter applicationStarter,
                             PyronautRunConfigurer runConfigurer,
@@ -172,7 +173,7 @@ public class PyronautRunMain implements Callable<Integer> {
         initializeJavaHomeIfMissing(() -> System.getenv("JAVA_HOME"));
         Path root = projectDir.toAbsolutePath().normalize();
         ResolvedProjectLayout layout;
-        PyprojectModel model;
+        ProjectModel model;
         try {
             configureEnv(System.getenv());
             ResolvedProject project = resolveProject(root);
@@ -218,7 +219,7 @@ public class PyronautRunMain implements Callable<Integer> {
                 runConfigurer.reapplyVerboseLoggerDefaults(verboseLogger);
             }
             ApplicationArgs applicationArgs = new ApplicationArgs(
-                    model == null ? Boolean.TRUE : model.pyronaut().run().bannerEnabled(),
+                    model == null ? Boolean.TRUE : model.settings().run().bannerEnabled(),
                     appArgs,
                     verboseLogger != null,
                     developmentOpenApiDefaults(explicitEnvironments(System.getProperty(MICRONAUT_ENVIRONMENTS), System.getenv(MICRONAUT_ENVIRONMENTS_VARIABLE)))
@@ -264,20 +265,20 @@ public class PyronautRunMain implements Callable<Integer> {
             ExternalProjectLayout external = ExternalProjectLayout.read(root);
             ResolvedProjectLayout layout = resolveExternalProjectLayout(root, external);
             Path projectToml = root.resolve("project.toml");
-            return new ResolvedProject(Files.isRegularFile(projectToml) ? modelReader.readProjectToml(projectToml) : null, layout);
+            return new ResolvedProject(Files.isRegularFile(projectToml) ? PythonProject.readProjectToml(projectToml) : null, layout);
         }
-        Path projectFile = root.resolve(PyprojectModelReader.FILE_NAME);
+        Path projectFile = root.resolve(PythonProject.FILE_NAME);
         if (!Files.isRegularFile(projectFile)) {
             // Packaged wheels and Docker images contain compiled output
             // and runtime metadata, not the source project's TOML.
             return new ResolvedProject(null, resolveProjectLayout(root, classesDir, root.resolve(configDir).normalize(), List.of()));
         }
-        PyprojectModel model = modelReader.readFile(projectFile);
-        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.pyronaut().sources().resources(), "--config-dir");
-        return new ResolvedProject(model, resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.pyronaut().sources().additionalResources())));
+        ProjectModel model = modelReader.readFile(projectFile);
+        Path resolvedConfigDir = resolveConfiguredPath(root, configDir, DEFAULT_CONFIG_DIR, model.settings().sources().resources(), "--config-dir");
+        return new ResolvedProject(model, resolveProjectLayout(root, classesDir, resolvedConfigDir, resolveConfiguredPaths(root, model.settings().sources().additionalResources())));
     }
 
-    private record ResolvedProject(PyprojectModel model, ResolvedProjectLayout layout) {
+    private record ResolvedProject(ProjectModel model, ResolvedProjectLayout layout) {
     }
 
     /**
@@ -337,7 +338,7 @@ public class PyronautRunMain implements Callable<Integer> {
      * @return Whether the application started and the launcher must block until interrupted
      * @throws Exception if the application fails to start
      */
-    protected boolean launch(Path root, ResolvedProjectLayout layout, PyprojectModel model, ApplicationArgs applicationArgs) throws Exception {
+    protected boolean launch(Path root, ResolvedProjectLayout layout, ProjectModel model, ApplicationArgs applicationArgs) throws Exception {
         DevelopmentRuntime development = model == null || ExternalProjectLayout.isExternal(root) ? null : createDevelopmentRuntime();
         if (development == null) {
             return startApplication(layout, applicationArgs);
@@ -711,7 +712,7 @@ public class PyronautRunMain implements Callable<Integer> {
          * @param launcher Starts the application in a generation, its loader the thread context loader
          * @throws Exception if the application does not start
          */
-        void start(Path root, ResolvedProjectLayout layout, PyprojectModel model, List<String> appArgs, Callable<Boolean> launcher) throws Exception;
+        void start(Path root, ResolvedProjectLayout layout, ProjectModel model, List<String> appArgs, Callable<Boolean> launcher) throws Exception;
     }
 
     interface ContextBootstrapper {

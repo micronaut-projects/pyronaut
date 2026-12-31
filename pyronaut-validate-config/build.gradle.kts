@@ -9,6 +9,8 @@ dependencies {
     annotationProcessor(mnPicocli.picocli.codegen)
 
     implementation(project(":micronaut-pyronaut-config-model"))
+
+    implementation(project(":micronaut-pyronaut-config-python"))
     implementation(mnPicocli.picocli)
     implementation(libs.micronaut.json.schema.configuration.validator)
     // Pyronaut projects configure the application with application.toml.

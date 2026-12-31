@@ -1,6 +1,6 @@
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -295,7 +295,7 @@ class PyronautProcessorCompilationTest {
 
         // the executor of the compiler daemon, which keeps the Python processing session between runs
         try (CompilerDaemon.SessionCompilerExecutor executor = new CompilerDaemon.SessionCompilerExecutor()) {
-            PyronautProcessorMain command = new PyronautProcessorMain(new PyprojectModelReader(), executor, true);
+            PyronautProcessorMain command = new PyronautProcessorMain(PythonProject.reader(), executor, true);
             command.projectDir = project;
             command.pass = "main";
             command.progress = "off";

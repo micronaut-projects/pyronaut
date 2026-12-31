@@ -9,6 +9,8 @@ dependencies {
     annotationProcessor(mnPicocli.picocli.codegen)
 
     implementation(project(":micronaut-pyronaut-config-model"))
+
+    implementation(project(":micronaut-pyronaut-config-python"))
     // Direct-source processing must resolve the public @pyronaut.build.Dependency
     // annotation from the installed processor distribution.
     implementation(project(":micronaut-pyronaut-build-annotations"))

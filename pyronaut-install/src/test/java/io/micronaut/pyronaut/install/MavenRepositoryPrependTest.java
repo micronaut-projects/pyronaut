@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.spi.connector.transport.TransporterFactory;
@@ -75,7 +75,7 @@ class MavenRepositoryPrependTest {
         try {
             Path local = tempDir.resolve("local");
             MavenClasspathResolver resolver = resolver(system);
-            PyprojectModel project = model(
+            ProjectModel project = model(
                 List.of(fixtureRepository.toUri().toString(), "mavenCentral"),
                 List.of("example:shared:1.0", "example:fixture-only:1.0")
             );
@@ -143,15 +143,15 @@ class MavenRepositoryPrependTest {
         assertEquals(List.of(), MavenRepositoryConfiguration.load(settings).prependRepositories());
 
         Files.writeString(settings, "[maven]\nprepend-repositories = \"repository\"\n", StandardCharsets.UTF_8);
-        PyprojectModelException nonArray = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException nonArray = assertThrows(
+            ProjectModelException.class,
             () -> MavenRepositoryConfiguration.load(settings)
         );
         assertTrue(nonArray.getMessage().contains("prepend-repositories"), nonArray.getMessage());
 
         Files.writeString(settings, "[maven]\nprepend-repositories = [\"\"]\n", StandardCharsets.UTF_8);
-        PyprojectModelException blankEntry = assertThrows(
-            PyprojectModelException.class,
+        ProjectModelException blankEntry = assertThrows(
+            ProjectModelException.class,
             () -> MavenRepositoryConfiguration.load(settings)
         );
         assertTrue(blankEntry.getMessage().contains("prepend-repositories"), blankEntry.getMessage());
@@ -176,13 +176,13 @@ class MavenRepositoryPrependTest {
         );
     }
 
-    private static PyprojectModel model(List<String> repositories, List<String> runtime) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
+    private static ProjectModel model(List<String> repositories, List<String> runtime) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
             null,
             null,
             repositories,
             null,
-            new PyprojectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
+            new ProjectModel.Dependencies(runtime, List.of(), List.of(), List.of()),
             null,
             null,
             null,
@@ -191,9 +191,8 @@ class MavenRepositoryPrependTest {
             null,
             null,
             null,
-            null,
-            null,
-            false
+            false,
+            null
         ));
     }
 

@@ -36,6 +36,7 @@ rootProject.name = "pyronaut-parent"
 
 include("pyronaut")
 include("pyronaut-config-model")
+include("pyronaut-config-python")
 include("pyronaut-build-annotations")
 include("pyronaut-imports")
 include("pyronaut-direct-source")

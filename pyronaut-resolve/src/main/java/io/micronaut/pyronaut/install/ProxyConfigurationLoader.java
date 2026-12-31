@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.toml.Parser;
 import io.micronaut.toml.TomlStreamReadException;
@@ -102,22 +102,22 @@ final class ProxyConfigurationLoader {
         try {
             contents = Files.readString(pyronautSettingsPath);
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading proxy settings from ~/.pyronaut/settings.toml", e);
+            throw new ProjectModelException("Failed reading proxy settings from ~/.pyronaut/settings.toml", e);
         }
         JsonNode parseResult;
         try {
             parseResult = Parser.parse(contents);
         } catch (TomlStreamReadException e) {
-            throw new PyprojectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: " + e.getMessage(), e);
+            throw new ProjectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: " + e.getMessage(), e);
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading proxy settings from ~/.pyronaut/settings.toml", e);
+            throw new ProjectModelException("Failed reading proxy settings from ~/.pyronaut/settings.toml", e);
         }
         if (!parseResult.isObject()) {
-            throw new PyprojectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: expected a table");
+            throw new ProjectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: expected a table");
         }
         JsonNode table = parseResult.get("proxy");
         if (table != null && !table.isObject()) {
-            throw new PyprojectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: 'proxy' must be a table");
+            throw new ProjectModelException("Invalid proxy settings in ~/.pyronaut/settings.toml: 'proxy' must be a table");
         }
         return table;
     }
@@ -211,7 +211,7 @@ final class ProxyConfigurationLoader {
                 normalizeNonProxyHosts(textValue(selected, "nonProxyHosts"))
             ));
         } catch (Exception e) {
-            throw new PyprojectModelException("Failed reading proxy settings from ~/.m2/settings.xml", e);
+            throw new ProjectModelException("Failed reading proxy settings from ~/.m2/settings.xml", e);
         }
     }
 
@@ -250,7 +250,7 @@ final class ProxyConfigurationLoader {
         try {
             uri = URI.create(value.contains("://") ? value : "http://" + value);
         } catch (IllegalArgumentException e) {
-            throw new PyprojectModelException("Invalid proxy URL in " + source + ": " + value + " (" + e.getMessage() + ")", e);
+            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + value + " (" + e.getMessage() + ")", e);
         }
         String protocol = normalizeProtocol(uri.getScheme());
         if (protocol == null) {
@@ -258,7 +258,7 @@ final class ProxyConfigurationLoader {
         }
         String host = uri.getHost();
         if (host == null || host.isBlank()) {
-            throw new PyprojectModelException("Invalid proxy URL in " + source + ": " + value);
+            throw new ProjectModelException("Invalid proxy URL in " + source + ": " + value);
         }
         int port = uri.getPort() >= 0 ? uri.getPort() : defaultPort(protocol);
 
@@ -297,7 +297,7 @@ final class ProxyConfigurationLoader {
             return null;
         }
         if (!value.isString()) {
-            throw new PyprojectModelException("Invalid proxy setting '" + key + "': expected string");
+            throw new ProjectModelException("Invalid proxy setting '" + key + "': expected string");
         }
         return value.getStringValue();
     }
@@ -309,14 +309,14 @@ final class ProxyConfigurationLoader {
         }
         Number number = value.isNumber() ? value.getNumberValue() : null;
         if (!(number instanceof Integer || number instanceof Long || number instanceof BigInteger)) {
-            throw new PyprojectModelException("Invalid proxy setting '" + key + "': expected integer");
+            throw new ProjectModelException("Invalid proxy setting '" + key + "': expected integer");
         }
         BigInteger integer = number instanceof BigInteger bigInteger
             ? bigInteger
             : BigInteger.valueOf(number.longValue());
         if (integer.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0
             || integer.compareTo(BigInteger.valueOf(Long.MIN_VALUE)) < 0) {
-            throw new PyprojectModelException("Invalid proxy setting '" + key + "': integer out of range");
+            throw new ProjectModelException("Invalid proxy setting '" + key + "': integer out of range");
         }
         return integer.longValue();
     }
@@ -328,7 +328,7 @@ final class ProxyConfigurationLoader {
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            throw new PyprojectModelException("Invalid proxy port value: " + value, e);
+            throw new ProjectModelException("Invalid proxy port value: " + value, e);
         }
     }
 
@@ -345,7 +345,7 @@ final class ProxyConfigurationLoader {
         if (lower.equals("http") || lower.equals("https")) {
             return lower;
         }
-        throw new PyprojectModelException("Unsupported proxy protocol: " + value);
+        throw new ProjectModelException("Unsupported proxy protocol: " + value);
     }
 
     private static String normalizeNonProxyHosts(String value) {

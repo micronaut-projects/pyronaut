@@ -16,7 +16,7 @@
 package io.micronaut.pyronaut.install;
 
 import io.micronaut.json.tree.JsonNode;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautHome;
 import io.micronaut.toml.Parser;
 import org.eclipse.aether.repository.Authentication;
@@ -75,7 +75,7 @@ record MavenRepositoryConfiguration(List<String> repositories,
             JsonNode maven = root.get("maven");
             Path settingsDirectory = settings.toAbsolutePath().getParent().toRealPath();
             if (maven != null && !maven.isObject()) {
-                throw new PyprojectModelException("[maven] must be a table in " + settings);
+                throw new ProjectModelException("[maven] must be a table in " + settings);
             }
             MavenArtifactVerification verification = MavenArtifactVerification.load(maven, settingsDirectory);
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -96,7 +96,7 @@ record MavenRepositoryConfiguration(List<String> repositories,
                 MavenRepositoryCredentials.read(maven.get("credentials")), readVersionOverrides(maven),
                 readRetryCount(maven), verification, fingerprint);
         } catch (IOException e) {
-            throw new PyprojectModelException("Failed reading Maven settings from " + settings, e);
+            throw new ProjectModelException("Failed reading Maven settings from " + settings, e);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm is unavailable", e);
         }
@@ -128,12 +128,12 @@ record MavenRepositoryConfiguration(List<String> repositories,
             return List.of();
         }
         if (!configured.isArray() || (!allowEmpty && configured.size() == 0)) {
-            throw new PyprojectModelException("[maven]." + key + " must be " + (allowEmpty ? "a" : "a non-empty") + " string array");
+            throw new ProjectModelException("[maven]." + key + " must be " + (allowEmpty ? "a" : "a non-empty") + " string array");
         }
         List<String> repositories = new ArrayList<>();
         for (JsonNode value : configured.values()) {
             if (!value.isString() || value.getStringValue().isBlank()) {
-                throw new PyprojectModelException("[maven]." + key + " entries must be non-empty strings");
+                throw new ProjectModelException("[maven]." + key + " entries must be non-empty strings");
             }
             String repository = value.getStringValue().trim();
             if (!repository.contains("://") && !repository.equalsIgnoreCase("mavenCentral") && !repository.equalsIgnoreCase("mavenLocal")) {
@@ -150,21 +150,21 @@ record MavenRepositoryConfiguration(List<String> repositories,
             return List.of();
         }
         if (!configured.isArray()) {
-            throw new PyprojectModelException("[maven].mirrors must be an array of tables");
+            throw new ProjectModelException("[maven].mirrors must be an array of tables");
         }
         List<Mirror> mirrors = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         for (JsonNode entry : configured.values()) {
             Mirror mirror = new Mirror(requiredString(entry, "id"), requiredString(entry, "url"), requiredString(entry, "mirror-of"));
             if (!ids.add(mirror.id()) || DependencyLock.LOCK_REPOSITORY_ID.equals(mirror.id())) {
-                throw new PyprojectModelException("Duplicate or reserved Maven mirror id: " + mirror.id());
+                throw new ProjectModelException("Duplicate or reserved Maven mirror id: " + mirror.id());
             }
             try {
                 if (!URI.create(mirror.url()).isAbsolute()) {
                     throw new IllegalArgumentException("URL must be absolute");
                 }
             } catch (IllegalArgumentException e) {
-                throw new PyprojectModelException("Invalid Maven mirror URL for " + mirror.id(), e);
+                throw new ProjectModelException("Invalid Maven mirror URL for " + mirror.id(), e);
             }
             mirrors.add(mirror);
         }
@@ -177,17 +177,17 @@ record MavenRepositoryConfiguration(List<String> repositories,
             return Map.of();
         }
         if (!configured.isObject()) {
-            throw new PyprojectModelException("[maven.version-overrides] must be a table");
+            throw new ProjectModelException("[maven.version-overrides] must be a table");
         }
         Map<String, String> overrides = new LinkedHashMap<>();
         for (var entry : configured.entries()) {
             String module = entry.getKey();
             if (!module.matches("[^:/\\\\\\s]+:[^:/\\\\\\s]+")) {
-                throw new PyprojectModelException("[maven.version-overrides] keys must be group:artifact coordinates: " + entry.getKey());
+                throw new ProjectModelException("[maven.version-overrides] keys must be group:artifact coordinates: " + entry.getKey());
             }
             JsonNode value = entry.getValue();
             if (!value.isString() || !value.getStringValue().matches("[^\\s\\\\/:]+")) {
-                throw new PyprojectModelException("[maven.version-overrides]." + entry.getKey()
+                throw new ProjectModelException("[maven.version-overrides]." + entry.getKey()
                     + " must be a version without whitespace, slashes or colons");
             }
             overrides.put(module, value.getStringValue());
@@ -202,11 +202,11 @@ record MavenRepositoryConfiguration(List<String> repositories,
         }
         Number raw = configured.isNumber() ? configured.getNumberValue() : null;
         if (!(raw instanceof Integer || raw instanceof Long || raw instanceof BigInteger)) {
-            throw new PyprojectModelException("[maven].retry-count must be a non-negative integer");
+            throw new ProjectModelException("[maven].retry-count must be a non-negative integer");
         }
         BigInteger value = raw instanceof BigInteger bigInteger ? bigInteger : BigInteger.valueOf(raw.longValue());
         if (value.signum() < 0 || value.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
-            throw new PyprojectModelException("[maven].retry-count must be a non-negative integer");
+            throw new ProjectModelException("[maven].retry-count must be a non-negative integer");
         }
         return value.intValue();
     }
@@ -214,7 +214,7 @@ record MavenRepositoryConfiguration(List<String> repositories,
     private static String requiredString(JsonNode entry, String key) {
         JsonNode value = entry.isObject() ? entry.get(key) : null;
         if (value == null || !value.isString() || value.getStringValue().isBlank()) {
-            throw new PyprojectModelException("[maven].mirrors entries require a non-empty '" + key + "' string");
+            throw new ProjectModelException("[maven].mirrors entries require a non-empty '" + key + "' string");
         }
         return value.getStringValue().trim();
     }

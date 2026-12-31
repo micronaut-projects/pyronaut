@@ -2,8 +2,8 @@ package io.micronaut.pyronaut.run;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.Environment;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
 import io.micronaut.pyronaut.config.model.ExternalProjectLayout;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -68,7 +68,7 @@ class PyronautRunMainTest {
 
             AtomicReference<String> propertyDuringStart = new AtomicReference<>();
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     propertyDuringStart.set(System.getProperty(property));
@@ -307,7 +307,7 @@ class PyronautRunMainTest {
                 System.setProperty("micronaut.environments", "dev");
             }
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 classLoader -> { },
                 (classesDir, applicationArgs) -> {
                     io.micronaut.runtime.Micronaut micronaut = PyronautRunMain.buildMicronaut(applicationArgs);
@@ -337,7 +337,7 @@ class PyronautRunMainTest {
     private static Map<String, Object> startAndResolveRoutes(Path project) {
         Map<String, Object> resolved = new java.util.HashMap<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> { },
             (classesDir, applicationArgs) -> {
                 io.micronaut.context.ApplicationContextBuilder builder = io.micronaut.context.ApplicationContext.builder()
@@ -398,7 +398,7 @@ class PyronautRunMainTest {
             assertTrue(layout.classpathUrls().isEmpty());
 
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 ignored -> { },
                 (ignored, applicationArgs) -> false
             );
@@ -465,7 +465,7 @@ class PyronautRunMainTest {
         AtomicReference<String> loggerConfigDuringStart = new AtomicReference<>();
         try {
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     loggerConfigDuringStart.set(System.getProperty("logger.config"));
@@ -505,7 +505,7 @@ class PyronautRunMainTest {
         AtomicReference<String> loggerConfigDuringStart = new AtomicReference<>();
         try {
             PyronautRunMain runMain = new PyronautRunMain(
-                new PyprojectModelReader(),
+                PythonProject.reader(),
                 classLoader -> { },
                 (loadedClass, appArgs) -> {
                     loggerConfigDuringStart.set(System.getProperty("logger.config"));
@@ -622,7 +622,7 @@ class PyronautRunMainTest {
 
         AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
             (loadedClass, appArgs) -> false
         );
@@ -658,7 +658,7 @@ class PyronautRunMainTest {
 
         AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
             (loadedClass, appArgs) -> false
         );
@@ -694,7 +694,7 @@ class PyronautRunMainTest {
     private String firstApplicationProperties(Path project, String... arguments) throws Exception {
         AtomicReference<java.net.URLClassLoader> applicationClassLoader = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> applicationClassLoader.set((java.net.URLClassLoader) classLoader),
             (loadedClass, appArgs) -> false
         );
@@ -744,7 +744,7 @@ class PyronautRunMainTest {
 
         AtomicReference<Boolean> bannerEnabled = new AtomicReference<>();
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> { },
             (loadedClass, applicationArgs) -> {
                 bannerEnabled.set(applicationArgs.bannerEnabled());
@@ -852,7 +852,7 @@ class PyronautRunMainTest {
         AtomicReference<StartedApplication> started = new AtomicReference<>();
         AtomicReference<List<String>> classpath = new AtomicReference<>(List.of());
         PyronautRunMain runMain = new PyronautRunMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             classLoader -> {
                 if (classLoader instanceof java.net.URLClassLoader urlClassLoader) {
                     classpath.set(java.util.Arrays.stream(urlClassLoader.getURLs()).map(URL::toString).toList());

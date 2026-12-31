@@ -15,9 +15,10 @@
  */
 package io.micronaut.pyronaut.nativebuild;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModel;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
+import io.micronaut.pyronaut.config.model.ProjectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import io.micronaut.pyronaut.config.terminal.PhaseReporter;
 import io.micronaut.pyronaut.config.terminal.Terminal;
 import io.micronaut.pyronaut.run.PyronautRunMain;
@@ -155,18 +156,18 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
     @CommandLine.Unmatched
     List<String> passthroughNativeImageArgs = new ArrayList<>();
 
-    private final PyprojectModelReader modelReader;
+    private final ProjectModelReader modelReader;
     private final NativeImageInvoker nativeImageInvoker;
     private final MetadataRepositoryDownloader metadataRepositoryDownloader;
     private PhaseReporter progress;
     private PhaseReporter.Phase nativeImagePhase;
 
     public PyronautNativeBuildMain() {
-        this(new PyprojectModelReader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
+        this(PythonProject.reader(), new ProcessNativeImageInvoker(), new HttpMetadataRepositoryDownloader());
     }
 
     PyronautNativeBuildMain(
-        PyprojectModelReader modelReader,
+        ProjectModelReader modelReader,
         NativeImageInvoker nativeImageInvoker,
         MetadataRepositoryDownloader metadataRepositoryDownloader
     ) {
@@ -221,28 +222,8 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             if (nativeBase || defaultNativeBase) {
                 return buildNativeBase(root, runtimeClasspath, defaultNativeBase);
             }
-            List<Path> runnerClasspath = pyronautRunClasspathEntries(includePython);
-            List<Path> runnerFilteredRuntimeClasspath = excludeRunnerProvidedModules(runtimeClasspath, runnerClasspath);
-            List<Path> applicationRuntimeClasspath = runnerFilteredRuntimeClasspath.stream()
-                .filter(path -> isProductionRunnerClasspathEntry(path, includePython))
-                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-            // Keep the Java launcher free of Python/Truffle and logback
-            // artifacts. The Python launcher opts in through --include-python.
-            List<Path> nativeRunnerClasspath = new ArrayList<>(runnerClasspath);
-            if (!includePython) {
-                nativeRunnerClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
-                applicationRuntimeClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
-            }
-            List<Path> nativeClasspath = new ArrayList<>(nativeRunnerClasspath);
-            nativeClasspath.addAll(applicationRuntimeClasspath);
-            // The runner prefix must be measured after filtering; the unfiltered
-            // size can exceed the classpath and overrun the duplicate scan.
-            removeDuplicateVirtualFileSystemEntries(nativeClasspath, nativeRunnerClasspath.size());
-            nativeClasspath.add(classesDir);
             Path configDir = root.resolve(DEFAULT_CONFIG_DIR).normalize();
-            if (Files.isDirectory(configDir)) {
-                nativeClasspath.add(configDir);
-            }
+            List<Path> nativeClasspath = nativeClasspath(runtimeClasspath, classesDir, configDir);
 
             Path outputPath = root.resolve(output).normalize();
             Path outputParent = outputPath.getParent();
@@ -250,7 +231,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
                 Files.createDirectories(outputParent);
             }
 
-            PyprojectModel model = modelReader.readProjectDirectory(root);
+            ProjectModel model = modelReader.readProjectDirectory(root);
             MetadataOptions metadataOptions = metadataOptions(model);
             MetadataSelection metadataSelection = resolveMetadataDirectories(root, model, runtimeClasspath, nativeClasspath, metadataOptions);
             List<Path> configurationDirs = new ArrayList<>();
@@ -294,13 +275,40 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
             builder.addNativeImageArguments(projectNativeImageArgs(model));
             builder.addNativeImageArguments(passthroughNativeImageArgs);
             return buildNativeImage(builder, root, outputPath);
-        } catch (PyprojectModelException | IllegalStateException e) {
+        } catch (ProjectModelException | IllegalStateException e) {
             progress.error(e.getMessage());
             return PRECONDITION_FAILED;
         } catch (Exception e) {
             progress.error("Native build failed: " + e.getMessage());
             return INTERNAL_ERROR;
         }
+    }
+
+    // The classpath of the native image: the runner's, the application's runtime dependencies it does not provide,
+    // the processed classes and the configuration directory where there is one
+    private List<Path> nativeClasspath(List<Path> runtimeClasspath, Path classesDir, Path configDir) {
+        List<Path> runnerClasspath = pyronautRunClasspathEntries(includePython);
+        List<Path> runnerFilteredRuntimeClasspath = excludeRunnerProvidedModules(runtimeClasspath, runnerClasspath);
+        List<Path> applicationRuntimeClasspath = runnerFilteredRuntimeClasspath.stream()
+            .filter(path -> isProductionRunnerClasspathEntry(path, includePython))
+            .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        // Keep the Java launcher free of Python/Truffle and logback
+        // artifacts. The Python launcher opts in through --include-python.
+        List<Path> nativeRunnerClasspath = new ArrayList<>(runnerClasspath);
+        if (!includePython) {
+            nativeRunnerClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
+            applicationRuntimeClasspath.removeIf(PyronautNativeBuildMain::isPythonOnlyClasspathEntry);
+        }
+        List<Path> nativeClasspath = new ArrayList<>(nativeRunnerClasspath);
+        nativeClasspath.addAll(applicationRuntimeClasspath);
+        // The runner prefix must be measured after filtering; the unfiltered
+        // size can exceed the classpath and overrun the duplicate scan.
+        removeDuplicateVirtualFileSystemEntries(nativeClasspath, nativeRunnerClasspath.size());
+        nativeClasspath.add(classesDir);
+        if (Files.isDirectory(configDir)) {
+            nativeClasspath.add(configDir);
+        }
+        return nativeClasspath;
     }
 
     /**
@@ -408,7 +416,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         List<String> projectNativeImageArgs = List.of();
         if (!bundledOnly) {
             Path pyproject = root.resolve("pyproject.toml");
-            PyprojectModel model = Files.isRegularFile(pyproject) ? modelReader.readProjectDirectory(root) : null;
+            ProjectModel model = Files.isRegularFile(pyproject) ? modelReader.readProjectDirectory(root) : null;
             projectNativeImageArgs = projectNativeImageArgs(model);
             MetadataOptions metadataOptions = model == null
                 ? new MetadataOptions(true, null, null, List.of())
@@ -451,11 +459,11 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
      * configuration cannot set {@code --native-image-executable}, {@code --output} or another option of this
      * command. Arguments given after {@code --} on the command line follow them, so they can override them.</p>
      */
-    private static List<String> projectNativeImageArgs(PyprojectModel model) {
-        if (model == null || model.pyronaut() == null || model.pyronaut().build() == null) {
+    private static List<String> projectNativeImageArgs(ProjectModel model) {
+        if (model == null || model.settings() == null || model.settings().build() == null) {
             return List.of();
         }
-        return model.pyronaut().build().nativeImageArgs();
+        return model.settings().build().nativeImageArgs();
     }
 
     private int runNativeImage(List<String> command, Path workingDirectory) throws IOException, InterruptedException {
@@ -595,7 +603,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
      * @param imageClasspath The classpath of the image, whose jars the bundled configuration exclusions apply to
      */
     private MetadataSelection resolveMetadataDirectories(Path root,
-                                                         PyprojectModel model,
+                                                         ProjectModel model,
                                                          List<Path> runtimeClasspath,
                                                          List<Path> imageClasspath,
                                                          MetadataOptions metadataOptions) throws IOException {
@@ -643,7 +651,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         }
     }
 
-    private static MetadataSelection selectMetadata(PyprojectModel model,
+    private static MetadataSelection selectMetadata(ProjectModel model,
                                                     List<Path> runtimeClasspath,
                                                     List<Path> imageClasspath,
                                                     MetadataOptions metadataOptions,
@@ -884,8 +892,8 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         return builder.toString();
     }
 
-    private static MetadataOptions metadataOptions(PyprojectModel model) {
-        PyprojectModel.Metadata metadata = model.pyronaut().build().metadata();
+    private static MetadataOptions metadataOptions(ProjectModel model) {
+        ProjectModel.Metadata metadata = model.settings().build().metadata();
         if (metadata == null) {
             return new MetadataOptions(true, null, null, List.of());
         }
@@ -942,7 +950,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         throw new IllegalStateException("Reachability metadata repository is missing schemas directory: " + extractedRoot);
     }
 
-    private static Set<String> runtimeArtifacts(PyprojectModel model, List<Path> runtimeClasspath, Set<String> excludedModules) {
+    private static Set<String> runtimeArtifacts(ProjectModel model, List<Path> runtimeClasspath, Set<String> excludedModules) {
         Set<String> artifacts = new LinkedHashSet<>();
         for (Path entry : runtimeClasspath) {
             String gav = gavFromClasspathEntry(entry);
@@ -958,7 +966,7 @@ public final class PyronautNativeBuildMain implements Callable<Integer> {
         if (model == null) {
             return artifacts;
         }
-        for (String coordinate : model.pyronaut().dependencies().runtime()) {
+        for (String coordinate : model.settings().dependencies().runtime()) {
             if (coordinate == null || coordinate.isBlank()) {
                 continue;
             }

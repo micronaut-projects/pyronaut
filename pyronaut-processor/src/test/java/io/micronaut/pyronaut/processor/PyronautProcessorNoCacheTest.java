@@ -15,7 +15,7 @@
  */
 package io.micronaut.pyronaut.processor;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -249,7 +249,7 @@ final class PyronautProcessorNoCacheTest {
     void noCacheSkipsCacheWrite(@TempDir Path tempDir) throws Exception {
         Path projectDir = tempDir.resolve("app");
         Files.createDirectories(projectDir);
-        Files.writeString(projectDir.resolve(PyprojectModelReader.FILE_NAME), "[project]\nname='demo'\nversion='0.1.0'\n", StandardCharsets.UTF_8);
+        Files.writeString(projectDir.resolve(PythonProject.FILE_NAME), "[project]\nname='demo'\nversion='0.1.0'\n", StandardCharsets.UTF_8);
 
         Path cacheDir = projectDir.resolve("__pyronaut__");
         Files.createDirectories(cacheDir);
@@ -290,7 +290,7 @@ final class PyronautProcessorNoCacheTest {
         }
 
         CountingExecutor executor = new CountingExecutor();
-        PyronautProcessorMain main = new PyronautProcessorMain(new PyprojectModelReader(), executor);
+        PyronautProcessorMain main = new PyronautProcessorMain(PythonProject.reader(), executor);
         main.projectDir = projectDir;
         main.progress = "off";
         main.noCache = true;

@@ -15,8 +15,8 @@
  */
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
 import io.micronaut.pyronaut.config.model.NativeProvidedJarResolver;
+import io.micronaut.pyronaut.config.model.python.PythonSettings;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -65,7 +65,7 @@ final class PythonEditorSupport {
      * Whether stubs are generated. The environment can turn generation off for non-interactive builds (CI or
      * sandboxed packaging) without editing {@code pyproject.toml}.
      */
-    static boolean stubsEnabled(PyprojectModel.IdeStubs ideStubs) {
+    static boolean stubsEnabled(PythonSettings.IdeStubs ideStubs) {
         String override = System.getProperty(IDE_STUBS_ENABLED_PROPERTY);
         if (override == null || override.isBlank()) {
             override = System.getenv(IDE_STUBS_ENABLED_ENV);
@@ -78,7 +78,7 @@ final class PythonEditorSupport {
 
     EditorSupportResult ensureWritten(Path projectDir,
                                       Path cacheDir,
-                                      PyprojectModel.IdeStubs ideStubs,
+                                      PythonSettings.IdeStubs ideStubs,
                                       List<String> runtimeClasspath,
                                       List<String> testClasspath) throws IOException {
         if (!stubsEnabled(ideStubs)) {
@@ -95,7 +95,7 @@ final class PythonEditorSupport {
 
     EditorSupportResult ensureWrittenFromResolvedArtifacts(Path projectDir,
                                                            Path cacheDir,
-                                                           PyprojectModel.IdeStubs ideStubs,
+                                                           PythonSettings.IdeStubs ideStubs,
                                                            List<MavenClasspathResolver.ResolvedEditorArtifact> runtimeArtifacts,
                                                            List<MavenClasspathResolver.ResolvedEditorArtifact> testArtifacts) throws IOException {
         if (!stubsEnabled(ideStubs)) {
@@ -112,7 +112,7 @@ final class PythonEditorSupport {
 
     EditorSupportResult ensureWrittenFromManifests(Path projectDir,
                                                    Path cacheDir,
-                                                   PyprojectModel.IdeStubs ideStubs) throws IOException {
+                                                   PythonSettings.IdeStubs ideStubs) throws IOException {
         if (!stubsEnabled(ideStubs)) {
             return new EditorSupportResult(PythonIdeStubGenerator.Status.NONE, 0, 0, 0, null, EditorSettingsWriter.SettingsStatus.UNCHANGED);
         }
@@ -159,7 +159,7 @@ final class PythonEditorSupport {
 
     private EditorSupportResult applySettings(Path projectDir,
                                               Path cacheDir,
-                                              PyprojectModel.IdeStubs ideStubs,
+                                              PythonSettings.IdeStubs ideStubs,
                                               PythonIdeStubGenerator.WriteResult stubs) throws IOException {
         List<PythonIdeStubGenerator.WarningDetail> warnings = new ArrayList<>(stubs.warnings());
         if (stubs.status() != PythonIdeStubGenerator.Status.NONE) {

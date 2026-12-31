@@ -1,11 +1,11 @@
 package io.micronaut.pyronaut.install;
 
-import io.micronaut.pyronaut.config.model.PyprojectModel;
+import io.micronaut.pyronaut.config.model.ProjectModel;
 
-import io.micronaut.pyronaut.config.model.PyprojectModelException;
-import io.micronaut.pyronaut.config.model.PyprojectModelReader;
+import io.micronaut.pyronaut.config.model.ProjectModelException;
 import io.micronaut.pyronaut.config.model.PyronautManagedVersions;
-import io.micronaut.pyronaut.config.model.PyprojectJsonSchemaGenerator;
+import io.micronaut.pyronaut.config.model.python.PyprojectSchema;
+import io.micronaut.pyronaut.config.model.python.PythonProject;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.resolution.ArtifactDescriptorRequest;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
@@ -99,11 +99,11 @@ class PyronautInstallMainTest {
 
     @Test
     void toolsOnlyBootstrapDoesNotRequireProjectAndForwardsResolutionSettings() throws Exception {
-        record Invocation(PyprojectModel model, Path repository, boolean offline, boolean refresh) {
+        record Invocation(ProjectModel model, Path repository, boolean offline, boolean refresh) {
         }
         List<Invocation> invocations = new ArrayList<>();
         PyronautInstallMain command = new PyronautInstallMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             new MavenClasspathResolver(),
             new PyprojectEditorSupport(),
             new PythonEditorSupport(),
@@ -126,9 +126,9 @@ class PyronautInstallMainTest {
 
         assertEquals(1, invocations.size());
         Invocation invocation = invocations.getFirst();
-        assertEquals(List.of(), invocation.model().pyronaut().repositories());
-        assertNull(invocation.model().pyronaut().coreVersion());
-        assertNull(invocation.model().pyronaut().platformVersion());
+        assertEquals(List.of(), invocation.model().settings().repositories());
+        assertNull(invocation.model().settings().coreVersion());
+        assertNull(invocation.model().settings().platformVersion());
         assertEquals(projectlessDirectory.resolve("custom-repository").toAbsolutePath().normalize(), invocation.repository());
         assertTrue(invocation.offline());
         assertTrue(invocation.refresh());
@@ -145,9 +145,9 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        List<PyprojectModel> installedToolModels = new ArrayList<>();
+        List<ProjectModel> installedToolModels = new ArrayList<>();
         PyronautInstallMain command = new PyronautInstallMain(
-            new PyprojectModelReader(),
+            PythonProject.reader(),
             new MavenClasspathResolver(),
             new PyprojectEditorSupport(),
             new PythonEditorSupport(),
@@ -212,7 +212,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.localRepository = Path.of("custom-local-repository");
 
@@ -256,12 +256,12 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         firstRun.localRepository = Path.of("first-local-repository");
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
-        PyronautInstallMain secondRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain secondRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         secondRun.projectDir = project;
         secondRun.localRepository = Path.of("second-local-repository");
         assertEquals(InstallExitCode.SUCCESS.code(), secondRun.call());
@@ -355,7 +355,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -423,7 +423,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -484,7 +484,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -524,7 +524,7 @@ class PyronautInstallMainTest {
             enabled = false
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -552,7 +552,7 @@ class PyronautInstallMainTest {
             production-enabled = true
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), command.call());
@@ -610,7 +610,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -667,7 +667,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -719,7 +719,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -775,7 +775,7 @@ class PyronautInstallMainTest {
             System::getenv,
             () -> "9.9.9"
         );
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver);
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver);
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -825,7 +825,7 @@ class PyronautInstallMainTest {
             System::getenv,
             () -> "9.9.9"
         );
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver);
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver);
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -856,7 +856,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, true));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -900,7 +900,7 @@ class PyronautInstallMainTest {
             "runtime = [\"com.example:runtime-dep:1.0.0\", \"io.micronaut.testresources:micronaut-test-resources-client:2.8.0\"]"
         ));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -932,7 +932,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, false));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -971,7 +971,7 @@ class PyronautInstallMainTest {
             pyprojectWithTestResources(repository, true).replace("version = \"2.9.0\"", "version = \"4.3.1\"")
                 + "additional-modules = [\"com.example:resources-provider:1.0.0\"]\n");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1034,7 +1034,7 @@ class PyronautInstallMainTest {
             ]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.scope = "test-resources-server";
 
@@ -1093,7 +1093,7 @@ class PyronautInstallMainTest {
             additionalModules = ["jdbc-oracle-free"]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.scope = "test-resources-server";
 
@@ -1139,7 +1139,7 @@ class PyronautInstallMainTest {
             additionalModules = ["jdbc-oracle-free", "testcontainers"]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.scope = "test-resources-server";
 
@@ -1164,7 +1164,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyprojectWithTestResources(repository, false));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1195,7 +1195,7 @@ class PyronautInstallMainTest {
             new ProxyConfigurationLoader(),
             name -> "PYRONAUT_TEST_RESOURCES_DISABLED".equals(name) ? "true" : null
         );
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver);
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver);
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1218,7 +1218,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -1226,7 +1226,7 @@ class PyronautInstallMainTest {
         long firstModified = Files.getLastModifiedTime(runtimeManifest).toMillis();
         Thread.sleep(25);
 
-        PyronautInstallMain secondRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain secondRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         secondRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), secondRun.call());
         long secondModified = Files.getLastModifiedTime(runtimeManifest).toMillis();
@@ -1245,14 +1245,14 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
         Path schemaFile = project.resolve("__pyronaut__")
             .resolve("schemas")
-            .resolve(PyprojectJsonSchemaGenerator.SCHEMA_FILE_NAME);
+            .resolve(PyprojectSchema.FILE_NAME);
         String pyproject = Files.readString(project.resolve("pyproject.toml"), StandardCharsets.UTF_8);
 
         assertTrue(Files.exists(schemaFile));
@@ -1307,7 +1307,7 @@ class PyronautInstallMainTest {
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
         Files.writeString(project.resolve("config/application.toml"), "micronaut.server.port = 8080\n");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1365,7 +1365,7 @@ class PyronautInstallMainTest {
             """);
         Files.writeString(project.resolve("app-config/application.toml"), "micronaut.application.name = \"demo\"\n");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1461,7 +1461,7 @@ class PyronautInstallMainTest {
             """.formatted(repository.toUri()));
         Files.writeString(project.resolve("config/application.toml"), "[datasources.default]\n");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1519,7 +1519,7 @@ class PyronautInstallMainTest {
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
         Files.writeString(project.resolve(PyprojectEditorSupport.TAPLO_FILE_NAME), "[[rule]]\ninclude = [\"*.toml\"]\n", StandardCharsets.UTF_8);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1540,7 +1540,7 @@ class PyronautInstallMainTest {
             "# Generated by pyronaut-install for Pyronaut TOML schema support.\n[[rule]]\ninclude = [\"pyproject.toml\"]\n",
             StandardCharsets.UTF_8);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1558,17 +1558,17 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
         Path schemaFile = project.resolve("__pyronaut__")
             .resolve("schemas")
-            .resolve(PyprojectJsonSchemaGenerator.SCHEMA_FILE_NAME);
+            .resolve(PyprojectSchema.FILE_NAME);
         Files.deleteIfExists(schemaFile);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository), StandardCharsets.UTF_8);
 
-        PyronautInstallMain secondRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain secondRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         secondRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), secondRun.call());
 
@@ -1607,7 +1607,7 @@ class PyronautInstallMainTest {
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
         Files.writeString(project.resolve("config/application.toml"), "micronaut.application.name = \"demo\"\n");
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
@@ -1617,7 +1617,7 @@ class PyronautInstallMainTest {
         Files.deleteIfExists(schemaFile);
         Files.writeString(project.resolve("config/application.toml"), "micronaut.application.name = \"demo\"\n", StandardCharsets.UTF_8);
 
-        PyronautInstallMain secondRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain secondRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         secondRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), secondRun.call());
 
@@ -1637,7 +1637,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
@@ -1645,7 +1645,7 @@ class PyronautInstallMainTest {
         long firstModified = Files.getLastModifiedTime(runtimeManifest).toMillis();
         Thread.sleep(25L);
 
-        PyronautInstallMain refreshRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain refreshRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         refreshRun.projectDir = project;
         refreshRun.refresh = true;
         assertEquals(InstallExitCode.SUCCESS.code(), refreshRun.call());
@@ -1665,7 +1665,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
@@ -1679,7 +1679,7 @@ class PyronautInstallMainTest {
         Thread.sleep(25L);
         writeArtifact(repository, "com.example", "runtime-dep", "1.0.0", new byte[]{2});
 
-        PyronautInstallMain refreshRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain refreshRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         refreshRun.projectDir = project;
         refreshRun.refresh = true;
         assertEquals(InstallExitCode.SUCCESS.code(), refreshRun.call());
@@ -1700,7 +1700,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain firstRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstRun.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), firstRun.call());
 
@@ -1712,7 +1712,7 @@ class PyronautInstallMainTest {
         Path sentinel = defaultLocalRepository().resolve("sentinel.txt");
         Files.writeString(sentinel, "keep");
 
-        PyronautInstallMain noCacheRun = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain noCacheRun = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         noCacheRun.projectDir = project;
         noCacheRun.noCache = true;
         assertEquals(InstallExitCode.SUCCESS.code(), noCacheRun.call());
@@ -1738,7 +1738,7 @@ class PyronautInstallMainTest {
             test = []
             """.formatted(project.resolve("empty-repo").toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.RESOLUTION_ERROR.code(), command.call());
@@ -1754,7 +1754,7 @@ class PyronautInstallMainTest {
             name = "broken"
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), command.call());
@@ -1778,7 +1778,7 @@ class PyronautInstallMainTest {
             test = []
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.CONFIG_ERROR.code(), command.call());
@@ -1817,7 +1817,7 @@ class PyronautInstallMainTest {
         String previousMavenRepoLocal = System.getProperty("maven.repo.local");
         try {
             System.setProperty("maven.repo.local", repository.toString());
-            PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+            PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
             command.projectDir = project;
 
             assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1872,7 +1872,7 @@ class PyronautInstallMainTest {
             enabled = false
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.noCache = true;
 
@@ -1944,7 +1944,7 @@ class PyronautInstallMainTest {
             test = ["io.micronaut.test:micronaut-test-junit5"]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -1981,11 +1981,11 @@ class PyronautInstallMainTest {
         writeArtifactWithDependencies(repository, "com.example", "root", "1.0.0",
             List.of(new DependencyCoordinate("com.example", "transitive", "1.0.0")));
         writeArtifact(repository, "com.example", "transitive", "1.0.0");
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of("com.example:root"), List.of(), List.of(), List.of(),
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of("com.example:root"), List.of(), List.of(), List.of(),
                 List.of("com.example:example-bom:1.0.0"), List.of("com.example:transitive"), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model, InstallScope.RUNTIME, tempDir.resolve("m2-custom-bom"), false);
         assertTrue(result.classpath().stream().anyMatch(path -> path.getFileName().toString().contains("root-1.0.0")));
@@ -2070,12 +2070,12 @@ class PyronautInstallMainTest {
     void reportsInvalidConfiguredBomCoordinates() throws Exception {
         Path repository = tempDir.resolve("repo-invalid-bom-coordinates");
         Files.createDirectories(repository);
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of("com.example:root:2.3.4"), List.of(), List.of(), List.of(),
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of("com.example:root:2.3.4"), List.of(), List.of(), List.of(),
                 List.of("com.example:invalid-bom:.."), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class, () ->
+            null, null, null, null, null, null, null, null, false, null));
+        ProjectModelException failure = assertThrows(ProjectModelException.class, () ->
             new MavenClasspathResolver().resolveScopeDetails(model, InstallScope.RUNTIME,
                 tempDir.resolve("m2-invalid-bom-coordinates"), false));
         assertTrue(failure.getMessage().contains("com.example:invalid-bom:pom:.."), failure.getMessage());
@@ -2096,12 +2096,12 @@ class PyronautInstallMainTest {
         assertTrue(hasJar(result, "root-2.3.4.jar"));
     }
 
-    private static PyprojectModel bomManagementModel(Path repository, String dependency, String... bomNames) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of(dependency), List.of(dependency), List.of(dependency), List.of(dependency),
+    private static ProjectModel bomManagementModel(Path repository, String dependency, String... bomNames) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of(dependency), List.of(dependency), List.of(dependency), List.of(dependency),
                 Stream.of(bomNames).map(name -> "com.example:" + name + ":1.0.0").toList(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static boolean hasJar(MavenClasspathResolver.ResolvedScopeDetails result, String filename) {
@@ -2134,7 +2134,7 @@ class PyronautInstallMainTest {
         Path localRepository = tempDir.resolve("m2");
         writeBinaryOnlyLocalArtifact(localRepository, "com.example", "root", "1.0.0", "repo-0");
 
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class, () ->
+        ProjectModelException failure = assertThrows(ProjectModelException.class, () ->
             new MavenClasspathResolver().resolveScopeDetails(
                 binaryOnlyRootModel(repository), InstallScope.RUNTIME, localRepository, true));
 
@@ -2144,12 +2144,12 @@ class PyronautInstallMainTest {
                 + " and rerun without --offline"), failure.getMessage());
     }
 
-    private static PyprojectModel binaryOnlyRootModel(Path repository) {
-        return new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of("com.example:root:1.0.0"), List.of(), List.of(),
+    private static ProjectModel binaryOnlyRootModel(Path repository) {
+        return new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of("com.example:root:1.0.0"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
     }
 
     private static void writeBinaryOnlyLocalArtifact(Path localRepository,
@@ -2174,11 +2174,11 @@ class PyronautInstallMainTest {
             List.of(new DependencyCoordinate("com.example", "engine", "1.0.0")));
         writeArtifact(repository, "com.example", "engine", "1.0.0");
 
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of("com.example:aggregator:pom:1.0.0"), List.of(), List.of(),
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of("com.example:aggregator:pom:1.0.0"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
 
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model, InstallScope.RUNTIME, tempDir.resolve("m2-pom-type"), false);
@@ -2196,13 +2196,13 @@ class PyronautInstallMainTest {
         Path repository = tempDir.resolve("repo");
         writeArtifact(repository, "com.example", "root", "1.0.0");
 
-        PyprojectModel model = new PyprojectModel(null, null, new PyprojectModel.Pyronaut(
-            null, null, List.of(repository.toUri().toString()),
-            new PyprojectModel.Dependencies(List.of("a:b:c:d:e:f"), List.of(), List.of(),
+        ProjectModel model = new ProjectModel(null, null, new ProjectModel.Settings(
+            null, null, List.of(repository.toUri().toString()), null,
+            new ProjectModel.Dependencies(List.of("a:b:c:d:e:f"), List.of(), List.of(),
                 List.of(), List.of(), List.of(), Map.of()),
-            null, null, null, null, null, null, null, null, null, null, false));
+            null, null, null, null, null, null, null, null, false, null));
 
-        PyprojectModelException failure = assertThrows(PyprojectModelException.class, () ->
+        ProjectModelException failure = assertThrows(ProjectModelException.class, () ->
             new MavenClasspathResolver().resolveScopeDetails(
                 model, InstallScope.RUNTIME, tempDir.resolve("m2-bad-coordinate"), false));
         assertTrue(failure.getMessage().contains("Invalid dependency coordinate"));
@@ -2268,7 +2268,7 @@ class PyronautInstallMainTest {
             runtime = ["io.opentelemetry:opentelemetry-exporter-otlp"]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2333,7 +2333,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2417,7 +2417,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2498,7 +2498,7 @@ class PyronautInstallMainTest {
             test = ["io.micronaut.test:micronaut-test-junit5"]
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
 
@@ -2572,7 +2572,7 @@ class PyronautInstallMainTest {
             test = []
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2646,7 +2646,7 @@ class PyronautInstallMainTest {
             version = "4.3.0"
             """.formatted(repository.toUri()));
 
-        PyprojectModel model = new PyprojectModelReader().readProjectDirectory(project);
+        ProjectModel model = PythonProject.reader().readProjectDirectory(project);
         MavenClasspathResolver.ResolvedScopeDetails result = new MavenClasspathResolver().resolveScopeDetails(
             model,
             InstallScope.DEVELOPMENT_RUNTIME,
@@ -2669,7 +2669,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.dependencies = true;
         command.progress = "off";
@@ -2707,7 +2707,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.scope = "all";
 
@@ -2724,7 +2724,7 @@ class PyronautInstallMainTest {
     void invalidScopeReturnsConfigError() {
         Path project = tempDir.resolve("project-invalid-scope");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.scope = "invalid";
 
@@ -2735,7 +2735,7 @@ class PyronautInstallMainTest {
     void invalidProgressModeReturnsConfigError() {
         Path project = tempDir.resolve("project-invalid-progress");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.progress = "invalid";
 
@@ -2746,7 +2746,7 @@ class PyronautInstallMainTest {
     void invalidColorModeReturnsConfigError() {
         Path project = tempDir.resolve("project-invalid-color");
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.color = "invalid";
 
@@ -2762,7 +2762,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.dependencies = true;
         command.progress = "off";
@@ -2814,7 +2814,7 @@ class PyronautInstallMainTest {
             test = []
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
         command.dependencies = true;
         command.progress = "off";
@@ -2859,7 +2859,7 @@ class PyronautInstallMainTest {
             tempDir.resolve("missing-m2-settings.xml")
         );
         MavenClasspathResolver resolver = new MavenClasspathResolver(proxyConfigurationLoader);
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver);
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver);
         command.projectDir = project;
         command.dependencies = true;
         command.progress = "off";
@@ -2895,7 +2895,7 @@ class PyronautInstallMainTest {
             tempDir.resolve("missing-m2-settings.xml")
         );
         MavenClasspathResolver resolver = new MavenClasspathResolver(proxyConfigurationLoader);
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), resolver);
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), resolver);
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2961,7 +2961,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -2997,7 +2997,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3076,7 +3076,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3178,7 +3178,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3326,7 +3326,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3456,7 +3456,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3720,7 +3720,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3842,11 +3842,11 @@ class PyronautInstallMainTest {
         Files.writeString(firstProject.resolve("pyproject.toml"), pyproject(repository));
         Files.writeString(secondProject.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain firstCommand = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain firstCommand = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         firstCommand.projectDir = firstProject;
         assertEquals(InstallExitCode.SUCCESS.code(), firstCommand.call());
 
-        PyronautInstallMain secondCommand = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain secondCommand = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         secondCommand.projectDir = secondProject;
         assertEquals(InstallExitCode.SUCCESS.code(), secondCommand.call());
 
@@ -3895,7 +3895,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -3964,7 +3964,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4014,7 +4014,7 @@ class PyronautInstallMainTest {
             enabled = false
             """.formatted(repository.toUri()));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4053,7 +4053,7 @@ class PyronautInstallMainTest {
             Files.createDirectories(project);
             Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-            PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+            PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
             command.projectDir = project;
 
             assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4110,7 +4110,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4161,7 +4161,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4200,7 +4200,7 @@ class PyronautInstallMainTest {
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
         Files.writeString(project.resolve("pyrightconfig.json"), "{\"extraPaths\":[\"src\"]}", StandardCharsets.UTF_8);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4248,7 +4248,7 @@ class PyronautInstallMainTest {
             </project>
             """, StandardCharsets.UTF_8);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4304,7 +4304,7 @@ class PyronautInstallMainTest {
             destination-dir = "__pyronaut__/custom-stubs"
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4346,7 +4346,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4386,7 +4386,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4437,7 +4437,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4501,7 +4501,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4536,7 +4536,7 @@ class PyronautInstallMainTest {
         String previous = System.getProperty(PythonEditorSupport.IDE_STUBS_ENABLED_PROPERTY);
         System.setProperty(PythonEditorSupport.IDE_STUBS_ENABLED_PROPERTY, "false");
         try {
-            PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+            PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
             command.projectDir = project;
 
             assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4578,7 +4578,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4682,7 +4682,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4725,7 +4725,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4778,7 +4778,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4825,7 +4825,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4877,7 +4877,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -4970,7 +4970,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5052,7 +5052,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5130,7 +5130,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5173,7 +5173,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5219,7 +5219,7 @@ class PyronautInstallMainTest {
             exclude-patterns = ["*ModuleInfo", "io.micronaut.http.internal.*"]
             """);
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5274,7 +5274,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5338,7 +5338,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5375,7 +5375,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5409,7 +5409,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5467,7 +5467,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
@@ -5513,7 +5513,7 @@ class PyronautInstallMainTest {
         Files.createDirectories(project);
         Files.writeString(project.resolve("pyproject.toml"), pyproject(repository));
 
-        PyronautInstallMain command = new PyronautInstallMain(new PyprojectModelReader(), new MavenClasspathResolver());
+        PyronautInstallMain command = new PyronautInstallMain(PythonProject.reader(), new MavenClasspathResolver());
         command.projectDir = project;
 
         assertEquals(InstallExitCode.SUCCESS.code(), command.call());
