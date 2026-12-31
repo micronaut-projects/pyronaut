@@ -396,14 +396,30 @@ class MicronautMainBuildTest {
         Path tests = project.resolve("test/tsconfig.json");
         String expected = Files.readString(tests);
         String moved = MicronautMain.testConfiguration(project.resolve("test"), project.resolve("before"), project.resolve(".micronaut/work/test/tsconfig.editor.json"));
-        Files.writeString(tests, moved);
-        assertEquals(2, command("sync"));
-        assertEquals(expected, Files.readString(tests));
-        for (String own : List.of(moved.replace("\"include\"", "\"exclude\": [\"fixtures\"],\n  \"include\""), "// ours\n" + moved, "{}")) {
+        Path record = project.resolve(".micronaut/editor/test-tsconfig.json");
+        assertEquals(expected, Files.readString(record));
+        for (String lines : List.of("\n", "\r\n")) {
+            Files.writeString(record, moved);
+            Files.writeString(tests, moved.replace("\n", lines));
+            assertEquals(2, command("sync"));
+            assertEquals(expected, Files.readString(tests));
+            assertEquals(expected, Files.readString(record));
+        }
+        for (String own : List.of(moved, moved.replace("\"include\"", "\"exclude\": [\"fixtures\"],\n  \"include\""), "// ours\n" + moved, "{}")) {
             Files.writeString(tests, own);
             assertEquals(2, command("sync"));
             assertEquals(own, Files.readString(tests));
         }
+
+        // nor one there is no record of, as after a clone, unless it is what is written now
+        Files.delete(record);
+        Files.writeString(tests, moved);
+        assertEquals(2, command("sync"));
+        assertEquals(moved, Files.readString(tests));
+        assertFalse(Files.exists(record));
+        Files.writeString(tests, expected);
+        assertEquals(2, command("sync"));
+        assertEquals(expected, Files.readString(record));
 
         // without Vitest the tests are not compiled, which is said
         deleteTree(project.resolve("node_modules/vitest"));

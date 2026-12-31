@@ -701,10 +701,7 @@ public final class MicronautMain {
         Path testing = project.work("test").resolve(EDITOR_CONFIGURATION);
         if (Files.isDirectory(project.tests()) && Files.isRegularFile(testing)) {
             String configuration = testConfiguration(project.tests(), project.sources(), testing);
-            // one that was written for the sources where they were before is written again
-            if (!Files.exists(tests) || writtenForOtherSources(tests, configuration, testing)) {
-                Files.writeString(tests, configuration);
-            }
+            writeTestConfiguration(tests, configuration, project.state().resolve("editor").resolve("test-tsconfig.json"));
         }
         // and the schema of the "micronaut" field, for an editor that is pointed at it
         Path schema = project.state().resolve("schemas").resolve("package.schema.json");
@@ -753,36 +750,42 @@ public final class MicronautMain {
      * @return the tsconfig.json of the directory of the tests
      */
     static String testConfiguration(Path tests, Path sources, Path generated) {
-        return testConfiguration(tests, relative(tests, sources), generated);
-    }
-
-    // As above, with the directory of the sources as the configuration names it
-    private static String testConfiguration(Path tests, String application, Path generated) {
+        String application = relative(tests, sources);
         String extended = relative(tests, generated);
         String declarations = relative(tests, generated.resolveSibling(".micronaut").resolve("types"));
         return "{\n  \"extends\": " + jsonString(extended) + ",\n  \"compilerOptions\": {\n    \"rootDirs\": [\".\", " + jsonString(application)
             + "]\n  },\n  \"include\": [\".\", " + jsonString(application) + ", " + jsonString(declarations) + "]\n}\n";
     }
 
-    // Whether the tsconfig.json of the tests is as this command writes it, but for the directory of the sources it
-    // names. One that says anything else is the project's own, as is one with a comment, and is left alone.
-    private static boolean writtenForOtherSources(Path file, String configuration, Path generated) throws IOException {
-        if (!Files.isRegularFile(file)) {
-            return false;
+    /**
+     * Writes the tsconfig.json of the tests where there is none, and again where it is still what was written last, as
+     * where the sources of the application are elsewhere now. One that says anything else is the project's own.
+     *
+     * @param file          the tsconfig.json
+     * @param configuration what it is to say
+     * @param written       what was written last, which is kept beside the state of the project
+     * @throws IOException if one of them cannot be read or written
+     */
+    static void writeTestConfiguration(Path file, String configuration, Path written) throws IOException {
+        if (Files.exists(file)) {
+            String there = Files.isRegularFile(file) ? configurationIn(file) : null;
+            if (!configuration.equals(there)) {
+                if (there == null || !Files.isRegularFile(written) || !there.equals(configurationIn(written))) {
+                    return;
+                }
+                Files.writeString(file, configuration);
+            }
+        } else {
+            Files.writeString(file, configuration);
         }
-        String written = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).replace("\r\n", "\n");
-        if (written.equals(configuration)) {
-            return false;
+        if (!Files.isRegularFile(written) || !configuration.equals(configurationIn(written))) {
+            write(written, configuration);
         }
-        Object read;
-        try {
-            read = Json.parse(written);
-        } catch (IllegalArgumentException _) {
-            return false;
-        }
-        return read instanceof Map<?, ?> described && described.get("compilerOptions") instanceof Map<?, ?> compiler
-            && compiler.get("rootDirs") instanceof List<?> roots && roots.size() == 2 && roots.get(1) instanceof String sources
-            && written.equals(testConfiguration(file.getParent(), sources, generated));
+    }
+
+    // What a configuration says, whichever way its lines end, as git may write them, and in whatever encoding it is
+    private static String configurationIn(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     // A path as a string of JSON: a directory may be named with a quote, a backslash or a control character
@@ -808,8 +811,16 @@ public final class MicronautMain {
         return json.append('"').toString();
     }
 
+    // A path as a configuration in a directory names it: relative to it, or whole where it cannot be, as on another drive
     private static String relative(Path from, Path to) {
-        String path = from.toAbsolutePath().normalize().relativize(to.toAbsolutePath().normalize()).toString().replace(File.separatorChar, '/');
+        Path target = to.toAbsolutePath().normalize();
+        Path relative;
+        try {
+            relative = from.toAbsolutePath().normalize().relativize(target);
+        } catch (IllegalArgumentException _) {
+            return target.toString().replace(File.separatorChar, '/');
+        }
+        String path = relative.toString().replace(File.separatorChar, '/');
         return path.startsWith(".") ? path : "./" + path;
     }
 
