@@ -22,6 +22,7 @@ import io.micronaut.pyronaut.config.model.ProjectModelReader;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -33,7 +34,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * A TypeScript project: its {@code package.json}, and where its sources and outputs are.
@@ -130,9 +130,13 @@ record Project(Path directory, String name, String version, List<String> npmDepe
             if (!Files.isDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> files = Files.walk(root)) {
-                for (Path file : files.filter(Files::isRegularFile).filter(file -> SOURCE.matcher(file.getFileName().toString()).matches()).toList()) {
-                    imported.addAll(imports(Files.readString(file)));
+            for (Path file : SourceFiles.list(root)) {
+                if (SOURCE.matcher(file.getFileName().toString()).matches()) {
+                    try {
+                        imported.addAll(imports(Files.readString(file)));
+                    } catch (NoSuchFileException _) {
+                        // removed since it was listed, as an edit under --watch may: it imports nothing any more
+                    }
                 }
             }
         }
