@@ -44,9 +44,9 @@ jobs:
           submodules: true
       - name: Set up CPython
         id: cpython
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.13'
+          python-version: '3.15'
           architecture: x64
       - name: Set up GraalVM
         uses: graalvm/setup-graalvm@v1.6.7
@@ -57,7 +57,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Set up GraalPy
         uses: ./.github/actions/setup-graalpy-pyenv
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Add swap for the native-image builder
