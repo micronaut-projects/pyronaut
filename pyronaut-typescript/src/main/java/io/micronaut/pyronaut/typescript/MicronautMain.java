@@ -79,8 +79,8 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
-    // the start of an error of the sources, as the compile tool reports one
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:\\S[^:]*\\(\\d+,\\d+\\): |error: |\\S+:\\d+: )");
+    // the start of an error of the sources, as the compile tool reports one: a path can start with a drive of Windows
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?:[A-Za-z]:)?[^\\s:][^:]*(?:\\(\\d+,\\d+\\)|:\\d+): )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final int TEST_LIVERELOAD_PORT = 35730;
@@ -1008,8 +1008,8 @@ public final class MicronautMain {
      * @param said what the compile tool wrote to its error stream, a line each
      * @return whether a compilation that failed reported errors of the sources and nothing else: an error of the
      *     TypeScript compiler starts with the file and the place, {@code src/app/books.ts(3,5): }, and one of the Java
-     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }; an
-     *     exception that ended the tool is no error of the sources
+     *     compiler or a processor with {@code error: } or the source and its line, {@code app/books.ts:3: }, where the
+     *     file can be an absolute path; an exception that ended the tool is no error of the sources
      */
     static boolean sourceErrorsOnly(List<String> said) {
         boolean diagnosed = false;
