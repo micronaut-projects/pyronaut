@@ -79,8 +79,9 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
-    // the start of an error of the sources, as the compile tool reports one: a path can start with a drive of Windows
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?:[A-Za-z]:)?[^\\s:][^:]*(?:\\(\\d+,\\d+\\)|:\\d+): )");
+    // the start of an error of the sources, as the compile tool reports one: a path, which can have a colon, as that of
+    // a drive of Windows, and none with a space after it, as the "Note: " another message starts with; then the place
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |[^\\s:](?:[^:]|:(?! ))*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final int TEST_LIVERELOAD_PORT = 35730;
@@ -868,12 +869,10 @@ public final class MicronautMain {
         if (!Files.isDirectory(project.tests())) {
             return lines;
         }
-        try (Stream<Path> files = Files.walk(project.tests())) {
-            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                String name = file.getFileName().toString();
-                if (name.endsWith(".test.ts") || name.endsWith(".spec.ts")) {
-                    lines.add(property(testClassName(file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
-                }
+        for (Path file : SourceFiles.list(project.tests())) {
+            String name = file.getFileName().toString();
+            if (name.endsWith(".test.ts") || name.endsWith(".spec.ts")) {
+                lines.add(property(testClassName(file), true) + "=" + property(project.directory().relativize(file).toString().replace(File.separatorChar, '/'), false));
             }
         }
         return lines;
@@ -1605,11 +1604,7 @@ public final class MicronautMain {
             if (!Files.isDirectory(root)) {
                 continue;
             }
-            try (Stream<Path> walked = Files.walk(root)) {
-                for (Path file : walked.filter(Files::isRegularFile).toList()) {
-                    files.add(file + " " + Files.getLastModifiedTime(file).toMillis());
-                }
-            }
+            files.addAll(SourceFiles.state(root));
         }
         Collections.sort(files);
         return ByteBuffer.wrap(HexFormat.of().parseHex(digest(String.join("\n", files)).substring(0, 16))).getLong();
