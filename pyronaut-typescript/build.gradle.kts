@@ -11,6 +11,8 @@ dependencies {
     // the resolver and the lock of Pyronaut, without its installer and so without Python
     implementation(project(":micronaut-pyronaut-resolve"))
     implementation(project(":micronaut-pyronaut-jar-build"))
+    // what a native executable is built with beside its class path: the metadata of the libraries, as Pyronaut selects it
+    implementation(project(":micronaut-pyronaut-native-metadata"))
     // finds the JDK the tools and the application run with, or downloads one
     implementation(project(":micronaut-pyronaut-toolchain"))
     // the tree the reader of the project model takes
@@ -36,6 +38,7 @@ val commandVersions = tasks.register("commandVersions") {
     description = "Writes the versions of Micronaut the command is built with as a class."
     val core = providers.gradleProperty("pyronaut.micronaut.core.version")
     val platform = providers.gradleProperty("pyronaut.micronaut.platform.version")
+    val metadata = libs.versions.graalvm.reachability.metadata
     val typescript = providers.gradleProperty("pyronaut.typescript.compiler.version")
     // the compiler a checkout of Core that is built from source pins, which it accepts alone
     val corePackage = (gradle.extra.properties["pyronaut.micronaut.core.checkout"] as File?)
@@ -43,6 +46,7 @@ val commandVersions = tasks.register("commandVersions") {
     val generated = layout.buildDirectory.dir("generated/sources/commandVersions")
     inputs.property("core", core)
     inputs.property("platform", platform)
+    inputs.property("metadata", metadata)
     inputs.property("typescript", typescript)
     if (corePackage != null) {
         inputs.file(corePackage).withPropertyName("corePackage").withPathSensitivity(PathSensitivity.NONE)
@@ -66,6 +70,7 @@ val commandVersions = tasks.register("commandVersions") {
                 "final class CommandVersions {\n" +
                 "    static final String CORE = \"${core.get()}\";\n" +
                 "    static final String PLATFORM = \"${platform.get()}\";\n" +
+                "    static final String REACHABILITY_METADATA = \"${metadata.get()}\";\n" +
                 "    static final String TYPESCRIPT = \"${typescript.get()}\";\n\n" +
                 "    private CommandVersions() {\n    }\n}\n"
         )

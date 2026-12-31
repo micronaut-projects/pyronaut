@@ -21,8 +21,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Reads JSON into maps, lists, strings, numbers and booleans. A {@code package.json} is small and read once: the
- * command needs no mapper for it, and so nothing that a native image would have to be told of.
+ * Reads JSON into maps, lists, strings, numbers and booleans, and writes those as JSON. A {@code package.json} is
+ * small and read once: the command needs no mapper for it, and so nothing that a native image would have to be told
+ * of.
  */
 final class Json {
     private final String text;
@@ -45,6 +46,87 @@ final class Json {
             throw json.unexpected();
         }
         return value;
+    }
+
+    /**
+     * @param value maps, lists, strings, numbers, booleans and nulls, as {@link #parse} answers them
+     * @return the value as JSON, as npm writes a {@code package.json}: two spaces a level, a member or an element
+     *     on each line, and a line end after the last
+     */
+    static String write(Object value) {
+        StringBuilder text = new StringBuilder();
+        write(value, "", text);
+        return text.append('\n').toString();
+    }
+
+    private static void write(Object value, String indent, StringBuilder text) {
+        if (value instanceof Map<?, ?> object) {
+            writeObject(object, indent, text);
+        } else if (value instanceof List<?> array) {
+            writeArray(array, indent, text);
+        } else if (value instanceof String string) {
+            quote(string, text);
+        } else {
+            text.append(value);
+        }
+    }
+
+    private static void writeObject(Map<?, ?> object, String indent, StringBuilder text) {
+        if (object.isEmpty()) {
+            text.append("{}");
+            return;
+        }
+        text.append('{');
+        String inner = indent + "  ";
+        boolean first = true;
+        for (Map.Entry<?, ?> member : object.entrySet()) {
+            text.append(first ? "\n" : ",\n").append(inner);
+            quote(String.valueOf(member.getKey()), text);
+            text.append(": ");
+            write(member.getValue(), inner, text);
+            first = false;
+        }
+        text.append('\n').append(indent).append('}');
+    }
+
+    private static void writeArray(List<?> array, String indent, StringBuilder text) {
+        if (array.isEmpty()) {
+            text.append("[]");
+            return;
+        }
+        text.append('[');
+        String inner = indent + "  ";
+        boolean first = true;
+        for (Object element : array) {
+            text.append(first ? "\n" : ",\n").append(inner);
+            write(element, inner, text);
+            first = false;
+        }
+        text.append('\n').append(indent).append(']');
+    }
+
+    private static void quote(String string, StringBuilder text) {
+        text.append('"');
+        for (int i = 0; i < string.length(); i++) {
+            char c = string.charAt(i);
+            switch (c) {
+                case '"' -> text.append("\\\"");
+                case '\\' -> text.append("\\\\");
+                case '\n' -> text.append("\\n");
+                case '\t' -> text.append("\\t");
+                case '\r' -> text.append("\\r");
+                case '\b' -> text.append("\\b");
+                case '\f' -> text.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        text.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        text.append(c);
+                    }
+                }
+            }
+        }
+        text.append('"');
     }
 
     private Object value() {

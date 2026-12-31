@@ -15,13 +15,12 @@
  */
 package io.micronaut.pyronaut.nativebuild;
 
-import java.io.IOException;
-import java.nio.file.Files;
+import io.micronaut.pyronaut.nativemetadata.ReachabilityMetadata;
+
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.zip.ZipFile;
 
 final class NativeImageConfigurationSupport {
     private static final Set<String> MICRONAUT_NATIVE_IMAGE_MODULES = Set.of(
@@ -37,40 +36,19 @@ final class NativeImageConfigurationSupport {
                                                   Set<String> overridingArtifacts,
                                                   Function<Path, String> gavResolver,
                                                   boolean verbose) {
-        int exclusions = 0;
-        for (Path entry : runtimeClasspath) {
+        // only the jar whose own version selected overriding metadata, group:artifact:version, loses its configuration
+        List<String> exclusions = ReachabilityMetadata.exclusions(overridingArtifacts, runtimeClasspath, entry -> {
             String gav = gavResolver.apply(entry);
             if (gav == null) {
-                continue;
+                return null;
             }
             String module = gav.substring(0, gav.lastIndexOf(':'));
             // Keep Micronaut's feature registration and build-time initialization options.
-            // Only the jar whose own version selected overriding metadata, group:artifact:version.
-            if (overridingArtifacts.contains(gav) && !MICRONAUT_NATIVE_IMAGE_MODULES.contains(module)
-                && hasBundledNativeImageConfiguration(entry)) {
-                command.add("--exclude-config");
-                command.add(".*\\Q" + entry.toAbsolutePath().normalize().getFileName() + "\\E.*");
-                command.add("^/META-INF/native-image/.*");
-                exclusions++;
-            }
-        }
+            return MICRONAUT_NATIVE_IMAGE_MODULES.contains(module) ? null : gav;
+        });
+        command.addAll(exclusions);
         if (verbose) {
-            System.err.println("Bundled native-image configurations excluded: " + exclusions + ", overriding metadata artifacts: " + overridingArtifacts);
+            System.err.println("Bundled native-image configurations excluded: " + exclusions.size() / 3 + ", overriding metadata artifacts: " + overridingArtifacts);
         }
-    }
-
-    private static boolean hasBundledNativeImageConfiguration(Path entry) {
-        if (entry == null || !Files.isRegularFile(entry)
-            || !entry.getFileName().toString().endsWith(".jar")) {
-            return false;
-        }
-        // ZipFile reads only the central directory; streaming the jar would inflate every entry
-        try (ZipFile zip = new ZipFile(entry.toFile())) {
-            return zip.stream()
-                .anyMatch(zipEntry -> !zipEntry.isDirectory() && zipEntry.getName().startsWith("META-INF/native-image/"));
-        } catch (IOException ignored) {
-            // Native-image will report unreadable classpath entries itself.
-        }
-        return false;
     }
 }
