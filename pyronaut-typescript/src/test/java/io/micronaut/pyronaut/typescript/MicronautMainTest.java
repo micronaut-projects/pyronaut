@@ -256,10 +256,21 @@ class MicronautMainTest {
         // a path of another file system has another root, as one of another drive of Windows has
         try (FileSystem other = FileSystems.newFileSystem(directory.resolve("other.zip"), Map.of("create", "true"))) {
             Path project = directory.resolve("shop");
-            Object read = Json.parse(MicronautMain.testConfiguration(project.resolve("test"), other.getPath("/work/src"),
-                project.resolve(".micronaut/work/test/tsconfig.editor.json")));
+            String configuration = MicronautMain.testConfiguration(project.resolve("test"), other.getPath("/work/src"),
+                project.resolve(".micronaut/work/test/tsconfig.editor.json"));
+            Object read = Json.parse(configuration);
             assertEquals(List.of(".", "/work/src", "../.micronaut/work/test/.micronaut/types"), ((Map<?, ?>) read).get("include"));
             assertEquals(List.of(".", "/work/src"), ((Map<?, ?>) ((Map<?, ?>) read).get("compilerOptions")).get("rootDirs"));
+
+            // the tests of such a project may have a configuration of their own, which stays
+            Path own = Files.writeString(Files.createDirectories(project.resolve("test")).resolve("tsconfig.json"), "{ \"include\": [\"fixtures\"] }");
+            Path written = project.resolve(".micronaut/editor/test-tsconfig.json");
+            EditorConfiguration.writeTestConfiguration(own, configuration, written);
+            assertEquals("{ \"include\": [\"fixtures\"] }", Files.readString(own));
+            assertFalse(Files.exists(written));
+            Files.delete(own);
+            EditorConfiguration.writeTestConfiguration(own, configuration, written);
+            assertEquals(configuration, Files.readString(own));
         }
     }
 
