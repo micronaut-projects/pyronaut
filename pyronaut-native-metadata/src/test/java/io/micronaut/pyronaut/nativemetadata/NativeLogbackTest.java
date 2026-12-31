@@ -219,6 +219,14 @@ class NativeLogbackTest {
         assertEquals("a/a/b/${C}}", LogbackReader.substituted("${A}/${${KEY}}/${B:-b}/${C}}", properties::get));
         assertEquals("${SELF}", LogbackReader.substituted("${SELF}", properties::get));
         assertEquals("a:-", LogbackReader.substituted("${B:-${A}:-}", properties::get));
+        assertEquals("a/a/${C}/c}/${B:-a", LogbackReader.substituted("${A:-${B:-b}}/${B:-${A:-x}}/${B:-${C}}/${B:-c}}/${B:-${A}", properties::get));
+        // a default is not looked at where the property is set
+        List<String> asked = new ArrayList<>();
+        assertEquals("a-", LogbackReader.substituted("${A:-${B:-${C}}}-", name -> {
+            asked.add(name);
+            return properties.get(name);
+        }));
+        assertEquals(List.of("A"), asked);
         assertEquals("$ {A} ${A", LogbackReader.substituted("$ {A} ${A", properties::get));
         assertNull(LogbackReader.substituted(null, properties::get));
         assertNull(LogbackReader.substituted("a".repeat(5000), properties::get));
@@ -361,6 +369,13 @@ class NativeLogbackTest {
         String properties = IntStream.range(0, 1001).mapToObj(i -> "<property name=\"P" + i + "\" value=\"v\"/>").collect(Collectors.joining());
         assertEquals(Set.of("v.xml"), NativeLogback.includes("<configuration>" + properties + "<include resource=\"${P0}.xml\"/></configuration>"));
         assertThrows(IllegalStateException.class, () -> NativeLogback.includes("<configuration>" + properties + "<include resource=\"${P1000:-x}.xml\"/></configuration>"));
+
+        // unless what it may be is the default of a property that is set
+        String unknown = "<property name=\"FALLBACK\" value=\"" + "x".repeat(1025) + "\"/>";
+        assertEquals(Set.of("logging.xml"), NativeLogback.includes("<configuration>" + unknown
+            + "<property name=\"CFG\" value=\"logging.xml\"/><include resource=\"${CFG:-${FALLBACK}}\"/></configuration>"));
+        assertThrows(IllegalStateException.class, () -> NativeLogback.includes("<configuration>" + unknown
+            + "<include resource=\"${CFG:-${FALLBACK}}\"/></configuration>"));
 
         // what names neither may have as many values as there are
         assertEquals(Set.of("com.example.Appender"), NativeLogback.classes(either + all
