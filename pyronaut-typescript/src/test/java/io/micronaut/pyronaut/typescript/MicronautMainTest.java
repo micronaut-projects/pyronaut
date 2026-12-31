@@ -92,12 +92,13 @@ class MicronautMainTest {
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("error: The bean has no constructor")));
         assertTrue(MicronautMain.sourceErrorsOnly(List.of("app/books.ts:3: The decorator is not allowed here")));
         // the compile tool names a source by its absolute path, with a drive on Windows
-        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts", "src/shelf:old/books.ts", "/work/12:30/books.ts")) {
+        for (String file : List.of("C:\\work\\src\\books.ts", "c:/my work/src/books.ts", "/home/my work/src/books.ts", "src/shelf:old/books.ts", "/work/12:30/books.ts", "/work/Chapter 1: Introduction/books.ts")) {
             assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + "(3,5): TS2304: Cannot find name 'shelf'.")), file);
             assertTrue(MicronautMain.sourceErrorsOnly(List.of(file + ":3: The decorator is not allowed here")), file);
         }
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Note: C:\\work\\src\\books.ts(3,5): looked at")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Note: src/books.ts:3: looked at")));
+        assertFalse(MicronautMain.sourceErrorsOnly(List.of("warning: src/books.ts:3: looked at")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("    at app.Books.read(Books.java:3)")));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of()));
         assertFalse(MicronautMain.sourceErrorsOnly(List.of("Exception in thread \"main\" java.lang.IllegalStateException: no compiler service",

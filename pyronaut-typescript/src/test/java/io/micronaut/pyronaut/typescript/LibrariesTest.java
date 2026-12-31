@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -210,20 +211,20 @@ class LibrariesTest {
 
         // the library is compiled against what it depends on now, not what it did as the launcher started
         project(shared, "shared", "library", "", "\"io.micronaut.validation:micronaut-validation\"");
-        assertTrue(main.readLibrariesAgain());
+        assertNotNull(main.readLibrariesAgain());
         assertEquals(List.of("io.micronaut.validation:micronaut-validation"), main.libraries().all().get(0).project().model().settings().dependencies().runtime());
 
         // in the middle of an edit: the libraries stay as they were read
         Files.writeString(shared.resolve("package.json"), "{ \"name\": \"shared\", \"micronaut\": ");
-        assertFalse(main.readLibrariesAgain());
+        assertNull(main.readLibrariesAgain());
         assertEquals(List.of("shared"), main.libraries().all().stream().map(Libraries.Library::name).toList());
 
         // nor is it no library any more where its file is empty or gone for a moment, as an editor writes it
         String known = main.libraries().written();
         Files.writeString(shared.resolve("package.json"), "");
-        assertFalse(main.readLibrariesAgain());
+        assertNull(main.readLibrariesAgain());
         Files.delete(shared.resolve("package.json"));
-        assertFalse(main.readLibrariesAgain());
+        assertNull(main.readLibrariesAgain());
         assertEquals(List.of("shared"), main.libraries().all().stream().map(Libraries.Library::name).toList());
         assertNotEquals(known, main.libraries().written());
 
@@ -231,12 +232,38 @@ class LibrariesTest {
         String gone = main.libraries().written();
         project(shared, "shared", "library", "", "\"io.micronaut.cache:micronaut-cache-caffeine\"");
         assertNotEquals(gone, main.libraries().written());
-        assertTrue(main.readLibrariesAgain());
+        assertNotNull(main.readLibrariesAgain());
         assertEquals(List.of("io.micronaut.cache:micronaut-cache-caffeine"), main.libraries().all().get(0).project().model().settings().dependencies().runtime());
 
+        // one that is moved is waited for until its package is linked to where it is now, which is watched from then on
+        Path moved = Files.createDirectories(directory.resolve("libraries")).resolve("shared");
+        String there = main.libraries().written();
+        Path was = shared.toRealPath();
+        Files.move(shared, moved);
+        assertNotEquals(there, main.libraries().written());
+        assertNull(main.readLibrariesAgain());
+        assertEquals(was, main.libraries().all().get(0).project().directory());
+        Path linked = service.resolve("node_modules/shared");
+        Files.delete(linked);
+        link(service.resolve("node_modules"), "shared", moved);
+        String watched = main.readLibrariesAgain();
+        assertEquals(moved.toRealPath(), main.libraries().all().get(0).project().directory());
+        assertEquals(watched, main.libraries().written());
+        Files.writeString(Files.createDirectories(moved.resolve("src")).resolve("audit.ts"), "export const audit = 1;");
+        assertNotEquals(watched, main.libraries().written());
+
+        // and so is a copy it is linked to while the one before it stays where it was
+        String before = main.libraries().written();
+        Path copied = project(directory.resolve("copy"), "shared", "library", "", "");
+        Files.delete(linked);
+        link(service.resolve("node_modules"), "shared", copied);
+        assertNotEquals(before, main.libraries().written());
+        assertNotNull(main.readLibrariesAgain());
+        assertEquals(copied.toRealPath(), main.libraries().all().get(0).project().directory());
+
         // one that says it is no library, in a file written whole, is none
-        Files.writeString(shared.resolve("package.json"), "{ \"name\": \"shared\" }");
-        assertTrue(main.readLibrariesAgain());
+        Files.writeString(copied.resolve("package.json"), "{ \"name\": \"shared\" }");
+        assertNotNull(main.readLibrariesAgain());
         assertTrue(main.libraries().isEmpty());
     }
 
