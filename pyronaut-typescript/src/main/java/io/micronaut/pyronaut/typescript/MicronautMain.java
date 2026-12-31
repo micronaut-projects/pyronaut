@@ -48,12 +48,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -1119,14 +1118,14 @@ public final class MicronautMain {
         for (String name : NativeLogback.entryConfigurations()) {
             NativeLogback.Include entry = new NativeLogback.Include(false, name);
             if (!started) {
-                started = readLogback(entry, classpath, directory, logged, resources, read);
+                started = readLogback(entry, classpath, directory, new HashMap<>(), logged, resources, read);
                 continue;
             }
             Set<String> otherLogged = new TreeSet<>();
             Set<String> otherResources = new TreeSet<>();
             Set<NativeLogback.Include> otherRead = new HashSet<>(read);
             try {
-                readLogback(entry, classpath, directory, otherLogged, otherResources, otherRead);
+                readLogback(entry, classpath, directory, new HashMap<>(), otherLogged, otherResources, otherRead);
             } catch (IOException _) {
                 continue;
             }
@@ -1137,32 +1136,26 @@ public final class MicronautMain {
         return new Logged(logged, resources);
     }
 
-    // A configuration of Logback and what it includes, at any depth, of what is not read yet: whether the
-    // configuration itself is there to read
-    private static boolean readLogback(NativeLogback.Include entry, List<Path> classpath, Path directory,
+    // A configuration of Logback and what it includes, at any depth, of what is not read yet, in the order Logback reads
+    // them in, with the properties defined until then: whether the configuration itself is there to read
+    private static boolean readLogback(NativeLogback.Include include, List<Path> classpath, Path directory, Map<String, String> properties,
                                        Set<String> logged, Set<String> resources, Set<NativeLogback.Include> read) throws IOException {
-        Deque<NativeLogback.Include> configurations = new ArrayDeque<>(List.of(entry));
-        boolean found = false;
-        while (!configurations.isEmpty()) {
-            NativeLogback.Include include = configurations.poll();
-            if (!read.add(include)) {
-                continue;
-            }
-            if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
-                throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
-            }
-            Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, directory, include.path());
-            if (configuration.isPresent()) {
-                found |= include == entry;
-                if (!include.file()) {
-                    resources.add(include.path());
-                }
-                NativeLogback.Configuration names = NativeLogback.read(configuration.get());
-                logged.addAll(names.classes());
-                configurations.addAll(names.includes());
-            }
+        if (!read.add(include)) {
+            return false;
         }
-        return found;
+        if (read.size() > MAX_LOGBACK_CONFIGURATIONS) {
+            throw new IOException("The configurations of Logback include more than " + MAX_LOGBACK_CONFIGURATIONS + " others");
+        }
+        Optional<byte[]> configuration = include.file() ? includedFile(directory, include.path()) : resource(classpath, directory, include.path());
+        if (configuration.isEmpty()) {
+            return false;
+        }
+        if (!include.file()) {
+            resources.add(include.path());
+        }
+        logged.addAll(NativeLogback.<IOException>read(configuration.get(), properties,
+            included -> readLogback(included, classpath, directory, properties, logged, resources, read)));
+        return true;
     }
 
     // A file a configuration of Logback includes, where it is one of the project's: by where it really is, so that

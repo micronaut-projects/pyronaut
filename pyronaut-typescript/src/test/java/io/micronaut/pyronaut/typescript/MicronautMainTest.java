@@ -850,6 +850,30 @@ class MicronautMainTest {
     }
 
     @Test
+    void aPropertyOfLogbackIsKnownToWhatIsIncludedAfterItInAnyFile(@TempDir Path directory) throws IOException {
+        Path project = Files.createDirectories(directory.resolve("project"));
+        Path resources = Files.createDirectories(project.resolve("resources"));
+        Path logging = Files.createDirectories(resources.resolve("logging"));
+        Files.writeString(resources.resolve("logback.xml"), """
+            <configuration>
+                <property name="CFG" value="logging/custom.xml"/>
+                <include resource="logging/properties.xml"/>
+                <include resource="${CFG:-logging/default.xml}"/>
+                <include resource="${LATER:-logging/default.xml}"/>
+            </configuration>
+            """);
+        Files.writeString(logging.resolve("properties.xml"), "<included><property name=\"LATER\" value=\"logging/later.xml\"/></included>");
+        for (String name : List.of("custom", "default", "later", "nested")) {
+            Files.writeString(logging.resolve(name + ".xml"), "<included><appender name=\"A\" class=\"com.example." + name + ".Appender\"/>"
+                + (name.equals("custom") ? "<include resource=\"${LATER}\"/><property name=\"LATER\" value=\"logging/nested.xml\"/>" : "") + "</included>");
+        }
+
+        MicronautMain.Logged logged = MicronautMain.logged(List.of(resources), project);
+        assertEquals(Set.of("com.example.custom.Appender", "com.example.later.Appender", "com.example.nested.Appender"), logged.classes());
+        assertEquals(Set.of("logback.xml", "logging/properties.xml", "logging/custom.xml", "logging/later.xml", "logging/nested.xml"), logged.resources());
+    }
+
+    @Test
     void aResourceNamedAsAConfigurationOfLogbackIsReadOnlyWhereLogbackReadsIt(@TempDir Path directory) throws IOException {
         Path project = Files.createDirectories(directory.resolve("project"));
         Path resources = Files.createDirectories(project.resolve("resources"));
