@@ -220,6 +220,10 @@ class NativeLogbackTest {
         assertEquals("${SELF}", LogbackReader.substituted("${SELF}", properties::get));
         assertEquals("a:-", LogbackReader.substituted("${B:-${A}:-}", properties::get));
         assertEquals("a/a/${C}/c}/${B:-a", LogbackReader.substituted("${A:-${B:-b}}/${B:-${A:-x}}/${B:-${C}}/${B:-c}}/${B:-${A}", properties::get));
+        // braces that are of no variable end in pairs
+        assertEquals("a/logs/{region}.xml/{a}}", LogbackReader.substituted("${A:-logs/{region}.xml}/${B:-logs/{region}.xml}/{${A:-{x}}}}", properties::get));
+        assertEquals("{{a}-}", LogbackReader.substituted("${B:-{{${A:-{{}}}}-}}", properties::get));
+        assertEquals("$${A}a", LogbackReader.substituted("$${A}${A}", properties::get));
         // a default is not looked at where the property is set
         List<String> asked = new ArrayList<>();
         assertEquals("a-", LogbackReader.substituted("${A:-${B:-${C}}}-", name -> {
@@ -376,6 +380,13 @@ class NativeLogbackTest {
             + "<property name=\"CFG\" value=\"logging.xml\"/><include resource=\"${CFG:-${FALLBACK}}\"/></configuration>"));
         assertThrows(IllegalStateException.class, () -> NativeLogback.includes("<configuration>" + unknown
             + "<include resource=\"${CFG:-${FALLBACK}}\"/></configuration>"));
+
+        // a default with braces of its own is left out as a whole
+        assertEquals(Set.of("com.example.Prod"), NativeLogback.<RuntimeException>read(new NativeLogback.Include(false, "logback.xml"), include -> switch (include.path()) {
+            case "logback.xml" -> "<configuration><property name=\"CFG\" value=\"prod.xml\"/><include resource=\"${CFG:-logging/{region}.xml}\"/></configuration>".getBytes(StandardCharsets.UTF_8);
+            case "prod.xml" -> "<included><appender name=\"A\" class=\"com.example.Prod\"/></included>".getBytes(StandardCharsets.UTF_8);
+            default -> null;
+        }).orElseThrow());
 
         // what names neither may have as many values as there are
         assertEquals(Set.of("com.example.Appender"), NativeLogback.classes(either + all
