@@ -407,7 +407,7 @@ class MicronautMainBuildTest {
         Path tests = project.resolve("test/tsconfig.json");
         String expected = Files.readString(tests);
         String moved = MicronautMain.testConfiguration(project.resolve("test"), project.resolve("before"), project.resolve(".micronaut/work/test/tsconfig.editor.json"));
-        Path record = project.resolve(".micronaut/editor/test-tsconfig.json");
+        Path record = EditorConfiguration.writtenLast(Project.load(project), tests);
         assertEquals(expected, Files.readString(record));
         for (String lines : List.of("\n", "\r\n")) {
             Files.writeString(record, moved);
@@ -431,6 +431,22 @@ class MicronautMainBuildTest {
         Files.writeString(tests, expected);
         assertEquals(2, command("sync"));
         assertEquals(expected, Files.readString(record));
+
+        // nor one in another directory of tests, which says what was written for the tests before but not by this command
+        String description = Files.readString(project.resolve("package.json"));
+        Path other = Files.createDirectories(project.resolve("integration")).resolve("tsconfig.json");
+        Files.writeString(other, expected);
+        Files.move(project.resolve("src"), project.resolve("app"));
+        Files.writeString(project.resolve("package.json"), description.replace("\"typescript\": \"src\", \"typescriptTest\": \"test\"",
+            "\"typescript\": \"app\", \"typescriptTest\": \"integration\""));
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
+        assertEquals(0, command("sync"), this::err);
+        assertEquals(expected, Files.readString(other));
+        assertEquals(expected, Files.readString(tests));
+        Files.move(project.resolve("app"), project.resolve("src"));
+        deleteTree(project.resolve("integration"));
+        Files.writeString(project.resolve("package.json"), description);
+        stamp(List.of("build", "runtime", "development-runtime", "test"));
 
         // without Vitest the tests are not compiled, which is said
         deleteTree(project.resolve("node_modules/vitest"));

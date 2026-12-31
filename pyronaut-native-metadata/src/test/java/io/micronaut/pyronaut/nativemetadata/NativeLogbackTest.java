@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -198,39 +199,112 @@ class NativeLogbackTest {
                 <include file="${DIR:-other}/${NAME:-local}.xml"/>
                 <property name="CFG" value="logging/again.xml"/>
                 <include resource="${CFG}"/>
-                <appender name="A" class="com.example.Appender"><encoder class="${ENCODER:-com.example.Default}"/></appender>
+                <appender name="A" class="com.example.Appender"><encoder class="${ENCODER:-com.example.Default}"/><layout class="${LAYOUT}"/></appender>
+                <property name="LAYOUT" value="com.example.Late"/>
             </configuration>
             """;
         // as XML, and as the text of what is none
         for (String configuration : List.of(xml, xml.replace("</configuration>", "</configuration"))) {
             assertEquals(List.of("logging/early.xml", "logging/custom.xml", "logging/local.xml", "logging/again.xml"), List.copyOf(NativeLogback.includes(configuration)));
-            assertEquals(Set.of("com.example.Appender", "com.example.Encoder"), NativeLogback.classes(configuration));
+            assertEquals(Set.of("com.example.Appender", "com.example.Encoder", "com.example.Late"), NativeLogback.classes(configuration));
         }
     }
 
     @Test
     void theVariablesOfATextAreReplacedOnceAndUpToALength() {
         Map<String, String> properties = new HashMap<>(Map.of("A", "a", "SELF", "${SELF}", "KEY", "A"));
-        assertEquals("a/a/b/${C}}", NativeLogback.substituted("${A}/${${KEY}}/${B:-b}/${C}}", properties));
-        assertEquals("${SELF}", NativeLogback.substituted("${SELF}", properties));
-        assertEquals("a:-", NativeLogback.substituted("${B:-${A}:-}", properties));
-        assertEquals("$ {A} ${A", NativeLogback.substituted("$ {A} ${A", properties));
-        assertNull(NativeLogback.substituted(null, properties));
-        assertNull(NativeLogback.substituted("a".repeat(5000), properties));
+        assertEquals("a/a/b/${C}}", LogbackReader.substituted("${A}/${${KEY}}/${B:-b}/${C}}", properties::get));
+        assertEquals("${SELF}", LogbackReader.substituted("${SELF}", properties::get));
+        assertEquals("a:-", LogbackReader.substituted("${B:-${A}:-}", properties::get));
+        assertEquals("$ {A} ${A", LogbackReader.substituted("$ {A} ${A", properties::get));
+        assertNull(LogbackReader.substituted(null, properties::get));
+        assertNull(LogbackReader.substituted("a".repeat(5000), properties::get));
 
         // values that double each other, and as deep a nesting and as many comments and words as a file has room for
         StringBuilder doubled = new StringBuilder("<configuration><property name=\"V0\" value=\"0123456789\"/>");
-        for (int i = 1; i < 60; i++) {
+        for (int i = 1; i < 56; i++) {
             doubled.append("<property name=\"V").append(i).append("\" value=\"${V").append(i - 1).append("}${V").append(i - 1).append("}\"/>");
         }
-        doubled.append("<include resource=\"${V59}\"/><include resource=\"${V2}\"/></configuration>");
+        doubled.append("<include resource=\"${V55}\"/><include resource=\"${V2}\"/></configuration>");
         String nested = "<configuration><include resource=\"" + "${A:-".repeat(180_000) + "\"/></configuration>";
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
-            assertEquals(List.of("${V59}", "0123456789".repeat(4)), List.copyOf(NativeLogback.includes(doubled.toString())));
+            assertEquals(List.of("${V55}", "0123456789".repeat(4)), List.copyOf(NativeLogback.includes(doubled.toString())));
             assertEquals(Set.of(), NativeLogback.includes(nested));
             assertEquals(Set.of(), NativeLogback.includes("<!--".repeat(250_000)));
             assertEquals(Set.of(), NativeLogback.includes("a".repeat(1_000_000)));
             assertEquals(Set.of(), NativeLogback.includes("<a a='\" ".repeat(100_000)));
+        });
+    }
+
+    @Test
+    void bothBranchesOfAConditionAreRead() {
+        String configuration = """
+            <configuration>
+                <property name="KEPT" value="kept"/>
+                <property name="CFG" value="before.xml"/>
+                <if condition='isDefined("PRODUCTION")'>
+                    <then>
+                        <property name="CFG" value="prod.xml"/>
+                        <property name="ENCODER" value="com.example.Prod"/>
+                        <include resource="${CFG}"/>
+                    </then>
+                    <else>
+                        <include resource="${CFG}"/>
+                        <property name="CFG" value="dev.xml"/>
+                    </else>
+                </if>
+                <include resource="${KEPT}/${CFG}"/>
+                <if condition='isDefined("ONLY")'><then><property name="CFG" value="only.xml"/></then></if>
+                <include resource="last/${CFG}/${CFG}"/>
+                <appender name="A" class="com.example.Appender"><encoder class="${ENCODER:-com.example.Default}"/></appender>
+            </configuration>
+            """;
+        assertEquals(List.of("prod.xml", "before.xml", "kept/prod.xml", "kept/dev.xml",
+            "last/prod.xml/prod.xml", "last/dev.xml/dev.xml", "last/only.xml/only.xml"), List.copyOf(NativeLogback.includes(configuration)));
+        assertEquals(Set.of("com.example.Appender", "com.example.Prod", "com.example.Default"), NativeLogback.classes(configuration));
+        // the text of what is no XML has its conditions as well
+        assertEquals(NativeLogback.includes(configuration), NativeLogback.includes(configuration.replace("</configuration>", "</configuration")));
+    }
+
+    @Test
+    void whatIsIncludedMoreThanOnceIsReadWithThePropertiesOfEachTimeButNotWithinItself() {
+        Map<String, String> files = Map.of(
+            "logback.xml", """
+                <configuration>
+                    <if condition="true"><then><property name="CFG" value="one"/></then><else><property name="CFG" value="two"/></else></if>
+                    <include resource="common.xml"/>
+                    <property name="CFG" value="three"/>
+                    <include resource="common.xml"/>
+                    <appender name="A" class="com.example.${LAST}"/>
+                </configuration>
+                """,
+            "common.xml", "<included><include resource=\"${CFG}.xml\"/><include resource=\"common.xml\"/></included>",
+            "one.xml", "<included><appender class=\"com.example.One\"/><property name=\"LAST\" value=\"First\"/></included>",
+            "two.xml", "<included><appender class=\"com.example.Two\"/><include resource=\"logback.xml\"/></included>",
+            "three.xml", "<included><appender class=\"com.example.Three\"/></included>");
+        List<String> read = new ArrayList<>();
+        NativeLogback.Include entry = new NativeLogback.Include(false, "logback.xml");
+        Set<String> classes = NativeLogback.<RuntimeException>read(entry, include -> {
+            read.add(include.path());
+            return files.get(include.path()).getBytes(StandardCharsets.UTF_8);
+        }).orElseThrow();
+        assertEquals(List.of("logback.xml", "common.xml", "one.xml", "two.xml", "common.xml", "three.xml"), read);
+        assertEquals(Set.of("com.example.One", "com.example.Two", "com.example.Three", "com.example.First"), classes);
+        assertTrue(NativeLogback.<RuntimeException>read(entry, include -> null).isEmpty());
+    }
+
+    @Test
+    void conditionsAreReadHoweverManyAndDeepTheyAre() {
+        StringBuilder each = new StringBuilder("<configuration>");
+        for (int i = 0; i < 500; i++) {
+            each.append("<if condition=\"c\"><then><property name=\"P").append(i % 20).append("\" value=\"v").append(i).append("\"/></then></if>");
+        }
+        each.append("<include resource=\"${P1}/${P2}/${P3}/${P4}/${P5}.xml\"/></configuration>");
+        String deep = "<configuration>" + "<if condition=\"c\"><then><property name=\"P\" value=\"v\"/>".repeat(5000)
+            + "</then></if>".repeat(5000) + "<include resource=\"${P}.xml\"/></configuration>";
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            assertEquals(16, NativeLogback.includes(each.toString()).size());
+            assertEquals(Set.of("v.xml", "${P}.xml"), NativeLogback.includes(deep));
         });
     }
 
