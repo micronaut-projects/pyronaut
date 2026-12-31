@@ -64,15 +64,10 @@ final class SourceFiles {
     private static void visit(Path root, BiConsumer<Path, BasicFileAttributes> visitor) throws IOException {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                try {
-                    // a link to a file is the file it leads to
-                    BasicFileAttributes leadsTo = attrs.isSymbolicLink() ? Files.readAttributes(file, BasicFileAttributes.class) : attrs;
-                    if (leadsTo.isRegularFile()) {
-                        visitor.accept(file, leadsTo);
-                    }
-                } catch (NoSuchFileException _) {
-                    // a link that leads nowhere, or no longer does
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                BasicFileAttributes leadsTo = attrs.isSymbolicLink() ? target(file) : attrs;
+                if (leadsTo != null && leadsTo.isRegularFile()) {
+                    visitor.accept(file, leadsTo);
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -87,6 +82,19 @@ final class SourceFiles {
                 return failure == null ? FileVisitResult.CONTINUE : whereGone(failure);
             }
         });
+    }
+
+    /**
+     * @param link a symbolic link
+     * @return what it leads to, or null where that cannot be told, as of a link that leads nowhere or to itself: it is
+     *     no file of the sources
+     */
+    private static BasicFileAttributes target(Path link) {
+        try {
+            return Files.readAttributes(link, BasicFileAttributes.class);
+        } catch (IOException _) {
+            return null;
+        }
     }
 
     /**

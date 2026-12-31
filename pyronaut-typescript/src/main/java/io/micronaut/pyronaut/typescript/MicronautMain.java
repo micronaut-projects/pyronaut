@@ -80,9 +80,9 @@ public final class MicronautMain {
     // the files the command wrote outside what it keeps for the project, a path relative to the project on each line
     private static final String OUTPUTS_FILE = "outputs.txt";
     private static final String COMPILE_TOOL = "io.micronaut.typescript.tool.TypeScriptCompile";
-    // the start of an error of the sources, as the compile tool reports one: a path, which can have a colon, as that of
-    // a drive of Windows, and none with a space after it, as the "Note: " another message starts with; then the place
-    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |[^\\s:](?:[^:]|:(?! ))*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
+    // the start of an error of the sources, as the compile tool reports one: a path, which can have any character, a
+    // colon and a space among them, and then the place in the file. A note or a warning can name a place too.
+    private static final Pattern SOURCE_DIAGNOSTIC = Pattern.compile("^(?:error: |(?!(?:Note|warning): )\\S.*?(?:\\(\\d+,\\d+\\)|:\\d+): )");
     private static final String NPM_TOOL = "io.micronaut.typescript.tool.NpmPackages";
     private static final String GUEST_LAUNCHER = "io.micronaut.pyronaut.dev.launch.GuestDevMain";
     private static final int TEST_LIVERELOAD_PORT = 35730;
