@@ -2538,7 +2538,7 @@ public final class MicronautMain {
     // library is compiled against what it depends on now. One that cannot be read is said and waited for.
     boolean readLibrariesAgain() {
         try {
-            libraries = Libraries.of(project);
+            libraries = libraries().again(project);
             return true;
         } catch (IOException | RuntimeException e) {
             System.err.println(LOG_PREFIX + "A library of the project changed and cannot be read, so the application runs on as it was: " + e.getMessage());
