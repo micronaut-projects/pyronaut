@@ -303,18 +303,17 @@ class LibrariesTest {
         Project project = Project.load(service);
         Libraries libraries = Libraries.of(project);
         String before = libraries.written();
-        Path joined = project.nodeModules();
-        assertEquals(service.resolve(".micronaut/node_modules"), joined);
+        assertEquals(service.resolve(".micronaut/node_modules"), project.nodeModules());
 
-        // the packages cannot be joined for a moment, here since a file is in the place of the directory
+        // the packages cannot be joined for a moment, here since a file is in the place of the directory above theirs
         Path aside = directory.resolve("aside");
-        Files.move(joined, aside);
-        Files.writeString(joined, "");
+        Files.move(project.state(), aside);
+        Files.writeString(project.state(), "");
         assertThrows(UncheckedIOException.class, project::nodeModules);
         assertEquals(before, libraries.written());
         assertThrows(IOException.class, () -> libraries.again(project));
 
-        Files.delete(joined);
+        Files.delete(project.state());
         assertEquals(before, libraries.written());
         assertEquals(List.of("@acme/shared"), libraries.again(project).all().stream().map(Libraries.Library::name).toList());
     }

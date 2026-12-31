@@ -574,10 +574,16 @@ final class DevAndTestRunner {
         }
     }
 
-    // Compiles a library of the project that changed: whether the launcher is to start again with it
-    private static boolean libraryCompiled(Watching watching, Libraries libraries) throws IOException, InterruptedException {
+    // Compiles a library of the project that changed: whether the launcher is to start again with it. A library whose
+    // dependencies cannot be resolved, or whose sources are gone, is waited for as one that does not compile is.
+    private static boolean libraryCompiled(Watching watching, Libraries libraries) throws InterruptedException {
         System.err.println("[micronaut] A library of the project changed: compiling it");
-        if (TypeScriptCompiler.compileLibraries(libraries, watching.options(), watching.jvm()) != 0) {
+        try {
+            if (TypeScriptCompiler.compileLibraries(libraries, watching.options(), watching.jvm()) != 0) {
+                return false;
+            }
+        } catch (IOException | RuntimeException e) {
+            System.err.println("[micronaut] The library cannot be compiled, so the application runs on as it was: " + e.getMessage());
             return false;
         }
         System.err.println("[micronaut] Starting again with the library as it is now");

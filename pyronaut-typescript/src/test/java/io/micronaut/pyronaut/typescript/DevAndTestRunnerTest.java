@@ -33,6 +33,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -213,20 +214,22 @@ class DevAndTestRunnerTest {
         watched.started(Libraries.of(project));
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
 
-        // the packages of the workspace cannot be joined for a moment, here since a file is in the place of the directory
-        Path joined = project.nodeModules();
-        Path aside = directory.resolve("aside");
-        Files.move(joined, aside);
-        Files.writeString(joined, "");
+        // the packages of the workspace cannot be joined for a moment, here since a file is in the place of the
+        // directory above theirs
+        Files.move(project.state(), directory.resolve("aside"));
+        Files.writeString(project.state(), "");
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
 
         // nor can a library that is edited then be read, until they are joined again
         touch(shared.resolve(Project.FILE_NAME), Files.readString(shared.resolve(Project.FILE_NAME)).replace("1.0.0", "1.1.0"), 10);
         assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
         assertEquals("1.0.0", watched.libraries().all().get(0).project().version());
-        Files.delete(joined);
-        assertTrue(DevAndTestRunner.readLibrariesAgain(project, watched));
+        assertFalse(err().contains("compiling it"), this::err);
+        Files.delete(project.state());
+        // and it is compiled then: it has no sources here, which is waited for as well
+        assertEquals(Ended.RUNNING, DevAndTestRunner.watchOnce(watching, watched, null));
         assertEquals("1.1.0", watched.libraries().all().get(0).project().version());
+        assertTrue(err().contains("[micronaut] The library cannot be compiled, so the application runs on as it was: The project has no sources"), this::err);
     }
 
     private List<String> runtimeOfLibrary() {
