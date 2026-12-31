@@ -165,6 +165,22 @@ class NativeLogbackTest {
     }
 
     @Test
+    void aPathWithAVariableIsTheOneOfItsDefault() {
+        String xml = """
+            <configuration>
+                <include resource="${LOG_CONFIG:-logging/default.xml}"/>
+                <include resource="${LOG_DIRECTORY:-logging}/${LOG_FILE:-${LOG_NAME:-levels}.xml}"/>
+                <include file="${LOG_LOCAL:-logging/local.xml}"/>
+                <include file="${LOG_SYSTEM:-/etc/logback.xml}"/>
+                <include resource="${LOG_NONE:-}"/>
+                <include resource="${LOG_UNSET}"/>
+            </configuration>
+            """;
+
+        assertEquals(List.of("logging/default.xml", "logging/levels.xml", "logging/local.xml", "${LOG_UNSET}"), List.copyOf(NativeLogback.includes(xml)));
+    }
+
+    @Test
     void aNameNoPathCanHaveIsNoFileThatIsIncluded() {
         // no XML has the character, so the text is read as Logback's own
         byte[] configuration = "<configuration><include file=\"logging/a\u0000b.xml\"/></configuration>".getBytes(StandardCharsets.UTF_8);

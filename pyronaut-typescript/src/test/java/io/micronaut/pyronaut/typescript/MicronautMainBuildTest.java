@@ -392,6 +392,19 @@ class MicronautMainBuildTest {
         assertEquals(2, command("sync"));
         assertFalse(err().contains("The tests do not compile."), this::err);
 
+        // for sources that are elsewhere now, what was written is written again, and what the project changed is not
+        Path tests = project.resolve("test/tsconfig.json");
+        String expected = Files.readString(tests);
+        String moved = MicronautMain.testConfiguration(project.resolve("test"), project.resolve("before"), project.resolve(".micronaut/work/test/tsconfig.editor.json"));
+        Files.writeString(tests, moved);
+        assertEquals(2, command("sync"));
+        assertEquals(expected, Files.readString(tests));
+        for (String own : List.of(moved.replace("\"include\"", "\"exclude\": [\"fixtures\"],\n  \"include\""), "// ours\n" + moved, "{}")) {
+            Files.writeString(tests, own);
+            assertEquals(2, command("sync"));
+            assertEquals(own, Files.readString(tests));
+        }
+
         // without Vitest the tests are not compiled, which is said
         deleteTree(project.resolve("node_modules/vitest"));
         assertEquals(0, command("sync"));

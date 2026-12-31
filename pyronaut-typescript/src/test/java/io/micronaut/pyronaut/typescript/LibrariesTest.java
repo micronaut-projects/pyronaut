@@ -217,6 +217,27 @@ class LibrariesTest {
         Files.writeString(shared.resolve("package.json"), "{ \"name\": \"shared\", \"micronaut\": ");
         assertFalse(main.readLibrariesAgain());
         assertEquals(List.of("shared"), main.libraries().all().stream().map(Libraries.Library::name).toList());
+
+        // nor is it no library any more where its file is empty or gone for a moment, as an editor writes it
+        String known = main.libraries().written();
+        Files.writeString(shared.resolve("package.json"), "");
+        assertFalse(main.readLibrariesAgain());
+        Files.delete(shared.resolve("package.json"));
+        assertFalse(main.readLibrariesAgain());
+        assertEquals(List.of("shared"), main.libraries().all().stream().map(Libraries.Library::name).toList());
+        assertNotEquals(known, main.libraries().written());
+
+        // it is watched still, and read once it is written
+        String gone = main.libraries().written();
+        project(shared, "shared", "library", "", "\"io.micronaut.cache:micronaut-cache-caffeine\"");
+        assertNotEquals(gone, main.libraries().written());
+        assertTrue(main.readLibrariesAgain());
+        assertEquals(List.of("io.micronaut.cache:micronaut-cache-caffeine"), main.libraries().all().get(0).project().model().settings().dependencies().runtime());
+
+        // one that says it is no library, in a file written whole, is none
+        Files.writeString(shared.resolve("package.json"), "{ \"name\": \"shared\" }");
+        assertTrue(main.readLibrariesAgain());
+        assertTrue(main.libraries().isEmpty());
     }
 
     @Test

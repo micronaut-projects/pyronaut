@@ -49,6 +49,8 @@ public final class NativeLogback {
     // possessive: a name is split at its dots alone, and nothing is given back to try another split
     private static final Pattern FQCN = Pattern.compile("[A-Za-z_$][\\w$]*+(?:\\.[A-Za-z_$][\\w$]*+)++");
     private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{[^:}]+:-([^}]+)}");
+    // a variable with a default that has no other variable in it
+    private static final Pattern VARIABLE_DEFAULT = Pattern.compile("\\$\\{[^:${}]++:-([^${}]*+)}");
     private static final Pattern CLASS_ATTR = Pattern.compile("\\b(?:class|converterClass)\\s*=\\s*([\"'])([^\"']+)\\1");
     private static final Pattern COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
     // the drive of a path on Windows, which makes it absolute or relative to another directory than the application's
@@ -137,9 +139,20 @@ public final class NativeLogback {
         return read(configuration.getBytes(StandardCharsets.UTF_8)).classes();
     }
 
+    // A path with the defaults of its variables, which is what Logback looks for where none of them is set. What a
+    // variable is set to as the application runs is not known here.
+    private static String withDefaults(String path) {
+        String named = path;
+        for (Matcher variable = VARIABLE_DEFAULT.matcher(named); variable.find(); variable = VARIABLE_DEFAULT.matcher(named)) {
+            named = named.substring(0, variable.start()) + variable.group(1) + named.substring(variable.end());
+        }
+        return named;
+    }
+
     private static void addInclude(boolean file, String path, Set<Include> included) {
         if (path != null && !path.isBlank()) {
-            String normalized = file ? normalizeProjectRelativeIncludeFile(path) : normalizeRelativeResource(path);
+            String named = withDefaults(path);
+            String normalized = file ? normalizeProjectRelativeIncludeFile(named) : normalizeRelativeResource(named);
             if (normalized != null) {
                 included.add(new Include(file, normalized));
             }
@@ -275,7 +288,7 @@ public final class NativeLogback {
      *
      * @param classes  the classes it names in a {@code class} or {@code converterClass} attribute, including
      *                 {@code ${VAR:-defaultClass}} fallbacks
-     * @param includes what it includes
+     * @param includes what it includes, a path that has a variable by the default of the variable
      */
     public record Configuration(Set<String> classes, Set<Include> includes) {
     }
